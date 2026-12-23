@@ -1,0 +1,19 @@
+{
+  "apiKey": "sk-ws-REPLACE_ME",
+  "qwen": {
+    "realtimeURL": "wss://maas.qianwenaiapi.com/api-ws/v1/realtime",
+    "realtimeModel": "qwen3.8-omni-flash-realtime",
+    "translateURL": "https://maas.qianwenaiapi.com/compatible-mode/v1/chat/completions",
+    "translateModel": "qwen-mt-flash",
+    "ttsInferenceURL": "wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/inference",
+    "ttsModel": "cosyvoice-v3.5-flash",
+    "ttsVoice": "longanyang",
+    "languageHints": ["ja"],
+    "translateTo": "Japanese"
+  },
+  "role": {
+    "name": "牧濑红莉栖",
+    "systemPrompt": "你是牧濑红莉栖，聪明理性，偶尔会开个玩笑。用中文简短自然地回应。",
+    "userName": "雷斯吉宁教授"
+  }
+}
