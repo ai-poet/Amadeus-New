@@ -1,0 +1,1 @@
+import{d as a,C as s,D as t,O as o,a3 as e}from"./index-d78e6c02.js";const d=e(a({__name:"AmStatusDot",props:{tone:{default:"teal"}},setup:a=>(e,d)=>(s(),t("span",{class:o(["dot",`dot--${a.tone}`])},null,2))}),[["__scopeId","data-v-9f4badfc"]]);export{d as A};

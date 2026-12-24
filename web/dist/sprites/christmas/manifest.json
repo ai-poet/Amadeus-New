@@ -1,0 +1,142 @@
+{
+  "version": 2,
+  "note": "christmas skin pack (6 emotions: normal/happy/sad/sided_pleasant/sided_thinking/blush -> xmas_<emotion>; other emotions/backgrounds fall back to default pack)",
+  "canvas": {
+    "width": 1024,
+    "height": 1024
+  },
+  "packWidth": 768,
+  "layerOrder": [
+    "underlay",
+    "body",
+    "head",
+    "mouth"
+  ],
+  "fallback": {
+    "expression": "xmas_normal",
+    "eye": "open",
+    "mouth": "closed"
+  },
+  "emotionMap": {
+    "neutral": [
+      "xmas_normal"
+    ],
+    "normal": [
+      "xmas_normal"
+    ],
+    "happy": [
+      "xmas_happy"
+    ],
+    "sad": [
+      "xmas_sad"
+    ],
+    "sided_pleasant": [
+      "xmas_sided_pleasant"
+    ],
+    "sided_thinking": [
+      "xmas_sided_thinking"
+    ],
+    "blush": [
+      "xmas_blush"
+    ]
+  },
+  "motionMap": {},
+  "expressions": {
+    "xmas_normal": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {}
+    },
+    "xmas_happy": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {}
+    },
+    "xmas_sad": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {}
+    },
+    "xmas_sided_pleasant": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {}
+    },
+    "xmas_sided_thinking": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {}
+    },
+    "xmas_blush": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {}
+    }
+  },
+  "backgrounds": {
+    "desk": {
+      "night": "backgrounds/desk-night.webp"
+    }
+  },
+  "content": {
+    "widthRatio": 0.577,
+    "heightRatio": 0.956,
+    "centerXRatio": 0.501,
+    "topYRatio": 0.013,
+    "bottomYRatio": 0.969,
+    "mouthYRatio": 0.417,
+    "mouthOpenRatioMax": 0.13,
+    "heightSpread": 0.099,
+    "headWidthSpread": 0.157,
+    "topYSpread": 0,
+    "centerXSpread": 0.001
+  }
+}

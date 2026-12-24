@@ -50,6 +50,7 @@ type File struct {
 	Qwen        Qwen   `json:"qwen"`
 	Role        Role   `json:"role"`
 	HistoryPath string `json:"historyPath,omitempty"`
+	Skin        string `json:"skin,omitempty"`
 }
 
 type UserConfigProvider interface {
@@ -157,6 +158,10 @@ func (f File) UserConfig() (UConfig, error) {
 	if strings.TrimSpace(f.HistoryPath) != "" {
 		history = 1
 	}
+	skin, err := NormalizeSkin(f.Skin)
+	if err != nil {
+		return UConfig{}, err
+	}
 	return UConfig{
 		SystemPrompt: rolePrompt, RoleName: f.Role.Name, UserPersona: f.Role.UserPersona,
 		UserProfile: UserProfile{Nickname: strings.TrimSpace(f.Role.UserName)},
@@ -175,7 +180,81 @@ func (f File) UserConfig() (UConfig, error) {
 		Intent:     IntentConfig{Provider: "nointent"},
 		MemoryMode: "none", Memory: MemoryConfig{Provider: "none"},
 		TTSLanguage: translateTo, ChatHistoryConf: history, HistoryPath: strings.TrimSpace(f.HistoryPath),
+		Skin: skin,
 	}, nil
+}
+
+// NormalizeSkin validates the optional skin setting ("default" or "christmas").
+func NormalizeSkin(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "default":
+		return "default", nil
+	case "christmas":
+		return "christmas", nil
+	default:
+		return "", fmt.Errorf("invalid skin: use \"default\" or \"christmas\"")
+	}
+}
+
+// SaveSkin updates the optional "skin" field in the local JSON config file
+// while preserving existing fields and file permissions.
+func (p LocalConfigProvider) SaveSkin(skin string) error {
+	normalized, err := NormalizeSkin(skin)
+	if err != nil {
+		return err
+	}
+	path, err := p.ResolvedPath()
+	if err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return fmt.Errorf("invalid local config JSON (%T)", err)
+	}
+	if doc == nil {
+		doc = make(map[string]any)
+	}
+	doc["skin"] = normalized
+	encoded, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	mode := os.FileMode(0600)
+	if info, statErr := os.Stat(path); statErr == nil {
+		mode = info.Mode().Perm()
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".amadeus-config-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(encoded); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // The same key is sent to all three providers. Keep the local profile from

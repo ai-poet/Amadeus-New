@@ -26,3 +26,6 @@ service/build
 *.njsproj
 *.sln
 *.sw?
+
+# P2: the built frontend is embedded via //go:embed all:dist (web/embed.go); keep it tracked
+!web/dist

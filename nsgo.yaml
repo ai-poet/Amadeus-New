@@ -1,0 +1,20 @@
+name: Amadeus
+id: io.cyberspirit.amadeus.desktop
+version: 0.1.0
+
+dev:
+  target: native
+
+build:
+  output: dist
+  targets: [linux]
+
+apple:
+  info:
+    NSMicrophoneUsageDescription: Amadeus uses the microphone for realtime voice conversations.
+    NSCameraUsageDescription: Amadeus uses the camera for video calls.
+
+android:
+  permissions:
+    - android.permission.RECORD_AUDIO
+    - android.permission.CAMERA

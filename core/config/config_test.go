@@ -174,3 +174,33 @@ func TestTranslationForChineseVoice(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalConfigSkinAndSaveSkin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"apiKey":"fake-key","role":{"name":"红莉栖","systemPrompt":"你好"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := LocalConfigProvider{Path: path}
+	cfg, err := p.GetUserConfigWithContext(t.Context(), UserConfigRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Skin != "default" {
+		t.Fatalf("default skin = %q, want default", cfg.Skin)
+	}
+
+	if err := p.SaveSkin("christmas"); err != nil {
+		t.Fatalf("SaveSkin: %v", err)
+	}
+	cfg, err = p.GetUserConfigWithContext(t.Context(), UserConfigRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Skin != "christmas" || cfg.RoleName != "红莉栖" || cfg.Llm.Config["api_key"] != "fake-key" {
+		t.Fatalf("after SaveSkin: skin=%q role=%q", cfg.Skin, cfg.RoleName)
+	}
+
+	if err := p.SaveSkin("invalid"); err == nil {
+		t.Fatal("expected error for invalid skin")
+	}
+}
