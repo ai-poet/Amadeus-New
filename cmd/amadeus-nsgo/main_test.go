@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -73,4 +74,58 @@ func TestNewRootWebViewConfig(t *testing.T) {
 	if len(wv.AllowNavigation) != 2 || wv.AllowNavigation[0] != "127.0.0.1" || wv.AllowNavigation[1] != "localhost" {
 		t.Fatalf("AllowNavigation = %v", wv.AllowNavigation)
 	}
+}
+
+func TestDesktopLibsCheck(t *testing.T) {
+	orig := libPresent
+	t.Cleanup(func() { libPresent = orig })
+
+	t.Run("all present", func(t *testing.T) {
+		libPresent = func(candidates ...string) bool { return true }
+		if err := desktopLibsCheck(); err != nil {
+			t.Fatalf("desktopLibsCheck() = %v, want nil", err)
+		}
+	})
+
+	if runtime.GOOS != "linux" {
+		return
+	}
+
+	t.Run("all missing", func(t *testing.T) {
+		libPresent = func(candidates ...string) bool { return false }
+		err := desktopLibsCheck()
+		if err == nil {
+			t.Fatal("desktopLibsCheck() = nil, want error")
+		}
+		msg := err.Error()
+		for _, want := range []string{"GTK 4", "GIO", "WebKitGTK 6.0", "libgtk-4-1", "libwebkitgtk-6.0-4"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("error %q missing %q", msg, want)
+			}
+		}
+	})
+
+	t.Run("partial missing lists only absent libraries", func(t *testing.T) {
+		libPresent = func(candidates ...string) bool {
+			for _, c := range candidates {
+				if strings.HasPrefix(c, "libgio-") {
+					return true
+				}
+			}
+			return false
+		}
+		err := desktopLibsCheck()
+		if err == nil {
+			t.Fatal("desktopLibsCheck() = nil, want error")
+		}
+		msg := err.Error()
+		for _, want := range []string{"GTK 4", "WebKitGTK 6.0"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("error %q missing %q", msg, want)
+			}
+		}
+		if strings.Contains(msg, "GIO") {
+			t.Errorf("error %q unexpectedly mentions present library GIO", msg)
+		}
+	})
 }

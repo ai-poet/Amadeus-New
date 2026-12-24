@@ -57,6 +57,11 @@ func main() {
 
 	log.Printf("amadeus-nsgo: serving UI at %s", srv.URL)
 	warnIfExposed(*listenAddr)
+	if err := desktopLibsCheck(); err != nil {
+		fmt.Fprintf(os.Stderr, "amadeus-nsgo: %v\n", err)
+		fmt.Fprintf(os.Stderr, "amadeus-nsgo: 无法打开桌面窗口；本地 UI 已在 %s 提供，可用同一机器的浏览器打开。\n", srv.URL)
+		os.Exit(1)
+	}
 	nsgo.Run(newRoot(srv.URL, srv.AutoLoginScript()), nsgo.WindowSize(430, 900))
 }
 

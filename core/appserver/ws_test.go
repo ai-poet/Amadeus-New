@@ -397,7 +397,10 @@ func TestWSAbortDuringTTSGetsExactlyOneStop(t *testing.T) {
 	if err := conn.WriteJSON(map[string]any{"type": "hello", "device_id": "02:41:4D:41:44:01", "agent_id": "local"}); err != nil {
 		t.Fatal(err)
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	// The handshake also starts the session, so give it more room than the
+	// per-step reads below: the full suite running in parallel can delay the
+	// goroutines that answer it by seconds.
+	_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 	var hello map[string]any
 	if err := conn.ReadJSON(&hello); err != nil {
 		t.Fatalf("read hello: %v", err)
@@ -406,6 +409,7 @@ func TestWSAbortDuringTTSGetsExactlyOneStop(t *testing.T) {
 		t.Fatalf("unexpected hello: %v", hello)
 	}
 	sess := <-started
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 
 	// Put the session into the middle of a TTS utterance: tts:start, two opus
 	// frames of audio, then sentence_end as a marker.

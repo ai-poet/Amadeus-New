@@ -22,6 +22,7 @@ import (
 	"github.com/ai-poet/amadeus-system-new/core/config"
 	"github.com/ai-poet/amadeus-system-new/core/opus"
 	"github.com/ai-poet/amadeus-system-new/core/transport"
+	"github.com/ai-poet/amadeus-system-new/web"
 )
 
 type fakeSession struct {
@@ -371,7 +372,11 @@ func TestWSHandshakeAudioEventsAndControls(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	// The first read covers the hello handshake plus the session start and
+	// the upstream round trip a real session does, so it gets more room than
+	// the per-step reads below; the full suite run in parallel can take
+	// seconds to schedule.
+	_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 	var helloResp struct {
 		Type        string        `json:"type"`
 		SessionID   string        `json:"session_id"`
@@ -394,6 +399,7 @@ func TestWSHandshakeAudioEventsAndControls(t *testing.T) {
 	mu.Lock()
 	sess := fakeSess
 	mu.Unlock()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 
 	// 2. Ping -> Pong
 	if err := conn.WriteJSON(map[string]any{"type": "ping"}); err != nil {
@@ -693,5 +699,94 @@ func TestStartAndShutdown(t *testing.T) {
 	// Idempotent double close
 	if err := srv.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
+	}
+}
+
+func TestEmbeddedBrandAssets(t *testing.T) {
+	distFS, err := web.Dist()
+	if err != nil {
+		t.Fatalf("web.Dist: %v", err)
+	}
+	h, err := NewHandler(Options{
+		WebFS: distFS,
+		SessionStarter: func(_ context.Context, _ SessionRequest, out transport.ServerTransport) (Session, error) {
+			return newFakeSession(out), nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	// GET /brand/Amadeus.png -> 200 image/png with PNG magic bytes and >1000 bytes
+	resp, err := http.Get(ts.URL + "/brand/Amadeus.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pngBody, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /brand/Amadeus.png status=%d, want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("GET /brand/Amadeus.png Content-Type=%q, want image/png", ct)
+	}
+	if !bytes.HasPrefix(pngBody, []byte{0x89, 'P', 'N', 'G'}) || len(pngBody) <= 1000 {
+		t.Fatalf("GET /brand/Amadeus.png len=%d magic=%x, want PNG >1000 bytes", len(pngBody), pngBody[:min(len(pngBody), 8)])
+	}
+
+	// GET /brand/2.gif -> 200 image/gif with GIF89a magic bytes
+	resp, err = http.Get(ts.URL + "/brand/2.gif")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gifBody, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /brand/2.gif status=%d, want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "image/gif" {
+		t.Fatalf("GET /brand/2.gif Content-Type=%q, want image/gif", ct)
+	}
+	if !bytes.HasPrefix(gifBody, []byte("GIF89a")) {
+		t.Fatalf("GET /brand/2.gif magic=%q, want GIF89a", gifBody[:min(len(gifBody), 6)])
+	}
+
+	// GET / -> index.html references local brand paths and no external CDN URL
+	resp, err = http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexBody, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(indexBody)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / status=%d, want 200", resp.StatusCode)
+	}
+	if !strings.Contains(html, "brand/Amadeus.png") || !strings.Contains(html, "brand/2.gif") {
+		t.Fatalf("GET / missing local brand references")
+	}
+	if strings.Contains(html, "myqcloud.com") {
+		t.Fatalf("GET / still contains external myqcloud.com CDN URL")
+	}
+
+	// GET /brand/missing.png -> 404 (not index.html fallback)
+	resp, err = http.Get(ts.URL + "/brand/missing.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET /brand/missing.png status=%d, want 404", resp.StatusCode)
 	}
 }

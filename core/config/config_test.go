@@ -34,7 +34,7 @@ func TestLocalConfigDefaults(t *testing.T) {
 			t.Fatalf("LLM: %+v", cfg.Llm)
 		}
 		tts := cfg.Tts.Config
-		if cfg.Tts.Provider != "qwen_audio_tts" || tts["model"] != "cosyvoice-v3.5-flash" || tts["ws_url"] != TTSInferenceURL ||
+		if cfg.Tts.Provider != "qwen_audio_tts" || tts["model"] != "cosyvoice-v3-flash" || tts["ws_url"] != TTSInferenceURL ||
 			tts["sample_rate"] != 24000 || tts["format"] != "pcm" || tts["voice"] != TTSVoice || !slices.Equal(tts["language_hints"].([]string), []string{"ja"}) {
 			t.Fatalf("TTS: %+v", cfg.Tts)
 		}
@@ -118,6 +118,12 @@ func TestExampleConfig(t *testing.T) {
 	}
 	if TTSVoice != "longanyang" || cfg.Tts.Config["voice"] != TTSVoice {
 		t.Fatal("the default and example must use the public longanyang voice")
+	}
+	// cosyvoice-v3.5-flash only accepts cloned/designed voices and rejects
+	// longanyang with "Invalid voice, SetVoice failed", so the default and
+	// the example must name a model from whose voice list longanyang comes.
+	if TTSModel != "cosyvoice-v3-flash" || cfg.Tts.Config["model"] != TTSModel {
+		t.Fatalf("the default and example must use a model that accepts the longanyang system voice, got %v", cfg.Tts.Config["model"])
 	}
 }
 

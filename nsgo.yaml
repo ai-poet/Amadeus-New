@@ -8,6 +8,9 @@ dev:
 build:
   output: dist
   targets: [linux]
+  # core/opus links the system libopus through cgo (-lopus): opt the Linux
+  # targets in to CGO_ENABLED=1 (nsgo defaults native targets to cgo off).
+  cgo: [linux_x64, linux_arm64]
 
 apple:
   info:

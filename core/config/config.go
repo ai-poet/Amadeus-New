@@ -14,13 +14,19 @@ import (
 	"strings"
 )
 
+// TTSModel is the default TTS model. It has to accept system voices:
+// cosyvoice-v3.5-flash (like v3.5-plus) only synthesizes cloned or designed
+// voices, so with the public "longanyang" voice it fails with "Invalid voice,
+// SetVoice failed". cosyvoice-v3-flash is the model whose system voice list
+// longanyang comes from.
+const TTSModel = "cosyvoice-v3-flash"
+
 const (
 	RealtimeURL     = "wss://maas.qianwenaiapi.com/api-ws/v1/realtime"
 	RealtimeModel   = "qwen3.8-omni-flash-realtime"
 	TranslateURL    = "https://maas.qianwenaiapi.com/compatible-mode/v1/chat/completions"
 	TranslateModel  = "qwen-mt-flash"
 	TTSInferenceURL = "wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/inference"
-	TTSModel        = "cosyvoice-v3.5-flash"
 	TTSVoice        = "longanyang"
 	TTSSampleRate   = 24000
 )

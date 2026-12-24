@@ -472,7 +472,7 @@ func (h *Handler) handleStatic(w http.ResponseWriter, r *http.Request) {
 	// Missing static assets under known asset prefixes should return 404 rather
 	// than index.html (so script/image/worklet loads fail fast instead of
 	// parsing HTML as JS/JSON).
-	for _, prefix := range []string{"assets/", "sprites/", "static/", "worklets/", "images/"} {
+	for _, prefix := range []string{"assets/", "sprites/", "static/", "worklets/", "images/", "brand/"} {
 		if strings.HasPrefix(rel, prefix) {
 			http.NotFound(w, r)
 			return
