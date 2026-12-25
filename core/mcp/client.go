@@ -89,6 +89,7 @@ type ClientOptions struct {
 	Name      string
 	Version   string
 	Debounce  time.Duration
+	OnLog     func(format string, args ...any)
 }
 
 // Client is a local MCP client communicating over a JSON-RPC Transport.
@@ -97,6 +98,7 @@ type Client struct {
 	name      string
 	version   string
 	debounce  time.Duration
+	onLog     func(format string, args ...any)
 
 	nextID atomic.Int64
 
@@ -109,9 +111,13 @@ type Client struct {
 	protocolVersion string
 	instructions    string
 
-	cbMu           sync.Mutex
-	onToolsChanged func()
-	debounceTimer  *time.Timer
+	// cbMu guards the subscriber set and the debounce timer. Several sessions
+	// share one Client, so notifications/tools/updated fans out to every
+	// subscriber instead of a single callback slot.
+	cbMu          sync.Mutex
+	toolsSubs     map[uint64]func()
+	nextSubID     uint64
+	debounceTimer *time.Timer
 
 	done      chan struct{}
 	closeOnce sync.Once
@@ -150,11 +156,19 @@ func NewClientWithOptions(opts ClientOptions) *Client {
 		name:      name,
 		version:   ver,
 		debounce:  debounce,
+		onLog:     opts.OnLog,
 		pending:   make(map[string]chan rawResponse),
+		toolsSubs: make(map[uint64]func()),
 		done:      make(chan struct{}),
 	}
 	go c.readLoop()
 	return c
+}
+
+func (c *Client) logf(format string, args ...any) {
+	if c.onLog != nil {
+		c.onLog(format, args...)
+	}
 }
 
 func (c *Client) readLoop() {
@@ -189,6 +203,12 @@ func (c *Client) handleInbound(msg []byte) {
 		if parsed.Method == MethodNotificationToolsUpdated {
 			c.scheduleToolsChanged()
 		}
+		return
+	}
+	// Reverse request (method present AND id): the built-in server never sends
+	// one. Log and drop it without replying, as the MCP role contract requires.
+	if parsed.Method != "" && hasValidID(parsed.ID) {
+		c.logf("mcp: dropped unsolicited reverse request %q from server", parsed.Method)
 		return
 	}
 	// Response to our pending request.
@@ -231,7 +251,7 @@ func (c *Client) failAllPending(err error) {
 func (c *Client) scheduleToolsChanged() {
 	c.cbMu.Lock()
 	defer c.cbMu.Unlock()
-	if c.onToolsChanged == nil {
+	if len(c.toolsSubs) == 0 {
 		return
 	}
 	if c.debounceTimer != nil {
@@ -244,9 +264,12 @@ func (c *Client) scheduleToolsChanged() {
 		default:
 		}
 		c.cbMu.Lock()
-		fn := c.onToolsChanged
+		fns := make([]func(), 0, len(c.toolsSubs))
+		for _, fn := range c.toolsSubs {
+			fns = append(fns, fn)
+		}
 		c.cbMu.Unlock()
-		if fn != nil {
+		for _, fn := range fns {
 			fn()
 		}
 	})
@@ -385,15 +408,53 @@ func (c *Client) CallTool(ctx context.Context, name string, args json.RawMessage
 }
 
 // OnToolsChanged registers a debounced callback invoked when the server sends
-// notifications/tools/updated. Passing nil clears the callback.
-func (c *Client) OnToolsChanged(fn func()) {
+// notifications/tools/updated, and returns a function that removes only this
+// subscription. Multiple sessions may subscribe to the same Client; one
+// session closing never clears another session's subscription. Passing a nil
+// callback is a no-op that returns an empty unsubscribe function.
+func (c *Client) OnToolsChanged(fn func()) (unsubscribe func()) {
+	if fn == nil {
+		return func() {}
+	}
 	c.cbMu.Lock()
-	c.onToolsChanged = fn
-	if fn == nil && c.debounceTimer != nil {
-		c.debounceTimer.Stop()
-		c.debounceTimer = nil
+	if c.toolsSubs == nil {
+		c.toolsSubs = make(map[uint64]func())
+	}
+	c.nextSubID++
+	id := c.nextSubID
+	c.toolsSubs[id] = fn
+	closed := false
+	select {
+	case <-c.done:
+		closed = true
+	default:
 	}
 	c.cbMu.Unlock()
+	if closed {
+		// Client already closed: remove immediately.
+		c.cbMu.Lock()
+		delete(c.toolsSubs, id)
+		c.cbMu.Unlock()
+	}
+	return func() {
+		c.cbMu.Lock()
+		delete(c.toolsSubs, id)
+		if len(c.toolsSubs) == 0 && c.debounceTimer != nil {
+			c.debounceTimer.Stop()
+			c.debounceTimer = nil
+		}
+		c.cbMu.Unlock()
+	}
+}
+
+// ToolsGeneration returns the in-process server's visible-tools generation, or
+// 0 when the client does not talk to a *Server directly (custom transport).
+func (c *Client) ToolsGeneration() uint64 {
+	tr, ok := c.transport.(*inProcTransport)
+	if !ok || tr == nil || tr.server == nil {
+		return 0
+	}
+	return tr.server.ToolsGeneration()
 }
 
 // ServerInfo returns the server metadata negotiated during Initialize.
@@ -412,7 +473,7 @@ func (c *Client) Close() error {
 			c.debounceTimer.Stop()
 			c.debounceTimer = nil
 		}
-		c.onToolsChanged = nil
+		c.toolsSubs = nil
 		c.cbMu.Unlock()
 		close(c.done)
 		err = c.transport.Close()

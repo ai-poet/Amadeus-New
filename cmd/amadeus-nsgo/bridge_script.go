@@ -68,29 +68,31 @@ if(window.__AMADEUS_NATIVE__&&window.__AMADEUS_NATIVE__.host==="nsgo")return;
 var meta=%s;
 var seq=0;
 var pending=Object.create(null);
-window.__AMADEUS_NATIVE_LISTENERS__=window.__AMADEUS_NATIVE_LISTENERS__||[];
-function dispatchEventPayload(ev,data){
-  try{window.dispatchEvent(new CustomEvent("amadeus:native",{detail:{event:ev,data:data}}));}catch(_){}
-  var list=window.__AMADEUS_NATIVE_LISTENERS__||[];
-  for(var i=0;i<list.length;i++){try{list[i]({event:ev,data:data});}catch(_){}}
-}
+// Native events are delivered through exactly one channel: the window
+// "message" event (NSGo Ref.PostMessage dispatches MessageEvent) carrying
+// {event, data}. onNsgoEvent() in the page listens to "message" only, so a
+// single event is delivered once.
 window.addEventListener("message",function(e){
   var msg=e&&e.data;
   if(typeof msg==="string"){try{msg=JSON.parse(msg);}catch(_){return;}}
   if(!msg||typeof msg!=="object")return;
-  if(msg.event){dispatchEventPayload(msg.event,msg.data);return;}
+  if(msg.event){return;}
   if(msg.id&&pending[msg.id]){
     var h=pending[msg.id];
     delete pending[msg.id];
     clearTimeout(h.timer);
     if(msg.ok){h.resolve(msg.result);}
-    else{h.reject(new Error((msg.error&&msg.error.message)||"bridge error"));}
+    else{var err=new Error((msg.error&&msg.error.message)||"bridge error");if(msg.error&&msg.error.code){err.code=msg.error.code;}h.reject(err);}
   }
 });
+// The frontend router uses createWebHashHistory(): a navigation target is the
+// hash path ("#/reminders"). Setting location.hash fires hashchange, which
+// Vue Router listens to; the shell also dispatches "amadeus:navigate" so the
+// app can route itself (and replay the path after router.isReady()).
 window.addEventListener("amadeus:navigate",function(e){
   var p=e&&e.detail&&e.detail.path;
   if(typeof p==="string"&&p){
-    try{window.history.pushState({},"",p);window.dispatchEvent(new PopStateEvent("popstate"));}catch(_){}
+    try{var target="#"+p;if(window.location.hash!==target){window.location.hash=target;}}catch(_){}
   }
 });
 meta.call=function(op,args){

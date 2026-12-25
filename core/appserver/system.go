@@ -279,6 +279,12 @@ func ApplyCapabilitiesPatch(cur config.SystemCapabilities, patch map[string]any)
 					if !ok {
 						return cur, system.ValidationError{Msg: "inputControl.enabled must be boolean"}
 					}
+					if b {
+						// Input control (屏幕控制) is not delivered until P3-P2 and must
+						// stay off until then (§5.0/§6: 默认关、显式开启 only when the
+						// feature exists). Disabling is always accepted.
+						return cur, system.ValidationError{Msg: "inputControl.enabled cannot be turned on before P3-P2 delivers input control"}
+					}
 					next.InputControl.Enabled = b
 				case "hotkey":
 					s, ok := v.(string)

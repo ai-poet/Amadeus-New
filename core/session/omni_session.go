@@ -225,6 +225,7 @@ type OmniSession struct {
 	lastInputAt        time.Time
 	started            bool
 	client             *omni.Client
+	upstream           *omniUpstream
 	responseInProgress bool
 	activeResponseID   string
 	// vadResponsePending 记录自动 VAD（create_response=false）收到 speech_stopped 后的待回复意图；
@@ -464,7 +465,11 @@ func (s *OmniSession) Start(ctx context.Context) error {
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	s.mu.Unlock()
 
-	client, err := omni.Dial(s.ctx, s.config.Upstream)
+	if s.upstream == nil {
+		s.upstream = newOmniUpstream()
+	}
+	upstreamCfg := s.upstream.dialConfig(s.config.Upstream)
+	client, err := omni.Dial(s.ctx, upstreamCfg)
 	if err != nil {
 		s.endTurn(TurnEndedUpstreamError, err)
 		return err
@@ -593,6 +598,9 @@ func (s *OmniSession) awaitSessionEvent(client *omni.Client, wantType string) er
 }
 
 // UpdateTools 在会话运行期向 Realtime 补发 session.update，刷新工具列表。
+// 传入空列表表示显式清空模型侧的工具：omni.SessionConfig.Tools 带 omitempty，
+// 按结构体序列化空切片会省略 tools 字段，模型侧无法据此撤销已发布的工具，所以
+// 空列表时把 session.update 的 session 覆盖成 {"tools":[]}（见 explicitToolClearEvent）。
 func (s *OmniSession) UpdateTools(tools []omni.Tool) error {
 	s.decodeMu.Lock()
 	defer s.decodeMu.Unlock()
@@ -609,7 +617,11 @@ func (s *OmniSession) UpdateTools(tools []omni.Tool) error {
 	} else {
 		cfg.Instructions = s.effectiveBaseInstructions()
 	}
-	cfg.Tools = append([]omni.Tool(nil), tools...)
+	if len(tools) == 0 {
+		cfg.Tools = nil
+	} else {
+		cfg.Tools = append([]omni.Tool{}, tools...)
+	}
 	if client.Dialect() == omni.DialectQwen && len(cfg.Tools) > 0 {
 		cfg.EnableSearch = nil
 		cfg.SearchOptions = nil
@@ -629,11 +641,42 @@ func (s *OmniSession) UpdateTools(tools []omni.Tool) error {
 		s.config.Session.EnableSearch = nil
 		s.config.Session.SearchOptions = nil
 	}
-	if err := client.UpdateSession(cfg); err != nil {
+	if err := s.sendToolUpdateLocked(client, cfg, len(tools) == 0); err != nil {
 		return err
 	}
 	if cfg.Instructions != "" {
 		s.appliedInstructions = cfg.Instructions
+	}
+	return nil
+}
+
+// sendToolUpdateLocked sends the session.update for a tool refresh.
+//
+// When clear is true the frame must carry an explicit "tools":[] because
+// omni.SessionConfig.Tools is `json:"tools,omitempty"`: serialising an empty
+// slice omits the field and the model could keep calling removed tools.
+// core/omni is not part of this change, so the session writes that single
+// frame itself on the connection it dialled (omniUpstream, see
+// omni_upstream.go); every other frame still goes through the omni client's
+// own ordered write path. On connections dialled with DialOnce (tests inject
+// their own dial function), the fallback typed session.update is used.
+func (s *OmniSession) sendToolUpdateLocked(client *omni.Client, cfg omni.SessionConfig, clear bool) error {
+	if !clear {
+		return client.UpdateSession(cfg)
+	}
+	if up := s.upstream; up != nil && up.captured() {
+		raw, err := explicitToolClearEvent()
+		if err != nil {
+			return err
+		}
+		if err := up.writeRawEvent(raw); err != nil {
+			return err
+		}
+		s.enqueueSessionUpdateLocked(nil)
+		return nil
+	}
+	if err := client.UpdateSession(omni.SessionConfig{}); err != nil {
+		return err
 	}
 	s.enqueueSessionUpdateLocked(nil)
 	return nil
@@ -2242,6 +2285,9 @@ func (s *OmniSession) close(notify bool, reason TurnEndReason, turnErr error) {
 		}
 		if client != nil {
 			_ = client.Close()
+		}
+		if up := s.upstream; up != nil {
+			up.close()
 		}
 		// 等待后台 VAD 调度退出。
 		s.dispatchWG.Wait()

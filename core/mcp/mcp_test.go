@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -376,3 +377,59 @@ func TestValidateTool(t *testing.T) {
 		}
 	}
 }
+
+// TestClientDropsUnsolicitedReverseRequest covers S13: a JSON-RPC request
+// (method + id) arriving from the server side is classified as a reverse
+// request, logged, and dropped without any reply.
+func TestClientDropsUnsolicitedReverseRequest(t *testing.T) {
+	recv := make(chan []byte, 4)
+	var writes [][]byte
+	var mu sync.Mutex
+	tr := &captureTransport{recv: recv, onSend: func(b []byte) {
+		mu.Lock()
+		writes = append(writes, append([]byte(nil), b...))
+		mu.Unlock()
+	}}
+	var logMu sync.Mutex
+	var logs []string
+	client := NewClientWithOptions(ClientOptions{
+		Transport: tr,
+		OnLog: func(format string, args ...any) {
+			logMu.Lock()
+			logs = append(logs, format)
+			logMu.Unlock()
+		},
+	})
+	defer client.Close()
+
+	// Unsolicited reverse request: method + id in a message from "server".
+	recv <- []byte(`{"jsonrpc":"2.0","id":99,"method":"sampling/createMessage","params":{}}`)
+	// A normal notification (method, no id) is still accepted.
+	recv <- []byte(`{"jsonrpc":"2.0","method":"notifications/tools/updated"}`)
+	time.Sleep(80 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, w := range writes {
+		t.Fatalf("client must not reply to a reverse request, wrote: %s", w)
+	}
+	logMu.Lock()
+	defer logMu.Unlock()
+	if len(logs) == 0 {
+		t.Fatal("reverse request should be logged")
+	}
+}
+
+type captureTransport struct {
+	recv   chan []byte
+	onSend func([]byte)
+}
+
+func (c *captureTransport) Send(_ context.Context, msg []byte) error {
+	if c.onSend != nil {
+		c.onSend(msg)
+	}
+	return nil
+}
+func (c *captureTransport) Recv() <-chan []byte { return c.recv }
+func (c *captureTransport) Close() error        { return nil }

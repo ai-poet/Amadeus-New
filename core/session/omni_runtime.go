@@ -198,6 +198,13 @@ func (s *ChatSession) startOmniSession(o Options) error {
 	if idle == 0 {
 		idle = 240 * time.Second
 	}
+	// Subscribe before the realtime handshake so notifications/tools/updated
+	// arriving during it are not lost; the generation check below catches a
+	// change that happened between the initial ListTools and this subscription.
+	var genBefore uint64
+	if s.mcpClient != nil {
+		genBefore = s.mcpClient.ToolsGeneration()
+	}
 	omniSession, err := NewOmniSession(OmniSessionConfig{
 		BaseContext:           s.ctx,
 		HandshakeTimeout:      o.HandshakeTimeout,
@@ -227,13 +234,25 @@ func (s *ChatSession) startOmniSession(o Options) error {
 		return err
 	}
 	s.omniSession = omniSession
+	if s.mcpClient != nil {
+		unsub := s.mcpClient.OnToolsChanged(func() {
+			go s.refreshOmniTools(s.ctx)
+		})
+		s.mcpUnsub = unsub
+	}
 	if err := omniSession.Start(s.ctx); err != nil {
 		return err
 	}
-	if s.mcpClient != nil {
-		s.mcpClient.OnToolsChanged(func() {
-			go s.refreshOmniTools(s.ctx)
-		})
+	// The initial tool list was pushed by omniSession.Start (session.update).
+	if _, h := s.toolsNeedPush(); h != "" {
+		s.markToolsApplied(h)
+	}
+	// S10: if the visible MCP tools changed while the handshake was running
+	// (between ListTools and the OnToolsChanged subscription), the notification
+	// may have been debounced before the subscription existed or raced with it.
+	// Re-list once and push if the tool set differs.
+	if s.mcpClient != nil && s.mcpClient.ToolsGeneration() != genBefore {
+		s.refreshOmniTools(s.ctx)
 	}
 	return s.replayOmniHistory(omniSession.client)
 }

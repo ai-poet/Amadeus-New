@@ -3,14 +3,26 @@ package host
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/ai-poet/amadeus-system-new/core/host/system"
 )
 
+// NotifyRequest is the full notification payload a Backend delivers, including
+// the sound options a reminder chooses (Silent/SoundName). A zero SoundName with
+// Silent=false asks for the platform default sound.
+type NotifyRequest struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Body      string `json:"body"`
+	Silent    bool   `json:"silent"`
+	SoundName string `json:"soundName,omitempty"`
+}
+
 // Backend is implemented by the NSGo ScopeHost (or a fake in unit tests).
 type Backend interface {
-	Notify(title, body, id string) (bool, error)
+	Notify(req NotifyRequest) (bool, error)
 	NotificationPermission() (string, error)
 	RequestNotificationPermission() (string, error)
 	PermissionStatus(name string) (string, error)
@@ -63,22 +75,73 @@ func (b *Bridge) logf(format string, args ...any) {
 	}
 }
 
-// OriginAllowed reports whether origin matches one of the configured allowed prefixes.
+// OriginAllowed reports whether origin matches one of the configured allowed
+// loopback origins. Entries are either exact origins ("http://127.0.0.1:39200")
+// or scheme://host: patterns ("http://127.0.0.1:", "http://localhost:") that
+// accept any port on that host. Matching compares parsed scheme, host and port,
+// so lookalikes such as "http://127.0.0.1:39200.evil.com" are rejected.
 func (b *Bridge) OriginAllowed(origin string) bool {
-	o := strings.ToLower(strings.TrimSpace(origin))
-	if o == "" {
+	u, ok := parseOrigin(origin)
+	if !ok {
 		return false
 	}
-	for _, prefix := range b.allowedOrigins {
-		p := strings.ToLower(strings.TrimSpace(prefix))
-		if p == "" {
-			continue
-		}
-		if strings.HasPrefix(o, p) || o == strings.TrimSuffix(p, ":") {
+	for _, pattern := range b.allowedOrigins {
+		if originMatchesPattern(u, pattern) {
 			return true
 		}
 	}
 	return false
+}
+
+type parsedOrigin struct {
+	scheme string
+	host   string
+	port   string
+}
+
+// parseOrigin parses an http(s) origin ("scheme://host[:port]") with no path,
+// query, fragment or userinfo. The URL origin form "null" is never allowed.
+func parseOrigin(raw string) (parsedOrigin, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.EqualFold(trimmed, "null") {
+		return parsedOrigin{}, false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return parsedOrigin{}, false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return parsedOrigin{}, false
+	}
+	if u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+		return parsedOrigin{}, false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return parsedOrigin{}, false
+	}
+	return parsedOrigin{scheme: scheme, host: host, port: u.Port()}, true
+}
+
+func originMatchesPattern(o parsedOrigin, pattern string) bool {
+	p := strings.ToLower(strings.TrimSpace(pattern))
+	if p == "" {
+		return false
+	}
+	anyPort := strings.HasSuffix(p, ":") && !strings.HasSuffix(p, "://")
+	base := strings.TrimSuffix(p, ":")
+	u, err := url.Parse(base)
+	if err != nil {
+		return false
+	}
+	if strings.ToLower(u.Scheme) != o.scheme || strings.ToLower(u.Hostname()) != o.host || u.User != nil {
+		return false
+	}
+	if anyPort {
+		return true
+	}
+	return u.Port() == o.port
 }
 
 // HandleMessage processes an inbound message from the WebView page.
@@ -145,9 +208,11 @@ func (b *Bridge) dispatch(req Request) Response {
 	switch req.Op {
 	case "notify":
 		var args struct {
-			Title string `json:"title"`
-			Body  string `json:"body"`
-			ID    string `json:"id"`
+			Title     string `json:"title"`
+			Body      string `json:"body"`
+			ID        string `json:"id"`
+			Silent    bool   `json:"silent"`
+			SoundName string `json:"soundName"`
 		}
 		if err := unmarshalArgs(req.Args, &args); err != nil {
 			return errResp("invalid_args", err.Error())
@@ -164,7 +229,13 @@ func (b *Bridge) dispatch(req Request) Response {
 		if id == "" {
 			id = "amadeus:bridge:" + req.ID
 		}
-		shown, err := b.host.Notify(title, body, id)
+		shown, err := b.host.Notify(NotifyRequest{
+			ID:        id,
+			Title:     title,
+			Body:      body,
+			Silent:    args.Silent,
+			SoundName: strings.TrimSpace(args.SoundName),
+		})
 		if err != nil {
 			return errResp("failed", err.Error())
 		}
@@ -308,12 +379,27 @@ func NewReminderHost(b Backend) system.Host {
 	return reminderHostAdapter{backend: b}
 }
 
+// Notify forwards the full notification (including Silent/SoundName). A
+// notification the OS did not take (shown=false) is reported as an error so the
+// reminder scheduler records the delivery as failed instead of fired.
 func (a reminderHostAdapter) Notify(n system.Notification) error {
 	if a.backend == nil {
 		return fmt.Errorf("host backend unavailable")
 	}
-	_, err := a.backend.Notify(n.Title, n.Body, n.ID)
-	return err
+	shown, err := a.backend.Notify(NotifyRequest{
+		ID:        n.ID,
+		Title:     n.Title,
+		Body:      n.Body,
+		Silent:    n.Silent,
+		SoundName: n.SoundName,
+	})
+	if err != nil {
+		return err
+	}
+	if !shown {
+		return fmt.Errorf("notification was not shown (system refused or notification service unavailable)")
+	}
+	return nil
 }
 
 func (a reminderHostAdapter) NotificationPermission() (string, error) {

@@ -43,9 +43,12 @@ type ChatSession struct {
 	omniSession      *OmniSession
 	ttsManager       *TTSManager
 	mcpClient        *mcp.Client
+	mcpUnsub         func()
 	toolsMu          sync.RWMutex
 	toolsMap         map[string]intent.InvokableTool
 	toolsHash        string
+	toolsAppliedHash string
+	refreshMu        sync.Mutex
 	videoFrameMu     sync.RWMutex
 	videoFrameBuffer []VideoFrame
 	closeOnce        sync.Once
@@ -114,8 +117,11 @@ func (s *ChatSession) Err() error {
 
 func (s *ChatSession) Close() error {
 	s.closeOnce.Do(func() {
-		if s.mcpClient != nil {
-			s.mcpClient.OnToolsChanged(nil)
+		// Remove only this session's subscription: other sessions share the
+		// same MCP client and must keep receiving tool-change notifications.
+		if s.mcpUnsub != nil {
+			s.mcpUnsub()
+			s.mcpUnsub = nil
 		}
 		s.cancel()
 		if s.omniSession != nil {

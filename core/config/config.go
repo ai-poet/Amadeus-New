@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // TTSModel is the default TTS model. It has to accept system voices:
@@ -229,11 +230,19 @@ func (p LocalConfigProvider) SaveSystemCapabilities(sc SystemCapabilities) error
 	})
 }
 
+// configWriteMu serialises read-modify-write cycles on config.json across all
+// providers in this process (SaveSkin and SaveSystemCapabilities can run
+// concurrently from different HTTP handlers). The atomic rename alone only
+// protects each write, not the read-modify-write around it.
+var configWriteMu sync.Mutex
+
 func (p LocalConfigProvider) writeConfigDoc(mutate func(doc map[string]any)) error {
 	path, err := p.ResolvedPath()
 	if err != nil {
 		return err
 	}
+	configWriteMu.Lock()
+	defer configWriteMu.Unlock()
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return err

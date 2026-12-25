@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -293,5 +294,100 @@ func TestSystemCapabilitiesDefaultsReadAndSave(t *testing.T) {
 	}
 	if _, err := p.GetUserConfigWithContext(t.Context(), UserConfigRequest{}); err == nil {
 		t.Fatal("expected error for unknown top-level field")
+	}
+}
+
+// TestSystemCapabilitiesPartialBlockKeepsBoolDefaults covers S3: a section that
+// is present but omits booleans must keep the default values instead of
+// silently turning them false.
+func TestSystemCapabilitiesPartialBlockKeepsBoolDefaults(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{
+		"apiKey":"fake-key",
+		"role":{"name":"红莉栖","systemPrompt":"你好"},
+		"systemCapabilities":{"reminders":{"sound":false}}
+	}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := LocalConfigProvider{Path: path}
+	cfg, err := p.GetUserConfigWithContext(t.Context(), UserConfigRequest{})
+	if err != nil {
+		t.Fatalf("read partial systemCapabilities: %v", err)
+	}
+	sc := cfg.SystemCapabilities
+	if !sc.Reminders.Enabled {
+		t.Fatalf("reminders.enabled must default to true when omitted: %+v", sc.Reminders)
+	}
+	if sc.Reminders.Sound {
+		t.Fatalf("explicit reminders.sound=false must win: %+v", sc.Reminders)
+	}
+	if !sc.MCP.Enabled || !sc.ScreenCapture.Enabled || !sc.InputControl.ConfirmDangerous || sc.InputControl.Enabled {
+		t.Fatalf("omitted booleans must keep defaults: %+v", sc)
+	}
+	if sc.ScreenCapture.FPS != 2 || sc.MCP.ServerName != "amadeus-nsgo" {
+		t.Fatalf("omitted non-boolean fields must keep defaults: %+v", sc)
+	}
+
+	// A section given as an empty object also keeps all defaults.
+	if err := os.WriteFile(path, []byte(`{
+		"apiKey":"fake-key",
+		"role":{"systemPrompt":"你好"},
+		"systemCapabilities":{"mcp":{}}
+	}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = p.GetUserConfigWithContext(t.Context(), UserConfigRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.SystemCapabilities.MCP.Enabled || !cfg.SystemCapabilities.Reminders.Enabled || !cfg.SystemCapabilities.Reminders.Sound {
+		t.Fatalf("empty section must keep defaults: %+v", cfg.SystemCapabilities)
+	}
+}
+
+// TestConcurrentSaveSkinAndCapabilities covers S2: concurrent writers must not
+// lose each other's updates.
+func TestConcurrentSaveSkinAndCapabilities(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"apiKey":"fake-key","role":{"name":"红莉栖","systemPrompt":"你好"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := LocalConfigProvider{Path: path}
+	updated := DefaultSystemCapabilities()
+	updated.Reminders.Sound = false
+
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(2)
+		go func(i int) {
+			defer wg.Done()
+			skin := "default"
+			if i%2 == 0 {
+				skin = "christmas"
+			}
+			if err := p.SaveSkin(skin); err != nil {
+				t.Errorf("SaveSkin: %v", err)
+			}
+		}(i)
+		go func() {
+			defer wg.Done()
+			if err := p.SaveSystemCapabilities(updated); err != nil {
+				t.Errorf("SaveSystemCapabilities: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("config vanished: %v", err)
+	}
+	cfg, err := p.GetUserConfigWithContext(t.Context(), UserConfigRequest{})
+	if err != nil {
+		t.Fatalf("read after concurrent saves: %v", err)
+	}
+	if cfg.SystemCapabilities.Reminders.Sound {
+		t.Fatalf("systemCapabilities update lost in concurrent save: %+v", cfg.SystemCapabilities)
+	}
+	if cfg.RoleName != "红莉栖" || cfg.Llm.Config["api_key"] != "fake-key" {
+		t.Fatalf("other fields lost in concurrent save: role=%q", cfg.RoleName)
 	}
 }

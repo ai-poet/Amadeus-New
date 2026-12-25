@@ -32,6 +32,7 @@ type Server struct {
 
 	mu              sync.Mutex
 	lastVisibleHash string
+	lastVisibleGen  uint64
 	onToolsUpdated  []func(msg []byte)
 }
 
@@ -86,6 +87,16 @@ func (s *Server) logf(format string, args ...any) {
 	}
 }
 
+// ToolsGeneration returns a counter that increments only when the visible
+// tools of tools/list change (registry mutation, gate change, mcp.enabled).
+// A client compares generations around its OnToolsChanged registration to
+// catch a change that happened between tools/list and subscription setup.
+func (s *Server) ToolsGeneration() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastVisibleGen
+}
+
 func (s *Server) visibleHash() string {
 	if !s.isEnabled() {
 		return hashTools(nil)
@@ -115,6 +126,7 @@ func (s *Server) Refresh() {
 		return
 	}
 	s.lastVisibleHash = h
+	s.lastVisibleGen++
 	listeners := append([]func([]byte){}, s.onToolsUpdated...)
 	s.mu.Unlock()
 

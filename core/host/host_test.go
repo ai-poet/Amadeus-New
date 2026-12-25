@@ -12,22 +12,21 @@ import (
 )
 
 type fakeBackend struct {
-	lastNotifyTitle string
-	lastNotifyBody  string
-	lastNotifyID    string
-	clipboard       string
-	lastURL         string
-	keepAwake       bool
-	failErr         error
-	caps            CapabilitiesSnapshot
+	lastNotify NotifyRequest
+	shown      bool
+	clipboard  string
+	lastURL    string
+	keepAwake  bool
+	failErr    error
+	caps       CapabilitiesSnapshot
 }
 
-func (f *fakeBackend) Notify(title, body, id string) (bool, error) {
+func (f *fakeBackend) Notify(req NotifyRequest) (bool, error) {
 	if f.failErr != nil {
 		return false, f.failErr
 	}
-	f.lastNotifyTitle, f.lastNotifyBody, f.lastNotifyID = title, body, id
-	return true, nil
+	f.lastNotify = req
+	return f.shown, nil
 }
 func (f *fakeBackend) NotificationPermission() (string, error)        { return "granted", f.failErr }
 func (f *fakeBackend) RequestNotificationPermission() (string, error) { return "granted", f.failErr }
@@ -108,8 +107,8 @@ func TestBridgeOriginOpsAndErrors(t *testing.T) {
 
 	// Notify
 	r := call(`{"id":"r1","op":"notify","args":{"title":"T","body":"B"}}`)
-	if !r.OK || fb.lastNotifyTitle != "T" || fb.lastNotifyBody != "B" {
-		t.Fatalf("notify failed: %+v", r)
+	if !r.OK || fb.lastNotify.Title != "T" || fb.lastNotify.Body != "B" || fb.lastNotify.ID != "amadeus:bridge:r1" {
+		t.Fatalf("notify failed: %+v req=%+v", r, fb.lastNotify)
 	}
 	// Clipboard write + read
 	r = call(`{"id":"r2","op":"clipboard.write","args":{"text":"copied"}}`)
@@ -231,14 +230,20 @@ func TestTokenMiddlewareAndCapabilitiesJSONShape(t *testing.T) {
 }
 
 func TestNewReminderHostAdapter(t *testing.T) {
-	fb := &fakeBackend{}
+	fb := &fakeBackend{shown: true}
 	rh := NewReminderHost(fb)
-	if err := rh.Notify(system.Notification{ID: "amadeus:reminder:1", Title: "提醒", Body: "喝水"}); err != nil {
+	if err := rh.Notify(system.Notification{ID: "amadeus:reminder:1", Title: "提醒", Body: "喝水", Silent: true, SoundName: "message-new-instant"}); err != nil {
 		t.Fatal(err)
 	}
-	if fb.lastNotifyID != "amadeus:reminder:1" || fb.lastNotifyBody != "喝水" {
-		t.Fatalf("adapter did not forward Notify: %+v", fb)
+	if fb.lastNotify.ID != "amadeus:reminder:1" || fb.lastNotify.Body != "喝水" || !fb.lastNotify.Silent || fb.lastNotify.SoundName != "message-new-instant" {
+		t.Fatalf("adapter did not forward full Notify payload (Silent/SoundName): %+v", fb.lastNotify)
 	}
+	// A notification the system did not take (shown=false) must surface as an error.
+	fb.shown = false
+	if err := rh.Notify(system.Notification{ID: "amadeus:reminder:2", Title: "提醒", Body: "喝水"}); err == nil {
+		t.Fatal("adapter must return an error when the OS did not take the notification")
+	}
+	fb.shown = true
 	if err := rh.ClipboardWrite("abc"); err != nil {
 		t.Fatal(err)
 	}
@@ -247,5 +252,55 @@ func TestNewReminderHostAdapter(t *testing.T) {
 	}
 	if err := rh.OpenURL("https://example.com"); err != nil || fb.lastURL != "https://example.com" {
 		t.Fatalf("adapter OpenURL err=%v url=%q", err, fb.lastURL)
+	}
+}
+
+func TestBridgeOriginMatchingIsStrict(t *testing.T) {
+	b := NewBridge(BridgeOptions{})
+	for _, origin := range []string{
+		"http://127.0.0.1:39200",
+		"http://127.0.0.1:1",
+		"http://localhost:39200",
+		"http://LOCALHOST:8080",
+		"http://127.0.0.1",
+	} {
+		if !b.OriginAllowed(origin) {
+			t.Errorf("origin %q should be allowed", origin)
+		}
+	}
+	for _, origin := range []string{
+		"http://127.0.0.1:39200.evil.com",
+		"http://127.0.0.1.evil.com",
+		"http://127.0.0.1:39200/",
+		"http://127.0.0.1:39200/path",
+		"https://127.0.0.1:39200",
+		"http://user@127.0.0.1:39200",
+		"http://localhost.evil.com:39200",
+		"http://127.0.0.1:39200?x=1",
+		"null",
+		"",
+	} {
+		if b.OriginAllowed(origin) {
+			t.Errorf("origin %q must be rejected", origin)
+		}
+	}
+	// Exact origin patterns only accept that exact port.
+	exact := NewBridge(BridgeOptions{AllowedOrigins: []string{"https://app.example.com:8443"}})
+	if !exact.OriginAllowed("https://app.example.com:8443") {
+		t.Fatal("exact origin should match")
+	}
+	if exact.OriginAllowed("https://app.example.com:8444") || exact.OriginAllowed("https://app.example.com") {
+		t.Fatal("exact origin pattern must not accept other ports")
+	}
+}
+
+func TestCheckTokenEmptyTokenFailsClosed(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/api/system/reminders", nil)
+	if CheckToken(req, "") {
+		t.Fatal("empty configured token must refuse non-GET requests")
+	}
+	getReq := httptest.NewRequest(http.MethodGet, "/api/system/capabilities", nil)
+	if !CheckToken(getReq, "") {
+		t.Fatal("GET must stay readable without a token")
 	}
 }

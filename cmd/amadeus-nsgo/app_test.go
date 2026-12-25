@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"image/png"
@@ -10,15 +11,18 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 
+	"github.com/ai-poet/amadeus-system-new/core/appserver"
 	"github.com/ai-poet/amadeus-system-new/core/config"
 	"github.com/ai-poet/amadeus-system-new/core/host"
 	"github.com/ai-poet/amadeus-system-new/core/host/system"
 	"github.com/ai-poet/amadeus-system-new/core/mcp"
+	"github.com/ai-poet/amadeus-system-new/core/transport"
 )
 
 func TestNativeBridgeScriptContent(t *testing.T) {
@@ -53,21 +57,52 @@ func TestNativeBridgeScriptContent(t *testing.T) {
 	}
 }
 
-func TestResolveListenAddrFallback(t *testing.T) {
-	// Free port stays as-is.
-	got, note := resolveListenAddr("127.0.0.1:39200", func(addr string) (net.Listener, error) {
-		return net.Listen("tcp", "127.0.0.1:0")
-	})
-	if got != "127.0.0.1:39200" || note != "" {
-		t.Fatalf("free port: got=(%q,%q)", got, note)
+func TestFallbackListenAddrPolicy(t *testing.T) {
+	// Only an address-in-use error on a fixed port falls back to an ephemeral port.
+	fallback, note, ok := fallbackListenAddr("127.0.0.1:39200", errors.New("listen tcp 127.0.0.1:39200: bind: address already in use"))
+	if !ok || fallback != "127.0.0.1:0" || !strings.Contains(note, "占用") || !strings.Contains(note, "39200") {
+		t.Fatalf("busy port: ok=%v fallback=%q note=%q", ok, fallback, note)
 	}
-
-	// Busy port falls back to 127.0.0.1:0 with Chinese note containing "占用".
-	got, note = resolveListenAddr("127.0.0.1:39200", func(string) (net.Listener, error) {
-		return nil, errors.New("address already in use")
-	})
-	if got != "127.0.0.1:0" || !strings.Contains(note, "占用") || !strings.Contains(note, "39200") {
-		t.Fatalf("busy port: got=(%q,%q)", got, note)
+	if !isAddrInUse(syscall.EADDRINUSE) {
+		t.Fatal("syscall.EADDRINUSE must be recognized")
+	}
+	// Other listen errors (invalid address, permission) are reported as-is.
+	for _, addr := range []string{"127.0.0.1:39200"} {
+		if _, _, ok := fallbackListenAddr(addr, errors.New("listen tcp: lookup bad: no such host")); ok {
+			t.Fatalf("non-EADDRINUSE error must not fall back (%s)", addr)
+		}
+		if _, _, ok := fallbackListenAddr(addr, syscall.EACCES); ok {
+			t.Fatal("permission error must not fall back")
+		}
+	}
+	if _, _, ok := fallbackListenAddr("127.0.0.1:0", syscall.EADDRINUSE); ok {
+		t.Fatal("ephemeral port must not fall back")
+	}
+	// Real bind: startAppServer binds the requested port once; a second server
+	// on the same port sees EADDRINUSE and falls back to an ephemeral port.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy := ln.Addr().String()
+	defer ln.Close()
+	unusedStarter := func(context.Context, appserver.SessionRequest, transport.ServerTransport) (appserver.Session, error) {
+		return nil, errors.New("unused")
+	}
+	srv, resolved, err := startAppServer(t.Context(), busy, appserver.Options{SessionStarter: unusedStarter})
+	if err != nil {
+		t.Fatalf("startAppServer on busy port: %v", err)
+	}
+	defer srv.Close()
+	if resolved == busy {
+		t.Fatalf("busy port must fall back, got resolved=%q busy=%q", resolved, busy)
+	}
+	if !strings.HasPrefix(resolved, "127.0.0.1:") || strings.HasSuffix(resolved, ":0") {
+		t.Fatalf("fallback should be an ephemeral loopback port, got %q", resolved)
+	}
+	// A non-EADDRINUSE failure is returned, not swallowed.
+	if _, _, err := startAppServer(t.Context(), "bad-addr", appserver.Options{SessionStarter: unusedStarter}); err == nil {
+		t.Fatal("invalid listen address must error")
 	}
 }
 
@@ -85,6 +120,8 @@ func TestScopeHostPureLogicAndMappings(t *testing.T) {
 	}
 
 	var shownTitle, copied string
+	var gotNotif core.Notification
+	var shownResult bool
 	var keepAwakeReleased bool
 	sh := newScopeHost(nil)
 	sh.Attach(scopeOps{
@@ -94,7 +131,8 @@ func TestScopeHostPureLogicAndMappings(t *testing.T) {
 		},
 		showNotification: func(n core.Notification, done func(bool)) error {
 			shownTitle = n.Title
-			done(true)
+			gotNotif = n
+			done(shownResult)
 			return nil
 		},
 		notificationPermission:        func(done func(core.NotificationPermission)) { done(core.NotificationsGranted) },
@@ -104,16 +142,40 @@ func TestScopeHostPureLogicAndMappings(t *testing.T) {
 		openPermissionSettings:        func(_ core.Permission, done func(bool)) { done(true) },
 		openURL:                       func(_ string, done func(bool)) { done(true) },
 		readClipboard:                 func(done func(string)) { done(copied) },
-		setClipboard:                  func(text string) { copied = text },
+		setClipboard: func(text string, done func(core.ClipboardWrite)) {
+			copied = text
+			if done != nil {
+				done(core.ClipboardWritten)
+			}
+		},
 		keepAwake: func(_ string, _ core.KeepAwakeOptions) func() {
 			return func() { keepAwakeReleased = true }
 		},
 		trayVisible: func() bool { return true },
 	})
 
-	shown, err := sh.Notify("提醒", "喝水", "amadeus:reminder:1")
+	shownResult = true
+	shown, err := sh.Notify(host.NotifyRequest{Title: "提醒", Body: "喝水", ID: "amadeus:reminder:1", Silent: true, SoundName: "message-new-instant"})
 	if err != nil || !shown || shownTitle != "提醒" {
 		t.Fatalf("Notify = (%v,%v) title=%q", shown, err, shownTitle)
+	}
+	if !gotNotif.Silent || gotNotif.Sound.Name != "" {
+		t.Fatalf("Silent must reach NSGo without a sound: %+v", gotNotif)
+	}
+	// Sound enabled: SoundName passes through.
+	shown, err = sh.Notify(host.NotifyRequest{Title: "提醒", Body: "喝水", ID: "amadeus:reminder:2", SoundName: "message-new-instant"})
+	if err != nil || !shown || gotNotif.Silent || gotNotif.Sound.Name != "message-new-instant" {
+		t.Fatalf("sound notification: shown=%v err=%v got=%+v", shown, err, gotNotif)
+	}
+	// OS refused (done(false)) must surface as an error, not a silent success.
+	shownResult = false
+	if shown, err := sh.Notify(host.NotifyRequest{Title: "提醒", Body: "喝水"}); shown || err == nil {
+		t.Fatalf("done(false) must be an error, got shown=%v err=%v", shown, err)
+	}
+	shownResult = true
+	// TrayVisible reads the snapshot the engine goroutine publishes, without touching the tray.
+	if !sh.TrayVisible() {
+		t.Fatal("TrayVisible should return the published snapshot (true)")
 	}
 	if err := sh.ClipboardWrite("hello"); err != nil {
 		t.Fatal(err)
@@ -236,5 +298,103 @@ func TestMCPReminderFlow(t *testing.T) {
 	}
 	if _, err := host.NewToken(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestNativeBridgeScriptHashNavigationAndSingleEventChannel covers B5/S17:
+// the injected script navigates via location.hash (the frontend uses
+// createWebHashHistory) and does not re-dispatch events on a second channel.
+func TestNativeBridgeScriptHashNavigationAndSingleEventChannel(t *testing.T) {
+	script := NativeBridgeScript(BridgeScriptOptions{Token: "tok"})
+	if strings.Contains(script, "pushState") {
+		t.Fatal("injected script must not use history.pushState (hash router)")
+	}
+	if !strings.Contains(script, `window.location.hash=target`) {
+		t.Fatal("injected script must navigate via location.hash")
+	}
+	if strings.Contains(script, `CustomEvent("amadeus:native"`) {
+		t.Fatal("injected script must not re-dispatch native events on a second channel")
+	}
+	// Errors keep the bridge error code.
+	if !strings.Contains(script, "err.code=msg.error.code") {
+		t.Fatal("bridge errors should carry error.code")
+	}
+}
+
+// TestUpdateCapabilitiesSaveFailureIsReported covers S1: when the config file
+// cannot be written the PUT must fail instead of silently keeping the value in
+// memory only.
+func TestUpdateCapabilitiesSaveFailureIsReported(t *testing.T) {
+	dir := t.TempDir()
+	// A directory as config path makes SaveSystemCapabilities fail.
+	brokenPath := filepath.Join(dir, "config-as-dir")
+	if err := os.Mkdir(brokenPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	provider := config.LocalConfigProvider{Path: brokenPath}
+	def := config.DefaultSystemCapabilities()
+	var holder atomic.Pointer[config.SystemCapabilities]
+	cp := def
+	holder.Store(&cp)
+	rem := system.NewReminderService(system.ReminderOptions{Path: filepath.Join(dir, "reminders.json")})
+	defer rem.Close()
+	sysHost := &shellSystemHost{
+		provider:   provider,
+		capsHolder: &holder,
+		reminders:  rem,
+		platform:   "linux",
+	}
+	if _, err := sysHost.UpdateCapabilities(map[string]any{"reminders": map[string]any{"sound": false}}); err == nil {
+		t.Fatal("save failure must be returned to the caller")
+	}
+	if !sysHost.currentCaps().Reminders.Sound {
+		t.Fatal("in-memory capabilities must not change when persisting failed")
+	}
+}
+
+// TestUpdateCapabilitiesEmitsBridgeEvent covers S18: capability PUT and
+// reminder changes are pushed to the page as native events.
+func TestUpdateCapabilitiesEmitsBridgeEvent(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"apiKey":"k","role":{"systemPrompt":"p"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	provider := config.LocalConfigProvider{Path: cfgPath}
+	def := config.DefaultSystemCapabilities()
+	var holder atomic.Pointer[config.SystemCapabilities]
+	cp := def
+	holder.Store(&cp)
+	rem := system.NewReminderService(system.ReminderOptions{Path: filepath.Join(dir, "reminders.json")})
+	defer rem.Close()
+	sysHost := &shellSystemHost{provider: provider, capsHolder: &holder, reminders: rem, platform: "linux"}
+
+	var sent [][]byte
+	bridge := host.NewBridge(host.BridgeOptions{
+		Host:         newScopeHost(nil),
+		Capabilities: sysHost.Capabilities,
+		Send:         func(msg []byte) { sent = append(sent, msg) },
+	})
+	sysHost.setBridge(bridge)
+
+	if _, err := sysHost.UpdateCapabilities(map[string]any{"reminders": map[string]any{"sound": false}}); err != nil {
+		t.Fatal(err)
+	}
+	sysHost.emitRemindersChanged(rem.List())
+	if len(sent) < 2 {
+		t.Fatalf("expected capabilities + reminder events, got %d", len(sent))
+	}
+	var ev struct {
+		Event string          `json:"event"`
+		Data  json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(sent[0], &ev); err != nil || ev.Event != "system.capabilities" {
+		t.Fatalf("first event = %s (err=%v)", sent[0], err)
+	}
+	if err := json.Unmarshal(sent[1], &ev); err != nil || ev.Event != "reminder.changed" {
+		t.Fatalf("second event = %s (err=%v)", sent[1], err)
+	}
+	if !strings.Contains(string(ev.Data), `"items":[]`) {
+		t.Fatalf("reminder.changed data should include items: %s", ev.Data)
 	}
 }

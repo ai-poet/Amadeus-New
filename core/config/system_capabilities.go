@@ -1,6 +1,9 @@
 package config
 
-import "strings"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // SystemCapabilities configures desktop/system-level features and the built-in
 // client MCP server.
@@ -80,8 +83,24 @@ func DefaultSystemCapabilities() SystemCapabilities {
 	}
 }
 
+// UnmarshalJSON decodes systemCapabilities on top of the defaults, so a
+// partially written block (e.g. only {"reminders":{"sound":false}}) keeps the
+// defaults for every field it omits — including booleans, which would
+// otherwise silently become false (mcp.enabled/reminders.enabled/screenCapture.
+// enabled/inputControl.confirmDangerous). Explicitly written values win.
+func (sc *SystemCapabilities) UnmarshalJSON(data []byte) error {
+	type rawCaps SystemCapabilities
+	merged := rawCaps(DefaultSystemCapabilities())
+	if err := json.Unmarshal(data, &merged); err != nil {
+		return err
+	}
+	*sc = SystemCapabilities(merged)
+	return nil
+}
+
 // Normalized fills zero or invalid non-boolean fields with defaults while
-// preserving explicit boolean settings.
+// preserving explicit boolean settings. It is idempotent; missing booleans in a
+// decoded config file are already restored by UnmarshalJSON.
 func (sc SystemCapabilities) Normalized() SystemCapabilities {
 	def := DefaultSystemCapabilities()
 

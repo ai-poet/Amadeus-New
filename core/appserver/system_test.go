@@ -273,3 +273,36 @@ func TestSystemCapabilitiesRemindersAndToken(t *testing.T) {
 		t.Fatalf("control/start = %d, want 404", rec.Code)
 	}
 }
+
+func TestInputControlCannotBeEnabledInP3P0(t *testing.T) {
+	remPath := filepath.Join(t.TempDir(), "reminders.json")
+	fsh := newFakeSystemHost(t, remPath)
+	h, err := NewHandler(Options{SessionStarter: systemTestStarter, SystemHost: fsh, SystemToken: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPut, "/api/system/capabilities", bytes.NewBufferString(`{"inputControl":{"enabled":true}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Amadeus-Token", "tok")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "inputControl.enabled") {
+		t.Fatalf("inputControl.enabled=true must be rejected: %d %s", rec.Code, rec.Body.String())
+	}
+	// The stored config must still have it off.
+	fsh.mu.Lock()
+	enabled := fsh.caps.InputControl.Enabled
+	fsh.mu.Unlock()
+	if enabled {
+		t.Fatal("inputControl.enabled must remain false")
+	}
+	// Turning it off (a no-op) is accepted.
+	req = httptest.NewRequest(http.MethodPut, "/api/system/capabilities", bytes.NewBufferString(`{"inputControl":{"enabled":false}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Amadeus-Token", "tok")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("inputControl.enabled=false = %d %s", rec.Code, rec.Body.String())
+	}
+}

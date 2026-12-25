@@ -3,8 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
-	"log"
-	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -97,7 +96,7 @@ type scopeOps struct {
 	openPermissionSettings        func(p core.Permission, done func(bool))
 	openURL                       func(u string, done func(bool))
 	readClipboard                 func(done func(string))
-	setClipboard                  func(text string)
+	setClipboard                  func(text string, done func(core.ClipboardWrite))
 	keepAwake                     func(reason string, opts core.KeepAwakeOptions) func()
 	trayVisible                   func() bool
 }
@@ -133,8 +132,8 @@ func opsFromScope(cx *core.Scope, trayVisible func() bool) scopeOps {
 		readClipboard: func(done func(string)) {
 			cx.ReadClipboard(done)
 		},
-		setClipboard: func(text string) {
-			cx.SetClipboard(text)
+		setClipboard: func(text string, done func(core.ClipboardWrite)) {
+			cx.SetClipboard(text, core.ClipboardOptions{Done: done})
 		},
 		keepAwake: func(reason string, opts core.KeepAwakeOptions) func() {
 			return cx.KeepAwake(reason, opts)
@@ -200,6 +199,9 @@ func (h *ScopeHost) CachedPermissions() map[string]string {
 	return out
 }
 
+// TrayVisible returns the last tray-visibility snapshot. The tray Signal is
+// only read on the engine goroutine (see makeApp); callers on HTTP/bridge
+// goroutines must never call Tray.Visible() directly.
 func (h *ScopeHost) TrayVisible() bool {
 	h.mu.RLock()
 	ops := h.ops
@@ -225,16 +227,35 @@ func (h *ScopeHost) RefreshPermissions() {
 	}
 }
 
-func (h *ScopeHost) Notify(title, body, id string) (bool, error) {
+// Notify delivers a full notification (title/body/id/silent/sound). A
+// notification the OS did not take (ShowNotification done(false), e.g. no
+// notification daemon, permission denied) is reported as an error so callers
+// do not treat it as shown.
+func (h *ScopeHost) Notify(req host.NotifyRequest) (bool, error) {
 	ops, err := h.getOps()
 	if err != nil {
 		return false, err
 	}
+	id := strings.TrimSpace(req.ID)
 	if id == "" {
 		id = "amadeus:notify"
 	}
+	title := strings.TrimSpace(req.Title)
 	if title == "" {
 		title = "Amadeus"
+	}
+	n := core.Notification{
+		ID:     id,
+		Title:  title,
+		Body:   req.Body,
+		Silent: req.Silent,
+	}
+	if !req.Silent {
+		soundName := strings.TrimSpace(req.SoundName)
+		if soundName == "" {
+			soundName = defaultNotificationSound
+		}
+		n.Sound = core.NotificationSound{Name: soundName}
 	}
 	type res struct {
 		shown bool
@@ -242,12 +263,7 @@ func (h *ScopeHost) Notify(title, body, id string) (bool, error) {
 	}
 	ch := make(chan res, 1)
 	posted := ops.post(func() {
-		err := ops.showNotification(core.Notification{
-			ID:    id,
-			Title: title,
-			Body:  body,
-			Sound: core.NotificationSound{Name: "message-new-instant"},
-		}, func(shown bool) {
+		err := ops.showNotification(n, func(shown bool) {
 			ch <- res{shown: shown}
 		})
 		if err != nil {
@@ -259,11 +275,19 @@ func (h *ScopeHost) Notify(title, body, id string) (bool, error) {
 	}
 	select {
 	case r := <-ch:
-		return r.shown, r.err
+		if r.err != nil {
+			return false, r.err
+		}
+		if !r.shown {
+			return false, errors.New("notification was not shown (system refused or notification service unavailable)")
+		}
+		return true, nil
 	case <-time.After(h.timeout):
 		return false, errors.New("notify timed out")
 	}
 }
+
+const defaultNotificationSound = "message-new-instant"
 
 func (h *ScopeHost) NotificationPermission() (string, error) {
 	ops, err := h.getOps()
@@ -444,21 +468,32 @@ func (h *ScopeHost) ClipboardRead() (string, error) {
 	}
 }
 
+// ClipboardWrite writes text and waits for NSGo's write result. ClipboardFailed
+// is reported as an error; ClipboardWritten/ClipboardRequested mean the write
+// was accepted (Requested: the platform does not report completion).
 func (h *ScopeHost) ClipboardWrite(text string) error {
 	ops, err := h.getOps()
 	if err != nil {
 		return err
 	}
-	done := make(chan struct{}, 1)
+	ch := make(chan core.ClipboardWrite, 1)
 	posted := ops.post(func() {
-		ops.setClipboard(text)
-		done <- struct{}{}
+		if ops.setClipboard == nil {
+			ch <- core.ClipboardFailed
+			return
+		}
+		ops.setClipboard(text, func(w core.ClipboardWrite) {
+			ch <- w
+		})
 	})
 	if !posted {
 		return errors.New("desktop scope disposed")
 	}
 	select {
-	case <-done:
+	case w := <-ch:
+		if w == core.ClipboardFailed {
+			return errors.New("clipboard write failed")
+		}
 		return nil
 	case <-time.After(h.timeout):
 		return errors.New("clipboard write timed out")
@@ -530,14 +565,11 @@ func buildCapabilitiesSnapshot(
 		}
 	}
 	notifPerm := pCopy["notifications"]
+	// Permissions not yet queried stay "unknown" rather than being reported as
+	// not-gated/unavailable; NSGo reports not-gated itself on platforms without
+	// the permission.
 	screenPerm := pCopy["screenRecording"]
-	if screenPerm == "unknown" {
-		screenPerm = "not-gated"
-	}
 	inputPerm := pCopy["accessibility"]
-	if inputPerm == "unknown" {
-		inputPerm = "unavailable"
-	}
 
 	return host.CapabilitiesSnapshot{
 		Version:  host.FormatVersion,
@@ -653,15 +685,21 @@ type shellSystemHost struct {
 	reminders      *system.ReminderService
 	mcpRegistry    *mcp.Registry
 	mcpServer      *mcp.Server
+	mcpClient      *mcp.Client
 	mcpInitialized bool
 	mcpLastErr     string
 	scopeHost      *ScopeHost
 	platform       string
 
-	mu sync.Mutex
+	mu     sync.Mutex
+	bridge atomic.Pointer[host.Bridge]
 }
 
 var _ appserver.SystemHost = (*shellSystemHost)(nil)
+
+// emitReminderChanged is installed in main once the system host exists; the
+// reminder service's OnChange callback calls it to notify an open page.
+var emitReminderChanged = func([]system.Reminder) {}
 
 func (s *shellSystemHost) currentCaps() config.SystemCapabilities {
 	if p := s.capsHolder.Load(); p != nil {
@@ -704,13 +742,15 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 		s.mu.Unlock()
 		return host.CapabilitiesSnapshot{}, err
 	}
+	// Persist first: if the config file cannot be written, fail the request so
+	// the UI does not show "saved" while the value would be lost on restart.
 	if err := s.provider.SaveSystemCapabilities(next); err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			log.Printf("amadeus-nsgo: save systemCapabilities warning: %v", err)
-		}
+		s.mu.Unlock()
+		return host.CapabilitiesSnapshot{}, fmt.Errorf("save systemCapabilities: %w", err)
 	}
 	cp := next
 	s.capsHolder.Store(&cp)
+	s.mcpInitialized, s.mcpLastErr = s.probeMcp()
 	s.mu.Unlock()
 
 	if s.mcpRegistry != nil {
@@ -719,7 +759,53 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 	if s.mcpServer != nil {
 		s.mcpServer.Refresh()
 	}
-	return s.Capabilities(), nil
+	snap := s.Capabilities()
+	s.emit("system.capabilities", snap)
+	return snap, nil
+}
+
+// probeMcp reports the live state of the shared built-in MCP client (the same
+// client sessions use): whether the handshake succeeded and the last error.
+func (s *shellSystemHost) probeMcp() (initialized bool, lastErr string) {
+	if s.mcpClient == nil {
+		return s.mcpInitialized, s.mcpLastErr
+	}
+	if name, _, _ := s.mcpClient.ServerInfo(); name == "" {
+		return false, s.mcpLastErr
+	}
+	if s.mcpLastErr != "" {
+		// The startup probe recorded an error (e.g. tools/list); the client is
+		// initialized now, so clear it when the handshake metadata is present.
+		return true, ""
+	}
+	return true, ""
+}
+
+// setBridge registers the WebView bridge so capability changes can be pushed to
+// an open page as native events.
+func (s *shellSystemHost) setBridge(b *host.Bridge) {
+	s.bridge.Store(b)
+}
+
+func (s *shellSystemHost) emit(event string, data any) {
+	if b := s.bridge.Load(); b != nil {
+		b.EmitEvent(event, data)
+	}
+}
+
+// emitCapabilitiesChanged pushes the current capabilities snapshot to the page
+// as a "system.capabilities" event so open SystemView/RemindersView refresh.
+func (s *shellSystemHost) emitCapabilitiesChanged() {
+	s.emit("system.capabilities", s.Capabilities())
+}
+
+// emitRemindersChanged pushes the reminder list to the page as a
+// "reminder.changed" event.
+func (s *shellSystemHost) emitRemindersChanged(list []system.Reminder) {
+	if list == nil {
+		list = []system.Reminder{}
+	}
+	s.emit("reminder.changed", map[string]any{"items": list, "total": len(list)})
 }
 
 func (s *shellSystemHost) ListReminders() []system.Reminder {

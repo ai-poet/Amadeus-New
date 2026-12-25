@@ -49,13 +49,14 @@ func NewToken() (string, error) {
 }
 
 // CheckToken validates X-Amadeus-Token for mutating HTTP requests.
-// GET and HEAD are read-only and always permitted. Empty token disables checks.
+// GET and HEAD are read-only and always permitted. An empty configured token
+// fails closed: every non-GET request is refused until a token is set.
 func CheckToken(r *http.Request, token string) bool {
-	if token == "" {
-		return true
-	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		return true
+	}
+	if token == "" {
+		return false
 	}
 	got := r.Header.Get("X-Amadeus-Token")
 	if len(got) != len(token) {

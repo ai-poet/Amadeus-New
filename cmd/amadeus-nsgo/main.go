@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -30,6 +31,10 @@ import (
 )
 
 const defaultListenAddr = "127.0.0.1:39200"
+
+// appVersion is the application version exposed to the page (window.__AMADEUS_NATIVE__.info.version).
+// It is independent from systemCapabilities.mcp.serverVersion, which is the built-in MCP server's version.
+const appVersion = "0.1.0"
 
 func main() {
 	configPath := flag.String("config", "", "local JSON config (default ~/.amadeus/config.json)")
@@ -94,14 +99,20 @@ func main() {
 		},
 		MissedPolicy: sc.Reminders.MissedPolicy,
 		OnChange: func() {
-			log.Printf("amadeus-nsgo: reminders updated (total=%d)", len(reminderSvc.List()))
+			reminders := reminderSvc.List()
+			log.Printf("amadeus-nsgo: reminders updated (total=%d)", len(reminders))
+			emitReminderChanged(reminders)
 		},
 		OnLog: log.Printf,
 	})
 	if err := reminderSvc.Load(); err != nil {
+		// Load keeps the previous (empty) list and reports the parse/read error;
+		// the reminder service stays read-only for the corrupt file until it is fixed.
 		log.Printf("amadeus-nsgo: load reminders warning: %v", err)
 	}
-	reminderSvc.Start()
+	// Scheduling and missed-reminder catch-up start only after the desktop host
+	// scope is attached (see makeApp): notifying before the NSGo scope exists
+	// would always fail and the once-reminder would already be marked fired.
 	defer reminderSvc.Close()
 
 	mcpReg := mcp.NewRegistry()
@@ -150,23 +161,17 @@ func main() {
 		reminders:      reminderSvc,
 		mcpRegistry:    mcpReg,
 		mcpServer:      mcpSrv,
+		mcpClient:      mcpClient,
 		mcpInitialized: mcpInitOK,
 		mcpLastErr:     mcpLastErr,
 		scopeHost:      scopeHost,
 		platform:       host.CurrentPlatform(),
 	}
+	emitReminderChanged = sysHost.emitRemindersChanged
 
-	resolvedListen, note := resolveListenAddr(*listenAddr, func(a string) (net.Listener, error) {
-		return net.Listen("tcp", a)
-	})
-	if note != "" {
-		log.Printf("amadeus-nsgo: %s", note)
-	}
-
-	srv, err := appserver.Start(ctx, appserver.Options{
+	srv, resolvedListen, err := startAppServer(ctx, *listenAddr, appserver.Options{
 		ConfigProvider: provider,
 		WebFS:          webFS,
-		ListenAddr:     resolvedListen,
 		SystemHost:     sysHost,
 		SystemToken:    token,
 		SessionOptions: session.Options{MCP: mcpClient},
@@ -195,7 +200,7 @@ func main() {
 		Platform:   host.CurrentPlatform(),
 		Token:      token,
 		OS:         runtime.GOOS,
-		AppVersion: sc.MCP.ServerVersion,
+		AppVersion: appVersion,
 		DeviceID:   "amadeus-nsgo",
 	})
 	initJS := srv.AutoLoginScript() + "\n" + bridgeJS
@@ -206,6 +211,7 @@ func main() {
 		NoTray:    *noTray,
 		ScopeHost: scopeHost,
 		SysHost:   sysHost,
+		Reminders: reminderSvc,
 	}), nsgo.WindowSize(430, 900))
 }
 
@@ -220,27 +226,57 @@ func loadInitialSystemCapabilities(ctx context.Context, provider config.LocalCon
 	return cfg.SystemCapabilities.Normalized()
 }
 
-// resolveListenAddr checks whether addr can be bound; if a fixed port is busy,
-// it falls back to 127.0.0.1:0 with an explanatory Chinese note.
-func resolveListenAddr(addr string, listenFn func(string) (net.Listener, error)) (string, string) {
-	trimmed := strings.TrimSpace(addr)
-	if trimmed == "" {
-		return "127.0.0.1:0", ""
-	}
-	hostPart, port, err := net.SplitHostPort(trimmed)
-	if err != nil || port == "" || port == "0" {
-		return trimmed, ""
-	}
-	ln, err := listenFn(trimmed)
+// startAppServer binds the local appserver to addr without probing and
+// re-binding: the first net.Listen is the real bind. Only when that fixed-port
+// bind fails with EADDRINUSE (another process holds the port) does it retry on
+// an ephemeral port and log the Chinese note; any other listen error is returned.
+func startAppServer(ctx context.Context, addr string, opts appserver.Options) (*appserver.Server, string, error) {
+	opts.ListenAddr = addr
+	srv, err := appserver.Start(ctx, opts)
 	if err == nil {
-		_ = ln.Close()
-		return trimmed, ""
+		return srv, srv.Addr, nil
+	}
+	if fallback, note, ok := fallbackListenAddr(addr, err); ok {
+		log.Printf("amadeus-nsgo: %s", note)
+		opts.ListenAddr = fallback
+		srv, err2 := appserver.Start(ctx, opts)
+		if err2 == nil {
+			// Report the port actually bound (an ephemeral ":0" becomes a real port).
+			return srv, srv.Addr, nil
+		}
+		return nil, "", err2
+	}
+	return nil, "", err
+}
+
+// fallbackListenAddr decides whether a failed bind on addr should fall back to an
+// ephemeral port. Only address-in-use errors qualify; invalid addresses,
+// permission problems, etc. are reported as-is.
+func fallbackListenAddr(addr string, err error) (string, string, bool) {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" || err == nil {
+		return "", "", false
+	}
+	if !isAddrInUse(err) {
+		return "", "", false
+	}
+	hostPart, port, splitErr := net.SplitHostPort(trimmed)
+	if splitErr != nil || port == "" || port == "0" {
+		return "", "", false
 	}
 	fallback := "127.0.0.1:0"
 	if hostPart != "" && hostPart != "127.0.0.1" && !strings.EqualFold(hostPart, "localhost") {
 		fallback = net.JoinHostPort(hostPart, "0")
 	}
-	return fallback, fmt.Sprintf("端口 %s 被占用，回退随机端口（localStorage 可能无法跨重启保留）", port)
+	return fallback, fmt.Sprintf("端口 %s 被占用，回退随机端口（localStorage 可能无法跨重启保留）", port), true
+}
+
+// isAddrInUse reports whether err is a bind failure caused by an address already in use.
+func isAddrInUse(err error) bool {
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "address already in use")
 }
 
 // warnIfExposed logs a warning when the -listen address binds beyond loopback.

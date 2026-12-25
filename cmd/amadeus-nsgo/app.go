@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync/atomic"
 
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
@@ -18,16 +19,32 @@ type appOptions struct {
 	NoTray    bool
 	ScopeHost *ScopeHost
 	SysHost   *shellSystemHost
+	// Reminders is started (missed catch-up + scheduling) once the desktop host
+	// scope is attached: notifying before the NSGo scope exists always fails and
+	// would consume missed one-time reminders without showing anything.
+	Reminders reminderStarter
 }
 
+// reminderStarter is the subset of the reminder service the app lifecycle drives.
+type reminderStarter interface {
+	Start()
+}
+
+// makeApp builds the NSGo App callback. The returned func runs on the engine
+// (graph) goroutine and must not block on ScopeHost calls that Post back to it.
 func makeApp(opts appOptions) func(cx *core.Scope) {
 	return func(cx *core.Scope) {
-		var tray *desktop.Tray
 		ref := &core.Ref{}
 
+		// trayOK is true when the tray icon exists and is currently visible. It
+		// is maintained on the engine goroutine (tray.Visible() reads a Signal
+		// and must only be called there) and read from any goroutine through an
+		// atomic snapshot (ScopeHost.TrayVisible / capabilities HTTP).
+		var trayOK atomic.Bool
 		trayVisible := func() bool {
-			return !opts.NoTray && tray != nil && tray.Visible()
+			return trayOK.Load()
 		}
+
 		if opts.ScopeHost != nil {
 			opts.ScopeHost.Attach(opsFromScope(cx, trayVisible))
 		}
@@ -43,6 +60,9 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			},
 			OnLog: log.Printf,
 		})
+		if opts.SysHost != nil {
+			opts.SysHost.setBridge(bridge)
+		}
 
 		showWindow := func() {
 			if w := cx.MainWindow(); w != nil {
@@ -51,12 +71,30 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			}
 		}
 		navigateTo := func(path string) {
-			expr := fmt.Sprintf(`(()=>{try{window.dispatchEvent(new CustomEvent("amadeus:navigate",{detail:{path:%q}}))}catch(_){}})()`, path)
+			// The page's AppShell listens for "amadeus:navigate" and calls
+			// router.push(path) once the router is ready; the injected script
+			// also sets location.hash for the hash-history router. The pending
+			// path survives a not-yet-loaded page (AppShell replays it).
+			if !strings.HasPrefix(path, "/") {
+				path = "/" + path
+			}
+			expr := fmt.Sprintf(`(()=>{try{var p=%q;window.__AMADEUS_PENDING_NAV__=p;window.dispatchEvent(new CustomEvent("amadeus:navigate",{detail:{path:p}}));}catch(_){}})()`, path)
 			ref.Evaluate(expr, nil)
 		}
 
+		var tray *desktop.Tray
 		if !opts.NoTray {
 			tray = setupTray(cx, showWindow, navigateTo)
+		}
+		// Track the tray's visibility reactively. The effect runs on the engine
+		// goroutine, so reading tray.Visible() here is legal; every other
+		// goroutine only sees the atomic snapshot.
+		if tray != nil {
+			cx.Effect(func() {
+				trayOK.Store(tray.Visible())
+			})
+		} else {
+			trayOK.Store(false)
 		}
 
 		cx.OnNotificationPress(func(id string) {
@@ -70,7 +108,6 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			opts.URL,
 			opts.InitJS,
 			withWebViewRef(ref),
-			withWebViewOnLoad(func(core.WebNavigation) {}),
 			withWebViewMessageFrom(func(msg core.WebMessage) {
 				// Run off the engine goroutine so ScopeHost calls using cx.Post never deadlock.
 				go bridge.HandleMessage(msg.Origin, msg.Data)
@@ -91,6 +128,12 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 					w.Hide()
 				}
 			})
+		}
+
+		// The host is attached now: start reminder scheduling and missed-reminder
+		// catch-up off the engine goroutine (Notifying blocks on Scope.Post).
+		if opts.Reminders != nil {
+			go opts.Reminders.Start()
 		}
 	}
 }
