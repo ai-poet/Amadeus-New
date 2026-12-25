@@ -107,8 +107,16 @@ func (s *ChatSession) startOmniSession(o Options) error {
 	// dropped while nobody is subscribed) is still compensated: after Start the
 	// final alignment re-lists the visible tools unconditionally and pushes
 	// whatever differs from the handshake snapshot.
+	refreshLocked := false
+	unlockRefresh := func() {
+		if refreshLocked {
+			refreshLocked = false
+			s.refreshMu.Unlock()
+		}
+	}
 	if s.mcpClient != nil {
 		s.refreshMu.Lock()
+		refreshLocked = true
 		unsub := s.mcpClient.OnToolsChanged(func() {
 			go s.refreshOmniTools(s.ctx)
 		})
@@ -116,9 +124,7 @@ func (s *ChatSession) startOmniSession(o Options) error {
 	}
 	tools, definitions, err := s.loadOmniTools(s.ctx)
 	if err != nil {
-		if s.mcpClient != nil {
-			s.refreshMu.Unlock()
-		}
+		unlockRefresh()
 		return err
 	}
 	s.setOmniTools(tools, definitions)
@@ -147,6 +153,7 @@ func (s *ChatSession) startOmniSession(o Options) error {
 	if !o.NativeAudio {
 		if o.Synthesizer == nil {
 			if cfg.Tts.Provider != "qwen_audio_tts" {
+				unlockRefresh()
 				return ErrNoExternalTTS
 			}
 			o.Synthesizer = qwenaudio.NewQwenAudioTTSProvider(cfg.Tts.Config)
@@ -248,12 +255,11 @@ func (s *ChatSession) startOmniSession(o Options) error {
 		Callbacks: callbacks,
 	})
 	if err != nil {
+		unlockRefresh()
 		return err
 	}
 	if err := omniSession.Start(s.ctx); err != nil {
-		if s.mcpClient != nil {
-			s.refreshMu.Unlock()
-		}
+		unlockRefresh()
 		return err
 	}
 	s.mu.Lock()
@@ -272,8 +278,8 @@ func (s *ChatSession) startOmniSession(o Options) error {
 		if err := s.pushOmniToolsLocked(); err != nil {
 			log.Warnf("omni: final tool alignment failed: %v", err)
 		}
-		s.refreshMu.Unlock()
 	}
+	unlockRefresh()
 	return s.replayOmniHistory(omniSession.client)
 }
 
