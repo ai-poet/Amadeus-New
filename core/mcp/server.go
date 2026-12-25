@@ -298,6 +298,25 @@ func (s *Server) commitLocked(t RefreshTicket) (listeners []func([]byte), emit b
 	return append([]func([]byte){}, s.onToolsUpdated...), true
 }
 
+// refreshLive computes the live visible hash WITHOUT taking s.mu (the
+// configuration Capture and the tool gates are caller-supplied callbacks and
+// may call back into the Server, e.g. ToolsGeneration — they must never run
+// under the Server lock), then applies it.
+func (s *Server) refreshLive() (listeners []func([]byte), emit bool) {
+	h := s.visibleHash(context.Background())
+	s.mu.Lock()
+	if h == s.recordedHash {
+		s.mu.Unlock()
+		return nil, false
+	}
+	s.recordedHash = h
+	s.lastVisibleHash = h
+	s.lastVisibleGen++
+	listeners = append([]func([]byte){}, s.onToolsUpdated...)
+	s.mu.Unlock()
+	return listeners, true
+}
+
 func (s *Server) notifyUpdated(listeners []func([]byte)) {
 	if len(listeners) == 0 {
 		return
