@@ -1,1 +1,0 @@
-import{a3 as s,C as o,D as a,c5 as t}from"./index-95f785be.js";const e={class:"note"};const n=s({},[["render",function(s,n){return o(),a("footer",e,[t(s.$slots,"default",{},void 0,!0)])}],["__scopeId","data-v-95f1e9a0"]]);export{n as A};

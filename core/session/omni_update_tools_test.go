@@ -3,9 +3,11 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -79,64 +81,136 @@ func startSlowFakeQwen(t *testing.T, gate chan struct{}) (*OmniSession, chan map
 	return session, events, c
 }
 
+// holdWriteConn wraps a net.Conn: once the test enables holding, the next
+// WebSocket frame write blocks inside Write until release is closed, so the
+// caller's write is in flight.
+type holdWriteConn struct {
+	net.Conn
+	mu      sync.Mutex
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+	hold    bool
+}
+
+func (c *holdWriteConn) Write(b []byte) (int, error) {
+	c.mu.Lock()
+	hold := c.hold
+	entered, release := c.entered, c.release
+	c.mu.Unlock()
+	if hold && len(b) > 0 && b[0] != 'G' { // skip the HTTP GET upgrade line
+		c.once.Do(func() {
+			close(entered)
+			<-release
+		})
+	}
+	return c.Conn.Write(b)
+}
+
 // TestUpdateToolsClearConcurrentWithInterruptNoPanic is the R-B1 regression:
-// clearing tools while an Interrupt (response.cancel write) is in flight used
-// to panic with "concurrent write to websocket connection" because the raw
-// frame bypassed omni.Client's writeMu. ClearTools goes through Client.send.
+// clearing tools while another frame's write (response.cancel from Interrupt)
+// is in flight used to panic with "concurrent write to websocket connection"
+// because the raw clear frame bypassed omni.Client's writeMu. ClearTools goes
+// through Client.send and therefore waits for the writer.
 func TestUpdateToolsClearConcurrentWithInterruptNoPanic(t *testing.T) {
-	gate := make(chan struct{})
-	closed := false
-	defer func() {
-		if !closed {
-			close(gate)
-		}
-	}()
-	session, events, conn := startSlowFakeQwen(t, gate)
+	up := newFakeRealtimeUpstream(t)
+	var mu sync.Mutex
+	var held *holdWriteConn
+	dialer := &websocket.Dialer{
+		NetDialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			h := &holdWriteConn{Conn: c, entered: make(chan struct{}), release: make(chan struct{})}
+			mu.Lock()
+			held = h
+			mu.Unlock()
+			return h, nil
+		},
+	}
+	cfg := omni.DefaultQwenSessionConfig(false, "longanlingxin", "")
+	session, err := NewOmniSession(OmniSessionConfig{
+		Session: cfg,
+		Upstream: omni.ClientConfig{
+			URL:     up.url() + "/api-ws/v1/realtime",
+			Model:   "qwen3.8-omni-flash-realtime",
+			Dialect: omni.DialectQwen,
+			Dialer:  dialer,
+		},
+		TTSMode:          OmniTTSModeAudio,
+		HandshakeTimeout: 5 * time.Second,
+		TurnTimeout:      5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+
+	started := make(chan error, 1)
+	go func() { started <- session.Start(context.Background()) }()
+	var conn *websocket.Conn
+	select {
+	case conn = <-up.connCh:
+	case err := <-started:
+		t.Fatalf("Start failed: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("no realtime connection")
+	}
+	writeRealtimeEvent(t, conn, omni.SessionEvent{Type: omni.EventSessionCreated})
+	readRealtimeEvent(t, up.events, omni.EventSessionUpdate)
+	writeRealtimeEvent(t, conn, omni.SessionEvent{Type: omni.EventSessionUpdated})
+	if err := <-started; err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitOmniState(t, session, OmniStateReady)
+
+	// From now on, hold the next frame write (the response.cancel of Interrupt).
+	mu.Lock()
+	nextEntered := make(chan struct{})
+	nextRelease := make(chan struct{})
+	h := held
+	mu.Unlock()
+	h.mu.Lock()
+	h.entered = nextEntered
+	h.release = nextRelease
+	h.hold = true
+	h.mu.Unlock()
 
 	// Put the session into an active response so Interrupt sends response.cancel.
 	writeRealtimeEvent(t, conn, omni.ResponseEvent{Type: omni.EventResponseCreated, Response: omni.Response{ID: "resp_1"}})
 	waitForResponseInProgress(t, session)
 
-	// With the server not reading, a large write fills the socket buffers and
-	// stays in flight, so an Interrupt issued right after it blocks inside the
-	// client's write path while UpdateTools(nil) writes concurrently.
-	done := make(chan error, 8)
-	go func() {
-		done <- session.AppendAudio(make([]byte, 12<<20))
-		done <- session.Interrupt()
-	}()
-	go func() {
-		for i := 0; i < 5; i++ {
-			done <- session.UpdateTools(nil)
-		}
-	}()
-	time.Sleep(200 * time.Millisecond)
-	close(gate)
-	closed = true
-
-	results := 0
-	deadline := time.After(15 * time.Second)
-	for results < 7 {
-		select {
-		case err := <-done:
-			if err != nil && err != ErrOmniClosed && session.State() != OmniStateClosed {
-				t.Fatalf("concurrent op error: %v", err)
-			}
-			results++
-		case <-deadline:
-			t.Fatalf("timeout waiting for concurrent ops (%d/7)", results)
-		}
+	interruptDone := make(chan error, 1)
+	go func() { interruptDone <- session.Interrupt() }()
+	select {
+	case <-nextEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("response.cancel write never started")
+	}
+	// While the cancel write is in flight, clear the tools. With ClearTools on
+	// the client's writeMu path this waits; with a second (raw) writer it
+	// panics ("concurrent write to websocket connection").
+	clearDone := make(chan error, 1)
+	go func() { clearDone <- session.UpdateTools(nil) }()
+	time.Sleep(100 * time.Millisecond) // give a buggy raw writer time to collide
+	close(nextRelease)
+	if err := <-interruptDone; err != nil && err != ErrOmniClosed {
+		t.Fatalf("Interrupt: %v", err)
+	}
+	if err := <-clearDone; err != nil && err != ErrOmniClosed {
+		t.Fatalf("UpdateTools(nil): %v", err)
 	}
 	if session.State() == OmniStateClosed {
-		t.Fatalf("session closed by a websocket write panic/failure")
+		t.Fatal("session closed by a websocket write panic/failure")
 	}
 
-	// The server must see well-formed frames: the explicit tools:[] session.update.
+	// The explicit tools:[] frame must be on the wire, well-formed.
 	sawClear := false
-	deadline = time.After(3 * time.Second)
+	deadline := time.After(3 * time.Second)
 	for !sawClear {
 		select {
-		case ev := <-events:
+		case ev := <-up.events:
 			if string(ev["type"]) == `"`+omni.EventSessionUpdate+`"` {
 				var sess map[string]json.RawMessage
 				if json.Unmarshal(ev["session"], &sess) == nil {
@@ -148,6 +222,30 @@ func TestUpdateToolsClearConcurrentWithInterruptNoPanic(t *testing.T) {
 		case <-deadline:
 			t.Fatal("server never received the explicit tools:[] session.update")
 		}
+	}
+}
+
+// TestUpdateToolsClearMatchesClientSendFrameShape pins the wire shape of the
+// clear frame produced through UpdateTools(nil) (it must be exactly
+// {"type":"session.update","session":{"tools":[]}}).
+func TestUpdateToolsClearMatchesClientSendFrameShape(t *testing.T) {
+	cfg := omni.DefaultQwenSessionConfig(true, "", "")
+	session, events, _ := startFakeQwenOmniSession(t, cfg)
+	if err := session.UpdateTools(nil); err != nil {
+		t.Fatal(err)
+	}
+	ev := readRealtimeEvent(t, events, omni.EventSessionUpdate)
+	for k := range ev {
+		if k != "type" && k != "session" && k != "event_id" {
+			t.Fatalf("clear frame has unexpected top-level key %q: %v", k, ev)
+		}
+	}
+	var sess map[string]json.RawMessage
+	if err := json.Unmarshal(ev["session"], &sess); err != nil {
+		t.Fatal(err)
+	}
+	if len(sess) != 1 || strings.TrimSpace(string(sess["tools"])) != "[]" {
+		t.Fatalf("clear frame session = %s, want {\"tools\":[]}", ev["session"])
 	}
 }
 

@@ -32,7 +32,8 @@ const navAckEvent = "amadeus.navigate.ack"
 func newNavDispatcher() *navDispatcher { return &navDispatcher{} }
 
 // normalizeNavPath keeps in-app absolute paths only ("/reminders"); anything
-// else (external URL, protocol-relative "//host", traversal) is rejected.
+// else (external URL, protocol-relative "//host", control characters) is
+// rejected (returns "").
 func normalizeNavPath(path string) string {
 	p := strings.TrimSpace(path)
 	if p == "" || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.ContainsAny(p, "\r\n\x00") {
@@ -56,15 +57,17 @@ func (d *navDispatcher) current() string {
 	return d.pending
 }
 
-// clear drops the pending path when it equals path (an acknowledgement for a
-// newer request does not clear an older one's successor).
+// clear drops the pending path when the acknowledged path equals it exactly.
+// An acknowledgement must name an in-app path (normalizeNavPath result); an
+// empty or invalid path never clears anything.
 func (d *navDispatcher) clear(path string) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.pending == "" {
+	norm := normalizeNavPath(path)
+	if norm == "" {
 		return false
 	}
-	if path != "" && d.pending != path {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.pending == "" || d.pending != norm {
 		return false
 	}
 	d.pending = ""
@@ -87,7 +90,7 @@ func (d *navDispatcher) handleMessage(msg string) bool {
 	if err := json.Unmarshal([]byte(trimmed), &ack); err != nil || ack.Op != navAckEvent {
 		return false
 	}
-	d.clear(normalizeNavPath(ack.Args.Path))
+	d.clear(ack.Args.Path)
 	return true
 }
 

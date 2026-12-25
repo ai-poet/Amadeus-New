@@ -48,13 +48,10 @@ type ChatSession struct {
 	toolsMap         map[string]intent.InvokableTool
 	toolsHash        string
 	toolsAppliedHash string
-	// refreshMu serialises MCP tool refreshes (re-list + push) with the
-	// handshake's final alignment; the *_Locked helpers expect it held.
-	// sessionEpoch increments (under refreshMu) every time the realtime session
-	// is (re)published after a handshake, so a refresh that listed before the
-	// publication does not mark itself applied over the handshake snapshot.
+	// refreshMu serialises all MCP tool list+push work: the handshake's
+	// subscribe/load/publish/final alignment and every subscription-triggered
+	// refresh (the *_Locked helpers expect it held).
 	refreshMu        sync.Mutex
-	sessionEpoch     uint64
 	videoFrameMu     sync.RWMutex
 	videoFrameBuffer []VideoFrame
 	closeOnce        sync.Once

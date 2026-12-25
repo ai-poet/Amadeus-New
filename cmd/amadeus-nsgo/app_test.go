@@ -482,3 +482,71 @@ func TestShellSystemHostCapabilitiesConcurrentWithUpdate(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// TestInvalidConfigDisablesCapabilitiesInsteadOfDefaults covers review-r3 B5:
+// a config that exists but fails validation (a nested unknown key rejected by
+// the strict decoder) must not silently fall back to default capabilities
+// (which would re-enable switches the user turned off), and capability writes
+// must be refused so the broken/default snapshot never overwrites the file.
+func TestInvalidConfigDisablesCapabilitiesInsteadOfDefaults(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{
+		"apiKey":"k",
+		"role":{"systemPrompt":"p"},
+		"systemCapabilities":{
+			"mcp":{"enabled":false},
+			"reminders":{"enabled":false,"sound":false,"sund":false,"persistTo":"custom.json"}
+		}
+	}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	provider := config.LocalConfigProvider{Path: cfgPath}
+	sc, invalid, problem := loadInitialSystemCapabilities(t.Context(), provider)
+	if !invalid || problem == "" {
+		t.Fatalf("invalid config must be reported: invalid=%v problem=%q", invalid, problem)
+	}
+	if sc.Reminders.Enabled || sc.MCP.Enabled || sc.ScreenCapture.Enabled || sc.InputControl.Enabled {
+		t.Fatalf("fail-safe capabilities must disable every switch: %+v", sc)
+	}
+
+	// The host refuses capability writes while the config is invalid.
+	var holder atomic.Pointer[config.SystemCapabilities]
+	cp := sc
+	holder.Store(&cp)
+	rem := system.NewReminderService(system.ReminderOptions{Path: filepath.Join(dir, "reminders.json")})
+	defer rem.Close()
+	sysHost := &shellSystemHost{
+		provider:      provider,
+		capsHolder:    &holder,
+		reminders:     rem,
+		platform:      "linux",
+		configInvalid: true,
+		configProblem: problem,
+	}
+	if _, err := sysHost.UpdateCapabilities(map[string]any{"reminders": map[string]any{"sound": true}}); err == nil {
+		t.Fatal("capability write must be refused while the config is invalid")
+	}
+	// The config file is unchanged.
+	after, _ := os.ReadFile(cfgPath)
+	if !strings.Contains(string(after), `"sund":false`) {
+		t.Fatalf("invalid config was overwritten: %s", after)
+	}
+
+	// A missing config (first run) still uses the defaults, not fail-safe.
+	missing := config.LocalConfigProvider{Path: filepath.Join(dir, "no-such-config.json")}
+	sc2, invalid2, _ := loadInitialSystemCapabilities(t.Context(), missing)
+	if invalid2 || !sc2.Reminders.Enabled || !sc2.MCP.Enabled {
+		t.Fatalf("missing config must use defaults: invalid=%v sc=%+v", invalid2, sc2)
+	}
+
+	// A valid config loads normally.
+	validPath := filepath.Join(dir, "valid.json")
+	if err := os.WriteFile(validPath, []byte(`{"apiKey":"k","role":{"systemPrompt":"p"},"systemCapabilities":{"mcp":{"enabled":false}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sc3, invalid3, _ := loadInitialSystemCapabilities(t.Context(), config.LocalConfigProvider{Path: validPath})
+	if invalid3 || sc3.MCP.Enabled || !sc3.Reminders.Enabled {
+		t.Fatalf("valid config should load: invalid=%v sc=%+v", invalid3, sc3)
+	}
+}

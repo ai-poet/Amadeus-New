@@ -61,9 +61,24 @@ func TestNavDispatcherHandleMessage(t *testing.T) {
 	if d.current() != "" {
 		t.Fatal("ack did not clear the pending path")
 	}
-	// An ack with no pending path is harmless and still recognized.
-	if !d.handleMessage(`{"op":"amadeus.navigate.ack","args":{}}`) {
-		t.Fatal("empty ack not recognized")
+	// An ack with an empty or invalid path must NOT clear a pending path
+	// (review-r3 S1): it is recognized as an ack but ignored.
+	d.set("/reminders")
+	for _, bad := range []string{
+		`{"op":"amadeus.navigate.ack","args":{}}`,
+		`{"op":"amadeus.navigate.ack","args":{"path":""}}`,
+		`{"op":"amadeus.navigate.ack","args":{"path":"//bad"}}`,
+		`{"op":"amadeus.navigate.ack","args":{"path":"/system"}}`,
+	} {
+		if !d.handleMessage(bad) {
+			t.Fatalf("%s should be recognized as an ack", bad)
+		}
+		if d.current() != "/reminders" {
+			t.Fatalf("%s must not clear the pending path (pending=%q)", bad, d.current())
+		}
+	}
+	if !d.handleMessage(`{"op":"amadeus.navigate.ack","args":{"path":"/reminders"}}`) || d.current() != "" {
+		t.Fatal("matching ack must clear the pending path")
 	}
 }
 

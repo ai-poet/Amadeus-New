@@ -104,6 +104,33 @@ func (s *Server) visibleHash() string {
 	return s.registry.SnapshotHash()
 }
 
+// visibleTools returns the current tools/list result.
+//
+// The visibility spans two sources of truth: mcp.enabled (the server's
+// enabled callback) and each tool's gate (in the registry). A capability swap
+// that toggles both between the two reads would yield a list that never
+// existed as a whole (e.g. mcp on + reminders on while the swap was mcp off /
+// reminders on). To avoid publishing such a mixed snapshot, the visible-tools
+// generation is compared around the list: a Refresh that landed meanwhile
+// re-lists the consistent state (bounded retries; the last attempt wins).
+func (s *Server) visibleTools() []Tool {
+	for attempt := 0; attempt < 4; attempt++ {
+		before := s.ToolsGeneration()
+		tools := []Tool{}
+		if s.isEnabled() {
+			tools = s.registry.List()
+		}
+		if s.ToolsGeneration() == before {
+			return tools
+		}
+	}
+	tools := []Tool{}
+	if s.isEnabled() {
+		tools = s.registry.List()
+	}
+	return tools
+}
+
 // OnToolsUpdated registers a callback invoked with the encoded JSON-RPC
 // notifications/tools/updated message whenever the visible tool set changes.
 func (s *Server) OnToolsUpdated(fn func(msg []byte)) {
@@ -208,11 +235,7 @@ func (s *Server) HandleJSONRPC(ctx context.Context, data []byte) ([]byte, bool) 
 		return marshalReplyResult(in.ID, res), true
 
 	case MethodToolsList:
-		tools := []Tool{}
-		if s.isEnabled() {
-			tools = s.registry.List()
-		}
-		return marshalReplyResult(in.ID, map[string]any{"tools": tools}), true
+		return marshalReplyResult(in.ID, map[string]any{"tools": s.visibleTools()}), true
 
 	case MethodToolsCall:
 		var params struct {

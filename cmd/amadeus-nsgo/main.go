@@ -61,7 +61,7 @@ func main() {
 	defer stop()
 
 	provider := config.LocalConfigProvider{Path: *configPath}
-	sc := loadInitialSystemCapabilities(ctx, provider)
+	sc, configInvalid, configProblem := loadInitialSystemCapabilities(ctx, provider)
 	var capsHolder atomic.Pointer[config.SystemCapabilities]
 	capsCopy := sc
 	capsHolder.Store(&capsCopy)
@@ -101,6 +101,10 @@ func main() {
 			reminders := reminderSvc.List()
 			log.Printf("amadeus-nsgo: reminders updated (total=%d)", len(reminders))
 			emitReminderChanged(reminders)
+		},
+		OnDeliveryFailed: func(id string) {
+			log.Printf("amadeus-nsgo: reminder %s notification failed", id)
+			emitReminderDeliveryFailed(id)
 		},
 		OnLog: log.Printf,
 	})
@@ -159,17 +163,20 @@ func main() {
 	initCancel()
 
 	sysHost = &shellSystemHost{
-		provider:    provider,
-		capsHolder:  &capsHolder,
-		reminders:   reminderSvc,
-		mcpRegistry: mcpReg,
-		mcpServer:   mcpSrv,
-		mcpClient:   mcpClient,
-		scopeHost:   scopeHost,
-		platform:    host.CurrentPlatform(),
+		provider:      provider,
+		capsHolder:    &capsHolder,
+		reminders:     reminderSvc,
+		mcpRegistry:   mcpReg,
+		mcpServer:     mcpSrv,
+		mcpClient:     mcpClient,
+		scopeHost:     scopeHost,
+		platform:      host.CurrentPlatform(),
+		configInvalid: configInvalid,
+		configProblem: configProblem,
 	}
 	sysHost.setMCPState(mcpInitOK, mcpLastErr)
 	emitReminderChanged = sysHost.emitRemindersChanged
+	emitReminderDeliveryFailed = sysHost.emitDeliveryFailed
 
 	srv, resolvedListen, err := startAppServer(ctx, *listenAddr, appserver.Options{
 		ConfigProvider: provider,
@@ -217,15 +224,43 @@ func main() {
 	}), nsgo.WindowSize(430, 900))
 }
 
-func loadInitialSystemCapabilities(ctx context.Context, provider config.LocalConfigProvider) config.SystemCapabilities {
+// loadInitialSystemCapabilities reads systemCapabilities from the local config.
+//
+// A missing config file (first run) or a config without systemCapabilities uses
+// the defaults. A config that exists but cannot be parsed/validated (e.g. a
+// nested unknown key now rejected by the strict decoder) must NOT silently fall
+// back to defaults, which would re-enable switches the user explicitly turned
+// off: it returns fail-safe capabilities (every switch off) and configInvalid,
+// so the host refuses capability writes until the file is fixed (otherwise a
+// later PUT would persist the defaults over the user's settings).
+func loadInitialSystemCapabilities(ctx context.Context, provider config.LocalConfigProvider) (sc config.SystemCapabilities, invalid bool, problem string) {
 	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	cfg, err := provider.GetUserConfigWithContext(readCtx, config.UserConfigRequest{DeviceID: "amadeus-nsgo", AgentID: "local"})
 	if err != nil {
-		log.Printf("amadeus-nsgo: using default systemCapabilities (%v)", err)
-		return config.DefaultSystemCapabilities()
+		path, perr := provider.ResolvedPath()
+		if perr == nil {
+			if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
+				log.Printf("amadeus-nsgo: no local config yet, using default systemCapabilities (%v)", err)
+				return config.DefaultSystemCapabilities(), false, ""
+			}
+		}
+		log.Printf("amadeus-nsgo: local config is invalid (%v); systemCapabilities are disabled until it is fixed", err)
+		return failSafeSystemCapabilities(), true, err.Error()
 	}
-	return cfg.SystemCapabilities.Normalized()
+	return cfg.SystemCapabilities.Normalized(), false, ""
+}
+
+// failSafeSystemCapabilities switches every gated capability off: used while the
+// local config cannot be read, so nothing (reminder catch-up, MCP tools) runs
+// on assumptions the user may have explicitly disabled.
+func failSafeSystemCapabilities() config.SystemCapabilities {
+	sc := config.DefaultSystemCapabilities()
+	sc.ScreenCapture.Enabled = false
+	sc.InputControl.Enabled = false
+	sc.Reminders.Enabled = false
+	sc.MCP.Enabled = false
+	return sc
 }
 
 // startAppServer binds the local appserver to addr without probing and

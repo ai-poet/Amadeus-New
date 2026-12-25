@@ -97,23 +97,28 @@ func (s *ChatSession) startOmniSession(o Options) error {
 	if !isOmniProvider(cfg.Llm.Provider) || upstreamURL == "" || model == "" || apiKey == "" {
 		return fmt.Errorf("omni needs a provider, URL, model and API key")
 	}
-	// Sample the visible-tools generation BEFORE the first ListTools so a gate
-	// change landing between ListTools and the OnToolsChanged subscription (its
-	// notification is dropped while nobody is subscribed) is still detected and
-	// compensated once the realtime session is up. When subscribe() succeeds
-	// first, anything later is delivered by the subscription itself.
-	var genBefore uint64
-	var subscribed bool
+	// The whole MCP tool state flow — subscribe, first list, handshake
+	// publish and the final authoritative re-list — is serialised by refreshMu
+	// so a subscription-triggered refresh cannot interleave with the handshake
+	// snapshot.
+	//
+	// The subscription is registered before the first ListTools. A change that
+	// lands between ListTools and the subscription (its notification would be
+	// dropped while nobody is subscribed) is still compensated: after Start the
+	// final alignment re-lists the visible tools unconditionally and pushes
+	// whatever differs from the handshake snapshot.
 	if s.mcpClient != nil {
-		genBefore = s.mcpClient.ToolsGeneration()
+		s.refreshMu.Lock()
 		unsub := s.mcpClient.OnToolsChanged(func() {
 			go s.refreshOmniTools(s.ctx)
 		})
 		s.mcpUnsub = unsub
-		subscribed = true
 	}
 	tools, definitions, err := s.loadOmniTools(s.ctx)
 	if err != nil {
+		if s.mcpClient != nil {
+			s.refreshMu.Unlock()
+		}
 		return err
 	}
 	s.setOmniTools(tools, definitions)
@@ -246,6 +251,9 @@ func (s *ChatSession) startOmniSession(o Options) error {
 		return err
 	}
 	if err := omniSession.Start(s.ctx); err != nil {
+		if s.mcpClient != nil {
+			s.refreshMu.Unlock()
+		}
 		return err
 	}
 	s.mu.Lock()
@@ -253,31 +261,18 @@ func (s *ChatSession) startOmniSession(o Options) error {
 	s.mu.Unlock()
 	// The handshake session.update carried exactly these definitions.
 	s.markToolsApplied(initialHash)
-	// Publish the realtime session for refreshOmniToolsLocked: a refresh that
-	// listed before this point saw a different epoch and defers to the final
-	// alignment below. refreshMu also keeps a subscription-triggered refresh
-	// from interleaving with it.
 	if s.mcpClient != nil {
-		s.refreshMu.Lock()
-		s.sessionEpoch++
-		published := s.sessionEpoch
+		// Final authoritative alignment (still under refreshMu): always re-list
+		// the visible tools and push whatever differs from the handshake
+		// snapshot. This covers a change that landed between the first list
+		// and the subscription, a toggle landing while Start was dialling or
+		// handshaking (no OmniSession existed to push it), and a list that ran
+		// before the session was published.
+		s.relistOmniToolsLocked(s.ctx)
+		if err := s.pushOmniToolsLocked(); err != nil {
+			log.Warnf("omni: final tool alignment failed: %v", err)
+		}
 		s.refreshMu.Unlock()
-		if !subscribed {
-			unsub := s.mcpClient.OnToolsChanged(func() {
-				go s.refreshOmniTools(s.ctx)
-			})
-			s.mcpUnsub = unsub
-			subscribed = true
-		}
-		// If the visible MCP tools changed since genBefore (before the
-		// subscription above, or while Start was dialling/handshaking), re-list
-		// and push once; otherwise still reconcile in case a subscription
-		// refresh listed before the publication.
-		if s.mcpClient.ToolsGeneration() != genBefore || s.sessionEpoch != published {
-			s.refreshOmniTools(s.ctx)
-		} else {
-			s.alignOmniTools(s.ctx)
-		}
 	}
 	return s.replayOmniHistory(omniSession.client)
 }

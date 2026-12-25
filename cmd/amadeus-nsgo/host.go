@@ -285,21 +285,31 @@ func (h *ScopeHost) Notify(req host.NotifyRequest) (bool, error) {
 
 const defaultNotificationSound = "message-new-instant"
 
-// sanitizeSoundName validates the sound name passed to NSGo (a desktop
+// sanitizeSoundName validates the sound name passed to NSGo (a freedesktop
 // sound-name hint on Linux / a ms-winsoundevent: name on Windows). Only a
 // short lowercase identifier is accepted; anything else falls back to the
-// platform default so arbitrary caller strings never reach the platform.
+// platform default. The fallback is a Linux sound name only on Linux (where a
+// freedesktop sound-name hint such as "message-new-instant" is valid); on other
+// platforms an empty Sound.Name asks NSGo for the system default sound (a
+// Windows "ms-winsoundevent:<name>" built from a Linux name would be invalid).
 func sanitizeSoundName(raw string) string {
 	name := strings.TrimSpace(raw)
 	if name == "" || len(name) > 64 {
-		return defaultNotificationSound
+		return platformDefaultSound()
 	}
 	for _, r := range name {
 		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
-			return defaultNotificationSound
+			return platformDefaultSound()
 		}
 	}
 	return name
+}
+
+func platformDefaultSound() string {
+	if host.CurrentPlatform() == "linux" {
+		return defaultNotificationSound
+	}
+	return ""
 }
 
 func (h *ScopeHost) NotificationPermission() (string, error) {
@@ -708,6 +718,11 @@ type shellSystemHost struct {
 	mcpClient   *mcp.Client
 	scopeHost   *ScopeHost
 	platform    string
+	// configInvalid is set when the local config exists but could not be
+	// parsed/validated at startup: capability writes are refused until it is
+	// fixed so a default snapshot never overwrites the user's settings.
+	configInvalid bool
+	configProblem string
 
 	// mcpState is the published MCP snapshot (initialized/lastErr); every
 	// reader (Capabilities, bridge, HTTP handlers) loads the pointer and never
@@ -737,6 +752,12 @@ var _ appserver.SystemHost = (*shellSystemHost)(nil)
 // emitReminderChanged is installed in main once the system host exists; the
 // reminder service's OnChange callback calls it to notify an open page.
 var emitReminderChanged = func([]system.Reminder) {}
+
+// emitReminderDeliveryFailed is installed in main once the system host exists;
+// the reminder service calls it when a reminder's notification could not be
+// shown (§5.1 fallback to a page toast). It carries only a generic signal: the
+// reminder ID is not sent (outbound events have no origin boundary).
+var emitReminderDeliveryFailed = func(id string) {}
 
 func (s *shellSystemHost) currentCaps() config.SystemCapabilities {
 	if p := s.capsHolder.Load(); p != nil {
@@ -774,6 +795,11 @@ func (s *shellSystemHost) Capabilities() host.CapabilitiesSnapshot {
 
 func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.CapabilitiesSnapshot, error) {
 	s.mu.Lock()
+	if s.configInvalid {
+		problem := s.configProblem
+		s.mu.Unlock()
+		return host.CapabilitiesSnapshot{}, fmt.Errorf("local config is invalid (%s): fix it before changing capabilities", problem)
+	}
 	cur := s.currentCaps()
 	next, err := appserver.ApplyCapabilitiesPatch(cur, patch)
 	if err != nil {
@@ -792,6 +818,12 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 	s.setMCPState(init, lastErr)
 	s.mu.Unlock()
 
+	// The reminders master switch is an input to the scheduler: tell the
+	// service so a switch-off pauses pending catch-up deliveries and a
+	// switch-on re-arms them (per-entry nextRetryAt).
+	if s.reminders != nil && next.Reminders.Enabled != cur.Reminders.Enabled {
+		s.reminders.SetEnabled(next.Reminders.Enabled)
+	}
 	if s.mcpRegistry != nil {
 		s.mcpRegistry.Refresh()
 	}
@@ -838,6 +870,12 @@ func (s *shellSystemHost) emit(event string, data any) {
 // outbound event has no origin boundary, so it must stay content-free.
 func (s *shellSystemHost) emitRemindersChanged(list []system.Reminder) {
 	s.emit("reminder.changed", map[string]any{"total": len(list)})
+}
+
+// emitDeliveryFailed pushes a content-free "reminder.deliveryFailed" signal so
+// the page can show a generic failure toast (no reminder title/body/ID is sent).
+func (s *shellSystemHost) emitDeliveryFailed(string) {
+	s.emit("reminder.deliveryFailed", map[string]any{"failed": true})
 }
 
 func (s *shellSystemHost) ListReminders() []system.Reminder {

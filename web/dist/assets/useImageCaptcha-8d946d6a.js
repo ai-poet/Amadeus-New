@@ -1,1 +1,0 @@
-import{r as a,b0 as c,a_ as r,a$ as t}from"./index-95f785be.js";function e(){const e=a(""),u=a(""),n=a("");return{captcha:e,captchaId:u,captchaSrc:n,refreshCaptcha:function(){e.value="";try{u.value=c(),n.value=`${r.captchaUrl(u.value)}&_=${Date.now()}`}catch{u.value="",n.value="",t("验证码加载失败，请点击验证码重试","error")}}}}export{e as u};

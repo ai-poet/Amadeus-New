@@ -222,3 +222,112 @@ func (f *listFailingTransport) Send(_ context.Context, msg []byte) error {
 }
 func (f *listFailingTransport) Recv() <-chan []byte { return f.recv }
 func (f *listFailingTransport) Close() error        { return nil }
+
+// testInProcTransport is a minimal JSON-RPC transport over mcp.Server.HandleJSONRPC
+// (same shape as mcp's in-process transport), so the test can interpose on
+// Send.
+type testInProcTransport struct {
+	srv  *mcp.Server
+	recv chan []byte
+	done chan struct{}
+	once sync.Once
+}
+
+func newTestInProcTransport(srv *mcp.Server) *testInProcTransport {
+	tr := &testInProcTransport{srv: srv, recv: make(chan []byte, 64), done: make(chan struct{})}
+	srv.OnToolsUpdated(func(msg []byte) {
+		cp := append([]byte(nil), msg...)
+		select {
+		case <-tr.done:
+		case tr.recv <- cp:
+		default:
+		}
+	})
+	return tr
+}
+
+func (tr *testInProcTransport) Send(ctx context.Context, msg []byte) error {
+	payload := append([]byte(nil), msg...)
+	go func() {
+		reply, ok := tr.srv.HandleJSONRPC(ctx, payload)
+		if !ok {
+			return
+		}
+		select {
+		case <-tr.done:
+		case <-ctx.Done():
+		case tr.recv <- reply:
+		}
+	}()
+	return nil
+}
+func (tr *testInProcTransport) Recv() <-chan []byte { return tr.recv }
+func (tr *testInProcTransport) Close() error        { tr.once.Do(func() { close(tr.done) }); return nil }
+
+// delayedListTransport interposes on Send: the FIRST tools/list reply is held
+// until release is closed (later ones answer immediately), so a
+// subscription-driven refresh can overtake the initial list.
+type delayedListTransport struct {
+	inner     *testInProcTransport
+	firstList chan struct{}
+	release   chan struct{}
+	listed    atomic.Int32
+}
+
+func (d *delayedListTransport) Send(ctx context.Context, msg []byte) error {
+	var req struct {
+		Method string          `json:"method"`
+		ID     json.RawMessage `json:"id"`
+	}
+	_ = json.Unmarshal(msg, &req)
+	if req.Method == mcp.MethodToolsList && d.listed.Add(1) == 1 {
+		// Answer the first list NOW (capturing the stale snapshot = the tool is
+		// visible) but hold the reply until release.
+		reply, ok := d.inner.srv.HandleJSONRPC(ctx, msg)
+		close(d.firstList)
+		if ok {
+			go func() {
+				<-d.release
+				select {
+				case <-d.inner.done:
+				case d.inner.recv <- reply:
+				}
+			}()
+		}
+		return nil
+	}
+	return d.inner.Send(ctx, msg)
+}
+func (d *delayedListTransport) Recv() <-chan []byte { return d.inner.Recv() }
+func (d *delayedListTransport) Close() error        { return d.inner.Close() }
+
+// TestHandshakeFinalAlignmentOvertakesStaleFirstList covers review-r3 B4: the
+// first tools/list reply is delayed; a tools/updated notification lets a
+// refresh read the newer (empty) list first; when the stale first reply finally
+// arrives, the handshake's final re-list must still push the clear so the model
+// side matches the server.
+func TestHandshakeFinalAlignmentOvertakesStaleFirstList(t *testing.T) {
+	var gate atomic.Bool
+	gate.Store(true)
+	reg := mcp.NewRegistry()
+	registerHandshakeTestTool(reg, &gate)
+	srv := mcp.NewServer(mcp.ServerOptions{Registry: reg})
+	tr := &delayedListTransport{inner: newTestInProcTransport(srv), firstList: make(chan struct{}), release: make(chan struct{})}
+	client := mcp.NewClientWithOptions(mcp.ClientOptions{Transport: tr, Debounce: 20 * time.Millisecond})
+	defer client.Close()
+
+	go func() {
+		<-tr.firstList
+		// The first list is held; flip the gate off and notify so a refresh
+		// reads the new empty list before the stale reply is delivered.
+		gate.Store(false)
+		reg.Refresh()
+		time.Sleep(150 * time.Millisecond)
+		close(tr.release)
+	}()
+
+	_, events := startSessionWithDialHook(t, client, func() {
+		time.Sleep(250 * time.Millisecond) // let the interleaving happen before the dial
+	})
+	waitForClearingUpdate(t, events)
+}
