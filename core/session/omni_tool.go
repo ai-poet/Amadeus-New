@@ -87,7 +87,15 @@ func (s *ChatSession) loadOmniTools(ctx context.Context) (map[string]intent.Invo
 		log.Warnf("omni: local MCP initialize failed (degrading without tools): %v", err)
 		return map[string]intent.InvokableTool{}, []omni.Tool{}, nil
 	}
-	return s.fetchMCPTools(ctx)
+	tools, defs, err := s.fetchMCPTools(ctx)
+	if err != nil {
+		// The initial tools/list failure degrades to "no tools" like the handshake
+		// failure above: a chat-only session must still start. Runtime refreshes
+		// keep the previous snapshot and return the error (see refreshOmniTools).
+		log.Warnf("omni: local MCP tools/list failed on startup (degrading without tools): %v", err)
+		return map[string]intent.InvokableTool{}, []omni.Tool{}, nil
+	}
+	return tools, defs, nil
 }
 
 func (s *ChatSession) fetchMCPTools(ctx context.Context) (map[string]intent.InvokableTool, []omni.Tool, error) {
@@ -180,12 +188,13 @@ func (s *ChatSession) setOmniTools(tools map[string]intent.InvokableTool, defs [
 	s.toolsMap = tools
 	s.toolsHash = h
 	// A new snapshot has not been pushed to the realtime session yet; clear the
-	// applied hash so refreshOmniTools/finishOmniToolsRefresh will send it.
+	// applied hash so the next push (or handshake alignment) sends it.
 	s.toolsAppliedHash = ""
 	return true
 }
 
-// toolsSnapshot returns the current tool snapshot and its hash.
+// toolsSnapshot returns the current tool map and the Omni function definitions
+// built from it, sorted by tool name.
 func (s *ChatSession) toolsSnapshot() (map[string]intent.InvokableTool, []omni.Tool) {
 	s.toolsMu.RLock()
 	defer s.toolsMu.RUnlock()
@@ -214,10 +223,14 @@ func sortedToolNames(tools map[string]intent.InvokableTool) []string {
 }
 
 // markToolsApplied records that the snapshot with hash h has been pushed to the
-// realtime session.
+// realtime session. It only records the hash that was actually sent: if the
+// snapshot already moved on (a newer toolsHash is in place) the new snapshot
+// stays pending.
 func (s *ChatSession) markToolsApplied(h string) {
 	s.toolsMu.Lock()
-	s.toolsAppliedHash = h
+	if s.toolsHash == h {
+		s.toolsAppliedHash = h
+	}
 	s.toolsMu.Unlock()
 }
 
@@ -235,19 +248,31 @@ func (s *ChatSession) currentOmniTools() map[string]intent.InvokableTool {
 	return s.toolsMap
 }
 
+func (s *ChatSession) currentOmniSession() *OmniSession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.omniSession
+}
+
+// refreshOmniTools re-lists the visible MCP tools and pushes them to the
+// realtime session. It serialises with the handshake alignment via refreshMu:
+// each refresh lists after the previous one finished, and a refresh whose list
+// predates the session being published defers to the handshake alignment.
 func (s *ChatSession) refreshOmniTools(ctx context.Context) {
 	if s.mcpClient == nil || ctx.Err() != nil {
 		return
 	}
-	// Serialise refreshes: concurrent OnToolsChanged callbacks used to race, so
-	// an older tool list could overwrite a newer one. The mutex alone orders the
-	// refreshes (each lists after the previous one finished), so no sequence
-	// numbers are needed.
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 	if ctx.Err() != nil {
 		return
 	}
+	s.refreshOmniToolsLocked(ctx)
+}
+
+// refreshOmniToolsLocked is refreshOmniTools with refreshMu held by the caller.
+func (s *ChatSession) refreshOmniToolsLocked(ctx context.Context) {
+	seq := s.sessionEpoch
 	// If initial handshake had failed, retry initialize before listing.
 	if name, _, _ := s.mcpClient.ServerInfo(); name == "" {
 		initCtx, cancel := withMCPCallTimeout(ctx)
@@ -260,28 +285,55 @@ func (s *ChatSession) refreshOmniTools(ctx context.Context) {
 	}
 	tools, defs, err := s.fetchMCPTools(ctx)
 	if err != nil {
+		// Keep the previous snapshot; the next notification retries.
 		log.Warnf("omni: refresh local MCP tools failed: %v", err)
 		return
 	}
 	s.setOmniTools(tools, defs)
-	if err := s.pushOmniTools(ctx); err != nil {
+	if s.sessionEpoch != seq {
+		// The realtime session was (re)started while this list was in flight: its
+		// handshake carried an older snapshot and marks only that hash applied.
+		// The handshake's own alignment re-lists the current state.
+		return
+	}
+	if err := s.pushOmniToolsLocked(); err != nil {
 		log.Warnf("omni: UpdateTools after MCP change failed: %v", err)
 	}
 }
 
+// alignOmniTools is the final alignment after omniSession.Start succeeded:
+// it re-lists once and pushes the current snapshot if the handshake did not
+// already carry it. Caller holds refreshMu.
+func (s *ChatSession) alignOmniTools(ctx context.Context) {
+	if s.mcpClient == nil || ctx.Err() != nil {
+		return
+	}
+	if need, _ := s.toolsNeedPush(); !need {
+		return
+	}
+	s.refreshOmniToolsLocked(ctx)
+}
+
 // pushOmniTools sends the current tool snapshot to the realtime session when it
 // differs from the last successfully sent one (S11: a failed send must not
-// suppress later refreshes of the same hash).
-func (s *ChatSession) pushOmniTools(ctx context.Context) error {
+// suppress later refreshes of the same hash). Caller holds refreshMu.
+func (s *ChatSession) pushOmniTools() error {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	return s.pushOmniToolsLocked()
+}
+
+func (s *ChatSession) pushOmniToolsLocked() error {
 	need, h := s.toolsNeedPush()
 	if !need {
 		return nil
 	}
-	_, defs := s.toolsSnapshot()
-	if s.omniSession == nil {
+	sess := s.currentOmniSession()
+	if sess == nil {
 		return nil
 	}
-	if err := s.omniSession.UpdateTools(defs); err != nil {
+	_, defs := s.toolsSnapshot()
+	if err := sess.UpdateTools(defs); err != nil {
 		return err
 	}
 	s.markToolsApplied(h)
@@ -316,5 +368,3 @@ func executeOmniTool(ctx context.Context, tools map[string]intent.InvokableTool,
 	}
 	return "", fmt.Errorf("omni: unknown local tool %q", name)
 }
-
-// refreshOmniToolsSync runs one refresh synchronously and returns the error, if any.

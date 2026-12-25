@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -135,7 +134,11 @@ func main() {
 		},
 		OnLog: log.Printf,
 	})
-	mcpClient := mcp.NewClient(mcpSrv)
+	mcpClient := mcp.NewClientWithOptions(mcp.ClientOptions{
+		Server: mcpSrv,
+		// Surface protocol anomalies (e.g. a dropped unsolicited reverse request).
+		OnLog: log.Printf,
+	})
 	defer mcpClient.Close()
 
 	mcpInitOK := false
@@ -156,17 +159,16 @@ func main() {
 	initCancel()
 
 	sysHost = &shellSystemHost{
-		provider:       provider,
-		capsHolder:     &capsHolder,
-		reminders:      reminderSvc,
-		mcpRegistry:    mcpReg,
-		mcpServer:      mcpSrv,
-		mcpClient:      mcpClient,
-		mcpInitialized: mcpInitOK,
-		mcpLastErr:     mcpLastErr,
-		scopeHost:      scopeHost,
-		platform:       host.CurrentPlatform(),
+		provider:    provider,
+		capsHolder:  &capsHolder,
+		reminders:   reminderSvc,
+		mcpRegistry: mcpReg,
+		mcpServer:   mcpSrv,
+		mcpClient:   mcpClient,
+		scopeHost:   scopeHost,
+		platform:    host.CurrentPlatform(),
 	}
+	sysHost.setMCPState(mcpInitOK, mcpLastErr)
 	emitReminderChanged = sysHost.emitRemindersChanged
 
 	srv, resolvedListen, err := startAppServer(ctx, *listenAddr, appserver.Options{
@@ -272,11 +274,18 @@ func fallbackListenAddr(addr string, err error) (string, string, bool) {
 }
 
 // isAddrInUse reports whether err is a bind failure caused by an address already in use.
+// The platform errno check is authoritative on every OS (Windows uses
+// WSAEADDRINUSE 10048, not the POSIX value); the message check is only a
+// fallback for wrapped errors whose errno was lost.
 func isAddrInUse(err error) bool {
-	if errors.Is(err, syscall.EADDRINUSE) {
+	if err == nil {
+		return false
+	}
+	if addrInUseErrno(err) {
 		return true
 	}
-	return strings.Contains(strings.ToLower(err.Error()), "address already in use")
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "address already in use") || strings.Contains(msg, "only one usage of each socket address")
 }
 
 // warnIfExposed logs a warning when the -listen address binds beyond loopback.

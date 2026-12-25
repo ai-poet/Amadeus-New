@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -394,7 +395,90 @@ func TestUpdateCapabilitiesEmitsBridgeEvent(t *testing.T) {
 	if err := json.Unmarshal(sent[1], &ev); err != nil || ev.Event != "reminder.changed" {
 		t.Fatalf("second event = %s (err=%v)", sent[1], err)
 	}
-	if !strings.Contains(string(ev.Data), `"items":[]`) {
-		t.Fatalf("reminder.changed data should include items: %s", ev.Data)
+	// Outbound events are content-free invalidation signals (R-B7): no reminder
+	// titles/bodies and no capability snapshot are pushed to the WebView.
+	if strings.Contains(string(ev.Data), `"items"`) || strings.Contains(string(ev.Data), `"title"`) {
+		t.Fatalf("reminder.changed must not carry reminder content: %s", ev.Data)
 	}
+	if !strings.Contains(string(sent[0]), `"changed":true`) || strings.Contains(string(sent[0]), `"capabilities"`) {
+		t.Fatalf("system.capabilities must be an invalidation signal only: %s", sent[0])
+	}
+}
+
+// TestShellSystemHostCapabilitiesConcurrentWithUpdate covers R-B4: the MCP
+// state is published as an atomic snapshot, so concurrent Capabilities() reads
+// (HTTP GET, bridge, reminder POST) racing with UpdateCapabilities() (which
+// re-probes MCP under its mutex) are race-free.
+func TestShellSystemHostCapabilitiesConcurrentWithUpdate(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"apiKey":"k","role":{"systemPrompt":"p"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	provider := config.LocalConfigProvider{Path: cfgPath}
+	def := config.DefaultSystemCapabilities()
+	var holder atomic.Pointer[config.SystemCapabilities]
+	cp := def
+	holder.Store(&cp)
+	rem := system.NewReminderService(system.ReminderOptions{Path: filepath.Join(dir, "reminders.json")})
+	defer rem.Close()
+	// A real in-process MCP client/server so probeMcp exercises the live path.
+	reg := mcp.NewRegistry()
+	srv := mcp.NewServer(mcp.ServerOptions{Registry: reg})
+	client := mcp.NewClient(srv)
+	defer client.Close()
+	if err := client.Initialize(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	sysHost := &shellSystemHost{
+		provider:    provider,
+		capsHolder:  &holder,
+		reminders:   rem,
+		mcpRegistry: reg,
+		mcpServer:   srv,
+		mcpClient:   client,
+		platform:    "linux",
+	}
+	sysHost.setMCPState(true, "")
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				snap := sysHost.Capabilities()
+				if snap.Capabilities.MCP.LastError != "" && snap.Capabilities.MCP.ServerName == "" {
+					t.Error("inconsistent MCP snapshot")
+					return
+				}
+			}
+		}()
+	}
+	for i := 0; i < 8; i++ {
+		if _, err := sysHost.UpdateCapabilities(map[string]any{"mcp": map[string]any{"enabled": i%2 == 0}}); err != nil {
+			t.Fatalf("UpdateCapabilities: %v", err)
+		}
+	}
+	close(stop)
+	wg.Wait()
+	// A concurrent bridge lookup (system.capabilities op) is race-free too.
+	bridge := host.NewBridge(host.BridgeOptions{Host: newScopeHost(nil), Capabilities: sysHost.Capabilities, Send: func([]byte) {}})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			bridge.HandleMessage("http://127.0.0.1:39200", `{"id":"c1","op":"system.capabilities","args":{}}`)
+		}
+	}()
+	if _, err := sysHost.UpdateCapabilities(map[string]any{"mcp": map[string]any{"enabled": true}}); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
 }

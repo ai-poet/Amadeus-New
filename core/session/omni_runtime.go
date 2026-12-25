@@ -97,6 +97,21 @@ func (s *ChatSession) startOmniSession(o Options) error {
 	if !isOmniProvider(cfg.Llm.Provider) || upstreamURL == "" || model == "" || apiKey == "" {
 		return fmt.Errorf("omni needs a provider, URL, model and API key")
 	}
+	// Sample the visible-tools generation BEFORE the first ListTools so a gate
+	// change landing between ListTools and the OnToolsChanged subscription (its
+	// notification is dropped while nobody is subscribed) is still detected and
+	// compensated once the realtime session is up. When subscribe() succeeds
+	// first, anything later is delivered by the subscription itself.
+	var genBefore uint64
+	var subscribed bool
+	if s.mcpClient != nil {
+		genBefore = s.mcpClient.ToolsGeneration()
+		unsub := s.mcpClient.OnToolsChanged(func() {
+			go s.refreshOmniTools(s.ctx)
+		})
+		s.mcpUnsub = unsub
+		subscribed = true
+	}
 	tools, definitions, err := s.loadOmniTools(s.ctx)
 	if err != nil {
 		return err
@@ -198,13 +213,10 @@ func (s *ChatSession) startOmniSession(o Options) error {
 	if idle == 0 {
 		idle = 240 * time.Second
 	}
-	// Subscribe before the realtime handshake so notifications/tools/updated
-	// arriving during it are not lost; the generation check below catches a
-	// change that happened between the initial ListTools and this subscription.
-	var genBefore uint64
-	if s.mcpClient != nil {
-		genBefore = s.mcpClient.ToolsGeneration()
-	}
+	// initialHash is the hash of the definitions actually sent in the
+	// handshake session.update below: only that snapshot is marked applied once
+	// Start succeeds, never whatever the desired snapshot is at that moment.
+	initialHash := hashOmniTools(definitions)
 	omniSession, err := NewOmniSession(OmniSessionConfig{
 		BaseContext:           s.ctx,
 		HandshakeTimeout:      o.HandshakeTimeout,
@@ -233,26 +245,39 @@ func (s *ChatSession) startOmniSession(o Options) error {
 	if err != nil {
 		return err
 	}
-	s.omniSession = omniSession
-	if s.mcpClient != nil {
-		unsub := s.mcpClient.OnToolsChanged(func() {
-			go s.refreshOmniTools(s.ctx)
-		})
-		s.mcpUnsub = unsub
-	}
 	if err := omniSession.Start(s.ctx); err != nil {
 		return err
 	}
-	// The initial tool list was pushed by omniSession.Start (session.update).
-	if _, h := s.toolsNeedPush(); h != "" {
-		s.markToolsApplied(h)
-	}
-	// S10: if the visible MCP tools changed while the handshake was running
-	// (between ListTools and the OnToolsChanged subscription), the notification
-	// may have been debounced before the subscription existed or raced with it.
-	// Re-list once and push if the tool set differs.
-	if s.mcpClient != nil && s.mcpClient.ToolsGeneration() != genBefore {
-		s.refreshOmniTools(s.ctx)
+	s.mu.Lock()
+	s.omniSession = omniSession
+	s.mu.Unlock()
+	// The handshake session.update carried exactly these definitions.
+	s.markToolsApplied(initialHash)
+	// Publish the realtime session for refreshOmniToolsLocked: a refresh that
+	// listed before this point saw a different epoch and defers to the final
+	// alignment below. refreshMu also keeps a subscription-triggered refresh
+	// from interleaving with it.
+	if s.mcpClient != nil {
+		s.refreshMu.Lock()
+		s.sessionEpoch++
+		published := s.sessionEpoch
+		s.refreshMu.Unlock()
+		if !subscribed {
+			unsub := s.mcpClient.OnToolsChanged(func() {
+				go s.refreshOmniTools(s.ctx)
+			})
+			s.mcpUnsub = unsub
+			subscribed = true
+		}
+		// If the visible MCP tools changed since genBefore (before the
+		// subscription above, or while Start was dialling/handshaking), re-list
+		// and push once; otherwise still reconcile in case a subscription
+		// refresh listed before the publication.
+		if s.mcpClient.ToolsGeneration() != genBefore || s.sessionEpoch != published {
+			s.refreshOmniTools(s.ctx)
+		} else {
+			s.alignOmniTools(s.ctx)
+		}
 	}
 	return s.replayOmniHistory(omniSession.client)
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"log"
 	"strings"
 	"sync/atomic"
@@ -35,6 +34,7 @@ type reminderStarter interface {
 func makeApp(opts appOptions) func(cx *core.Scope) {
 	return func(cx *core.Scope) {
 		ref := &core.Ref{}
+		nav := newNavDispatcher()
 
 		// trayOK is true when the tray icon exists and is currently visible. It
 		// is maintained on the engine goroutine (tray.Visible() reads a Signal
@@ -71,15 +71,13 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			}
 		}
 		navigateTo := func(path string) {
-			// The page's AppShell listens for "amadeus:navigate" and calls
-			// router.push(path) once the router is ready; the injected script
-			// also sets location.hash for the hash-history router. The pending
-			// path survives a not-yet-loaded page (AppShell replays it).
-			if !strings.HasPrefix(path, "/") {
-				path = "/" + path
-			}
-			expr := fmt.Sprintf(`(()=>{try{var p=%q;window.__AMADEUS_PENDING_NAV__=p;window.dispatchEvent(new CustomEvent("amadeus:navigate",{detail:{path:p}}));}catch(_){}})()`, path)
-			ref.Evaluate(expr, nil)
+			// Keep the pending path in the host (engine-side queue) until a
+			// page reports the navigation was applied: a click can arrive
+			// before the page (or the next document after a reload) exists, and
+			// Ref.Evaluate(expr, nil) is a no-op, so the script is injected with
+			// Ref.InjectJavaScript and re-sent on every page load.
+			nav.set(path)
+			nav.send(ref)
 		}
 
 		var tray *desktop.Tray
@@ -109,8 +107,18 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			opts.InitJS,
 			withWebViewRef(ref),
 			withWebViewMessageFrom(func(msg core.WebMessage) {
+				// A navigation acknowledgement from the page (amadeus.navigate.ack)
+				// clears the host-side pending path.
+				if nav.handleMessage(msg.Data) {
+					return
+				}
 				// Run off the engine goroutine so ScopeHost calls using cx.Post never deadlock.
 				go bridge.HandleMessage(msg.Origin, msg.Data)
+			}),
+			withWebViewOnLoad(func(_ core.WebNavigation) {
+				// A (new) document is loaded: re-send the pending navigation so a
+				// click that arrived before the page existed is not lost.
+				nav.send(ref)
 			}),
 			withWebViewOpenWindow(func(req core.WebWindowRequest) {
 				if req.UserInitiated && host.AllowedURL(req.URL) {

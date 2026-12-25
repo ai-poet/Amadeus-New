@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 )
@@ -88,10 +89,16 @@ func DefaultSystemCapabilities() SystemCapabilities {
 // defaults for every field it omits — including booleans, which would
 // otherwise silently become false (mcp.enabled/reminders.enabled/screenCapture.
 // enabled/inputControl.confirmDangerous). Explicitly written values win.
+//
+// Decoding stays strict like the outer config decoder (DisallowUnknownFields):
+// a misspelled nested key (e.g. "mcp":{"enabld":false}) is an error instead of
+// being silently ignored while the default value takes effect.
 func (sc *SystemCapabilities) UnmarshalJSON(data []byte) error {
 	type rawCaps SystemCapabilities
 	merged := rawCaps(DefaultSystemCapabilities())
-	if err := json.Unmarshal(data, &merged); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&merged); err != nil {
 		return err
 	}
 	*sc = SystemCapabilities(merged)

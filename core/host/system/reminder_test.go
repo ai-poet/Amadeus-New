@@ -125,6 +125,7 @@ func TestReminderCreateFireRepeatUpdateDelete(t *testing.T) {
 		After:   clock.After,
 	})
 	defer svc.Close()
+	svc.Start() // timers arm only once the notification host is attached (R-S1)
 
 	// Validation errors.
 	if _, err := svc.Create(CreateInput{InMinutes: intPtr(5)}); err == nil {
@@ -357,8 +358,7 @@ func TestWeeklyFirstOccurrenceAlignsToWeekday(t *testing.T) {
 	host := &fakeHost{}
 	svc := NewReminderService(ReminderOptions{Host: host, Path: filepath.Join(t.TempDir(), "r.json"), Now: clock.Now, After: clock.After})
 	defer svc.Close()
-
-	// at = Friday 10:00, weekday = Monday (1) -> first occurrence Monday 2026-12-28 10:00.
+	svc.Start()
 	r, err := svc.Create(CreateInput{Body: "周报", At: time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC).Format(time.RFC3339), Repeat: "weekly", Weekday: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -462,6 +462,8 @@ func TestMissedDeliveryWindowExpires(t *testing.T) {
 	s2.Start()
 	defer s2.Close()
 	c2.Advance(6 * time.Minute)
+	s2.waitOutcomes()
+	waitFor(func() bool { g, _ := s2.Get(created.ID); return !g.Enabled })
 	got, _ := s2.Get(created.ID)
 	if got.Enabled {
 		t.Fatalf("missed reminder must be disabled once the retry window expires: %+v", got)
@@ -512,6 +514,7 @@ func TestLoadInvalidatesOldTimers(t *testing.T) {
 	h := &fakeHost{}
 	svc := NewReminderService(ReminderOptions{Host: h, Path: path, Now: clock.Now, After: clock.After})
 	defer svc.Close()
+	svc.Start()
 	created, err := svc.Create(CreateInput{Body: "a", InMinutes: intPtr(10)})
 	if err != nil {
 		t.Fatal(err)
@@ -574,4 +577,338 @@ func TestCorruptRemindersFileIsNotOverwritten(t *testing.T) {
 	if _, err := svc2.Create(CreateInput{Body: "new", InMinutes: intPtr(5)}); err != nil {
 		t.Fatalf("Create after repair: %v", err)
 	}
+}
+
+// TestReminderStateIsQuiescentAfterDeliveryResults guards the async delivery
+// result application: state returned by Get/List right after a firing already
+// reflects the result.
+func TestReminderStateIsQuiescentAfterDeliveryResults(t *testing.T) {
+	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "reminders.json")
+	c1 := newFakeClock(base)
+	s1 := NewReminderService(ReminderOptions{Host: &fakeHost{}, Path: path, Now: c1.Now, After: c1.After})
+	rem, _ := s1.Create(CreateInput{Body: "喝水", At: base.Add(time.Minute).Format(time.RFC3339)})
+	s1.Close()
+
+	c2 := newFakeClock(base.Add(2 * time.Minute))
+	h2 := &fakeHost{notifyErr: errors.New("down")}
+	s2 := NewReminderService(ReminderOptions{Host: h2, Path: path, Now: c2.Now, After: c2.After, MissedPolicy: "fireOnce"})
+	if err := s2.Load(); err != nil {
+		t.Fatal(err)
+	}
+	s2.Start()
+	defer s2.Close()
+	s2.waitOutcomes()
+	waitFor(func() bool { g, _ := s2.Get(rem.ID); return g.DeliveryStatus == "failed" })
+	got, _ := s2.Get(rem.ID)
+	if got.DeliveryStatus != "failed" || got.LastFiredAt != "" || !got.Enabled {
+		t.Fatalf("state after first failed catch-up delivery: %+v", got)
+	}
+	// Retries follow the per-entry schedule while the host stays down: the
+	// initial attempt at +2m, retries 30s (+2m30s) and 2m later (+4m30s); the
+	// next retry would be +5m later, clamped to the window end (+6m) where the
+	// occurrence expires instead of being delivered.
+	for i := 0; i < 20 && len(h2.list()) < 5; i++ {
+		c2.Advance(15 * time.Second)
+	}
+	if tries := len(h2.list()); tries != 3 {
+		t.Fatalf("expected 3 attempts within the window, got %d", tries)
+	}
+	got, _ = s2.Get(rem.ID)
+	if got.Enabled {
+		t.Fatalf("missed reminder must be skipped after its retry budget: %+v", got)
+	}
+}
+
+// waitFor polls cond for up to two seconds (asynchronous host results are
+// reported through n.Result from another goroutine).
+func waitFor(cond func() bool) bool {
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return true
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	return cond()
+}
+
+// TestMissedRetriesAreIndependentPerReminder covers R-B6: each pending missed
+// reminder owns its next retry time, deadline and attempt count; a failure of
+// one entry never moves another entry's retry time.
+func TestMissedRetriesAreIndependentPerReminder(t *testing.T) {
+	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "reminders.json")
+	c1 := newFakeClock(base)
+	s1 := NewReminderService(ReminderOptions{Host: &fakeHost{}, Path: path, Now: c1.Now, After: c1.After})
+	// A is due at +1m, B at +2m.
+	aRem, _ := s1.Create(CreateInput{Body: "A", At: base.Add(time.Minute).Format(time.RFC3339)})
+	bRem, _ := s1.Create(CreateInput{Body: "B", At: base.Add(2 * time.Minute).Format(time.RFC3339)})
+	s1.Close()
+
+	// Restart at +1m30s: A is 30s overdue (missed catch-up) and B is scheduled.
+	// Both fail; A's retry is +2m, B's is +2m30s.
+	c2 := newFakeClock(base.Add(90 * time.Second))
+	h := &fakeHost{notifyErr: errors.New("down")}
+	s2 := NewReminderService(ReminderOptions{Host: h, Path: path, Now: c2.Now, After: c2.After, MissedPolicy: "fireOnce"})
+	if err := s2.Load(); err != nil {
+		t.Fatal(err)
+	}
+	s2.Start()
+	defer s2.Close()
+
+	// A's missed catch-up at Start: retry +30s later (+2m).
+	s2.mu.Lock()
+	nextA := s2.pendingMissed[aRem.ID].nextRetry()
+	s2.mu.Unlock()
+	if want := base.Add(2 * time.Minute); !nextA.Equal(want) {
+		t.Fatalf("A next retry after first failure = %s, want %s", nextA.Format("15:04:05"), want.Format("15:04:05"))
+	}
+	// +2m: A retries (fails; its second failure schedules +2m later = +4m) and
+	// B fires its scheduled attempt (fails; B's retry is +30s = +2m30s).
+	c2.Advance(29 * time.Second)
+	c2.Advance(time.Second)
+	s2.mu.Lock()
+	nextA = s2.pendingMissed[aRem.ID].nextRetry()
+	s2.mu.Unlock()
+	if want := base.Add(4 * time.Minute); !nextA.Equal(want) {
+		t.Fatalf("A next retry after second failure = %s, want %s", nextA.Format("15:04:05"), want.Format("15:04:05"))
+	}
+	gotB, _ := s2.Get(bRem.ID)
+	if gotB.Enabled || gotB.DeliveryStatus != "failed" {
+		t.Fatalf("B's attempted scheduled delivery should be consumed+failed: %+v", gotB)
+	}
+	// Host recovers: A's own retry at +4m delivers A, with B's outcome not
+	// disturbing it.
+	h.mu.Lock()
+	h.notifyErr = nil
+	h.mu.Unlock()
+	c2.Advance(2 * time.Minute)
+	gotA, _ := s2.Get(aRem.ID)
+	if gotA.Enabled || gotA.DeliveryStatus != "delivered" || gotA.LastFiredAt == "" {
+		t.Fatalf("A should be delivered at its own retry (+4m): %+v", gotA)
+	}
+}
+
+// hostFuncNotify adapts a function to Host (Notify only).
+type hostFuncNotify func(Notification) error
+
+func (f hostFuncNotify) Notify(n Notification) error                  { return f(n) }
+func (hostFuncNotify) NotificationPermission() (string, error)        { return "granted", nil }
+func (hostFuncNotify) RequestNotificationPermission() (string, error) { return "granted", nil }
+func (hostFuncNotify) PermissionStatus(string) (string, error)        { return "granted", nil }
+func (hostFuncNotify) RequestPermission(string) (string, error)       { return "granted", nil }
+func (hostFuncNotify) OpenPermissionSettings(string) (bool, error)    { return true, nil }
+func (hostFuncNotify) OpenURL(string) error                           { return nil }
+func (hostFuncNotify) ClipboardRead() (string, error)                 { return "", nil }
+func (hostFuncNotify) ClipboardWrite(string) error                    { return nil }
+
+// TestMissedWindowExpiryLeavesNoSuccessTimestamp covers R-S2: a skipped missed
+// occurrence (window expired) records the failure but no lastFiredAt, while a
+// successful catch-up does record it.
+func TestMissedWindowExpiryLeavesNoSuccessTimestamp(t *testing.T) {
+	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "reminders.json")
+	c1 := newFakeClock(base)
+	s1 := NewReminderService(ReminderOptions{Host: &fakeHost{}, Path: path, Now: c1.Now, After: c1.After})
+	rem, _ := s1.Create(CreateInput{Body: "喝水", At: base.Add(time.Minute).Format(time.RFC3339)})
+	s1.Close()
+
+	c2 := newFakeClock(base.Add(2 * time.Minute))
+	s2 := NewReminderService(ReminderOptions{Host: &fakeHost{notifyErr: errors.New("down")}, Path: path, Now: c2.Now, After: c2.After, MissedPolicy: "fireOnce"})
+	if err := s2.Load(); err != nil {
+		t.Fatal(err)
+	}
+	s2.Start()
+	defer s2.Close()
+	c2.Advance(5 * time.Minute) // past the window (ends base+6m)
+	got, _ := s2.Get(rem.ID)
+	if got.LastFiredAt != "" {
+		t.Fatalf("skipped missed occurrence must not record lastFiredAt: %+v", got)
+	}
+	if got.Enabled || got.DeliveryStatus != "failed" {
+		t.Fatalf("after window expiry the missed occurrence should be disabled+failed: %+v", got)
+	}
+}
+
+// TestMasterSwitchOffPausesPendingMissed covers R-S2: switching the reminders
+// master switch off while a missed occurrence is pending holds it (no retry
+// attempt, state stays enabled) and re-enabling delivers it.
+func TestMasterSwitchOffPausesPendingMissed(t *testing.T) {
+	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "reminders.json")
+	c1 := newFakeClock(base)
+	s1 := NewReminderService(ReminderOptions{Host: &fakeHost{}, Path: path, Now: c1.Now, After: c1.After})
+	rem, _ := s1.Create(CreateInput{Body: "喝水", At: base.Add(time.Minute).Format(time.RFC3339)})
+	s1.Close()
+
+	var enabled atomic.Bool
+	enabled.Store(true)
+	c2 := newFakeClock(base.Add(2 * time.Minute))
+	h := &fakeHost{notifyErr: errors.New("down")}
+	s2 := NewReminderService(ReminderOptions{Host: h, Path: path, Enabled: enabled.Load, Now: c2.Now, After: c2.After, MissedPolicy: "fireOnce"})
+	if err := s2.Load(); err != nil {
+		t.Fatal(err)
+	}
+	s2.Start()
+	defer s2.Close()
+	if attempts := len(h.list()); attempts != 1 {
+		t.Fatalf("initial attempts = %d", attempts)
+	}
+	enabled.Store(false)
+	c2.Advance(time.Minute)
+	if got := len(h.list()); got != 1 {
+		t.Fatalf("no retries while the master switch is off: %d attempts", got)
+	}
+	got, _ := s2.Get(rem.ID)
+	if !got.Enabled {
+		t.Fatalf("pending missed reminder must stay enabled while paused: %+v", got)
+	}
+	// Re-enable and recover the host; any update restores the held delivery.
+	enabled.Store(true)
+	h.mu.Lock()
+	h.notifyErr = nil
+	h.mu.Unlock()
+	if _, err := s2.Update(rem.ID, ReminderPatch{Title: strPtr("喝水提醒")}); err != nil {
+		t.Fatal(err)
+	}
+	c2.Advance(time.Second)
+	got, _ = s2.Get(rem.ID)
+	if got.Enabled || got.DeliveryStatus != "delivered" {
+		t.Fatalf("pending occurrence should be delivered after re-enabling: %+v", got)
+	}
+}
+
+// TestScheduledDeliveryEmitsOnChangeOnce covers R-S9: a scheduled firing emits
+// OnChange exactly once after the delivery result is recorded (and the window
+// expiry skip emits it too).
+func TestScheduledDeliveryEmitsOnChangeOnce(t *testing.T) {
+	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	clock := newFakeClock(base)
+	h := &fakeHost{}
+	var changes atomic.Int32
+	svc := NewReminderService(ReminderOptions{
+		Host:     h,
+		Path:     filepath.Join(t.TempDir(), "r.json"),
+		Now:      clock.Now,
+		After:    clock.After,
+		OnChange: func() { changes.Add(1) },
+	})
+	defer svc.Close()
+	svc.Start()
+	if _, err := svc.Create(CreateInput{Body: "喝水", InMinutes: intPtr(1)}); err != nil {
+		t.Fatal(err)
+	}
+	before := changes.Load()
+	clock.Advance(time.Minute)
+	if got := changes.Load() - before; got != 1 {
+		t.Fatalf("one firing should emit OnChange once, got %d", got)
+	}
+	if len(h.list()) != 1 {
+		t.Fatalf("notifications = %d", len(h.list()))
+	}
+}
+
+// TestCreateBeforeStartIsReconciledByStart covers R-S1: a reminder created (and
+// persisted) before Start must not be delivered by a pre-Start timer; Start
+// re-reconciles the list (a future item gets a fresh timer, a just-missed
+// one-time item is caught up or skipped per policy).
+func TestCreateBeforeStartIsReconciledByStart(t *testing.T) {
+	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "reminders.json")
+	clock := newFakeClock(base)
+	h := &fakeHost{}
+	svc := NewReminderService(ReminderOptions{Host: h, Path: path, Now: clock.Now, After: clock.After, MissedPolicy: "fireOnce"})
+	defer svc.Close()
+	justMissed, err := svc.Create(CreateInput{Body: "A", InMinutes: intPtr(1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	future, err := svc.Create(CreateInput{Body: "B", InMinutes: intPtr(10)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The pre-Start timer for A fires at +1m while the host is not attached:
+	// no notification may be attempted before Start.
+	clock.Advance(time.Minute)
+	if len(h.list()) != 0 {
+		t.Fatalf("pre-Start timer fired before Start: %+v", h.list())
+	}
+	// Start (attach) at +1m30s: A is 30s late -> fireOnce catch-up; B stays scheduled.
+	clock.Advance(30 * time.Second)
+	svc.Start()
+	if got := len(h.list()); got != 1 || h.list()[0].Body != "A" {
+		t.Fatalf("Start should catch up the just-missed reminder A: %+v", h.list())
+	}
+	gotA, _ := svc.Get(justMissed.ID)
+	if gotA.Enabled || gotA.DeliveryStatus != "delivered" {
+		t.Fatalf("A should be consumed after the catch-up delivery: %+v", gotA)
+	}
+	// B still fires at its scheduled time (+10m).
+	clock.Advance(9 * time.Minute)
+	if got := len(h.list()); got != 2 || h.list()[1].Body != "B" {
+		t.Fatalf("B should fire at its scheduled time after Start: %+v", h.list())
+	}
+	gotB, _ := svc.Get(future.ID)
+	if gotB.Enabled || gotB.DeliveryStatus != "delivered" {
+		t.Fatalf("B should be consumed once delivered: %+v", gotB)
+	}
+}
+
+// TestCreateBeforeStartFromFileIsReconciledByLoadAndStart covers R-S6/R-S1:
+// Load() after a successful read clears the read-only state (a repaired file
+// is accepted), and a missing file replaces the previous list (old timers do
+// not survive).
+func TestLoadMissingFileReplacesListAndClearsReadOnly(t *testing.T) {
+	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "reminders.json")
+	clock := newFakeClock(base)
+	h := &fakeHost{}
+	svc := NewReminderService(ReminderOptions{Host: h, Path: path, Now: clock.Now, After: clock.After})
+	defer svc.Close()
+	if _, err := svc.Create(CreateInput{Body: "old", InMinutes: intPtr(5)}); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a corrupt file then repair it; the same instance must accept the
+	// repaired file and clear read-only.
+	if err := os.WriteFile(path, []byte(`[{`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Load(); !errors.Is(err, ErrCorruptFile) {
+		t.Fatalf("Load corrupt: %v", err)
+	}
+	if _, err := svc.Update(mustFirstID(t, svc), ReminderPatch{Title: strPtr("x")}); !errors.Is(err, ErrCorruptFile) {
+		t.Fatalf("write while corrupt should be refused: %v", err)
+	}
+	// Repaired file with a single new item: Load clears read-only and the list.
+	if err := os.WriteFile(path, []byte(`[{"id":"r-new","body":"new","at":"2026-12-25T12:05:00Z","repeat":"once","enabled":true,"createdAt":"2026-12-25T12:00:00Z"}]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Load(); err != nil {
+		t.Fatalf("Load repaired: %v", err)
+	}
+	if _, err := svc.Create(CreateInput{Body: "after-repair", InMinutes: intPtr(1)}); err != nil {
+		t.Fatalf("writes must be accepted after a successful reload: %v", err)
+	}
+	// The file is now missing: Load replaces the list (empty) and stops timers.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Load(); err != nil {
+		t.Fatalf("Load missing: %v", err)
+	}
+	clock.Advance(10 * time.Minute)
+	if len(h.list()) != 0 {
+		t.Fatalf("timers from the previous list fired after Load(missing file): %+v", h.list())
+	}
+}
+
+func mustFirstID(t *testing.T, s *ReminderService) string {
+	t.Helper()
+	list := s.List()
+	if len(list) == 0 {
+		t.Fatal("no reminders")
+	}
+	return list[0].ID
 }

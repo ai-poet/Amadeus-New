@@ -318,6 +318,19 @@ func (c *Client) UpdateSession(session SessionConfig) error {
 	return c.send(SessionUpdateEvent{Type: EventSessionUpdate, Session: session})
 }
 
+// ClearTools sends a partial session.update whose session object is exactly
+// {"tools":[]}. UpdateSession cannot express this: SessionConfig.Tools is
+// `json:"tools,omitempty"`, so an empty slice omits the field and the server
+// would keep the previously published tools. The frame goes through send, so
+// it shares the writeMu serialisation and write deadline with every other
+// frame on this connection (single writer guarantee).
+func (c *Client) ClearTools() error {
+	return c.send(map[string]any{
+		"type":    EventSessionUpdate,
+		"session": map[string]any{"tools": []Tool{}},
+	})
+}
+
 // UpdateInstructions 只更新会话 instructions，其余会话配置保持不变（千问实时接口支持部分更新）。
 func (c *Client) UpdateInstructions(instructions string) error {
 	return c.send(map[string]any{

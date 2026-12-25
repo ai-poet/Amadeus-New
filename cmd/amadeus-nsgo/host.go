@@ -251,11 +251,7 @@ func (h *ScopeHost) Notify(req host.NotifyRequest) (bool, error) {
 		Silent: req.Silent,
 	}
 	if !req.Silent {
-		soundName := strings.TrimSpace(req.SoundName)
-		if soundName == "" {
-			soundName = defaultNotificationSound
-		}
-		n.Sound = core.NotificationSound{Name: soundName}
+		n.Sound = core.NotificationSound{Name: sanitizeSoundName(req.SoundName)}
 	}
 	type res struct {
 		shown bool
@@ -288,6 +284,23 @@ func (h *ScopeHost) Notify(req host.NotifyRequest) (bool, error) {
 }
 
 const defaultNotificationSound = "message-new-instant"
+
+// sanitizeSoundName validates the sound name passed to NSGo (a desktop
+// sound-name hint on Linux / a ms-winsoundevent: name on Windows). Only a
+// short lowercase identifier is accepted; anything else falls back to the
+// platform default so arbitrary caller strings never reach the platform.
+func sanitizeSoundName(raw string) string {
+	name := strings.TrimSpace(raw)
+	if name == "" || len(name) > 64 {
+		return defaultNotificationSound
+	}
+	for _, r := range name {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+			return defaultNotificationSound
+		}
+	}
+	return name
+}
 
 func (h *ScopeHost) NotificationPermission() (string, error) {
 	ops, err := h.getOps()
@@ -677,22 +690,46 @@ func toMCPReminderItem(r system.Reminder) mcp.ReminderItem {
 	}
 }
 
+// mcpProbeState is the immutable snapshot of the built-in MCP server state
+// published by shellSystemHost (written under mu, read from any goroutine).
+type mcpProbeState struct {
+	initialized bool
+	lastErr     string
+}
+
 // shellSystemHost wires appserver.SystemHost to config persistence, reminders,
 // built-in MCP server, and ScopeHost.
 type shellSystemHost struct {
-	provider       config.LocalConfigProvider
-	capsHolder     *atomic.Pointer[config.SystemCapabilities]
-	reminders      *system.ReminderService
-	mcpRegistry    *mcp.Registry
-	mcpServer      *mcp.Server
-	mcpClient      *mcp.Client
-	mcpInitialized bool
-	mcpLastErr     string
-	scopeHost      *ScopeHost
-	platform       string
+	provider    config.LocalConfigProvider
+	capsHolder  *atomic.Pointer[config.SystemCapabilities]
+	reminders   *system.ReminderService
+	mcpRegistry *mcp.Registry
+	mcpServer   *mcp.Server
+	mcpClient   *mcp.Client
+	scopeHost   *ScopeHost
+	platform    string
+
+	// mcpState is the published MCP snapshot (initialized/lastErr); every
+	// reader (Capabilities, bridge, HTTP handlers) loads the pointer and never
+	// touches the mutable fields directly. Written under mu.
+	mcpState atomic.Pointer[mcpProbeState]
 
 	mu     sync.Mutex
 	bridge atomic.Pointer[host.Bridge]
+}
+
+// MCPState returns the last published MCP probe state.
+func (s *shellSystemHost) MCPState() (initialized bool, lastErr string) {
+	if st := s.mcpState.Load(); st != nil {
+		return st.initialized, st.lastErr
+	}
+	return false, ""
+}
+
+// setMCPState publishes a new MCP probe state (caller holds mu or is the only
+// writer during construction).
+func (s *shellSystemHost) setMCPState(initialized bool, lastErr string) {
+	s.mcpState.Store(&mcpProbeState{initialized: initialized, lastErr: lastErr})
 }
 
 var _ appserver.SystemHost = (*shellSystemHost)(nil)
@@ -721,14 +758,15 @@ func (s *shellSystemHost) Capabilities() host.CapabilitiesSnapshot {
 		perms = s.scopeHost.CachedPermissions()
 		trayVis = s.scopeHost.TrayVisible()
 	}
+	mcpInit, mcpErr := s.MCPState()
 	return buildCapabilitiesSnapshot(
 		s.platform,
 		sc,
 		len(list),
 		s.reminders.NextTriggerAt(),
-		s.mcpInitialized,
+		mcpInit,
 		toolCount,
-		s.mcpLastErr,
+		mcpErr,
 		perms,
 		trayVis,
 	)
@@ -750,7 +788,8 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 	}
 	cp := next
 	s.capsHolder.Store(&cp)
-	s.mcpInitialized, s.mcpLastErr = s.probeMcp()
+	init, lastErr := s.probeMcp()
+	s.setMCPState(init, lastErr)
 	s.mu.Unlock()
 
 	if s.mcpRegistry != nil {
@@ -760,23 +799,23 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 		s.mcpServer.Refresh()
 	}
 	snap := s.Capabilities()
-	s.emit("system.capabilities", snap)
+	// Outbound events carry no data (invalidation only): they go to whatever
+	// document the WebView currently shows and have no origin boundary.
+	s.emit("system.capabilities", map[string]any{"changed": true})
 	return snap, nil
 }
 
 // probeMcp reports the live state of the shared built-in MCP client (the same
-// client sessions use): whether the handshake succeeded and the last error.
+// client sessions use): whether the handshake succeeded, and the last error
+// recorded for it (cleared once the handshake metadata is present). Caller
+// holds mu.
 func (s *shellSystemHost) probeMcp() (initialized bool, lastErr string) {
 	if s.mcpClient == nil {
-		return s.mcpInitialized, s.mcpLastErr
+		return s.MCPState()
 	}
 	if name, _, _ := s.mcpClient.ServerInfo(); name == "" {
-		return false, s.mcpLastErr
-	}
-	if s.mcpLastErr != "" {
-		// The startup probe recorded an error (e.g. tools/list); the client is
-		// initialized now, so clear it when the handshake metadata is present.
-		return true, ""
+		_, prev := s.MCPState()
+		return false, prev
 	}
 	return true, ""
 }
@@ -793,19 +832,12 @@ func (s *shellSystemHost) emit(event string, data any) {
 	}
 }
 
-// emitCapabilitiesChanged pushes the current capabilities snapshot to the page
-// as a "system.capabilities" event so open SystemView/RemindersView refresh.
-func (s *shellSystemHost) emitCapabilitiesChanged() {
-	s.emit("system.capabilities", s.Capabilities())
-}
-
-// emitRemindersChanged pushes the reminder list to the page as a
-// "reminder.changed" event.
+// emitRemindersChanged pushes an invalidation signal (no reminder content) to
+// the page as a "reminder.changed" event; the page reloads the list over HTTP.
+// The reminder list (titles/bodies/times) is never pushed to the WebView: the
+// outbound event has no origin boundary, so it must stay content-free.
 func (s *shellSystemHost) emitRemindersChanged(list []system.Reminder) {
-	if list == nil {
-		list = []system.Reminder{}
-	}
-	s.emit("reminder.changed", map[string]any{"items": list, "total": len(list)})
+	s.emit("reminder.changed", map[string]any{"total": len(list)})
 }
 
 func (s *shellSystemHost) ListReminders() []system.Reminder {

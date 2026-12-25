@@ -111,13 +111,14 @@ type Client struct {
 	protocolVersion string
 	instructions    string
 
-	// cbMu guards the subscriber set and the debounce timer. Several sessions
-	// share one Client, so notifications/tools/updated fans out to every
-	// subscriber instead of a single callback slot.
+	// cbMu guards the subscriber set, the debounce timer and closed. Several
+	// sessions share one Client, so notifications/tools/updated fans out to
+	// every subscriber instead of a single callback slot.
 	cbMu          sync.Mutex
 	toolsSubs     map[uint64]func()
 	nextSubID     uint64
 	debounceTimer *time.Timer
+	closed        bool
 
 	done      chan struct{}
 	closeOnce sync.Once
@@ -251,19 +252,18 @@ func (c *Client) failAllPending(err error) {
 func (c *Client) scheduleToolsChanged() {
 	c.cbMu.Lock()
 	defer c.cbMu.Unlock()
-	if len(c.toolsSubs) == 0 {
+	if c.closed || len(c.toolsSubs) == 0 {
 		return
 	}
 	if c.debounceTimer != nil {
 		c.debounceTimer.Stop()
 	}
 	c.debounceTimer = time.AfterFunc(c.debounce, func() {
-		select {
-		case <-c.done:
-			return
-		default:
-		}
 		c.cbMu.Lock()
+		if c.closed {
+			c.cbMu.Unlock()
+			return
+		}
 		fns := make([]func(), 0, len(c.toolsSubs))
 		for _, fn := range c.toolsSubs {
 			fns = append(fns, fn)
@@ -412,30 +412,27 @@ func (c *Client) CallTool(ctx context.Context, name string, args json.RawMessage
 // subscription. Multiple sessions may subscribe to the same Client; one
 // session closing never clears another session's subscription. Passing a nil
 // callback is a no-op that returns an empty unsubscribe function.
+//
+// Registration is committed under the same lock as Close: once Close has
+// cleared the subscriber set (and set closed) a concurrent registration is
+// refused (empty unsubscribe) instead of leaving a subscription on a closed
+// client.
 func (c *Client) OnToolsChanged(fn func()) (unsubscribe func()) {
 	if fn == nil {
 		return func() {}
 	}
 	c.cbMu.Lock()
+	if c.closed {
+		c.cbMu.Unlock()
+		return func() {}
+	}
 	if c.toolsSubs == nil {
 		c.toolsSubs = make(map[uint64]func())
 	}
 	c.nextSubID++
 	id := c.nextSubID
 	c.toolsSubs[id] = fn
-	closed := false
-	select {
-	case <-c.done:
-		closed = true
-	default:
-	}
 	c.cbMu.Unlock()
-	if closed {
-		// Client already closed: remove immediately.
-		c.cbMu.Lock()
-		delete(c.toolsSubs, id)
-		c.cbMu.Unlock()
-	}
 	return func() {
 		c.cbMu.Lock()
 		delete(c.toolsSubs, id)
@@ -464,18 +461,22 @@ func (c *Client) ServerInfo() (name, version, protocolVersion string) {
 	return c.serverName, c.serverVersion, c.protocolVersion
 }
 
-// Close shuts down the client and its transport.
+// Close shuts down the client and its transport. The closed flag, subscriber
+// set and debounce timer are cleared under cbMu together with close(done), so
+// a concurrent OnToolsChanged sees either a closed client (refused) or is
+// visited by the cleared set.
 func (c *Client) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
 		c.cbMu.Lock()
+		c.closed = true
 		if c.debounceTimer != nil {
 			c.debounceTimer.Stop()
 			c.debounceTimer = nil
 		}
 		c.toolsSubs = nil
-		c.cbMu.Unlock()
 		close(c.done)
+		c.cbMu.Unlock()
 		err = c.transport.Close()
 	})
 	return err

@@ -433,3 +433,62 @@ func (c *captureTransport) Send(_ context.Context, msg []byte) error {
 }
 func (c *captureTransport) Recv() <-chan []byte { return c.recv }
 func (c *captureTransport) Close() error        { return nil }
+
+// TestClientCloseRefusesConcurrentSubscription covers R-S10: Close commits the
+// closed flag, subscriber set and debounce timer under one critical section,
+// so a concurrent OnToolsChanged either registers before Close (and is then
+// cleared) or observes the closed client and is refused. Either way no
+// subscription survives on a closed client and the callback never runs.
+func TestClientCloseRefusesConcurrentSubscription(t *testing.T) {
+	recv := make(chan []byte, 64)
+	tr := &captureTransport{recv: recv}
+	for i := 0; i < 50; i++ {
+		client := NewClientWithOptions(ClientOptions{Transport: tr, Debounce: time.Nanosecond})
+		var fired atomic.Bool
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			client.OnToolsChanged(func() { fired.Store(true) })
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = client.Close()
+		}()
+		close(start)
+		wg.Wait()
+		client.cbMu.Lock()
+		subs := len(client.toolsSubs)
+		closed := client.closed
+		client.cbMu.Unlock()
+		if !closed {
+			t.Fatal("client must be closed")
+		}
+		if subs != 0 {
+			t.Fatalf("subscription survived Close (subs=%d)", subs)
+		}
+	}
+}
+
+// TestClientSubscriptionAfterCloseIsRefused covers R-S10: subscribing after
+// Close returns a no-op unsubscribe and never invokes the callback even if a
+// late notification arrives.
+func TestClientSubscriptionAfterCloseIsRefused(t *testing.T) {
+	recv := make(chan []byte, 4)
+	client := NewClientWithOptions(ClientOptions{Transport: &captureTransport{recv: recv}, Debounce: time.Nanosecond})
+	_ = client.Close()
+	var fired atomic.Bool
+	unsub := client.OnToolsChanged(func() { fired.Store(true) })
+	if unsub == nil {
+		t.Fatal("unsubscribe must not be nil")
+	}
+	unsub()
+	recv <- []byte(`{"jsonrpc":"2.0","method":"notifications/tools/updated"}`)
+	time.Sleep(30 * time.Millisecond)
+	if fired.Load() {
+		t.Fatal("callback ran after Close")
+	}
+}

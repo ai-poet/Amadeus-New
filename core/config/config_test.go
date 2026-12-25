@@ -391,3 +391,47 @@ func TestConcurrentSaveSkinAndCapabilities(t *testing.T) {
 		t.Fatalf("other fields lost in concurrent save: role=%q", cfg.RoleName)
 	}
 }
+
+// TestSystemCapabilitiesNestedUnknownFieldRejected covers R-S4: the custom
+// UnmarshalJSON keeps the outer decoder's DisallowUnknownFields contract for
+// nested keys (a typo must not silently fall back to the default).
+func TestSystemCapabilitiesNestedUnknownFieldRejected(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{
+		"apiKey":"fake-key",
+		"role":{"systemPrompt":"你好"},
+		"systemCapabilities":{"mcp":{"enabld":false}}
+	}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := LocalConfigProvider{Path: path}
+	if _, err := p.GetUserConfigWithContext(t.Context(), UserConfigRequest{}); err == nil {
+		t.Fatal("unknown nested systemCapabilities field must be rejected")
+	}
+	// The same holds for a typo inside another nested block.
+	if err := os.WriteFile(path, []byte(`{
+		"apiKey":"fake-key",
+		"role":{"systemPrompt":"你好"},
+		"systemCapabilities":{"reminders":{"sund":false}}
+	}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.GetUserConfigWithContext(t.Context(), UserConfigRequest{}); err == nil {
+		t.Fatal("unknown nested reminders field must be rejected")
+	}
+	// Valid nested keys still decode (and still overlay defaults).
+	if err := os.WriteFile(path, []byte(`{
+		"apiKey":"fake-key",
+		"role":{"systemPrompt":"你好"},
+		"systemCapabilities":{"mcp":{"enabled":false,"serverName":"x"}}
+	}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := p.GetUserConfigWithContext(t.Context(), UserConfigRequest{})
+	if err != nil {
+		t.Fatalf("valid nested block: %v", err)
+	}
+	if cfg.SystemCapabilities.MCP.Enabled || cfg.SystemCapabilities.MCP.ServerName != "x" || !cfg.SystemCapabilities.Reminders.Enabled {
+		t.Fatalf("unexpected decode: %+v", cfg.SystemCapabilities)
+	}
+}

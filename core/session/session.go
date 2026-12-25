@@ -48,7 +48,13 @@ type ChatSession struct {
 	toolsMap         map[string]intent.InvokableTool
 	toolsHash        string
 	toolsAppliedHash string
+	// refreshMu serialises MCP tool refreshes (re-list + push) with the
+	// handshake's final alignment; the *_Locked helpers expect it held.
+	// sessionEpoch increments (under refreshMu) every time the realtime session
+	// is (re)published after a handshake, so a refresh that listed before the
+	// publication does not mark itself applied over the handshake snapshot.
 	refreshMu        sync.Mutex
+	sessionEpoch     uint64
 	videoFrameMu     sync.RWMutex
 	videoFrameBuffer []VideoFrame
 	closeOnce        sync.Once
@@ -124,10 +130,13 @@ func (s *ChatSession) Close() error {
 			s.mcpUnsub = nil
 		}
 		s.cancel()
-		if s.omniSession != nil {
-			_ = s.omniSession.Close()
-			s.omniSession.wg.Wait()
-			if tts := s.omniSession.externalTTS; tts != nil {
+		s.mu.Lock()
+		omni := s.omniSession
+		s.mu.Unlock()
+		if omni != nil {
+			_ = omni.Close()
+			omni.wg.Wait()
+			if tts := omni.externalTTS; tts != nil {
 				tts.Interrupt()
 			}
 		}

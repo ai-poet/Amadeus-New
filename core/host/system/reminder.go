@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -153,22 +154,55 @@ type ReminderService struct {
 	timers  map[string]activeTimer
 	nextGen uint64
 	closed  bool
-	// started is true after Start() completed; Close() (or a Load error) cancels it.
+	// started is true after Start() completed; Close() cancels it.
 	started bool
-	// pendingMissed holds one-time reminders that were due while the service was
-	// not running (or while notifications were unavailable) and have not been
-	// delivered yet. It is memory-only: a failed delivery is retried until the
-	// app exits.
-	pendingMissed map[string]missedReminder
+	// pendingMissed holds missed one-time reminders that are being delivered
+	// or retried. Each entry owns its deadline, next retry time, attempt count
+	// and in-flight flag; a single retry timer wakes for the earliest one. The
+	// table is memory-only: a failed delivery is retried within the 5-minute
+	// window (or until the app exits).
+	pendingMissed map[string]*missedReminder
 	retryTimer    *activeTimer
-	retryTries    map[string]int
-	// readOnly is set when Load found a file it could not parse: the file is
-	// never overwritten until the process restarts with a repaired file.
+	// skippedSinceArm counts missed occurrences skipped (window exhausted) by
+	// the last timer run and not yet persisted/announced.
+	skippedSinceArm int
+	// pendingNotify carries the OnChange decision from applyDeliveryResultLocked
+	// to outcomeWorker (both under s.mu).
+	pendingNotify bool
+	// outCh/outWG own the goroutine that applies delivery outcomes in callback
+	// order (see handleDeliveryResult). outQueued counts outcomes enqueued but
+	// not applied yet.
+	outMu     sync.Mutex
+	outCh     chan deliveryOutcome
+	outWG     sync.WaitGroup
+	outQueued atomic.Int64
+	// readOnly is set when Load found a file it could not read or parse: the
+	// file is never overwritten until a later Load succeeds (repaired file).
 	readOnly string
 }
 
 type missedReminder struct {
+	// gen identifies this pending entry (s.nextGen); a delayed delivery result
+	// only applies when it still carries the entry's generation.
+	gen uint64
+	// dueAt is the end of the missed catch-up window (immutable after creation).
 	dueAt time.Time
+	// nextRetryAt is when this entry may be attempted again (nil = now). It is
+	// published lock-free by the delivery result callback, which must not take
+	// s.mu (the host may run it synchronously from Notify).
+	nextRetryAt atomic.Pointer[time.Time]
+	// attempts counts failed retry deliveries; inFlight is set while a retry
+	// delivery is outstanding. Both are lock-free for the same reason.
+	attempts atomic.Int32
+	inFlight atomic.Bool
+}
+
+// nextRetry returns when this entry may next be delivered (zero time = now).
+func (pm *missedReminder) nextRetry() time.Time {
+	if t := pm.nextRetryAt.Load(); t != nil {
+		return *t
+	}
+	return time.Time{}
 }
 
 // NewReminderService constructs a ReminderService with defaults applied.
@@ -204,8 +238,7 @@ func NewReminderService(opts ReminderOptions) *ReminderService {
 		onLog:         opts.OnLog,
 		items:         make(map[string]Reminder),
 		timers:        make(map[string]activeTimer),
-		pendingMissed: make(map[string]missedReminder),
-		retryTries:    make(map[string]int),
+		pendingMissed: make(map[string]*missedReminder),
 	}
 }
 
@@ -258,33 +291,40 @@ func expandHomePath(raw string) (string, error) {
 var ErrCorruptFile = errors.New("reminders file is corrupt")
 
 // Load reads reminders from disk. A missing file initializes an empty list
-// without error. Invalid JSON returns an error (wrapping ErrCorruptFile) and
-// preserves the prior list. Any timers from a previous list are stopped first.
+// (any previous list and its timers are replaced). Invalid JSON or an
+// unreadable existing file returns an error (wrapping ErrCorruptFile) and keeps
+// the service read-only (refusing later writes) until a later Load succeeds;
+// the previously loaded list stays in memory. A successful Load clears the
+// read-only state and stops every timer of the previous list.
 func (s *ReminderService) Load() error {
 	path, err := s.ResolvedPath()
 	if err != nil {
 		return err
 	}
 	raw, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	var list []Reminder
-	if err := json.Unmarshal(raw, &list); err != nil {
+	if err != nil && !os.IsNotExist(err) {
+		// The file exists (or cannot be inspected): never overwrite what could
+		// not be read.
 		s.mu.Lock()
 		s.readOnly = fmt.Sprintf("%v", err)
 		s.mu.Unlock()
-		return fmt.Errorf("%w: parse reminders file: %v", ErrCorruptFile, err)
+		return fmt.Errorf("%w: read reminders file: %v", ErrCorruptFile, err)
 	}
-	loaded := make(map[string]Reminder, len(list))
-	for _, r := range list {
-		if strings.TrimSpace(r.ID) == "" {
-			continue
+	loaded := make(map[string]Reminder)
+	if err == nil {
+		var list []Reminder
+		if parseErr := json.Unmarshal(raw, &list); parseErr != nil {
+			s.mu.Lock()
+			s.readOnly = fmt.Sprintf("%v", parseErr)
+			s.mu.Unlock()
+			return fmt.Errorf("%w: parse reminders file: %v", ErrCorruptFile, parseErr)
 		}
-		loaded[r.ID] = withNextAt(r)
+		for _, r := range list {
+			if strings.TrimSpace(r.ID) == "" {
+				continue
+			}
+			loaded[r.ID] = withNextAt(r)
+		}
 	}
 	s.mu.Lock()
 	// Invalidate every timer of the previous list: its generation must no longer
@@ -294,9 +334,9 @@ func (s *ReminderService) Load() error {
 	}
 	s.nextGen++
 	s.items = loaded
-	s.pendingMissed = make(map[string]missedReminder)
-	s.retryTries = make(map[string]int)
+	s.pendingMissed = make(map[string]*missedReminder)
 	s.stopRetryLocked()
+	s.readOnly = ""
 	s.mu.Unlock()
 	return nil
 }
@@ -307,8 +347,9 @@ func (s *ReminderService) Load() error {
 // It must be called only once the notification host is ready (in the desktop
 // shell: after the NSGo scope is attached), because missed one-time reminders
 // are delivered here. A failed delivery is recorded on the reminder
-// (DeliveryStatus="failed") and retried while the service runs; a one-time
-// reminder whose delivery failed stays enabled instead of being consumed.
+// (DeliveryStatus="failed") and retried per entry within the 5-minute window;
+// a one-time reminder whose delivery failed stays enabled instead of being
+// consumed.
 func (s *ReminderService) Start() {
 	var toNotify []Notification
 	changed := false
@@ -318,12 +359,18 @@ func (s *ReminderService) Start() {
 		s.mu.Unlock()
 		return
 	}
+	s.started = true
 	now := s.now()
 	for id, r := range s.items {
 		if !r.Enabled {
 			s.stopTimerLocked(id)
 			continue
 		}
+		// A timer armed by a Create/Update that happened before Start (the
+		// desktop host attaches the notification scope after HTTP starts) must
+		// not fire ahead of the Start reconciliation: stop it and let Start
+		// decide (future -> fresh timer, just missed -> catch-up or skip).
+		s.stopTimerLocked(id)
 		at, err := time.Parse(time.RFC3339, r.At)
 		if err != nil {
 			r.Enabled = false
@@ -340,11 +387,21 @@ func (s *ReminderService) Start() {
 		// Missed occurrence. One-time reminders use the 5-minute fireOnce catch-up
 		// policy; daily/weekly reminders always advance to their next occurrence
 		// (they are not caught up: a missed repeated occurrence is skipped).
-		if r.Enabled && r.Repeat == "once" && s.missedPolicy == "fireOnce" && now.Sub(at) <= missedFireWindow && s.isEnabled() {
-			// The occurrence is at most 5 minutes late: deliver it now and keep the
-			// reminder enabled until the delivery succeeds (see handleDeliveryResult).
-			s.pendingMissed[id] = missedReminder{dueAt: at.Add(missedFireWindow)}
-			toNotify = append(toNotify, s.notificationFor(r, id))
+		if r.Enabled && r.Repeat == "once" && s.missedPolicy == "fireOnce" && now.Sub(at) <= missedFireWindow {
+			if !s.isEnabled() {
+				// Master switch off: the occurrence is skipped, not deferred.
+				r.Enabled = false
+				r.NextAt = ""
+				s.items[id] = r
+				s.stopTimerLocked(id)
+				changed = true
+				continue
+			}
+			s.nextGen++
+			entry := &missedReminder{gen: s.nextGen, dueAt: at.Add(missedFireWindow)}
+			entry.inFlight.Store(true)
+			s.pendingMissed[id] = entry
+			toNotify = append(toNotify, s.notificationFor(r, id, entry))
 			continue
 		}
 		switch r.Repeat {
@@ -368,7 +425,6 @@ func (s *ReminderService) Start() {
 			s.logf("reminders: persist on start: %v", err)
 		}
 	}
-	s.started = true
 	onChange := s.onChange
 	s.mu.Unlock()
 
@@ -390,6 +446,9 @@ func (s *ReminderService) Close() {
 		s.stopTimerLocked(id)
 	}
 	s.mu.Unlock()
+	// Delivery outcomes already received are applied before Close returns so a
+	// closed service leaves its reminders file consistent.
+	s.waitOutcomes()
 }
 
 // stopRetryLocked cancels a scheduled retry timer (caller holds s.mu).
@@ -403,7 +462,10 @@ func (s *ReminderService) stopRetryLocked() {
 }
 
 // notificationFor builds the platform notification payload for reminder r.
-func (s *ReminderService) notificationFor(r Reminder, id string) Notification {
+// gen is 0 for a scheduled (timer) delivery and the pending-missed generation
+// for a catch-up delivery; the result callback carries it back so a stale
+// result cannot touch a newer occurrence.
+func (s *ReminderService) notificationFor(r Reminder, id string, pending *missedReminder) Notification {
 	n := Notification{
 		ID:        "amadeus:reminder:" + r.ID,
 		Title:     r.Title,
@@ -412,11 +474,23 @@ func (s *ReminderService) notificationFor(r Reminder, id string) Notification {
 		SoundName: "message-new-instant",
 	}
 	rid := id
-	n.Result = func(err error) { s.handleDeliveryResult(rid, err) }
+	var gen uint64
+	if pending != nil {
+		gen = pending.gen
+	}
+	n.Result = func(err error) {
+		s.handleDeliveryResult(rid, pending, gen, err)
+	}
 	return n
 }
 
-// deliver calls Host.Notify for n and hands the outcome to n.Result exactly once.
+// deliver calls Host.Notify for n and reports the outcome exactly once.
+//
+// The Host interface is synchronous (Notify's error is the outcome). An async
+// host that reports the real outcome later through n.Result must return nil
+// from Notify; handleDeliveryResult ignores the duplicate nil outcome once a
+// pending entry is already settled, and a duplicate result for a settled entry
+// is a no-op.
 func (s *ReminderService) deliver(n Notification) {
 	finish := func(err error) {
 		if n.Result != nil {
@@ -427,8 +501,28 @@ func (s *ReminderService) deliver(n Notification) {
 		finish(errors.New("reminder host unavailable"))
 		return
 	}
-	err := s.host.Notify(n)
+	err := func() (err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("reminder host panic: %v", r)
+			}
+		}()
+		return s.host.Notify(n)
+	}()
 	finish(err)
+}
+
+// deliveryOutcome is the result of one notification delivery attempt.
+type deliveryOutcome struct {
+	id      string
+	pending *missedReminder // nil for a scheduled (timer) delivery
+	gen     uint64
+	at      time.Time
+	status  string
+	msg     string
+	err     error
+	// done, when set, is closed instead of applying an outcome (flush marker).
+	done chan struct{}
 }
 
 func deliveryLabel(err error) (status, msg string) {
@@ -446,109 +540,250 @@ func truncateErr(msg string) string {
 	return msg[:max]
 }
 
-// handleDeliveryResult records the outcome of a notification delivery.
-// A failed delivery of a missed one-time reminder keeps it enabled and retries
-// it (bounded by the retry schedule and the 5-minute window) instead of being
-// silently consumed.
-func (s *ReminderService) handleDeliveryResult(id string, err error) {
-	now := s.now()
-	status, msg := deliveryLabel(err)
-	s.mu.Lock()
+// handleDeliveryResult is called by the delivery callback of a notification.
+// The host may call it synchronously from Notify — possibly while the delivery
+// caller still holds s.mu (deliver from a timer callback or a host that waits
+// for the result) — or asynchronously from another goroutine.
+//
+// It never blocks on s.mu: the per-pending bookkeeping it needs is recorded
+// with atomics (on the entry), and the state change itself is applied on the
+// service-owned worker goroutine (or inline when s.mu happens to be free).
+func (s *ReminderService) handleDeliveryResult(id string, pending *missedReminder, gen uint64, err error) {
+	if pending != nil {
+		pending.inFlight.Store(false)
+		if err != nil {
+			pending.attempts.Add(1)
+		}
+	}
+	o := deliveryOutcome{id: id, pending: pending, gen: gen, at: s.now(), err: err}
+	o.status, o.msg = deliveryLabel(err)
+	o.msg = truncateErr(o.msg)
+	// Fast path: s.mu free right now → apply inline so a caller that reads
+	// state immediately after Notify/Result returns sees the result.
+	if s.mu.TryLock() {
+		s.applyDeliveryResultLocked(o)
+		s.finishOutcomeLocked()
+		return
+	}
+	s.outQueued.Add(1)
+	s.enqueueOutcome(o)
+}
+
+// finishOutcomeLocked emits OnChange when the just-applied outcome is a
+// logical change; caller holds s.mu (released here).
+func (s *ReminderService) finishOutcomeLocked() {
+	onChange := s.onChange
+	notify := s.pendingNotify
+	s.pendingNotify = false
+	s.mu.Unlock()
+	if notify && onChange != nil {
+		onChange()
+	}
+}
+
+// enqueueOutcome hands the outcome to the single worker goroutine that applies
+// delivery results in callback order.
+func (s *ReminderService) enqueueOutcome(o deliveryOutcome) {
+	s.outMu.Lock()
+	if s.outCh == nil {
+		s.outCh = make(chan deliveryOutcome, 256)
+		s.outWG.Add(1)
+		go s.outcomeWorker()
+	}
+	ch := s.outCh
+	s.outMu.Unlock()
+	ch <- o
+}
+
+func (s *ReminderService) outcomeWorker() {
+	defer s.outWG.Done()
+	for o := range s.outCh {
+		if o.done != nil {
+			close(o.done)
+			continue
+		}
+		s.mu.Lock()
+		s.applyDeliveryResultLocked(o)
+		s.outQueued.Add(-1)
+		s.finishOutcomeLocked()
+	}
+}
+
+// waitOutcomes blocks until every delivery outcome received so far has been
+// applied (used by Close and tests; never called with s.mu held).
+func (s *ReminderService) waitOutcomes() {
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if s.outQueued.Load() <= 0 {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// applyDeliveryResultLocked applies one delivery outcome; caller holds s.mu.
+func (s *ReminderService) applyDeliveryResultLocked(o deliveryOutcome) {
+	id, pending, gen, now, status, msg, err := o.id, o.pending, o.gen, o.at, o.status, o.msg, o.err
 	changed := false
-	if r, ok := s.items[id]; ok {
+	persist := false
+	notifyChange := false
+	defer func() {
+		s.pendingNotify = notifyChange
+		if err != nil {
+			s.logf("reminders: notify %s failed: %v", id, err)
+		}
+	}()
+	r, ok := s.items[id]
+	if !ok {
+		return
+	}
+	if pending == nil {
+		// Scheduled (timer) delivery: the reminder was already advanced
+		// (daily/weekly) or consumed (once) when the timer fired. A successful
+		// delivery records the success time; either way the status is recorded.
 		if r.DeliveryStatus != status || r.DeliveryError != msg {
 			r.DeliveryStatus = status
-			r.DeliveryError = truncateErr(msg)
+			r.DeliveryError = msg
 			changed = true
 		}
-		if pm, pending := s.pendingMissed[id]; pending {
-			if err == nil {
-				delete(s.pendingMissed, id)
-				delete(s.retryTries, id)
-				if r.Repeat == "once" {
-					// The missed one-time reminder is now delivered: consume it.
-					r.LastFiredAt = now.Format(time.RFC3339)
-					r.Enabled = false
-					r.NextAt = ""
-					changed = true
-				}
-			} else {
-				// Delivery failed: a one-time reminder stays enabled (not consumed)
-				// while the missed occurrence is retried; the retry budget is 1 + len(retrySchedule).
-				attempt := s.retryTries[id] + 1
-				if attempt >= len(retrySchedule) || !now.Before(pm.dueAt) {
-					delete(s.pendingMissed, id)
-					delete(s.retryTries, id)
-					if r.Repeat == "once" {
-						r.Enabled = false
-						r.NextAt = ""
-					}
-				} else {
-					s.retryTries[id] = attempt
-					delay := retrySchedule[attempt-1]
-					if remaining := pm.dueAt.Sub(now); delay > remaining {
-						delay = remaining
-					}
-					s.armRetryLocked(delay)
-				}
-				if r.Repeat == "once" {
-					r.LastFiredAt = now.Format(time.RFC3339)
-					changed = true
-				}
-			}
-			s.items[id] = r
-		} else if r.Repeat != "once" && err == nil && r.LastFiredAt == "" {
+		if err == nil {
 			r.LastFiredAt = now.Format(time.RFC3339)
 			changed = true
 		}
 		if changed {
 			s.items[id] = r
+			persist = true
 		}
+		notifyChange = true
 	} else {
-		delete(s.pendingMissed, id)
-		delete(s.retryTries, id)
+		pm, stillPending := s.pendingMissed[id]
+		switch {
+		case !stillPending || pm != pending || pm.gen != gen:
+			// Stale result for a settled / superseded occurrence: ignore.
+		case err == nil:
+			// Catch-up delivered: consume the one-time reminder.
+			delete(s.pendingMissed, id)
+			if r.Repeat == "once" {
+				r.LastFiredAt = now.Format(time.RFC3339)
+				r.Enabled = false
+				r.NextAt = ""
+			}
+			r.DeliveryStatus = status
+			r.DeliveryError = msg
+			changed = true
+			notifyChange = true
+			s.items[id] = r
+			persist = true
+			s.armRetryLocked()
+		case pm.attempts.Load() >= int32(len(retrySchedule)) || !now.Before(pm.dueAt):
+			// Retry budget or the catch-up window exhausted: skip the missed
+			// occurrence (no success timestamp).
+			delete(s.pendingMissed, id)
+			if r.Repeat == "once" {
+				r.Enabled = false
+				r.NextAt = ""
+				r.DeliveryStatus = "failed"
+				r.DeliveryError = truncateErr("missed delivery window expired: " + msg)
+			}
+			changed = true
+			notifyChange = true
+			s.items[id] = r
+			persist = true
+			s.armRetryLocked()
+		default:
+			// Intermediate retry failure: this entry gets its own next retry
+			// time (bounded by the 5-minute window); record the status and
+			// re-arm the shared timer for the earliest pending entry.
+			attempt := int(pm.attempts.Load())
+			if attempt < 1 {
+				attempt = 1
+			}
+			delay := retrySchedule[min(attempt, len(retrySchedule))-1]
+			if remaining := pm.dueAt.Sub(now); delay > remaining {
+				delay = remaining
+			}
+			next := now.Add(delay)
+			pm.nextRetryAt.Store(&next)
+			if r.DeliveryStatus != status || r.DeliveryError != msg {
+				r.DeliveryStatus = status
+				r.DeliveryError = msg
+				changed = true
+			}
+			notifyChange = true
+			if changed {
+				s.items[id] = r
+				persist = true
+			}
+			s.armRetryLocked()
+		}
 	}
-	if changed {
+	if persist {
 		if perr := s.persistLocked(); perr != nil {
 			s.logf("reminders: persist delivery status %s: %v", id, perr)
 		}
 	}
-	onChange := s.onChange
-	s.mu.Unlock()
-	if err != nil {
-		s.logf("reminders: notify %s failed: %v", id, err)
-	}
-	if changed && onChange != nil {
-		onChange()
-	}
 }
 
 // retrySchedule lists the delays between delivery retries of a missed reminder
-// (first failure waits retrySchedule[0], the next retrySchedule[1], ...).
+// (first failure waits retrySchedule[0], the second retrySchedule[1], ...).
 var retrySchedule = []time.Duration{30 * time.Second, 2 * time.Minute, 5 * time.Minute, 15 * time.Minute}
 
-// armRetryLocked schedules (or reschedules) the single retry timer (caller holds s.mu).
-func (s *ReminderService) armRetryLocked(d time.Duration) {
-	if d <= 0 || s.closed || !s.started {
+// armRetryLocked (re)arms the single retry timer for the earliest next retry
+// of all pending missed reminders (caller holds s.mu). A no-op before Start,
+// after Close, or when nothing is pending.
+func (s *ReminderService) armRetryLocked() {
+	if s.closed || !s.started {
 		return
 	}
-	if s.retryTimer != nil {
-		if s.retryTimer.stop != nil {
-			s.retryTimer.stop()
+	var earliest time.Time
+	for _, pm := range s.pendingMissed {
+		if pm.inFlight.Load() {
+			continue
 		}
-		s.retryTimer = nil
+		next := pm.nextRetry()
+		if earliest.IsZero() || next.Before(earliest) {
+			earliest = next
+		}
 	}
+	if earliest.IsZero() {
+		s.stopRetryLocked()
+		return
+	}
+	delay := earliest.Sub(s.now())
+	if delay < 0 {
+		delay = 0
+	}
+	s.stopRetryLocked()
 	s.nextGen++
 	gen := s.nextGen
-	stop := s.after(d, func() {
+	stop := s.after(delay, func() {
 		s.mu.Lock()
 		if s.closed || !s.started || s.retryTimer == nil || s.retryTimer.gen != gen {
 			s.mu.Unlock()
 			return
 		}
 		s.retryTimer = nil
-		jobs := s.collectRetryJobsLocked()
+		if !s.isEnabled() {
+			// Reminders were switched off: pending missed occurrences are held
+			// (paused, not lost) until the switch is back on; the timer is
+			// re-armed when it is.
+			s.mu.Unlock()
+			return
+		}
+		jobs := s.collectDueRetryJobsLocked()
+		s.armRetryLocked()
+		skipped := s.skippedSinceArm > 0
+		if skipped {
+			if perr := s.persistLocked(); perr != nil {
+				s.logf("reminders: persist skipped missed: %v", perr)
+			}
+			s.skippedSinceArm = 0
+		}
+		onChange := s.onChange
 		s.mu.Unlock()
+		if skipped && onChange != nil {
+			onChange()
+		}
 		for _, n := range jobs {
 			s.deliver(n)
 		}
@@ -556,43 +791,52 @@ func (s *ReminderService) armRetryLocked(d time.Duration) {
 	s.retryTimer = &activeTimer{gen: gen, stop: stop}
 }
 
-// collectRetryJobsLocked re-attempts delivery of every pending missed reminder
-// (caller holds s.mu). Each reminder's Result callback drives the next retry.
-func (s *ReminderService) collectRetryJobsLocked() []Notification {
+// restorePendingLocked re-arms delivery of pending missed occurrences held while
+// the master switch was off (caller holds s.mu).
+func (s *ReminderService) restorePendingLocked() {
+	if !s.started || s.closed || len(s.pendingMissed) == 0 || !s.isEnabled() {
+		return
+	}
+	now := s.now()
+	for _, pm := range s.pendingMissed {
+		if pm.inFlight.Load() {
+			continue
+		}
+		pm.nextRetryAt.Store(&now)
+	}
+	s.armRetryLocked()
+	// If the earliest wake-up was in the past, armRetryLocked clamps to 0 so the
+	// retry callback fires on the next timer tick.
+}
+
+// collectDueRetryJobsLocked starts delivery of every pending missed reminder
+// whose next retry is due (caller holds s.mu). Each entry's own Result drives
+// its next retry; entries retry independently.
+func (s *ReminderService) collectDueRetryJobsLocked() []Notification {
 	now := s.now()
 	var out []Notification
-	if !s.isEnabled() {
-		// Reminders were switched off: drop the pending missed occurrences.
-		for id := range s.pendingMissed {
-			delete(s.pendingMissed, id)
-			delete(s.retryTries, id)
-		}
-		return out
-	}
 	for id, pm := range s.pendingMissed {
+		if pm.inFlight.Load() || now.Before(pm.nextRetry()) {
+			continue
+		}
 		r, ok := s.items[id]
-		if !ok || !r.Enabled {
+		if !ok || !r.Enabled || r.Repeat != "once" {
 			delete(s.pendingMissed, id)
-			delete(s.retryTries, id)
 			continue
 		}
 		if !now.Before(pm.dueAt) {
-			// Retry window exhausted: give up on this missed occurrence.
+			// Catch-up window exhausted: skip the missed occurrence.
 			delete(s.pendingMissed, id)
-			delete(s.retryTries, id)
-			if r.Repeat == "once" {
-				r.Enabled = false
-				r.NextAt = ""
-				r.DeliveryStatus = "failed"
-				r.DeliveryError = truncateErr("missed delivery window expired: " + r.DeliveryError)
-				s.items[id] = r
-				if perr := s.persistLocked(); perr != nil {
-					s.logf("reminders: persist skipped missed %s: %v", id, perr)
-				}
-			}
+			r.Enabled = false
+			r.NextAt = ""
+			r.DeliveryStatus = "failed"
+			r.DeliveryError = truncateErr("missed delivery window expired: " + r.DeliveryError)
+			s.items[id] = r
+			s.skippedSinceArm++
 			continue
 		}
-		out = append(out, s.notificationFor(r, id))
+		pm.inFlight.Store(true)
+		out = append(out, s.notificationFor(r, id, pm))
 	}
 	return out
 }
@@ -662,8 +906,13 @@ func (s *ReminderService) Create(in CreateInput) (Reminder, error) {
 		return Reminder{}, err
 	}
 	s.clearPendingLocked(r.ID)
-	if !s.closed {
+	// Only arm a timer once Start() attached the notification host: a reminder
+	// created before Start is reconciled by Start (future -> timer, just missed
+	// -> catch-up/skip). A timer armed before Start would consume the item
+	// while Notify cannot reach the desktop host.
+	if !s.closed && s.started {
 		s.scheduleLocked(r, atTime.Sub(now))
+		s.restorePendingLocked()
 	}
 	onChange := s.onChange
 	s.mu.Unlock()
@@ -791,6 +1040,31 @@ func (s *ReminderService) Update(id string, patch ReminderPatch) (Reminder, erro
 		updated.Enabled = *patch.Enabled
 	}
 
+	// A pending missed delivery keeps an already-enabled one-time reminder
+	// "due in the past": it stays enabled (and pending) unless this update
+	// changes its schedule (at/repeat/weekday) or disables it or the title/body
+	// are changed (the pending delivery then re-reads them). Otherwise an
+	// unchanged pending reminder needs no past-time validation.
+	_, pending := s.pendingMissed[id]
+	unchangedSchedule := existing.Enabled && updated.At == existing.At && updated.Repeat == existing.Repeat && updated.Weekday == existing.Weekday
+	if updated.Enabled && updated.Repeat == "once" && pending && unchangedSchedule && patch.At == nil && patch.Repeat == nil && patch.Weekday == nil {
+		// Keep the pending missed delivery; no rescheduling.
+		updated = withNextAt(updated)
+		s.items[id] = updated
+		if err := s.persistLocked(); err != nil {
+			s.items[id] = existing
+			s.mu.Unlock()
+			return Reminder{}, err
+		}
+		s.restorePendingLocked()
+		onChange := s.onChange
+		s.mu.Unlock()
+		if onChange != nil {
+			onChange()
+		}
+		return updated, nil
+	}
+
 	var nextAt time.Time
 	if updated.Enabled {
 		parsed, err := time.Parse(time.RFC3339, updated.At)
@@ -818,19 +1092,19 @@ func (s *ReminderService) Update(id string, patch ReminderPatch) (Reminder, erro
 		return Reminder{}, err
 	}
 	if updated.Enabled && !s.closed {
-		// Keeping an already-enabled reminder as-is must not drop a pending missed
-		// delivery; any schedule change (at/repeat/weekday) reschedules it and
-		// clears the pending delivery.
-		_, pending := s.pendingMissed[id]
-		unchanged := existing.Enabled && updated.At == existing.At && updated.Repeat == existing.Repeat && updated.Weekday == existing.Weekday
-		if pending && unchanged {
-			// keep the pending missed delivery as-is
-		} else {
+		// Any schedule change (at/repeat/weekday) reschedules and clears the
+		// pending missed delivery. Before Start (host not attached) the change
+		// is persisted only; Start reconciles it.
+		if s.started {
 			s.scheduleLocked(updated, nextAt.Sub(now))
+			s.restorePendingLocked()
 		}
 	} else {
 		s.stopTimerLocked(id)
 		s.clearPendingLocked(id)
+		if pending {
+			s.armRetryLocked()
+		}
 	}
 	onChange := s.onChange
 	s.mu.Unlock()
@@ -869,7 +1143,6 @@ func (s *ReminderService) Delete(id string) error {
 // clearPendingLocked forgets a pending missed delivery for id (caller holds s.mu).
 func (s *ReminderService) clearPendingLocked(id string) {
 	delete(s.pendingMissed, id)
-	delete(s.retryTries, id)
 }
 
 // Fire immediately triggers reminder id (primarily for testing).
@@ -934,10 +1207,10 @@ func (s *ReminderService) fireLockedOrDirect(id string, expectedGen uint64, forc
 	now := s.now()
 	shouldNotify := s.isEnabled()
 	var notif *Notification
+	changed := false
 	if shouldNotify {
-		n := s.notificationFor(r, id)
+		n := s.notificationFor(r, id, nil)
 		notif = &n
-		r.LastFiredAt = now.Format(time.RFC3339)
 	}
 
 	switch r.Repeat {
@@ -951,24 +1224,30 @@ func (s *ReminderService) fireLockedOrDirect(id string, expectedGen uint64, forc
 		r = withNextAt(r)
 		s.items[id] = r
 		s.scheduleLocked(r, next.Sub(now))
+		changed = true
 	default: // "once"
 		// Whether or not the notification can be sent (master switch off suppresses it),
 		// a one-time reminder is consumed when it fires so it does not spin.
 		r.Enabled = false
 		r.NextAt = ""
 		s.items[id] = r
+		changed = true
 	}
 
-	if err := s.persistLocked(); err != nil {
-		s.logf("reminders: persist after fire %s: %v", id, err)
+	if changed {
+		if err := s.persistLocked(); err != nil {
+			s.logf("reminders: persist after fire %s: %v", id, err)
+		}
 	}
 	onChange := s.onChange
 	s.mu.Unlock()
 
 	if notif != nil {
+		// The delivery result handler emits OnChange once the status is known.
 		s.deliver(*notif)
+		return
 	}
-	if onChange != nil {
+	if changed && onChange != nil {
 		onChange()
 	}
 }
