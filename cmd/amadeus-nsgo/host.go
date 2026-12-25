@@ -28,8 +28,9 @@ type capabilitiesState struct {
 	caps     config.SystemCapabilities
 }
 
-// newCapabilitiesState builds the next published snapshot (revision = prev+1,
-// or 0 for the initial snapshot).
+// newCapabilitiesState builds the next published snapshot: revision = prev+1
+// (prev is the revision of the snapshot being replaced; the initial snapshot
+// is built with prev=0 and therefore carries revision 1).
 func newCapabilitiesState(caps config.SystemCapabilities, prev uint64) *capabilitiesState {
 	return &capabilitiesState{revision: prev + 1, caps: caps}
 }
@@ -861,22 +862,24 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 	if s.reminders != nil {
 		s.reminders.ReconcileEnabled()
 	}
-	// Record the visible tool set of THIS published generation while still
-	// holding s.mu (review-r6 B2): two overlapping PUTs can then never
-	// collapse into "only the final one was ever observed". An MCP request may
-	// have captured this generation, so its transition must be announced even
-	// if the next publish already replaced it. VisibleHash is computed under
-	// the same published snapshot (it takes no lock this host holds).
-	genHash := ""
+	// Prepare the change ticket for THIS published generation while still
+	// holding s.mu (review-r7 B2): tickets are then ordered exactly like the
+	// publishes, so no overlapping PUT can collapse a generation into "only
+	// the final one was ever observed". Preparing only computes the visible
+	// hash of the published snapshot (the Capture/gates run outside the
+	// Server mutex); it locks nothing this host holds and runs no callback.
+	ticket := mcp.RefreshTicket{}
 	if s.mcpServer != nil {
-		genHash = s.mcpServer.VisibleHash()
+		ticket = s.mcpServer.PreparePublished()
 	}
 	s.mu.Unlock()
 	if s.mcpRegistry != nil {
 		s.mcpRegistry.Refresh()
 	}
 	if s.mcpServer != nil {
-		s.mcpServer.RefreshFrom(genHash)
+		// Commit applies the ticket in publish order (stale tickets are
+		// ignored) and announces the generation.
+		s.mcpServer.Commit(ticket)
 	}
 	snap := s.Capabilities()
 	// Outbound events carry no data (invalidation only): they go to whatever

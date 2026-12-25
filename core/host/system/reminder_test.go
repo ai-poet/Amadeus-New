@@ -1773,28 +1773,32 @@ func mustIDByBody(t *testing.T, svc *ReminderService, body string) string {
 }
 
 // TestMissedBatchMidDeliveryPauseKeepsBudget covers the original review-r6 S6
-// interleaving: two missed one-time reminders are collected in ONE retry
-// batch; the first one's Notify switches the reminders master switch OFF
-// (pausing the batch before the second delivery is attempted), the switch is
-// then turned back ON. Merely collected-but-not-delivered work must not
-// consume an attempt: after the pause the paused entry retries on its own
-// 30s schedule and both occurrences settle at their window end.
+// interleaving: two missed one-time reminders A (12:01) and B (12:01:30) are
+// collected in ONE retry batch at 12:02:30; the first one delivered switches
+// the reminders master switch OFF (pausing the batch before the second
+// delivery is attempted), the switch is then turned back ON. Merely
+// collected-but-not-delivered work must not consume an attempt: the paused
+// entry still has one recorded attempt and retries on its own 30s/2m
+// schedule afterwards, so each reminder is actually delivered exactly three
+// times before its window ends (30s retry, 2m retry clipped to the window).
 func TestMissedBatchMidDeliveryPauseKeepsBudget(t *testing.T) {
 	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	path := filepath.Join(t.TempDir(), "reminders.json")
 	c1 := newFakeClock(base)
 	s1 := NewReminderService(ReminderOptions{Host: &fakeHost{}, Path: path, Now: c1.Now, After: c1.After})
-	if _, err := s1.Create(CreateInput{Body: "A", At: base.Add(time.Minute).Format(time.RFC3339)}); err != nil {
+	aRem, err := s1.Create(CreateInput{Body: "A", At: base.Add(time.Minute).Format(time.RFC3339)})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s1.Create(CreateInput{Body: "B", At: base.Add(time.Minute).Format(time.RFC3339)}); err != nil {
+	bRem, err := s1.Create(CreateInput{Body: "B", At: base.Add(time.Minute + 30*time.Second).Format(time.RFC3339)})
+	if err != nil {
 		t.Fatal(err)
 	}
 	s1.Close()
 
 	var enabled atomic.Bool
 	enabled.Store(true)
-	c2 := newFakeClock(base.Add(2 * time.Minute))
+	c2 := newFakeClock(base.Add(2 * time.Minute)) // A due 12:06, B due 12:06:30
 	var mu sync.Mutex
 	attempts := map[string][]time.Time{}
 	paused := false
@@ -1803,9 +1807,9 @@ func TestMissedBatchMidDeliveryPauseKeepsBudget(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		attempts[n.Body] = append(attempts[n.Body], c2.Now())
-		// On the third overall attempt (the first delivery of the retry
-		// batch), pause the scheduler: the other collected entry must not be
-		// delivered and no entry may lose budget.
+		// On the third overall attempt (the first delivery of the 12:02:30
+		// retry batch), pause the scheduler: the other collected entry must
+		// not be delivered and no entry may lose budget.
 		total := len(attempts["A"]) + len(attempts["B"])
 		if total == 3 && !paused {
 			paused = true
@@ -1826,13 +1830,27 @@ func TestMissedBatchMidDeliveryPauseKeepsBudget(t *testing.T) {
 	if startCalls != 2 {
 		t.Fatalf("Start must attempt both missed reminders once: %d", startCalls)
 	}
-	// Advance to the first retry batch: its first delivery pauses the switch.
+	// Advance to the retry batch: its first delivery pauses the switch.
 	c2.Advance(30 * time.Second)
 	mu.Lock()
 	callsWhilePaused := len(attempts["A"]) + len(attempts["B"])
 	mu.Unlock()
 	if callsWhilePaused != 3 {
 		t.Fatalf("a paused batch must stop after the first delivery: calls=%d", callsWhilePaused)
+	}
+	// The paused (collected, not delivered) entry still has exactly ONE
+	// recorded attempt; the completed one has two. Sum = 3.
+	attA, _, okA := s2.PendingState(aRem.ID)
+	attB, _, okB := s2.PendingState(bRem.ID)
+	if !okA || !okB || attA+attB != 3 {
+		t.Fatalf("attempts must not be consumed by the pause: A=%d B=%d", attA, attB)
+	}
+	pausedID, pausedAttempts := aRem.ID, attA
+	if attB < attA {
+		pausedID, pausedAttempts = bRem.ID, attB
+	}
+	if pausedAttempts != 1 {
+		t.Fatalf("the paused entry must keep its single attempt: %s=%d", pausedID, pausedAttempts)
 	}
 	s2.mu.Lock()
 	inflight := 0
@@ -1846,8 +1864,8 @@ func TestMissedBatchMidDeliveryPauseKeepsBudget(t *testing.T) {
 	if inflight != 0 || timer {
 		t.Fatalf("paused entries must be idle with no retry timer: inflight=%d timer=%v", inflight, timer)
 	}
-	// Resume: the collected-but-paused entry retries on its own schedule (30s
-	// overdue retry runs immediately); no attempt was lost to the pause.
+	// Resume: the paused entry retries on its own schedule (its retry is
+	// overdue, so it runs immediately); no attempt was lost to the pause.
 	enabled.Store(true)
 	s2.ReconcileEnabled()
 	c2.Advance(time.Second)
@@ -1857,10 +1875,18 @@ func TestMissedBatchMidDeliveryPauseKeepsBudget(t *testing.T) {
 	if afterResume != 4 {
 		t.Fatalf("the paused collected entry must retry after resume: calls=%d", afterResume)
 	}
-	// Drive to the window end: both occurrences settle, no further attempts
-	// beyond the retry schedule.
+	// Each reminder is actually delivered exactly three times in total
+	// (ttl budget: 30s retry, then the 2m retry clipped to the window).
 	c2.Advance(10 * time.Minute)
-	for _, id := range []string{mustIDByBody(t, s2, "A"), mustIDByBody(t, s2, "B")} {
+	for _, body := range []string{"A", "B"} {
+		mu.Lock()
+		n := len(attempts[body])
+		mu.Unlock()
+		if n != 3 {
+			t.Fatalf("%s must be attempted exactly 3 times (attempt 1 + 30s retry + 2m retry): %d", body, n)
+		}
+	}
+	for _, id := range []string{aRem.ID, bRem.ID} {
 		got, _ := s2.Get(id)
 		if got.Enabled {
 			t.Fatalf("occurrence must settle after the window: %+v", got)
@@ -1871,8 +1897,11 @@ func TestMissedBatchMidDeliveryPauseKeepsBudget(t *testing.T) {
 // TestRunningLoadConcurrentCreateKeepsNewReminder covers review-r6 B1: a hot
 // reload that read the file BEFORE a Create committed must not install its
 // (stale) snapshot over the newly created reminder — neither in memory nor on
-// disk. The commit is refused (persist generation changed) and the read is
-// retried, so the reloaded state includes the write.
+// disk. The test uses the afterLoadCapture hook to let the Create commit
+// deterministically between the reload's read and its commit; the reload then
+// discards the stale read (persist generation changed) and retries, so the
+// final state includes the write. It fails if the persistGen guard is removed
+// (the committed reminder would be gone from memory and disk).
 func TestRunningLoadConcurrentCreateKeepsNewReminder(t *testing.T) {
 	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	dir := t.TempDir()
@@ -1890,20 +1919,38 @@ func TestRunningLoadConcurrentCreateKeepsNewReminder(t *testing.T) {
 	if err := svc.Load(); err != nil { // the initial (uncontended) load
 		t.Fatal(err)
 	}
-	// A Create commits while a reload of the SAME file is in flight: the
-	// reload's read snapshot predates the new reminder. Simulate the
-	// interleaving by committing the Create between the reload's read and its
-	// commit — here we hold no hook into Load, so the effect is verified via
-	// the persist-generation guard: the reload after the Create must include
-	// the new reminder.
-	created, err := svc.Create(CreateInput{Body: "新提醒", InMinutes: intPtr(30)})
-	if err != nil {
-		t.Fatal(err)
+
+	// A Create commits while a reload is between its read and its commit.
+	// The hook fires for EVERY attempt of the reload: only the first attempt
+	// performs the Create (the reload's first read is stale afterwards and it
+	// retries); later attempts let the reload commit.
+	var hookOnce sync.Once
+	var createdID string
+	var createErr error
+	hookDone := make(chan struct{})
+	svc.SetAfterLoadCapture(func() {
+		hookOnce.Do(func() {
+			created, err := svc.Create(CreateInput{Body: "新提醒", InMinutes: intPtr(30)})
+			if err != nil {
+				createErr = err
+			} else {
+				createdID = created.ID
+			}
+			close(hookDone)
+		})
+	})
+	loadErr := make(chan error, 1)
+	go func() { loadErr <- svc.Load() }()
+	if err := <-loadErr; err != nil {
+		t.Fatalf("reload concurrent with the write: %v", err)
 	}
-	if err := svc.Load(); err != nil {
-		t.Fatalf("reload after the write: %v", err)
+	<-hookDone
+	svc.SetAfterLoadCapture(nil)
+	if createErr != nil {
+		t.Fatalf("concurrent create: %v", createErr)
 	}
-	got, ok := svc.Get(created.ID)
+	id := createdID
+	got, ok := svc.Get(id)
 	if !ok || got.Body != "新提醒" {
 		t.Fatalf("the committed reminder must survive the reload in memory: %+v (ok=%v)", got, ok)
 	}
@@ -1911,7 +1958,7 @@ func TestRunningLoadConcurrentCreateKeepsNewReminder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), created.ID) || !strings.Contains(string(raw), "新提醒") {
+	if !strings.Contains(string(raw), id) || !strings.Contains(string(raw), "新提醒") {
 		t.Fatalf("the committed reminder must survive the reload on disk:\n%s", raw)
 	}
 	// The overdue daily was advanced by the reload and stays scheduled.
@@ -1921,11 +1968,14 @@ func TestRunningLoadConcurrentCreateKeepsNewReminder(t *testing.T) {
 	}
 }
 
-// TestRunningLoadInFlightMissedIsNotResent covers review-r6 S2: a hot reload
+// TestRunningLoadInFlightMissedIsNotSentAgain covers review-r7 S2: a hot reload
 // while a missed one-time reminder's catch-up delivery is in flight (Notify
 // not yet returned) must keep that pending occurrence — the same reminder is
 // NOT sent a second time, and the retry budget survives a reload while a
-// failed missed reminder is waiting for its next retry.
+// failed missed reminder is waiting for its next retry. The reload completes
+// while Notify is still blocked (no sleeps: the test waits for loadDone
+// first), and the file spells the same instant with a different RFC3339 form
+// (+00:00 instead of Z) — an equivalent instant must keep the pending entry.
 func TestRunningLoadInFlightMissedIsNotSentAgain(t *testing.T) {
 	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	path := filepath.Join(t.TempDir(), "reminders.json")
@@ -1961,7 +2011,12 @@ func TestRunningLoadInFlightMissedIsNotSentAgain(t *testing.T) {
 	}()
 	defer svc.Close()
 	<-inNotify
-	// The catch-up delivery is in flight; reload the SAME file now.
+	// The catch-up delivery is in flight; reload the file with the SAME
+	// instant written in an equivalent RFC3339 form.
+	equiv := strings.Replace(seed, `2026-12-25T11:59:00Z`, `2026-12-25T11:59:00+00:00`, 1)
+	if err := os.WriteFile(path, []byte(equiv), 0600); err != nil {
+		t.Fatal(err)
+	}
 	loadDone := make(chan struct{})
 	go func() {
 		defer close(loadDone)
@@ -1969,10 +2024,13 @@ func TestRunningLoadInFlightMissedIsNotSentAgain(t *testing.T) {
 			t.Errorf("reload while the catch-up is in flight: %v", err)
 		}
 	}()
-	// Let the reload complete while Notify is still blocked, then finish Notify.
-	time.Sleep(50 * time.Millisecond)
+	// The reload must complete while Notify is STILL blocked: wait for it first.
+	select {
+	case <-loadDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reload did not complete while the catch-up delivery was in flight")
+	}
 	close(release)
-	<-loadDone
 	<-startDone
 	mu.Lock()
 	after := calls
@@ -1999,5 +2057,124 @@ func TestRunningLoadInFlightMissedIsNotSentAgain(t *testing.T) {
 	mu.Unlock()
 	if at30 != 2 {
 		t.Fatalf("the retry budget must survive the reload (retry at +30s): calls=%d", at30)
+	}
+}
+
+// TestRunningLoadPreservesFailedPendingAttempts covers review-r7 S2: a missed
+// reminder that failed once and is waiting for its retry re-loads the same
+// file (with changed title text, same instant): it must NOT be sent again
+// immediately, keeps its attempts, and its next retry still fires after the
+// remaining part of the 2m schedule.
+func TestRunningLoadPreservesFailedPendingAttempts(t *testing.T) {
+	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "reminders.json")
+	seed := `[{"id":"r-once","title":"喝水","body":"喝水","at":"2026-12-25T11:59:00Z","repeat":"once","enabled":true,"createdAt":"2026-12-25T11:00:00Z"}]`
+	if err := os.WriteFile(path, []byte(seed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	clock := newFakeClock(base)
+	h := &fakeHost{notifyErr: errors.New("down")}
+	svc := NewReminderService(ReminderOptions{Host: h, Path: path, Now: clock.Now, After: clock.After, MissedPolicy: "fireOnce"})
+	if err := svc.Load(); err != nil {
+		t.Fatal(err)
+	}
+	svc.Start()
+	defer svc.Close()
+	if n := len(h.list()); n != 1 {
+		t.Fatalf("first delivery must be attempted: %d", n)
+	}
+	// Wait 15s into the 30s retry wait, then reload with a title edit.
+	clock.Advance(15 * time.Second)
+	edited := `[{"id":"r-once","title":"改过标题","body":"喝水","at":"2026-12-25T11:59:00Z","repeat":"once","enabled":true,"createdAt":"2026-12-25T11:00:00Z"}]`
+	if err := os.WriteFile(path, []byte(edited), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Load(); err != nil {
+		t.Fatalf("reload while waiting for the retry: %v", err)
+	}
+	if n := len(h.list()); n != 1 {
+		t.Fatalf("a reload while a retry is pending must not send again: calls=%d", n)
+	}
+	if att, _, ok := svc.PendingState("r-once"); !ok || att != 1 {
+		t.Fatalf("the attempt count must survive the reload: attempts=%d ok=%v", att, ok)
+	}
+	// The retry still comes at the original +30s (15s from now).
+	clock.Advance(14 * time.Second)
+	if n := len(h.list()); n != 1 {
+		t.Fatalf("the retry must not fire early: calls=%d", n)
+	}
+	clock.Advance(time.Second)
+	if n := len(h.list()); n != 2 {
+		t.Fatalf("the retry must fire at the original +30s: calls=%d", n)
+	}
+	got, _ := svc.Get("r-once")
+	if got.Title != "改过标题" {
+		t.Fatalf("the reloaded content must be used: %+v", got)
+	}
+}
+
+// TestFirstLoadConflictKeepsStorageLocked covers review-r7 B1: when the first
+// Load exhausts its retries the service has no trustworthy snapshot of the
+// file, and every write must be refused until a later Load succeeds — a
+// Create must never replace the user's unread reminders with an empty list.
+func TestFirstLoadConflictKeepsStorageLocked(t *testing.T) {
+	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "reminders.json")
+	seed := `[{"id":"r-keep","title":"旧提醒","body":"喝水","at":"2026-12-25T11:59:00Z","repeat":"once","enabled":true,"createdAt":"2026-12-25T11:00:00Z"}]`
+	if err := os.WriteFile(path, []byte(seed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	clock := newFakeClock(base)
+	svc := NewReminderService(ReminderOptions{Host: &fakeHost{}, Path: path, Now: clock.Now, After: clock.After})
+	defer svc.Close()
+	// Force every speculative read of the first Load to conflict: a concurrent
+	// write commits in each attempt (persistGen advances).
+	var conflicts atomic.Int32
+	svc.SetAfterLoadCapture(func() {
+		clock.Advance(time.Second)
+		// A timer-less write: persistLocked fails while the store is not
+		// ready, so the conflict is produced by a manual gen bump instead.
+		svc.mu.Lock()
+		svc.persistGen++
+		svc.mu.Unlock()
+		conflicts.Add(1)
+	})
+	err := svc.Load()
+	svc.SetAfterLoadCapture(nil)
+	if !errors.Is(err, errLoadSuperseded) {
+		t.Fatalf("first Load must fail with errLoadSuperseded after conflicts: %v", err)
+	}
+	if conflicts.Load() != 3 {
+		t.Fatalf("expected 3 bounded read attempts, got %d", conflicts.Load())
+	}
+	// Writes are refused: the disk file was never read, so an empty-list write
+	// would silently drop r-keep. The failed first load made the service
+	// read-only (ErrCorruptFile).
+	if _, err := svc.Create(CreateInput{Body: "新提醒", InMinutes: intPtr(5)}); !errors.Is(err, ErrCorruptFile) {
+		t.Fatalf("Create must be refused after a failed first load: %v", err)
+	}
+	// Delete of an unknown id reports ErrNotFound (nothing is deleted, the file
+	// is untouched); the refusal is what matters and it is already covered by
+	// the Create above (both go through persistLocked).
+	if err := svc.Delete("r-keep"); err == nil {
+		t.Fatal("Delete must not succeed after a failed first load")
+	}
+	raw, _ := os.ReadFile(path)
+	if string(raw) != seed {
+		t.Fatalf("the unread reminders file must stay untouched:\n%s", raw)
+	}
+	// Once a Load succeeds the store becomes writable again and keeps r-keep.
+	if err := svc.Load(); err != nil {
+		t.Fatalf("later Load: %v", err)
+	}
+	if _, ok := svc.Get("r-keep"); !ok {
+		t.Fatal("r-keep must be loaded")
+	}
+	if _, err := svc.Create(CreateInput{Body: "新提醒", InMinutes: intPtr(5)}); err != nil {
+		t.Fatalf("Create after a successful Load: %v", err)
+	}
+	raw, _ = os.ReadFile(path)
+	if !strings.Contains(string(raw), "r-keep") || !strings.Contains(string(raw), "新提醒") {
+		t.Fatalf("both reminders must be persisted:\n%s", raw)
 	}
 }

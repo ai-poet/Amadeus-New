@@ -722,60 +722,107 @@ func TestRegisterReminderToolsGateTypes(t *testing.T) {
 	}
 }
 
-// TestServerRefreshFromRecordsEveryPublishedGeneration covers review-r6 B2:
-// a generation hash recorded for a publish is announced even when the LIVE
-// state has already moved past it (two overlapping publishes), so a request
-// that captured the intermediate generation can never be left with a tool set
-// the model never hears about again.
-func TestServerRefreshFromRecordsEveryPublishedGeneration(t *testing.T) {
+// TestServerPublishedTicketsAreOrderedByPublish covers review-r7 B2: change
+// tickets are prepared in publish order (PreparePublished while the shell
+// holds its publish mutex) and committed later; a late commit of an earlier
+// publish therefore can never poison the baseline so that the next real switch
+// is swallowed.
+func TestServerPublishedTicketsAreOrderedByPublish(t *testing.T) {
 	schema := json.RawMessage(`{"type":"object","properties":{}}`)
 	var gate atomic.Bool
 	reg := NewRegistry()
 	reg.Register(Tool{Name: "sample", Description: "sample", InputSchema: schema}, GateFunc(gate.Load),
 		func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
+	gate.Store(true)
 	srv := NewServer(ServerOptions{Registry: reg})
 	var notifications atomic.Int32
 	srv.OnToolsUpdated(func([]byte) { notifications.Add(1) })
-	// Generation hashes as the shell computes them: with the tool visible
-	// (gate on) and hidden (gate off). Register fires no notification, so
-	// the server's announced snapshot is still the construction-time one.
-	gate.Store(true)
-	hashOn := srv.VisibleHash()
-	gate.Store(false)
-	hashOff := srv.VisibleHash()
-	srv.Refresh() // settle the server on the live (tool hidden) state
-	if hashOff == hashOn {
-		t.Fatal("test setup: the two generations must differ")
-	}
+	// Settle on the initial visible state (the tool is visible; Register fired
+	// no notification, so one Refresh aligns the server).
+	srv.Refresh()
 	baseGen := srv.ToolsGeneration()
 	baseNotif := notifications.Load()
-	// A request captured a generation with the tool visible (hashOn), then the
-	// live state moved back to hidden before any Refresh observed that
-	// generation: RefreshFrom(hashOn) still announces it.
-	srv.RefreshFrom(hashOn)
-	if notifications.Load() != baseNotif+1 || srv.ToolsGeneration() != baseGen+1 {
-		t.Fatalf("the intermediate published generation must be announced: notifications=%d gen=%d", notifications.Load(), srv.ToolsGeneration())
-	}
-	gen := srv.ToolsGeneration()
-	// The announcement announced the intermediate generation while the model
-	// still knows the settled hidden state: a plain Refresh of the live
-	// (already known) state must announce that the model is stale — once.
-	srv.Refresh()
-	srv.Refresh()
-	if notifications.Load() != baseNotif+2 || srv.ToolsGeneration() != gen+1 {
-		t.Fatalf("Refresh of a live state the model does not know must notify once: notifications=%d gen=%d", notifications.Load(), srv.ToolsGeneration())
-	}
-	// Re-recording the live generation is then a no-op.
-	srv.RefreshFrom(hashOff)
-	srv.RefreshFrom(hashOff)
-	if notifications.Load() != baseNotif+2 {
-		t.Fatalf("re-recording the live generation must not re-notify: notifications=%d", notifications.Load())
-	}
-	// A later real change still notifies once.
+
+	// PUT 1 publishes B (gate off): its ticket is prepared BEFORE PUT 2 runs.
+	gate.Store(false)
+	ticketB := srv.PreparePublished()
+	// PUT 2 publishes A (gate on) and completes first: its ticket is prepared
+	// and committed immediately.
 	gate.Store(true)
-	srv.RefreshFrom(hashOn)
+	ticketA := srv.PreparePublished()
+	srv.Commit(ticketA)
+	if notifications.Load() != baseNotif {
+		t.Fatalf("returning to the announced state needs no notification: %d", notifications.Load())
+	}
+	// PUT 1's late commit announces B (the model must re-list), and it does
+	// NOT leave the baseline poisoned at B while the live state is A: the
+	// next real switch to B must be announced again.
+	srv.Commit(ticketB)
+	if notifications.Load() != baseNotif+1 || srv.ToolsGeneration() != baseGen+1 {
+		t.Fatalf("the earlier publish must announce B once: notifications=%d gen=%d", notifications.Load(), srv.ToolsGeneration())
+	}
+	srv.Refresh() // the live state is A again: re-align the model
+	if notifications.Load() != baseNotif+2 || srv.ToolsGeneration() != baseGen+2 {
+		t.Fatalf("Refresh to the live state A must announce the transition: notifications=%d gen=%d", notifications.Load(), srv.ToolsGeneration())
+	}
+	// The next real switch to B (the case a poisoned baseline swallowed).
+	gate.Store(false)
 	srv.Refresh()
-	if notifications.Load() != baseNotif+3 || srv.ToolsGeneration() != gen+2 {
-		t.Fatalf("a later change must notify once: notifications=%d gen=%d", notifications.Load(), srv.ToolsGeneration())
+	if notifications.Load() != baseNotif+3 || srv.ToolsGeneration() != baseGen+3 {
+		t.Fatalf("the next real switch to B must notify: notifications=%d gen=%d", notifications.Load(), srv.ToolsGeneration())
+	}
+	// Re-committing an already recorded ticket is a no-op.
+	srv.Commit(ticketB)
+	srv.Commit(ticketB)
+	if notifications.Load() != baseNotif+3 {
+		t.Fatalf("an already recorded ticket must not re-notify: %d", notifications.Load())
+	}
+}
+
+// TestServerRefreshDoesNotHoldLockDuringCapture covers review-r7 S4: the
+// configuration Capture (and gates) run outside the Server mutex, so a
+// Capture callback calling a public Server method (ToolsGeneration) cannot
+// deadlock. Previously RefreshFrom's de-dup path evaluated the visible hash
+// under s.mu.
+func TestServerRefreshDoesNotHoldLockDuringCapture(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{}}`)
+	var gate atomic.Bool
+	gate.Store(true)
+	reg := NewRegistry()
+	reg.Register(Tool{Name: "sample", Description: "sample", InputSchema: schema}, GateFunc(gate.Load),
+		func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
+	var srv *Server
+	var captureCalls atomic.Int32
+	srv = NewServer(ServerOptions{
+		Registry: reg,
+		Capture: func() any {
+			captureCalls.Add(1)
+			// A re-entrant public call from the Capture callback: must not
+			// block on the Server mutex (the constructor's own first Capture
+			// runs before srv is assigned).
+			if s := srv; s != nil {
+				_ = s.ToolsGeneration()
+			}
+			return nil
+		},
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		hash := srv.VisibleHash()
+		ticket := srv.PreparePublished()
+		srv.Commit(ticket) // first commit of the hash: announces
+		srv.Commit(ticket) // duplicate ticket: no-op, no re-evaluation
+		srv.Commit(RefreshTicket{hash: hash})
+		srv.Refresh() // live evaluation again
+		srv.Refresh()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("capture locked by a Server method (reset under the Server mutex)")
+	}
+	if captureCalls.Load() < 3 {
+		t.Fatalf("Capture must be consulted for the live evaluations: %d", captureCalls.Load())
 	}
 }

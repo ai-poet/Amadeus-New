@@ -77,7 +77,6 @@ func main() {
 
 	boot := prepareReminders(ctx, reminderBootOptions{
 		provider: provider,
-		platform: host.CurrentPlatform(),
 		host:     host.NewReminderHost(scopeHost),
 		onChange: func(list []system.Reminder) {
 			log.Printf("amadeus-nsgo: reminders updated (total=%d)", len(list))

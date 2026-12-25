@@ -10,12 +10,10 @@ import (
 )
 
 // reminderBootOptions carries the inputs of prepareReminders (the reminder
-// half of main's boot sequence). LoadInitial is the real config reader by
+// half of main's boot sequence). loadConfig is the real config reader by
 // default (loadInitialSystemCapabilities); tests may inject their own.
 type reminderBootOptions struct {
 	provider   config.LocalConfigProvider
-	platform   string
-	ctx        context.Context
 	host       system.Host
 	after      func(d time.Duration, fn func()) (stop func())
 	now        func() time.Time

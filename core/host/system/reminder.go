@@ -171,11 +171,9 @@ type ReminderService struct {
 	// persistGen is bumped on every successful persistLocked. Load reads the
 	// file WITHOUT holding s.mu (Notify callbacks may take seconds); comparing
 	// persistGen before and after the read lets it refuse a stale read that
-	// would otherwise overwrite a write committed in the meantime.
+	// would otherwise overwrite a write committed in the meantime. It is also
+	// the token a deterministic Load test uses as its read/commit barrier.
 	persistGen uint64
-	// lastSaved is the encoded document of the last successful persistLocked
-	// (diagnostics / tests).
-	lastSaved []byte
 	// started is true after Start() completed; Close() cancels it.
 	started bool
 	// pendingMissed holds missed one-time reminders that are being delivered
@@ -191,6 +189,16 @@ type ReminderService struct {
 	// readOnly is set when Load found a file it could not read or parse: the
 	// file is never overwritten until a later Load succeeds (repaired file).
 	readOnly string
+	// afterLoadCapture is a test hook (see export_test.go): called right after
+	// Load captured the persist generation, outside s.mu.
+	afterLoadCapture func()
+	// storageReady is set by a successful Load (or the first successful
+	// persist). loadedOnce records whether this service ever had a
+	// trustworthy view of its file: when it did not, a Load that exhausts its
+	// retries puts the service into readOnly (review-r7 B1) so a Create can
+	// never write an empty list over reminders that were never read.
+	storageReady bool
+	loadedOnce   bool
 }
 
 // missedReminder is one pending catch-up delivery of a missed one-time
@@ -210,10 +218,11 @@ type missedReminder struct {
 	// inFlight is true from the moment a delivery is started until its result
 	// has been applied under the lock (never cleared before the commit).
 	inFlight bool
-	// at is the RFC3339 reminder time of the occurrence this entry delivers:
-	// a reloaded copy of the same reminder with a different At is a different
-	// occurrence and drops the entry.
-	at string
+	// at is the parsed reminder time of the occurrence this entry delivers:
+	// a reloaded copy of the same reminder with an equivalent instant (even
+	// written as a different RFC3339 spelling) keeps the entry; a different
+	// instant is a different occurrence and drops it.
+	at time.Time
 }
 
 // NewReminderService constructs a ReminderService with defaults applied.
@@ -304,7 +313,10 @@ var ErrCorruptFile = errors.New("reminders file is corrupt")
 
 // errLoadSuperseded is returned by Load when the file could not be read
 // consistently within its bounded retries: a write committed or the file was
-// rewritten while it was being read. The current in-memory state is kept.
+// rewritten while it was being read. A running service keeps its in-memory
+// state; a service that never loaded anything becomes read-only (no write may
+// start from a list that does not reflect the file) until a later Load
+// succeeds.
 var errLoadSuperseded = errors.New("reminders: reload superseded by concurrent writes")
 
 // Load reads reminders from disk. A missing file initializes an empty list
@@ -344,7 +356,11 @@ func (s *ReminderService) Load() error {
 	for attempt := 0; attempt < maxLoadAttempts; attempt++ {
 		s.mu.Lock()
 		genBefore := s.persistGen
+		hook := s.afterLoadCapture
 		s.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
 
 		// Snapshot the file identity BEFORE reading: a replacement racing
 		// with ReadFile is detected by comparing with a fresh stat after it.
@@ -391,6 +407,16 @@ func (s *ReminderService) Load() error {
 		}
 		return s.commitLoadLocked(loaded)
 	}
+	// Every speculative read conflicted with a concurrent write or a file
+	// rewrite. A running service keeps its (healthy) in-memory snapshot and
+	// simply retries later. A service that never loaded anything has NO
+	// trustworthy view of the file: make it read-only so a Create cannot write
+	// an empty list over reminders that were never read (review-r7 B1).
+	s.mu.Lock()
+	if !s.loadedOnce {
+		s.readOnly = "first load superseded by concurrent writes"
+	}
+	s.mu.Unlock()
 	return fmt.Errorf("%w (%s)", errLoadSuperseded, path)
 }
 
@@ -423,7 +449,11 @@ func (s *ReminderService) commitLoadLocked(loaded map[string]Reminder) error {
 	kept := make(map[string]*missedReminder)
 	for id, pm := range s.pendingMissed {
 		r, ok := loaded[id]
-		if !ok || !r.Enabled || r.Repeat != "once" || r.At != pm.at {
+		if !ok || !r.Enabled || r.Repeat != "once" {
+			continue
+		}
+		at, perr := time.Parse(time.RFC3339, r.At)
+		if perr != nil || !at.Equal(pm.at) {
 			continue
 		}
 		kept[id] = pm
@@ -433,6 +463,8 @@ func (s *ReminderService) commitLoadLocked(loaded map[string]Reminder) error {
 	s.pendingMissed = kept
 	s.stopRetryLocked()
 	s.readOnly = ""
+	s.storageReady = true
+	s.loadedOnce = true
 	// Hot reload: a started service reconciles the freshly loaded list exactly
 	// like Start (timers for future items, overdue daily/weekly advanced to
 	// their next occurrence, missed one-time items per MissedPolicy; the
@@ -568,7 +600,7 @@ func (s *ReminderService) reconcileLocked(keepPending map[string]*missedReminder
 				continue
 			}
 			s.nextGen++
-			entry := &missedReminder{gen: s.nextGen, dueAt: at.Add(missedFireWindow), inFlight: true, at: r.At}
+			entry := &missedReminder{gen: s.nextGen, dueAt: at.Add(missedFireWindow), inFlight: true, at: at}
 			s.pendingMissed[id] = entry
 			toNotify = append(toNotify, deliveryJob{id: id, pending: entry, gen: entry.gen})
 			continue
@@ -1567,10 +1599,11 @@ func (s *ReminderService) persistLocked() error {
 		return err
 	}
 	cleanup = false
-	// Record the committed document: a Load that started reading before this
-	// write must not commit its (stale) snapshot over it.
+	// Advance the ownership token: a Load that started reading before this
+	// write must not commit its (stale) snapshot over it. The store has now
+	// materialised its file from a known state.
 	s.persistGen++
-	s.lastSaved = encoded
+	s.storageReady = true
 	return nil
 }
 

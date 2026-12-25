@@ -605,9 +605,11 @@ func (h *recordHost) ClipboardWrite(string) error                    { return ni
 // catches the missed reminder up.
 func TestInvalidConfigLeavesRemindersUntouchedInMainPath(t *testing.T) {
 	dir := t.TempDir()
-	// Isolated HOME: the fa-filesafe snapshot's default reminders path resolves
-	// under it (~/.amadeus/reminders.json).
+	// Isolated home: os.UserHomeDir reads HOME on Unix-like systems and
+	// USERPROFILE on Windows; both must point into the temp dir so the default
+	// reminders path (~/.amadeus/reminders.json) never reaches a real user file.
 	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
 	defaultPath := filepath.Join(dir, ".amadeus", "reminders.json")
 	if err := os.MkdirAll(filepath.Dir(defaultPath), 0700); err != nil {
 		t.Fatal(err)
@@ -628,11 +630,20 @@ func TestInvalidConfigLeavesRemindersUntouchedInMainPath(t *testing.T) {
 	userBefore := writeSeed(userPath)
 
 	cfgPath := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(cfgPath, []byte(`{
-		"apiKey":"k",
-		"role":{"systemPrompt":"p"},
-		"systemCapabilities":{"mcp":{"enabled":false},"reminders":{"enabled":true,"sund":true,"persistTo":"`+userPath+`"}}
-	}`), 0600); err != nil {
+	// Build the config with a JSON encoder (a Windows path in a raw string
+	// literal would break the JSON).
+	cfgBytes, err := json.Marshal(map[string]any{
+		"apiKey": "k",
+		"role":   map[string]any{"systemPrompt": "p"},
+		"systemCapabilities": map[string]any{
+			"mcp":       map[string]any{"enabled": false},
+			"reminders": map[string]any{"enabled": true, "sund": true, "persistTo": userPath},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, cfgBytes, 0600); err != nil {
 		t.Fatal(err)
 	}
 	provider := config.LocalConfigProvider{Path: cfgPath}
@@ -640,7 +651,6 @@ func TestInvalidConfigLeavesRemindersUntouchedInMainPath(t *testing.T) {
 	h := &recordHost{}
 	boot := prepareReminders(t.Context(), reminderBootOptions{
 		provider: provider,
-		platform: "linux",
 		host:     h,
 		now:      func() time.Time { return time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC) },
 		logf:     t.Logf,
@@ -709,7 +719,6 @@ func TestInvalidConfigLeavesRemindersUntouchedInMainPath(t *testing.T) {
 	hV := &recordHost{}
 	bootV := prepareReminders(t.Context(), reminderBootOptions{
 		provider: config.LocalConfigProvider{Path: validCfg},
-		platform: "linux",
 		host:     hV,
 		now:      func() time.Time { return time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC) },
 		logf:     t.Logf,
@@ -738,12 +747,22 @@ func TestPrepareRemindersPublishesSnapshot(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
 	remPath := filepath.Join(dir, "custom-reminders.json")
-	if err := os.WriteFile(cfgPath, []byte(`{"apiKey":"k","role":{"systemPrompt":"p"},"systemCapabilities":{"mcp":{"enabled":false},"reminders":{"enabled":false,"sound":false,"persistTo":"`+remPath+`"}}}`), 0600); err != nil {
+	cfgBytes, err := json.Marshal(map[string]any{
+		"apiKey": "k",
+		"role":   map[string]any{"systemPrompt": "p"},
+		"systemCapabilities": map[string]any{
+			"mcp":       map[string]any{"enabled": false},
+			"reminders": map[string]any{"enabled": false, "sound": false, "persistTo": remPath},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, cfgBytes, 0600); err != nil {
 		t.Fatal(err)
 	}
 	boot := prepareReminders(t.Context(), reminderBootOptions{
 		provider: config.LocalConfigProvider{Path: cfgPath},
-		platform: "linux",
 		host:     &recordHost{},
 		logf:     t.Logf,
 	})
