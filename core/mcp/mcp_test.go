@@ -1692,93 +1692,232 @@ func TestLateReadDuringInFlightNoopEvaluationAnnounces(t *testing.T) {
 	}
 }
 
-// TestTwoIndependentLateRoundsAnnounceTwice covers review-r15 B1: two
-// independent late rounds each need their own stale-state notice. Each round
-// has re-arming machinery (a one-shot gate pause), so the rounds run through a
-// helper that installs a fresh one-shot per round.
+// TestTwoIndependentLateRoundsAnnounceTwice covers review-r15 B1 and
+// review-r17 S6: two CONSECUTIVE independent late rounds (no recorded change
+// between them; each round's evaluation is a no-op) each announce their own
+// stale-state notice: +1 per round, and nothing in between.
 func TestTwoIndependentLateRoundsAnnounceTwice(t *testing.T) {
 	schema := json.RawMessage(`{"type":"object","properties":{}}`)
-	for _, state := range []int{0, 1} {
-		var gate atomic.Bool
-		gate.Store(false)
-		reg := NewRegistry()
-		gateState := 0
-		_ = gateState
-		// The tools: a normal one (visible when the gate is on) and a pausing
-		// wrapper installed per round.
-		reg.Register(Tool{Name: "x", Description: "x", InputSchema: schema}, GateFunc(gate.Load),
-			func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
-		var arm atomic.Bool
-		var once sync.Once
-		inRead := make(chan struct{})
-		release := make(chan struct{})
-		// Re-register the gate with a pausing wrapper (armed per round).
-		reg.Register(Tool{Name: "x", Description: "x", InputSchema: schema}, GateFunc(func() bool {
-			if arm.CompareAndSwap(true, false) {
-				v := gate.Load()
-				once.Do(func() {
-					close(inRead)
-					<-release
-				})
-				return v
-			}
-			return gate.Load()
-		}), func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
-		srv := NewServer(ServerOptions{Registry: reg})
-		var notifications atomic.Int32
-		srv.OnToolsUpdated(func([]byte) { notifications.Add(1) })
-		srv.Refresh()
-		listReq, _ := NewJSONRPCRequest(1, MethodToolsList, map[string]any{})
-		round := func() {
-			gate.Store(true)
-			arm.Store(true)
-			var rep []byte
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				rep, _ = srv.HandleJSONRPC(context.Background(), listReq)
-			}()
-			<-inRead
-			gate.Store(false)
-			srv.Refresh() // no-op completion during the read
-			close(release)
-			<-done
-			if !strings.Contains(string(rep), `"name":"x"`) {
-				t.Errorf("the request must return the state it sampled: %s", rep)
-			}
+	var gate atomic.Bool
+	gate.Store(false)
+	// One pausing gate shared by both rounds; each round arms it for its read
+	// and supplies fresh channels.
+	var mu sync.Mutex
+	arm := false
+	var inRead, release chan struct{}
+	reg := NewRegistry()
+	reg.Register(Tool{Name: "x", Description: "x", InputSchema: schema}, GateFunc(func() bool {
+		mu.Lock()
+		pausing := arm
+		if pausing {
+			arm = false
 		}
-		gen := srv.ToolsGeneration()
-		notif := notifications.Load()
-		round()
-		if srv.ToolsGeneration() != gen+1 || notifications.Load() != notif+1 {
-			t.Fatalf("round 1 must announce once: gen=%d want %d notifications=%d want %d",
-				srv.ToolsGeneration(), gen+1, notifications.Load(), notif+1)
+		inR, rel := inRead, release
+		mu.Unlock()
+		v := gate.Load() // sampled
+		if pausing {
+			close(inR)
+			<-rel
 		}
-		gen, notif = srv.ToolsGeneration(), notifications.Load()
-		// Round 2 checks the fresh state, not a stale notice (a new round with
-		// a different baseline is needed for a new late announcement). Flip
-		// the baseline to X and back so the state is recorded again, then run
-		// the same late round: it must announce again (the round-1 notice does
-		// not cover it).
-		gate.Store(true)
-		srv.Refresh()
-		gen, notif = srv.ToolsGeneration(), notifications.Load()
-		gate.Store(false)
-		srv.Refresh()
-		gen, notif = srv.ToolsGeneration(), notifications.Load()
-		// Re-arm the pause for round 2.
-		once = sync.Once{}
+		return v
+	}), func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
+	srv := NewServer(ServerOptions{Registry: reg})
+	var notifications atomic.Int32
+	srv.OnToolsUpdated(func([]byte) { notifications.Add(1) })
+	srv.Refresh() // baseline empty
+	gen0, notif0 := srv.ToolsGeneration(), notifications.Load()
+
+	listReq, _ := NewJSONRPCRequest(1, MethodToolsList, map[string]any{})
+	round := func(label string, wantGen uint64, n int32) {
+		t.Helper()
+		mu.Lock()
+		arm = true
 		inRead = make(chan struct{})
 		release = make(chan struct{})
-		round()
-		// A late state that was already announced in round 1 is remembered
-		// (unannounced) too: the round-2 read of the same stale state may not
-		// re-announce by itself, but the next record that differs announces it.
-		gate.Store(true)
-		srv.Refresh()
-		if srv.ToolsGeneration() <= gen {
-			t.Fatalf("the change after round 2 must be recorded: gen=%d (was %d)", srv.ToolsGeneration(), gen)
+		inR, rel := inRead, release
+		mu.Unlock()
+		gate.Store(true) // X shows for the read
+		var rep []byte
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			rep, _ = srv.HandleJSONRPC(context.Background(), listReq)
+		}()
+		<-inR
+		gate.Store(false) // X vanishes before any evaluation sees it...
+		srv.Refresh()     // ...so this evaluation is a no-op that completes during the read
+		if srv.ToolsGeneration() != wantGen {
+			t.Errorf("%s: the no-op round must not record: gen=%d want %d", label, srv.ToolsGeneration(), wantGen)
 		}
-		_ = state
+		close(rel)
+		<-done
+		if !strings.Contains(string(rep), `"name":"x"`) {
+			t.Errorf("%s: the request must return the state it sampled: %s", label, rep)
+		}
+		if srv.ToolsGeneration() != wantGen+1 || notifications.Load() != n+1 {
+			t.Errorf("%s: the late response must announce once: gen=%d want %d notifications=%d want %d",
+				label, srv.ToolsGeneration(), wantGen+1, notifications.Load(), n+1)
+		}
+	}
+	round("round1", gen0, notif0)
+	round("round2", gen0+1, notif0+1)
+	// And the next real change is announced once.
+	gate.Store(true)
+	srv.Refresh()
+	if srv.ToolsGeneration() != gen0+3 || notifications.Load() != notif0+3 {
+		t.Fatalf("the next real change must be announced: gen=%d want %d notifications=%d want %d",
+			srv.ToolsGeneration(), gen0+3, notifications.Load(), notif0+3)
+	}
+}
+
+// TestOlderEvaluationDoesNotConsumeFreshRead covers review-r17 B1: the request
+// reads X after a no-op evaluation already completed, then an evaluation that
+// started BEFORE the read (it sampled the old empty state E) completes while
+// the request is in noteServed. The response announces once and remembers X;
+// the older evaluation must NOT consume X (it started before X was read).
+// Later X is really removed: the removal is announced.
+func TestOlderEvaluationDoesNotConsumeFreshRead(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{}}`)
+	var gate atomic.Bool
+	gate.Store(false) // E
+	// The evaluation that pauses has sampled the gate itself: its gate callback
+	// returns the *sampled* value (reading gate once and pausing after that).
+	var armEval, armGate atomic.Bool
+	inEval := make(chan struct{})
+	releaseEval := make(chan struct{})
+	inGate := make(chan struct{})
+	releaseGate := make(chan struct{})
+	reg := NewRegistry()
+	reg.Register(Tool{Name: "x", Description: "x", InputSchema: schema}, GateFunc(func() bool {
+		v := gate.Load()
+		if armGate.CompareAndSwap(true, false) {
+			close(inGate)
+			<-releaseGate
+			return v
+		}
+		if armEval.CompareAndSwap(true, false) {
+			// The evaluation's sample: v is the old state (E). Pause, then
+			// return the sampled v for this evaluation.
+			close(inEval)
+			<-releaseEval
+			return v
+		}
+		return gate.Load()
+	}), func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
+	srv := NewServer(ServerOptions{Registry: reg})
+	var notifications atomic.Int32
+	srv.OnToolsUpdated(func([]byte) { notifications.Add(1) })
+	srv.Refresh() // settle E (1)
+	srv.Refresh() // (1) a no-op evaluation completes
+	// (2) The evaluation starts and its gate callback samples E and pauses.
+	armEval.Store(true)
+	refreshDone := make(chan struct{})
+	go func() {
+		defer close(refreshDone)
+		srv.Refresh()
+	}()
+	<-inEval
+	// (3) X becomes visible; the request reads X and pauses in the gate.
+	gate.Store(true)
+	armGate.Store(true)
+	listReq, _ := NewJSONRPCRequest(1, MethodToolsList, map[string]any{})
+	var rep []byte
+	listDone := make(chan struct{})
+	go func() {
+		defer close(listDone)
+		rep, _ = srv.HandleJSONRPC(context.Background(), listReq)
+	}()
+	<-inGate
+	// (4) Release the request: it returns X; noteServed waits for the open
+	//     evaluation.
+	close(releaseGate)
+	time.Sleep(20 * time.Millisecond)
+	// (5) The older evaluation completes with its sampled E (a no-op). It must
+	//     not consume the fresh X.
+	close(releaseEval)
+	<-refreshDone
+	<-listDone
+	if !strings.Contains(string(rep), `"name":"x"`) {
+		t.Fatalf("the request must return the live X: %s", rep)
+	}
+	gen, notif := srv.ToolsGeneration(), notifications.Load()
+	// (6) X is really removed: the removal must be announced.
+	gate.Store(false)
+	srv.Refresh()
+	if srv.ToolsGeneration() != gen+1 || notifications.Load() != notif+1 {
+		t.Fatalf("the real removal of X must be announced (the older evaluation must not consume X): gen=%d want %d notifications=%d want %d",
+			srv.ToolsGeneration(), gen+1, notifications.Load(), notif+1)
+	}
+}
+
+// TestLateAnnouncementThenPlainRefreshIsSilent covers review-r17 S5: after a
+// late response announced its stale state, a plain Refresh of the unchanged
+// live state must not announce again (the stale state was already announced;
+// the next real change is still announced).
+func TestLateAnnouncementThenPlainRefreshIsSilent(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{}}`)
+	var gate atomic.Bool
+	gate.Store(true) // X visible
+	var arm atomic.Bool
+	inRead := make(chan struct{})
+	release := make(chan struct{})
+	reg := NewRegistry()
+	reg.Register(Tool{Name: "x", Description: "x", InputSchema: schema}, GateFunc(func() bool {
+		if arm.CompareAndSwap(true, false) {
+			v := gate.Load() // sampled: X
+			close(inRead)
+			<-release
+			return v
+		}
+		return gate.Load()
+	}), func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
+	srv := NewServer(ServerOptions{Registry: reg})
+	var notifications atomic.Int32
+	srv.OnToolsUpdated(func([]byte) { notifications.Add(1) })
+	srv.Refresh() // baseline X
+	gen0, notif0 := srv.ToolsGeneration(), notifications.Load()
+
+	// The request reads X (paused in the gate) then returns it.
+	arm.Store(true)
+	listReq, _ := NewJSONRPCRequest(1, MethodToolsList, map[string]any{})
+	var rep []byte
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rep, _ = srv.HandleJSONRPC(context.Background(), listReq)
+	}()
+	<-inRead
+	// The state flips to empty and is recorded (1 notification).
+	gate.Store(false)
+	srv.Refresh()
+	gen1, notif1 := srv.ToolsGeneration(), notifications.Load()
+	if gen1 != gen0+1 || notif1 != notif0+1 {
+		t.Fatalf("setup: the flip must be recorded once: gen=%d notifications=%d", gen1, notif1)
+	}
+	close(release)
+	<-done
+	if !strings.Contains(string(rep), `"name":"x"`) {
+		t.Fatalf("the request must return the state it sampled: %s", rep)
+	}
+	// The late response announces once.
+	if srv.ToolsGeneration() != gen1+1 || notifications.Load() != notif1+1 {
+		t.Fatalf("the late response must announce once: gen=%d want %d notifications=%d want %d",
+			srv.ToolsGeneration(), gen1+1, notifications.Load(), notif1+1)
+	}
+	gen2, notif2 := srv.ToolsGeneration(), notifications.Load()
+	// A plain Refresh of the unchanged (empty) live state is silent: the stale
+	// state was already announced.
+	srv.Refresh()
+	srv.Refresh()
+	if srv.ToolsGeneration() != gen2 || notifications.Load() != notif2 {
+		t.Fatalf("a plain Refresh after the late announcement must be silent: gen=%d want %d notifications=%d want %d",
+			srv.ToolsGeneration(), gen2, notifications.Load(), notif2)
+	}
+	// The next real change (X comes back) is still announced.
+	gate.Store(true)
+	srv.Refresh()
+	if srv.ToolsGeneration() != gen2+1 || notifications.Load() != notif2+1 {
+		t.Fatalf("the next real change must be announced: gen=%d want %d notifications=%d want %d",
+			srv.ToolsGeneration(), gen2+1, notifications.Load(), notif2+1)
 	}
 }

@@ -128,15 +128,37 @@ type Server struct {
 	// start). openDone is closed and replaced whenever openSeq returns to 0.
 	openSeq  int
 	openDone chan struct{}
-	// unannounced holds hashes returned by tools/list responses that the
-	// recorded baseline does not reflect: the next evaluation's record
-	// compares against them and announces the difference. Guarded by mu.
-	unannounced map[string]struct{}
-	// lateEpoch counts the stale-state announcements made by late responses in
-	// the current round; a read remembers the epoch when it sampled
-	// completedSeq. Cleared whenever the baseline records a change. Guarded by
-	// mu.
-	lateEpoch uint64
+	// evalSeq counts STARTED evaluations (bumped in beginEval). An evaluation
+	// whose start is older than a request's capture may have sampled a state
+	// older than the request's own (review-r17 B1): its record must not
+	// consume the request's unannounced state.
+	evalSeq uint64
+	// curStart / lastCompletedStart are the evalSeq of the evaluation in
+	// progress and of the most recently completed one: a completion whose
+	// start is after the request's sample came from an evaluation that began
+	// after the read and recorded while it was running (a "truly late" read).
+	curStart           uint64
+	lastCompletedStart uint64
+	// unannounced maps a served state (not reflected by the recorded
+	// baseline) to the evalSeq at which its entry was recorded. A record by
+	// an evaluation that started before the entry was written (evalSeq <=
+	// the entry's value) cannot judge it (it sampled before the read) and
+	// leaves the entry alone. A record by a newer evaluation compares the
+	// state with the baseline and announces a difference — except for a
+	// state that a late response already announced as truly stale
+	// (announcedOk): its re-list was sent, the plain settle is silent.
+	unannounced map[string]unannouncedEntry
+	// lateAnnounced records, per stale state h, the completedSeq batch at
+	// which a late response announced it (review-r17 S4): responses that
+	// crossed the same completed evaluation(s) dedupe; a NEW completion (a
+	// new batch) is announced again.
+	lateAnnounced map[string]uint64
+}
+
+// unannouncedEntry is one served-but-unrecorded state (see Server.unannounced).
+type unannouncedEntry struct {
+	at          uint64 // evalSeq when the entry was recorded
+	announcedOk bool   // a late response already announced this stale state
 }
 
 // NewServer constructs a Server bound to opts.Registry (creating one if nil).
@@ -166,7 +188,8 @@ func NewServer(opts ServerOptions) *Server {
 		enabledCtxFn:    opts.EnabledCtx,
 		capture:         opts.Capture,
 		onLog:           opts.OnLog,
-		unannounced:     make(map[string]struct{}),
+		unannounced:     make(map[string]unannouncedEntry),
+		lateAnnounced:   make(map[string]uint64),
 		openDone:        make(chan struct{}),
 	}
 	// Install the registry listeners FIRST (review-r11 B1), then align the
@@ -187,8 +210,8 @@ func NewServer(opts ServerOptions) *Server {
 	s.beginEval()
 	s.lastVisibleHash = s.visibleHash(context.Background())
 	s.mu.Lock()
-	s.unannounced = make(map[string]struct{})
-	s.lateEpoch = 0
+	s.unannounced = make(map[string]unannouncedEntry)
+	s.lateAnnounced = make(map[string]uint64)
 	s.completedSeq++ // an evaluation completed
 	s.endEvalLocked()
 	s.mu.Unlock()
@@ -321,6 +344,8 @@ func (s *Server) beginEval() {
 		s.openDone = make(chan struct{})
 	}
 	s.openSeq++
+	s.evalSeq++ // this evaluation's start sequence
+	s.curStart = s.evalSeq
 	s.mu.Unlock()
 }
 
@@ -329,6 +354,7 @@ func (s *Server) beginEval() {
 // evaluation is left in progress.
 func (s *Server) endEvalLocked() {
 	s.openSeq--
+	s.lastCompletedStart = s.curStart
 	if s.openSeq == 0 {
 		close(s.openDone)
 	}
@@ -417,88 +443,107 @@ func (s *Server) recordHashLocked(h string) (listeners []func([]byte), emit bool
 	if h == "" {
 		return nil, false
 	}
-	changed := h != s.lastVisibleHash || s.unannouncedLocked(h)
-	s.unannounced = make(map[string]struct{}) // whatever was read is about to be brought up to date
+	// The stale states that this evaluation is allowed to judge: only those
+	// read before this evaluation started (startedAt < evalSeq). A state read
+	// after this evaluation started (its entry was recorded at a later
+	// evalSeq) is not consumed here: this evaluation sampled before the read
+	// (review-r17 B1).
+	changed := h != s.lastVisibleHash
+	for st, entry := range s.unannounced {
+		if entry.at >= s.evalSeq {
+			continue // read after this evaluation started: not ours to judge
+		}
+		if st != h && !entry.announcedOk {
+			changed = true
+		}
+		delete(s.unannounced, st)
+	}
 	if !changed {
 		return nil, false
 	}
 	s.lastVisibleHash = h
 	s.lastVisibleGen++
-	s.lateEpoch = 0 // a fresh round of late-reading announcements
 	return append([]func([]byte){}, s.onToolsUpdated...), true
 }
 
-// unannouncedLocked reports whether some state a tools/list response has
-// already returned differs from the baseline being recorded now (caller holds
-// s.mu).
-func (s *Server) unannouncedLocked(h string) bool {
-	for u := range s.unannounced {
-		if u != h {
-			return true
-		}
-	}
-	return false
-}
-
 // noteServed reconciles a tools/list response with hash h that started when
-// the completed-evaluation counter was seq (review-r15/r16 B1). The client
-// may now hold h.
+// the completed-evaluation counter was seq (sampled before the read, together
+// with the baseline and the started-evaluation counter). The client may now
+// hold h.
 //
 //   - h == the recorded baseline: the client is in sync, nothing to do.
-//   - h is not the baseline:
-//   - the response is a LATE one when an evaluation completed during the
-//     read (completedSeq != seq) AND the response's state was captured
-//     before that evaluation recorded (lateEpoch == epoch). It is
-//     announced once for the round (lateEpoch++).
-//   - in every other case (no evaluation completed during the read, or the
-//     evaluation that completed ran BEFORE the request pinned its state —
-//     epoch unchanged) the state is still live for this client: it is
-//     remembered in unannounced so the next record that changes the
-//     baseline announces the difference. Nothing is dropped here: a later
-//     real change of this state (e.g. its removal) is still announced.
-//
-// The baseline is never moved by a response: it stays the authoritative
-// recorded state. If an evaluation is in progress when the response finishes,
-// the response waits for its completion and re-checks (the linearisation point
-// is completion).
-func (s *Server) noteServed(h string, seq uint64) {
+//   - completedSeq != seq (an evaluation completed during the read) and h is
+//     not the baseline: the response is late. It announces a re-list once per
+//     completion batch for h (lateAnnounced), WITHOUT moving the baseline. A
+//     truly-late state (the completion changed the baseline during the read,
+//     or began after the read sampled) is marked announcedOk: a later plain
+//     settle of the unchanged live state stays silent (review-r17 S5).
+//   - in every case the state is remembered in unannounced with the evalSeq
+//     of its record: a FRESH evaluation (one that started after the entry was
+//     written) compares it against the baseline and announces a later real
+//     change (e.g. its removal); an OLDER evaluation (started before the
+//     entry was written) does not consume it (review-r17 B1).
+//   - an evaluation in progress is waited for before deciding (the
+//     linearisation point for completedSeq is completion).
+func (s *Server) noteServed(h string, seq uint64, baselineBefore string, started uint64) {
 	if h == "" {
 		return
 	}
 	s.mu.Lock()
-	epoch := s.lateEpoch
 	for {
 		if h == s.lastVisibleHash {
 			s.mu.Unlock()
 			return
 		}
-		if s.completedSeq != seq && s.lateEpoch == epoch {
-			// A state-changing evaluation completed during the read: the
-			// response is late — announce the re-list once for this round.
-			// The state is ALSO remembered: the evaluation that completed may
-			// have sampled the state BEFORE this request pinned h (an
-			// evaluation that started earlier), so h can still be the live
-			// state; a later real change of h must still be announced.
-			s.unannounced[h] = struct{}{}
-			s.lateEpoch++
-			s.lastVisibleGen++ // the invalidation itself is announced
-			listeners := append([]func([]byte){}, s.onToolsUpdated...)
+		// Remember the state for a fresh evaluation (idempotent: the first
+		// record's evalSeq sticks).
+		entry, seen := s.unannounced[h]
+		if !seen {
+			entry = unannouncedEntry{at: s.evalSeq}
+		}
+		if s.completedSeq != seq {
+			// An evaluation completed during the read: the response is late.
+			// It announces a re-list once per completion for h (lateAnnounced):
+			// responses that crossed the same completed evaluation dedupe; a
+			// new completion is announced again. The recorded baseline may
+			// have changed meanwhile: if it did, the stale state's re-list was
+			// sent and a plain settle of the unchanged live state stays silent
+			// (announcedOk). If the completion was a no-op (the baseline did
+			// not change), h may still be live: a later real change of it must
+			// be announced.
+			batch := s.completedSeq
+			if s.lateAnnounced[h] < batch || s.lastVisibleHash != baselineBefore {
+				s.lateAnnounced[h] = batch
+				// "Truly late": the completion changed the baseline while the
+				// read was running, or the evaluation began after the read
+				// sampled (it recorded while the read was running) — the state
+				// h was superseded, its re-list was sent, and a later plain
+				// settle of the unchanged live state stays silent. Otherwise
+				// (an evaluation that began before the read sampled the old
+				// state and completed as a no-op) h may still be live: a later
+				// real change of h must be announced.
+				entry.announcedOk = s.lastVisibleHash != baselineBefore || s.lastCompletedStart > started
+				s.unannounced[h] = entry
+				s.lastVisibleGen++ // the invalidation itself is announced
+				listeners := append([]func([]byte){}, s.onToolsUpdated...)
+				s.mu.Unlock()
+				s.notifyUpdated(listeners)
+				return
+			}
+			s.unannounced[h] = entry
 			s.mu.Unlock()
-			s.notifyUpdated(listeners)
 			return
 		}
+		s.unannounced[h] = entry
 		if s.openSeq > 0 {
-			// An evaluation is in progress: its outcome decides whether this
-			// response is superseded.
+			// An evaluation is in progress: wait for its completion, then
+			// re-decide with the same sampled seq/epoch.
 			wait := s.openDone
 			s.mu.Unlock()
 			<-wait
 			s.mu.Lock()
 			continue
 		}
-		// The state is not recorded yet (a publish in progress, or a state the
-		// server never recorded): the next record compares against it.
-		s.unannounced[h] = struct{}{}
 		s.mu.Unlock()
 		return
 	}
@@ -588,10 +633,12 @@ func (s *Server) HandleJSONRPC(ctx context.Context, data []byte) ([]byte, bool) 
 		// an evaluation completed is a late response.
 		s.mu.Lock()
 		seq := s.completedSeq
+		baselineAtStart := s.lastVisibleHash
+		started := s.evalSeq
 		s.mu.Unlock()
 		reqCtx := s.requestContext(ctx)
 		tools := s.visibleTools(reqCtx)
-		s.noteServed(hashTools(tools), seq)
+		s.noteServed(hashTools(tools), seq, baselineAtStart, started)
 		return marshalReplyResult(in.ID, map[string]any{"tools": tools}), true
 
 	case MethodToolsCall:
