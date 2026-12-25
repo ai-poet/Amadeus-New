@@ -814,10 +814,13 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 		return host.CapabilitiesSnapshot{}, fmt.Errorf("save systemCapabilities: %w", err)
 	}
 	cp := next
-	s.capsHolder.Store(&cp)
+	// Bump the revision BEFORE publishing the new capabilities: a reader that
+	// sees the old revision with the new snapshot re-lists once more (harmless),
+	// whereas bumping after could let a gate read straddle the swap unseen.
 	if s.capsRevision != nil {
 		s.capsRevision.Add(1)
 	}
+	s.capsHolder.Store(&cp)
 	init, lastErr := s.probeMcp()
 	s.setMCPState(init, lastErr)
 	// The reminders master switch is an input to the scheduler. Reconcile it
