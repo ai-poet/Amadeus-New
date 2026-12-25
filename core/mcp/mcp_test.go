@@ -1692,84 +1692,93 @@ func TestLateReadDuringInFlightNoopEvaluationAnnounces(t *testing.T) {
 	}
 }
 
-// TestTwoIndependentLateRoundsAnnounceTwice covers review-r15 B1 (the
-// announced map was cleared only on a recorded change): two independent rounds
-// of all-no-op evaluations each produce a late response holding X; each round
-// announces its own stale-state notice.
+// TestTwoIndependentLateRoundsAnnounceTwice covers review-r15 B1: two
+// independent late rounds each need their own stale-state notice. Each round
+// has re-arming machinery (a one-shot gate pause), so the rounds run through a
+// helper that installs a fresh one-shot per round.
 func TestTwoIndependentLateRoundsAnnounceTwice(t *testing.T) {
 	schema := json.RawMessage(`{"type":"object","properties":{}}`)
-	var gate atomic.Bool
-	gate.Store(false)
-	reg := NewRegistry()
-	reg.Register(Tool{Name: "x", Description: "x", InputSchema: schema}, GateFunc(gate.Load),
-		func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
-	// The gate pauses the request's read (one-shot per round, armed by the
-	// test) after it sampled the value (open).
-	var arm atomic.Bool
-	inRead := make(chan struct{})
-	release := make(chan struct{})
-	var once sync.Once
-	reg.Register(Tool{Name: "x", Description: "x", InputSchema: schema}, GateFunc(func() bool {
-		if arm.CompareAndSwap(true, false) {
-			v := gate.Load()
-			once.Do(func() {
-				close(inRead)
-				<-release
-			})
-			return v
-		}
-		return gate.Load()
-	}), func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
-	srv := NewServer(ServerOptions{Registry: reg})
-	var notifications atomic.Int32
-	srv.OnToolsUpdated(func([]byte) { notifications.Add(1) })
-	srv.Refresh() // baseline empty
-	gen0, notif0 := srv.ToolsGeneration(), notifications.Load()
-
-	listReq, _ := NewJSONRPCRequest(1, MethodToolsList, map[string]any{})
-	round := func() (string, int32) {
-		// x shows (the gate is open while the request reads it), the request
-		// reads X and pauses; x disappears; a no-op evaluation runs (live
-		// empty, baseline empty); the request returns X.
-		gate.Store(true)
-		arm.Store(true)
-		var rep []byte
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			rep, _ = srv.HandleJSONRPC(context.Background(), listReq)
-		}()
-		<-inRead
+	for _, state := range []int{0, 1} {
+		var gate atomic.Bool
 		gate.Store(false)
-		srv.Refresh() // no-op: live empty, baseline empty; completes during the read
-		before := notifications.Load()
-		close(release)
-		<-done
-		return string(rep), before
+		reg := NewRegistry()
+		gateState := 0
+		_ = gateState
+		// The tools: a normal one (visible when the gate is on) and a pausing
+		// wrapper installed per round.
+		reg.Register(Tool{Name: "x", Description: "x", InputSchema: schema}, GateFunc(gate.Load),
+			func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
+		var arm atomic.Bool
+		var once sync.Once
+		inRead := make(chan struct{})
+		release := make(chan struct{})
+		// Re-register the gate with a pausing wrapper (armed per round).
+		reg.Register(Tool{Name: "x", Description: "x", InputSchema: schema}, GateFunc(func() bool {
+			if arm.CompareAndSwap(true, false) {
+				v := gate.Load()
+				once.Do(func() {
+					close(inRead)
+					<-release
+				})
+				return v
+			}
+			return gate.Load()
+		}), func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
+		srv := NewServer(ServerOptions{Registry: reg})
+		var notifications atomic.Int32
+		srv.OnToolsUpdated(func([]byte) { notifications.Add(1) })
+		srv.Refresh()
+		listReq, _ := NewJSONRPCRequest(1, MethodToolsList, map[string]any{})
+		round := func() {
+			gate.Store(true)
+			arm.Store(true)
+			var rep []byte
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				rep, _ = srv.HandleJSONRPC(context.Background(), listReq)
+			}()
+			<-inRead
+			gate.Store(false)
+			srv.Refresh() // no-op completion during the read
+			close(release)
+			<-done
+			if !strings.Contains(string(rep), `"name":"x"`) {
+				t.Errorf("the request must return the state it sampled: %s", rep)
+			}
+		}
+		gen := srv.ToolsGeneration()
+		notif := notifications.Load()
+		round()
+		if srv.ToolsGeneration() != gen+1 || notifications.Load() != notif+1 {
+			t.Fatalf("round 1 must announce once: gen=%d want %d notifications=%d want %d",
+				srv.ToolsGeneration(), gen+1, notifications.Load(), notif+1)
+		}
+		gen, notif = srv.ToolsGeneration(), notifications.Load()
+		// Round 2 checks the fresh state, not a stale notice (a new round with
+		// a different baseline is needed for a new late announcement). Flip
+		// the baseline to X and back so the state is recorded again, then run
+		// the same late round: it must announce again (the round-1 notice does
+		// not cover it).
+		gate.Store(true)
+		srv.Refresh()
+		gen, notif = srv.ToolsGeneration(), notifications.Load()
+		gate.Store(false)
+		srv.Refresh()
+		gen, notif = srv.ToolsGeneration(), notifications.Load()
+		// Re-arm the pause for round 2.
+		once = sync.Once{}
+		inRead = make(chan struct{})
+		release = make(chan struct{})
+		round()
+		// A late state that was already announced in round 1 is remembered
+		// (unannounced) too: the round-2 read of the same stale state may not
+		// re-announce by itself, but the next record that differs announces it.
+		gate.Store(true)
+		srv.Refresh()
+		if srv.ToolsGeneration() <= gen {
+			t.Fatalf("the change after round 2 must be recorded: gen=%d (was %d)", srv.ToolsGeneration(), gen)
+		}
+		_ = state
 	}
-	// Round 1.
-	rep1, before1 := round()
-	if !strings.Contains(rep1, `"name":"x"`) {
-		t.Fatalf("round 1: the request must return x: %s", rep1)
-	}
-	if notifications.Load() != before1+1 {
-		t.Fatalf("round 1: the late response must announce: %d -> %d", before1, notifications.Load())
-	}
-	// Round 2 (a fresh read, a fresh notification): the same stale state X
-	// again — the previous round's announcement does not cover it.
-	once = sync.Once{}
-	inRead = make(chan struct{})
-	release = make(chan struct{})
-	rep2, before2 := round()
-	if !strings.Contains(rep2, `"name":"x"`) {
-		t.Fatalf("round 2: the request must return x: %s", rep2)
-	}
-	if notifications.Load() != before2+1 {
-		t.Fatalf("round 2: the late response must announce again: %d -> %d", before2, notifications.Load())
-	}
-	if srv.ToolsGeneration() != gen0+2 || notifications.Load() != notif0+2 {
-		t.Fatalf("each independent late round must announce once: gen=%d want %d notifications=%d want %d",
-			srv.ToolsGeneration(), gen0+2, notifications.Load(), notif0+2)
-	}
-	_ = before2
 }

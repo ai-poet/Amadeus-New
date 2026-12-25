@@ -441,23 +441,26 @@ func (s *Server) unannouncedLocked(h string) bool {
 }
 
 // noteServed reconciles a tools/list response with hash h that started when
-// the completed-evaluation counter was seq (review-r15 B1). The client may
-// now hold h.
+// the completed-evaluation counter was seq (review-r15/r16 B1). The client
+// may now hold h.
 //
 //   - h == the recorded baseline: the client is in sync, nothing to do.
-//   - completedSeq != seq (an evaluation finished during the read, even a
-//     no-op one) and h is not the baseline: the response is late — the state
-//     it holds may have been superseded, and no later evaluation is guaranteed
-//     to look at it. The response announces a re-list once per late round
-//     (lateEpoch), WITHOUT touching the baseline: the baseline stays the
-//     authoritative recorded state, so the next real change back to a
-//     previously recorded state is still announced.
-//   - if an evaluation is in progress when the response finishes (openSeq >
-//     the value it saw): wait for it to complete and re-check against the
-//     completion counter — the linearisation point is completion, not start.
-//   - otherwise (no evaluation finished during the read): the state is merely
-//     not recorded yet; the next evaluation compares its record with it
-//     (unannounced) and announces the difference.
+//   - h is not the baseline:
+//   - the response is a LATE one when an evaluation completed during the
+//     read (completedSeq != seq) AND the response's state was captured
+//     before that evaluation recorded (lateEpoch == epoch). It is
+//     announced once for the round (lateEpoch++).
+//   - in every other case (no evaluation completed during the read, or the
+//     evaluation that completed ran BEFORE the request pinned its state —
+//     epoch unchanged) the state is still live for this client: it is
+//     remembered in unannounced so the next record that changes the
+//     baseline announces the difference. Nothing is dropped here: a later
+//     real change of this state (e.g. its removal) is still announced.
+//
+// The baseline is never moved by a response: it stays the authoritative
+// recorded state. If an evaluation is in progress when the response finishes,
+// the response waits for its completion and re-checks (the linearisation point
+// is completion).
 func (s *Server) noteServed(h string, seq uint64) {
 	if h == "" {
 		return
@@ -469,16 +472,19 @@ func (s *Server) noteServed(h string, seq uint64) {
 			s.mu.Unlock()
 			return
 		}
-		if s.completedSeq != seq {
-			if s.lateEpoch == epoch {
-				s.lateEpoch++
-				s.lastVisibleGen++ // the invalidation itself is announced
-				listeners := append([]func([]byte){}, s.onToolsUpdated...)
-				s.mu.Unlock()
-				s.notifyUpdated(listeners)
-				return
-			}
+		if s.completedSeq != seq && s.lateEpoch == epoch {
+			// A state-changing evaluation completed during the read: the
+			// response is late — announce the re-list once for this round.
+			// The state is ALSO remembered: the evaluation that completed may
+			// have sampled the state BEFORE this request pinned h (an
+			// evaluation that started earlier), so h can still be the live
+			// state; a later real change of h must still be announced.
+			s.unannounced[h] = struct{}{}
+			s.lateEpoch++
+			s.lastVisibleGen++ // the invalidation itself is announced
+			listeners := append([]func([]byte){}, s.onToolsUpdated...)
 			s.mu.Unlock()
+			s.notifyUpdated(listeners)
 			return
 		}
 		if s.openSeq > 0 {
@@ -490,7 +496,8 @@ func (s *Server) noteServed(h string, seq uint64) {
 			s.mu.Lock()
 			continue
 		}
-		// Nothing completed during the read: the next record compares.
+		// The state is not recorded yet (a publish in progress, or a state the
+		// server never recorded): the next record compares against it.
 		s.unannounced[h] = struct{}{}
 		s.mu.Unlock()
 		return
