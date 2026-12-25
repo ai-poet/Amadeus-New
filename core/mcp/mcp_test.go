@@ -1004,11 +1004,11 @@ func TestServerRefreshDoesNotHoldLockDuringCapture(t *testing.T) {
 func finishCommit(p PublishCommit) { p.Finish() }
 
 // TestServedButUnrecordedListingStillAnnouncesChange covers review-r11/r12/r13
-// B1: a tools/list request reads a state that is not recorded (the shell
-// published it, CommitPublish has not run). The read does not announce by
-// itself (no recorded change happened); the next evaluation compares its
-// record with the state that was read and announces the difference. A repeat
-// read of the same recorded state is silent.
+// B1: a tools/list request reads a state the baseline does not reflect (the
+// shell published it, CommitPublish has not run). Reading alone does not
+// announce; the state is remembered and the next record compares against it:
+// when the read state disappears before any recording (a dynamic tool is
+// unregistered), the reconciliation announces the change once.
 func TestServedButUnrecordedListingStillAnnouncesChange(t *testing.T) {
 	schema := json.RawMessage(`{"type":"object","properties":{}}`)
 	var gate atomic.Bool
@@ -1282,13 +1282,86 @@ func TestLateResponseDoesNotRollBackTheBaseline(t *testing.T) {
 	}
 }
 
-// TestPublishNotificationIsNotStolenByConcurrentList covers review-r13 S1: a
-// tools/list response that reads the newly published state while the publish
-// is registered (CommitPublish done, Finish not yet called) must not announce
-// the change itself: the publish's deferred notification is the one that
-// carries it (after the publisher released its locks). Without the publish
-// window the read would announce it early and be the only notification.
-func TestPublishNotificationIsNotStolenByConcurrentList(t *testing.T) {
+// TestLateResponseAnnouncesWithoutRollingBack covers review-r13 B1 and
+// review-r14 S3: a request that pinned the OLD state X, reads X after a
+// recorded change to the empty state happened, must announce a re-list once
+// itself (the publish that recorded the change already notified once but was
+// before this read), and the baseline stays the recorded state: the next real
+// change back to X is announced too.
+//
+// The late request runs in its own goroutine and is paused inside the read
+// (its gate sampled the value before the pause) while the change is recorded
+// by a publish in the main goroutine.
+func TestLateResponseAnnouncesWithoutRollingBack(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{}}`)
+	var gate atomic.Bool
+	gate.Store(false)
+	var arm atomic.Bool
+	inRead := make(chan struct{})
+	release := make(chan struct{})
+	reg := NewRegistry()
+	reg.Register(Tool{Name: "x", Description: "x", InputSchema: schema}, GateFunc(func() bool {
+		if arm.CompareAndSwap(true, false) {
+			v := gate.Load()
+			close(inRead)
+			<-release
+			return v
+		}
+		return gate.Load()
+	}), func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
+	srv := NewServer(ServerOptions{Registry: reg})
+	var notifications atomic.Int32
+	srv.OnToolsUpdated(func([]byte) { notifications.Add(1) })
+	srv.Refresh()
+	gate.Store(true)
+	finishCommit(srv.CommitPublish()) // record X and announce
+	gen, notif := srv.ToolsGeneration(), notifications.Load()
+
+	// The request starts reading X and pauses inside the gate evaluation.
+	arm.Store(true)
+	listReq, _ := NewJSONRPCRequest(1, MethodToolsList, map[string]any{})
+	var rep []byte
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rep, _ = srv.HandleJSONRPC(context.Background(), listReq)
+	}()
+	<-inRead
+	// A publish records the empty state (one announcement), while the request
+	// is paused holding X.
+	gate.Store(false)
+	finishCommit(srv.CommitPublish())
+	if srv.ToolsGeneration() != gen+1 || notifications.Load() != notif+1 {
+		t.Fatalf("setup: the flip must be recorded once: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
+	}
+	gen, notif = srv.ToolsGeneration(), notifications.Load()
+	close(release)
+	<-done
+	if !strings.Contains(string(rep), `"name":"x"`) {
+		t.Fatalf("the request must return the state it read: %s", rep)
+	}
+	// The late response announces once (from its own goroutine), without
+	// rolling the baseline back to X.
+	if srv.ToolsGeneration() != gen+1 || notifications.Load() != notif+1 {
+		t.Fatalf("the late response must announce once: gen=%d want %d notifications=%d want %d",
+			srv.ToolsGeneration(), gen+1, notifications.Load(), notif+1)
+	}
+	gen, notif = srv.ToolsGeneration(), notifications.Load()
+	// Reopening (the real change back to X) is announced: the baseline is the
+	// recorded empty state, not the late response's X.
+	gate.Store(true)
+	finishCommit(srv.CommitPublish())
+	if srv.ToolsGeneration() != gen+1 || notifications.Load() != notif+1 {
+		t.Fatalf("the real change back to X must be announced: gen=%d want %d notifications=%d want %d",
+			srv.ToolsGeneration(), gen+1, notifications.Load(), notif+1)
+	}
+}
+
+// TestPublishFinishWithoutListenersDoesNotLeak covers review-r14 B2: a publish
+// that recorded a change without any listener still settles when Finish is
+// called (the depth bookkeeping must not leak); a listener registered
+// afterwards sees the next real change.
+func TestPublishFinishWithoutListenersDoesNotLeak(t *testing.T) {
 	schema := json.RawMessage(`{"type":"object","properties":{}}`)
 	var gate atomic.Bool
 	gate.Store(false)
@@ -1296,37 +1369,21 @@ func TestPublishNotificationIsNotStolenByConcurrentList(t *testing.T) {
 	reg.Register(Tool{Name: "x", Description: "x", InputSchema: schema}, GateFunc(gate.Load),
 		func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
 	srv := NewServer(ServerOptions{Registry: reg})
+	srv.Refresh()
+	// A real change with NO listener registered, properly finished.
+	gate.Store(true)
+	srv.CommitPublish().Finish()
+	gen1 := srv.ToolsGeneration()
+	if gen1 != 1 {
+		t.Fatalf("expected one recorded change: gen=%d", gen1)
+	}
+	// Later a listener appears; its next real change is announced.
 	var notifications atomic.Int32
 	srv.OnToolsUpdated(func([]byte) { notifications.Add(1) })
+	gate.Store(false)
 	srv.Refresh()
-	gen0, notif0 := srv.ToolsGeneration(), notifications.Load()
-
-	// Publish the visible state: CommitPublish registers it, Finish has not
-	// run yet (the publisher still holds its own lock).
-	gate.Store(true)
-	commit := srv.CommitPublish()
-	if notifications.Load() != notif0 {
-		t.Fatalf("CommitPublish must not notify before Finish: %d", notifications.Load())
-	}
-	// A list request reads the new state and completes while the publish is
-	// registered: it must not steal the notification.
-	listReq, _ := NewJSONRPCRequest(1, MethodToolsList, map[string]any{})
-	rep, _ := srv.HandleJSONRPC(context.Background(), listReq)
-	if !strings.Contains(string(rep), `"name":"x"`) {
-		t.Fatalf("the list must return the published state: %s", rep)
-	}
-	if notifications.Load() != notif0 {
-		t.Fatalf("a list during the publish window must not announce: %d", notifications.Load())
-	}
-	// Finish sends the publish's notification (once).
-	commit.Finish()
-	if notifications.Load() != notif0+1 || srv.ToolsGeneration() != gen0+1 {
-		t.Fatalf("Finish must announce the publish once: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
-	}
-	gen1, notif1 := srv.ToolsGeneration(), notifications.Load()
-	// A later read of the recorded state is silent.
-	if _, _ = srv.HandleJSONRPC(context.Background(), listReq); srv.ToolsGeneration() != gen1 || notifications.Load() != notif1 {
-		t.Fatalf("reading the recorded state must be silent: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
+	if srv.ToolsGeneration() != gen1+1 || notifications.Load() != 1 {
+		t.Fatalf("the change after late subscription must be announced: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
 	}
 }
 
@@ -1378,5 +1435,75 @@ func TestNoopRefreshDuringReadDoesNotAnnounce(t *testing.T) {
 	if srv.ToolsGeneration() != gen0 || notifications.Load() != notif0 {
 		t.Fatalf("a no-op Refresh across a read must not announce: gen=%d want %d notifications=%d want %d",
 			srv.ToolsGeneration(), gen0, notifications.Load(), notif0)
+	}
+}
+
+// TestLateReadAfterCaptureSeesRecordedChange covers review-r14 B1: the change
+// counter is sampled BEFORE the configuration is captured, so a request that
+// pinned the old generation (X visible) and reads after a recorded change to
+// the empty state sees that recorded change and announces its stale response
+// itself (once). The baseline is not rolled back.
+func TestLateReadAfterCaptureSeesRecordedChange(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{}}`)
+	var live atomic.Int32 // 1: X visible, 0: hidden
+	live.Store(1)
+	reg := NewRegistry()
+	reg.Register(Tool{Name: "x", Description: "x", InputSchema: schema}, PinningGate(func(gen any, pinned bool) bool {
+		if pinned {
+			if v, ok := gen.(*int32); ok && v != nil {
+				return *v == 1
+			}
+		}
+		return live.Load() == 1
+	}), func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
+	genX := int32(1)
+	// The Capture pauses armed requests and returns the X generation (pinned).
+	inCapture := make(chan struct{})
+	release := make(chan struct{})
+	var armed atomic.Bool
+	srv := NewServer(ServerOptions{
+		Registry: reg,
+		Capture: func() any {
+			if armed.CompareAndSwap(true, false) {
+				close(inCapture)
+				<-release
+				return &genX
+			}
+			return live.Load()
+		},
+	})
+	var notifications atomic.Int32
+	srv.OnToolsUpdated(func([]byte) { notifications.Add(1) })
+	srv.Refresh()
+	gen0, notif0 := srv.ToolsGeneration(), notifications.Load()
+
+	// The request samples seq (before the Capture) and pauses in the Capture.
+	armed.Store(true)
+	listReq, _ := NewJSONRPCRequest(1, MethodToolsList, map[string]any{})
+	var rep []byte
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rep, _ = srv.HandleJSONRPC(context.Background(), listReq)
+	}()
+	<-inCapture
+	// A publish records the empty state while the request is paused.
+	live.Store(0)
+	finishCommit(srv.CommitPublish())
+	if srv.ToolsGeneration() != gen0+1 || notifications.Load() != notif0+1 {
+		t.Fatalf("setup: the flip must be recorded once: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
+	}
+	gen, notif := srv.ToolsGeneration(), notifications.Load()
+	close(release)
+	<-done
+	if !strings.Contains(string(rep), `"name":"x"`) {
+		t.Fatalf("the request must return the pinned state X: %s", rep)
+	}
+	// The response holds X while the recorded baseline is empty: it announces
+	// itself once (the counter was sampled before the Capture, so the recorded
+	// change is seen).
+	if srv.ToolsGeneration() != gen+1 || notifications.Load() != notif+1 {
+		t.Fatalf("the late response must announce once: gen=%d want %d notifications=%d want %d",
+			srv.ToolsGeneration(), gen+1, notifications.Load(), notif+1)
 	}
 }

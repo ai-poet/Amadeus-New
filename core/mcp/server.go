@@ -113,30 +113,21 @@ type Server struct {
 	lastVisibleGen  uint64
 	onToolsUpdated  []func(msg []byte)
 
-	// changeSeq counts every RECORDED visible-set change (the evaluations that
-	// bumped lastVisibleGen), under evalMu. A tools/list request snapshots it
-	// before reading and compares it after (review-r13 B1, review-r13 S2): a
-	// no-op evaluation does not move it, so reading across an unchanged refresh
-	// is silent; reading across a real change may have returned a stale state.
-	changeSeq uint64
-	// unannounced holds the hashes a tools/list request returned that the
-	// recorded baseline does not reflect. It is announced by the response
-	// itself (when the read crossed a recorded change: an evaluation that
-	// recorded during the read may have missed the state the request holds) or
-	// by the next evaluation (whose record compares against it). Guarded by
-	// mu.
+	// evalSeq counts EVERY evaluation (Refresh, CommitPublish, the NewServer
+	// alignment) — including no-op ones — under evalMu. A tools/list request
+	// snapshots it BEFORE reading (before Capture) and compares it after: an
+	// evaluation that completed during the read means the state the request
+	// returned may have been superseded (review-r14 B1).
+	evalSeq uint64
+	// unannounced holds hashes returned by tools/list responses that the
+	// recorded baseline does not reflect: the next evaluation's record
+	// compares against them and announces the difference. Guarded by mu.
 	unannounced map[string]struct{}
-	// inRead counts tools/list requests currently reading (passing their state
-	// to noteServed). While a publish is registered (CommitPublish from the
-	// publish start to its Finish) a response's own announcement waits until
-	// the publish is finished: the publish's deferred notification is the one
-	// that must carry the change, and it runs after the publisher released its
-	// locks (review-r13 S1).
-	inRead       int
-	publishDepth int
-	// publishDone is closed (and replaced) when the last in-flight publish's
-	// Finish completed; readers waiting for it re-check the announcement.
-	publishDone chan struct{}
+	// announced holds hashes whose stale-state announcement was already sent
+	// by a late response: a second late response for the same state is silent.
+	// Cleared whenever the baseline records a change (a fresh round). Guarded
+	// by mu.
+	announced map[string]struct{}
 }
 
 // NewServer constructs a Server bound to opts.Registry (creating one if nil).
@@ -167,7 +158,7 @@ func NewServer(opts ServerOptions) *Server {
 		capture:         opts.Capture,
 		onLog:           opts.OnLog,
 		unannounced:     make(map[string]struct{}),
-		publishDone:     make(chan struct{}),
+		announced:       make(map[string]struct{}),
 	}
 	// Install the registry listeners FIRST (review-r11 B1), then align the
 	// baseline under evalMu: a registry change that lands while the first
@@ -184,9 +175,13 @@ func NewServer(opts ServerOptions) *Server {
 		s.Refresh()
 	})
 	s.evalMu.Lock()
+	s.mu.Lock()
+	s.evalSeq++
+	s.mu.Unlock()
 	s.lastVisibleHash = s.visibleHash(context.Background())
 	s.mu.Lock()
 	s.unannounced = make(map[string]struct{})
+	s.announced = make(map[string]struct{})
 	s.mu.Unlock()
 	s.evalMu.Unlock()
 	return s
@@ -295,6 +290,9 @@ func (s *Server) OnToolsUpdated(fn func(msg []byte)) {
 //   - They may call lock-free or s.mu-only accessors such as ToolsGeneration.
 func (s *Server) Refresh() {
 	s.evalMu.Lock()
+	s.mu.Lock()
+	s.evalSeq++
+	s.mu.Unlock()
 	h := s.visibleHash(context.Background())
 	s.mu.Lock()
 	listeners, emit := s.recordHashLocked(h)
@@ -334,12 +332,14 @@ type PublishCommit struct {
 // AFTER releasing every lock of the caller (the shell's publish mutex, in
 // particular): listeners must never run while the caller holds its own locks.
 func (p PublishCommit) Finish() {
-	if p.server == nil || len(p.listeners) == 0 || p.finished == nil {
+	if p.server == nil || p.finished == nil {
 		return
 	}
 	if !p.finished.CompareAndSwap(false, true) {
 		return
 	}
+	// Always settle the publish state, even when there is no listener to
+	// notify (review-r14 B2).
 	defer p.server.endPublish()
 	p.server.notifyUpdated(p.listeners)
 }
@@ -367,6 +367,9 @@ func (s *Server) CommitPublish() PublishCommit {
 	// therefore cannot record a newer baseline that this capture would then
 	// overwrite. Capture and the gates still run outside s.mu.
 	s.evalMu.Lock()
+	s.mu.Lock()
+	s.evalSeq++
+	s.mu.Unlock()
 	h := s.visibleHash(context.Background())
 	s.mu.Lock()
 	listeners, emit := s.recordHashLocked(h)
@@ -375,11 +378,6 @@ func (s *Server) CommitPublish() PublishCommit {
 	if !emit {
 		return PublishCommit{}
 	}
-	// From here until Finish (after the publisher released its locks) a
-	// response's own announcement defers to this publish's notification.
-	s.mu.Lock()
-	s.publishDepth++
-	s.mu.Unlock()
 	return PublishCommit{server: s, listeners: listeners, finished: &atomic.Bool{}}
 }
 
@@ -398,7 +396,7 @@ func (s *Server) recordHashLocked(h string) (listeners []func([]byte), emit bool
 	}
 	s.lastVisibleHash = h
 	s.lastVisibleGen++
-	s.changeSeq++
+	s.announced = make(map[string]struct{}) // a fresh round of change announcements
 	return append([]func([]byte){}, s.onToolsUpdated...), true
 }
 
@@ -415,79 +413,57 @@ func (s *Server) unannouncedLocked(h string) bool {
 }
 
 // noteServed reconciles a tools/list response with hash h that started when
-// the change counter was seq (review-r13 B1/S1/S2). The client may now hold h.
+// the evaluation counter was seq (review-r14 B1). The client may now hold h.
 //
 //   - h == the recorded baseline: the client is in sync, nothing to do.
-//   - no recorded change since the read started (changeSeq == seq): the state
-//     is merely not recorded yet (a publish in progress, or a state the server
-//     never saw); the next evaluation compares its record with it
-//     (unannounced) and announces the difference. A no-op refresh during the
-//     read does not count here.
-//   - a recorded change happened during the read (changeSeq != seq) and h is
-//     not the baseline: the response is late — the client holds a state the
-//     evaluation that recorded mid-read may have missed. The response
-//     announces the re-list itself (one per unannounced state; repeated reads
-//     of the same state are silent), WITHOUT touching the baseline: the
-//     baseline stays the authoritative recorded state, so the next real
-//     change back to a previously recorded state is still announced.
-//
-// The response's own announcement is deferred while a publish is registered
-// (publishDepth > 0): the publish's deferred notification carries the change
-// after the publisher released its locks.
+//   - an evaluation completed during the read (evalSeq != seq) and h is not
+//     the baseline: the response is late — the state the request holds may
+//     have been superseded by that evaluation (even a no-op one: the state is
+//     real but unrecorded, and no later evaluation is guaranteed to see it).
+//     The response announces a re-list once per state (announced), WITHOUT
+//     touching the baseline: the baseline stays the authoritative recorded
+//     state, so the next real change back to a previously recorded state is
+//     still announced.
+//   - no evaluation completed during the read: the state is merely not
+//     recorded yet; the next evaluation compares its record with it
+//     (unannounced) and announces the difference.
 func (s *Server) noteServed(h string, seq uint64) {
 	if h == "" {
 		return
 	}
-	for {
-		s.mu.Lock()
-		s.inRead--
-		if h == s.lastVisibleHash || s.changeSeq == seq {
-			// In sync, or not a late read: the state waits for the next record.
-			if h != s.lastVisibleHash {
-				s.unannounced[h] = struct{}{}
-			}
-			s.mu.Unlock()
-			return
-		}
-		if s.publishDepth > 0 {
-			// A publish is registered: its Finish is the announcement. The
-			// state is remembered so the record it makes (or the re-check
-			// below) can pick it up.
-			s.unannounced[h] = struct{}{}
-			wait := s.publishDone
-			s.mu.Unlock()
-			<-wait
-			// Re-check with the same read context: the publish's record may
-			// already have announced the change.
-			continue
-		}
-		if _, seen := s.unannounced[h]; !seen {
-			// First announcement for a late state: re-list the client; the
-			// baseline is NOT touched (it stays the recorded state).
-			s.unannounced[h] = struct{}{}
-			s.lastVisibleGen++ // the invalidation itself is announced to subscribers
-			listeners := append([]func([]byte){}, s.onToolsUpdated...)
-			s.mu.Unlock()
-			s.notifyUpdated(listeners)
-			return
-		}
-		// Already announced: silent.
+	s.mu.Lock()
+	if h == s.lastVisibleHash {
 		s.mu.Unlock()
 		return
 	}
-}
-
-// endPublish closes the publish window: when the last registered publish has
-// finished, readers that deferred their announcement wake up.
-func (s *Server) endPublish() {
-	s.mu.Lock()
-	s.publishDepth--
-	if s.publishDepth == 0 {
-		close(s.publishDone)
-		s.publishDone = make(chan struct{})
+	if s.evalSeq != seq {
+		// An evaluation completed during the read and the response holds a
+		// state the baseline does not reflect: the read may have been
+		// superseded. Announce the re-list once per stale state; the baseline
+		// is NOT moved.
+		_, seen := s.announced[h]
+		var listeners []func([]byte)
+		if !seen {
+			s.announced[h] = struct{}{}
+			s.lastVisibleGen++ // the invalidation itself is announced
+			listeners = append([]func([]byte){}, s.onToolsUpdated...)
+		}
+		s.mu.Unlock()
+		if !seen {
+			s.notifyUpdated(listeners)
+		}
+		return
 	}
+	// Not recorded yet (the next record compares against it), whether or not
+	// an unchanged evaluation ran meanwhile.
+	s.unannounced[h] = struct{}{}
 	s.mu.Unlock()
 }
+
+// endPublish is the deferred settle hook of PublishCommit.Finish. It runs
+// after the notification has been delivered (outside every lock) so future
+// publish-scoped bookkeeping has a single place to live.
+func (s *Server) endPublish() {}
 
 func (s *Server) notifyUpdated(listeners []func([]byte)) {
 	if len(listeners) == 0 {
@@ -568,11 +544,13 @@ func (s *Server) HandleJSONRPC(ctx context.Context, data []byte) ([]byte, bool) 
 		return marshalReplyResult(in.ID, res), true
 
 	case MethodToolsList:
-		reqCtx := s.requestContext(ctx)
+		// The sequence is sampled BEFORE the configuration is captured
+		// (review-r14 B1): a request that pinned the old state and read after
+		// an evaluation completed is a late response.
 		s.mu.Lock()
-		seq := s.changeSeq
-		s.inRead++
+		seq := s.evalSeq
 		s.mu.Unlock()
+		reqCtx := s.requestContext(ctx)
 		tools := s.visibleTools(reqCtx)
 		s.noteServed(hashTools(tools), seq)
 		return marshalReplyResult(in.ID, map[string]any{"tools": tools}), true
