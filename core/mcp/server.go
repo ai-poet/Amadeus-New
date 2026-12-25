@@ -112,6 +112,17 @@ type Server struct {
 	lastVisibleHash string
 	lastVisibleGen  uint64
 	onToolsUpdated  []func(msg []byte)
+
+	// served maps the ids of the tool-list snapshots that may have been
+	// OBSERVED by a tools/list request (review-r11 B1). A list request can read
+	// a configuration that has not been recorded yet (the shell published it,
+	// CommitPublish has not run); if that state disappears before it is ever
+	// recorded (e.g. a dynamic tool is unregistered meanwhile), the change
+	// X -> Y must still be announced — the request saw X, so the client may
+	// hold X. A tools/list response records its hash here; an evaluation that
+	// records a new baseline clears the set (its client re-list will fetch the
+	// current state). Guarded by mu.
+	served map[string]struct{}
 }
 
 // NewServer constructs a Server bound to opts.Registry (creating one if nil).
@@ -141,8 +152,12 @@ func NewServer(opts ServerOptions) *Server {
 		enabledCtxFn:    opts.EnabledCtx,
 		capture:         opts.Capture,
 		onLog:           opts.OnLog,
+		served:          make(map[string]struct{}),
 	}
-	s.lastVisibleHash = s.visibleHash(context.Background())
+	// Install the registry listeners FIRST (review-r11 B1), then align the
+	// baseline under evalMu: a registry change that lands while the first
+	// visible hash is being taken is then reconciled after the alignment
+	// instead of being lost in a construction window.
 	reg.OnChange(func() {
 		s.Refresh()
 	})
@@ -153,6 +168,12 @@ func NewServer(opts ServerOptions) *Server {
 	reg.OnMutate(func() {
 		s.Refresh()
 	})
+	s.evalMu.Lock()
+	s.lastVisibleHash = s.visibleHash(context.Background())
+	s.mu.Lock()
+	s.served = make(map[string]struct{})
+	s.mu.Unlock()
+	s.evalMu.Unlock()
 	return s
 }
 
@@ -342,15 +363,46 @@ func (s *Server) CommitPublish() PublishCommit {
 }
 
 // recordHashLocked records h as the current visible-set hash and returns the
-// listeners to notify when it differs from the recorded one (caller holds
-// s.mu). Pure state: no callback, no gate, no lock of another object.
+// listeners to notify when it differs from the recorded one OR from a state a
+// tools/list request has already served (caller holds s.mu). Pure state: no
+// callback, no gate, no lock of another object.
 func (s *Server) recordHashLocked(h string) (listeners []func([]byte), emit bool) {
-	if h == "" || h == s.lastVisibleHash {
+	if h == "" {
+		return nil, false
+	}
+	changed := h != s.lastVisibleHash || s.servedUnrecordedLocked(h)
+	s.served = make(map[string]struct{}) // whatever was served is about to be brought up to date
+	if !changed {
 		return nil, false
 	}
 	s.lastVisibleHash = h
 	s.lastVisibleGen++
 	return append([]func([]byte){}, s.onToolsUpdated...), true
+}
+
+// noteServed remembers that a tools/list request returned the snapshot with
+// hash h (it may be held by a client even before any recording).
+func (s *Server) noteServed(h string) {
+	if h == "" {
+		return
+	}
+	s.mu.Lock()
+	if h != s.lastVisibleHash {
+		s.served[h] = struct{}{}
+	}
+	s.mu.Unlock()
+}
+
+// servedUnrecordedLocked reports whether some state that a tools/list request
+// has already served differs from the baseline being recorded now (caller
+// holds s.mu).
+func (s *Server) servedUnrecordedLocked(h string) bool {
+	for served := range s.served {
+		if served != h {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) notifyUpdated(listeners []func([]byte)) {
@@ -433,7 +485,9 @@ func (s *Server) HandleJSONRPC(ctx context.Context, data []byte) ([]byte, bool) 
 
 	case MethodToolsList:
 		reqCtx := s.requestContext(ctx)
-		return marshalReplyResult(in.ID, map[string]any{"tools": s.visibleTools(reqCtx)}), true
+		tools := s.visibleTools(reqCtx)
+		s.noteServed(hashTools(tools))
+		return marshalReplyResult(in.ID, map[string]any{"tools": tools}), true
 
 	case MethodToolsCall:
 		var params struct {

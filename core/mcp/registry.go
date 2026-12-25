@@ -322,9 +322,12 @@ func (r *Registry) OnChange(fn func()) {
 	r.mu.Unlock()
 }
 
-// OnMutate registers a callback invoked after every Register, Unregister and
-// Refresh, regardless of whether the registry's own baseline changed (the
-// callback re-evaluates and de-duplicates against its own state).
+// OnMutate registers a callback invoked after every successful Register and
+// Unregister (a no-op unregister of an unknown name does not notify) and
+// after every Refresh, regardless of whether the registry's own visibility
+// hash changed (the callback re-evaluates and de-duplicates against its own
+// state). It is the reconciliation path for listeners whose baseline can lag
+// the registry's.
 func (r *Registry) OnMutate(fn func()) {
 	if fn == nil {
 		return
