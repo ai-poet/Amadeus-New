@@ -861,12 +861,22 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 	if s.reminders != nil {
 		s.reminders.ReconcileEnabled()
 	}
+	// Record the visible tool set of THIS published generation while still
+	// holding s.mu (review-r6 B2): two overlapping PUTs can then never
+	// collapse into "only the final one was ever observed". An MCP request may
+	// have captured this generation, so its transition must be announced even
+	// if the next publish already replaced it. VisibleHash is computed under
+	// the same published snapshot (it takes no lock this host holds).
+	genHash := ""
+	if s.mcpServer != nil {
+		genHash = s.mcpServer.VisibleHash()
+	}
 	s.mu.Unlock()
 	if s.mcpRegistry != nil {
 		s.mcpRegistry.Refresh()
 	}
 	if s.mcpServer != nil {
-		s.mcpServer.Refresh()
+		s.mcpServer.RefreshFrom(genHash)
 	}
 	snap := s.Capabilities()
 	// Outbound events carry no data (invalidation only): they go to whatever

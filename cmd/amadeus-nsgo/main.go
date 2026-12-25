@@ -14,7 +14,6 @@ import (
 	"os/signal"
 	"runtime"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -61,13 +60,6 @@ func main() {
 	defer stop()
 
 	provider := config.LocalConfigProvider{Path: *configPath}
-	sc, configInvalid, configProblem := loadInitialSystemCapabilities(ctx, provider)
-	// capsHolder publishes an immutable capabilities snapshot
-	// (capabilitiesState) with ONE Store, so tools/list, tools/call and the
-	// tool gates all see one single config generation: revision and content
-	// can never be observed half-published.
-	var capsHolder atomic.Pointer[capabilitiesState]
-	capsHolder.Store(newCapabilitiesState(sc, 0))
 
 	token, err := host.NewToken()
 	if err != nil {
@@ -83,43 +75,27 @@ func main() {
 		return host.CapabilitiesSnapshot{Version: host.FormatVersion, Platform: host.CurrentPlatform()}
 	})
 
-	var reminderSvc *system.ReminderService
-	reminderSvc = system.NewReminderService(system.ReminderOptions{
-		Host: host.NewReminderHost(scopeHost),
-		Path: sc.Reminders.PersistTo,
-		Enabled: func() bool {
-			if p := capsHolder.Load(); p != nil {
-				return p.caps.Reminders.Enabled
-			}
-			return true
+	boot := prepareReminders(ctx, reminderBootOptions{
+		provider: provider,
+		platform: host.CurrentPlatform(),
+		host:     host.NewReminderHost(scopeHost),
+		onChange: func(list []system.Reminder) {
+			log.Printf("amadeus-nsgo: reminders updated (total=%d)", len(list))
+			emitReminderChanged(list)
 		},
-		Sound: func() bool {
-			if p := capsHolder.Load(); p != nil {
-				return p.caps.Reminders.Sound
-			}
-			return true
-		},
-		MissedPolicy: sc.Reminders.MissedPolicy,
-		OnChange: func() {
-			reminders := reminderSvc.List()
-			log.Printf("amadeus-nsgo: reminders updated (total=%d)", len(reminders))
-			emitReminderChanged(reminders)
-		},
-		OnDeliveryFailed: func(id string) {
+		onFailed: func(id string) {
 			log.Printf("amadeus-nsgo: reminder %s notification failed", id)
 			emitReminderDeliveryFailed(id)
 		},
-		OnLog: log.Printf,
+		logf: log.Printf,
 	})
+	reminderSvc := boot.service
+	capsHolder := boot.capsHolder
+	sc := boot.capsHolder.Load().caps
+	configInvalid := boot.configInvalid
+	configProblem := boot.configProblem
 	if configInvalid {
-		// The local config is invalid: do not touch the (default-path) reminders
-		// file at all — no Load, no Start, no missed catch-up persist. Reminder
-		// writes are refused by the system host until the config is fixed.
-		log.Printf("amadeus-nsgo: local config is invalid; reminder storage is left untouched until it is fixed")
-	} else if err := reminderSvc.Load(); err != nil {
-		// Load keeps the previous (empty) list and reports the parse/read error;
-		// the reminder service stays read-only for the corrupt file until it is fixed.
-		log.Printf("amadeus-nsgo: load reminders warning: %v", err)
+		log.Printf("amadeus-nsgo: local config is invalid; reminder storage is left untouched until it is fixed (fix the file and restart the app)")
 	}
 	// Scheduling and missed-reminder catch-up start only after the desktop host
 	// scope is attached (see makeApp): notifying before the NSGo scope exists
@@ -201,7 +177,7 @@ func main() {
 
 	sysHost = &shellSystemHost{
 		provider:      provider,
-		capsHolder:    &capsHolder,
+		capsHolder:    capsHolder,
 		reminders:     reminderSvc,
 		mcpRegistry:   mcpReg,
 		mcpServer:     mcpSrv,
@@ -251,19 +227,13 @@ func main() {
 	})
 	initJS := srv.AutoLoginScript() + "\n" + bridgeJS
 
-	var remindersStarter reminderStarter = reminderSvc
-	if configInvalid {
-		// Invalid config: never start reminder scheduling/catch-up (default
-		// storage path would be consumed and persisted).
-		remindersStarter = nil
-	}
 	nsgo.Run(makeApp(appOptions{
 		URL:       srv.URL,
 		InitJS:    initJS,
 		NoTray:    *noTray,
 		ScopeHost: scopeHost,
 		SysHost:   sysHost,
-		Reminders: remindersStarter,
+		Reminders: boot.starter,
 	}), nsgo.WindowSize(430, 900))
 }
 

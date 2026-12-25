@@ -179,22 +179,19 @@ type registeredTool struct {
 
 // Registry is a concurrency-safe MCP tool registry with dynamic gate evaluation.
 type Registry struct {
-	mu    sync.RWMutex
-	tools map[string]registeredTool
-	// lastSel is the sorted selection of the last snapshot (what the
-	// notifications/tools/updated listener was last told about). Gate closures can
-	// flip between a registration and a Refresh without any Registry call, so
-	// a registry mutation re-checks the union of the previous and the new
-	// selection; a plain Refresh compares the live selection with lastSel.
-	lastSel  []string
+	mu       sync.RWMutex
+	tools    map[string]registeredTool
+	lastHash string
 	onChange []func()
 }
 
 // NewRegistry creates an empty tool registry.
 func NewRegistry() *Registry {
-	return &Registry{
+	r := &Registry{
 		tools: make(map[string]registeredTool),
 	}
+	r.lastHash = hashTools(nil)
+	return r
 }
 
 // evaluateLocked resolves every tool's gate for ctx and returns the visible
@@ -222,67 +219,6 @@ func (r *Registry) evaluateLocked(ctx context.Context) []Tool {
 	return visible
 }
 
-func namesOf(tools []Tool) []string {
-	out := make([]string, len(tools))
-	for i, t := range tools {
-		out[i] = t.Name
-	}
-	sort.Strings(out)
-	return out
-}
-
-func sameNames(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
-// changedLocked compares the live tool selection with the recorded snapshot
-// and, when it differs, records the new one (caller holds r.mu for writing).
-// extra names fold into the recorded selection (a registry mutation passes
-// the mutated tool's name, still in r.tools or just removed): a gate that
-// flipped between the previous Refresh and the mutation can then neither hide
-// a change nor manufacture one. The check runs on the live state
-// (context.Background()); it tracks the snapshot the notifications/tools/updated
-// listeners know about. The visible tool set is the tool names (ids), never
-// the schema text.
-func (r *Registry) changedLocked(extra ...string) bool {
-	vis := namesOf(r.evaluateLocked(context.Background()))
-	if !sameNames(vis, r.lastSel) {
-		r.lastSel = unionNames(vis, extra)
-		return true
-	}
-	if len(extra) > 0 {
-		r.lastSel = unionNames(vis, extra)
-	}
-	return false
-}
-
-func unionNames(a, b []string) []string {
-	seen := make(map[string]struct{}, len(a)+len(b))
-	out := make([]string, 0, len(a)+len(b))
-	for _, n := range a {
-		if _, dup := seen[n]; !dup {
-			seen[n] = struct{}{}
-			out = append(out, n)
-		}
-	}
-	for _, n := range b {
-		if _, dup := seen[n]; !dup {
-			seen[n] = struct{}{}
-			out = append(out, n)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
 // Register adds or replaces a tool. Invalid schemas panic immediately to catch
 // developer errors during startup/tests.
 func (r *Registry) Register(t Tool, gate Gater, h Handler) {
@@ -294,7 +230,7 @@ func (r *Registry) Register(t Tool, gate Gater, h Handler) {
 	}
 	r.mu.Lock()
 	r.tools[t.Name] = registeredTool{tool: t, gate: gate, handler: h}
-	cbs := r.checkChangedLocked(t.Name)
+	cbs := r.checkChangedLocked()
 	r.mu.Unlock()
 	runCallbacks(cbs)
 }
@@ -307,7 +243,7 @@ func (r *Registry) Unregister(name string) {
 		return
 	}
 	delete(r.tools, name)
-	cbs := r.checkChangedLocked(name)
+	cbs := r.checkChangedLocked()
 	r.mu.Unlock()
 	runCallbacks(cbs)
 }
@@ -322,9 +258,8 @@ func (r *Registry) List() []Tool {
 // (PinningGate) resolve against the configuration generation pinned in ctx.
 func (r *Registry) listFor(ctx context.Context) []Tool {
 	r.mu.RLock()
-	tools := r.evaluateLocked(ctx)
+	tools := sortedTools(r.evaluateLocked(ctx))
 	r.mu.RUnlock()
-	sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
 	return tools
 }
 
@@ -361,7 +296,12 @@ func (r *Registry) SnapshotHash() string {
 func (r *Registry) snapshotHash(ctx context.Context) string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return hashTools(r.evaluateLocked(ctx))
+	return hashTools(sortedTools(r.evaluateLocked(ctx)))
+}
+
+func sortedTools(tools []Tool) []Tool {
+	sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
+	return tools
 }
 
 // OnChange registers a callback invoked when the visible tool snapshot changes.
@@ -383,13 +323,16 @@ func (r *Registry) Refresh() {
 	runCallbacks(cbs)
 }
 
-// checkChangedLocked records a changed selection and returns a COPY of the
+// checkChangedLocked compares the (sorted) visible snapshot with the last
+// recorded one and, when it changed, records it and returns a COPY of the
 // listener slice (caller holds r.mu; the copy is safe to run after unlocking
 // even while another goroutine appends to r.onChange).
-func (r *Registry) checkChangedLocked(extra ...string) []func() {
-	if !r.changedLocked(extra...) {
+func (r *Registry) checkChangedLocked() []func() {
+	h := hashTools(sortedTools(r.evaluateLocked(context.Background())))
+	if h == r.lastHash {
 		return nil
 	}
+	r.lastHash = h
 	return append([]func(){}, r.onChange...)
 }
 

@@ -52,8 +52,10 @@ func WithRequestContext(ctx context.Context, rc RequestContext) context.Context 
 }
 
 // Pinned returns the configuration generation pinned for the request that ctx
-// belongs to. ok is false outside of a captured request (direct gate calls,
-// Refresh, tests); callers then fall back to resolving the live config.
+// belongs to. ok is false outside of a pinned request context: direct gate
+// calls, a Registry.Refresh, tests, or a Server.Refresh (which captures its
+// own live snapshot per hash). Callers then fall back to resolving the live
+// config.
 func Pinned(ctx context.Context) (gen any, ok bool) {
 	rc, ok := ctx.Value(requestContextKey{}).(RequestContext)
 	if !ok {
@@ -92,10 +94,16 @@ type Server struct {
 	capture         func() any
 	onLog           func(format string, args ...any)
 
-	mu              sync.Mutex
+	mu sync.Mutex
+	// lastVisibleHash is the visible set last ANNOUNCED through
+	// notifications/tools/updated; lastVisibleGen counts those announcements.
 	lastVisibleHash string
 	lastVisibleGen  uint64
-	onToolsUpdated  []func(msg []byte)
+	// lastRecordedHash is the visible-set hash of the last configuration
+	// generation accounted for (announced or recorded as already known): a
+	// publish whose generation matches it needs no announcement.
+	lastRecordedHash string
+	onToolsUpdated   []func(msg []byte)
 }
 
 // NewServer constructs a Server bound to opts.Registry (creating one if nil).
@@ -127,6 +135,9 @@ func NewServer(opts ServerOptions) *Server {
 		onLog:           opts.OnLog,
 	}
 	s.lastVisibleHash = s.visibleHash(context.Background())
+	s.mu.Lock() // settle the derived fields under the same lock as every other use
+	s.lastRecordedHash = s.lastVisibleHash
+	s.mu.Unlock()
 	reg.OnChange(func() {
 		s.Refresh()
 	})
@@ -221,19 +232,99 @@ func (s *Server) OnToolsUpdated(fn func(msg []byte)) {
 
 // Refresh checks whether the effective visible tool set changed (either due to
 // registry mutations, tool gates, or mcp.enabled) and emits
-// notifications/tools/updated if so.
+// notifications/tools/updated if so. A change is counted only when the set
+// actually differs from the last announced one; a newer configuration
+// published since then is a separate overlap (see RefreshFrom).
 func (s *Server) Refresh() {
-	s.mu.Lock()
-	h := s.visibleHash(context.Background())
-	if h == s.lastVisibleHash {
-		s.mu.Unlock()
+	listeners, emit := s.refreshLive()
+	if !emit {
 		return
 	}
-	s.lastVisibleHash = h
-	s.lastVisibleGen++
-	listeners := append([]func([]byte){}, s.onToolsUpdated...)
-	s.mu.Unlock()
+	s.notifyUpdated(listeners)
+}
 
+// VisibleHash returns the snapshot digest of the tool set visible RIGHT NOW
+// for the live (unpinned) configuration. The shell captures it under its
+// publish mutex (a generation token, review-r6 B2) and hands it to
+// RefreshFrom: every configuration generation is then accounted for, even
+// when two publishes overlap and the first would otherwise be collapsed into
+// the second's state before any Refresh observed it.
+func (s *Server) VisibleHash() string {
+	return s.visibleHash(context.Background())
+}
+
+// RefreshFrom records that the configuration generation whose visible tool
+// hash is genHash was published and must be announced: when genHash differs
+// from the last recorded snapshot (which includes generations that were
+// visible for a moment and superseded), the generation is bumped and
+// notifications/tools/updated is emitted even if the live state already moved
+// on. Listeners re-list and see the current (final) state.
+func (s *Server) RefreshFrom(genHash string) {
+	if genHash == "" {
+		s.Refresh()
+		return
+	}
+	s.mu.Lock()
+	listeners, emit := s.recordPublishedHash(genHash)
+	if !emit {
+		// The published generation was already accounted for; the live state
+		// may still have moved since (e.g. a refresh raced ahead of this
+		// publish): announce that transition too.
+		listeners, emit = s.refreshLiveLocked()
+	}
+	s.mu.Unlock()
+	if !emit {
+		return
+	}
+	s.notifyUpdated(listeners)
+}
+
+// refreshLive computes the live visible hash and, when it differs from the
+// last announced one, records and announces the transition. The hash is
+// computed BEFORE taking s.mu (VisibleHash may invoke the configured Capture
+// and gates; neither re-enters this server's lock).
+func (s *Server) refreshLive() (listeners []func([]byte), emit bool) {
+	h := s.visibleHash(context.Background())
+	s.mu.Lock()
+	listeners, emit = s.applyLiveHashLocked(h)
+	s.mu.Unlock()
+	return listeners, emit
+}
+
+func (s *Server) refreshLiveLocked() (listeners []func([]byte), emit bool) {
+	h := s.visibleHash(context.Background())
+	return s.applyLiveHashLocked(h)
+}
+
+func (s *Server) applyLiveHashLocked(h string) (listeners []func([]byte), emit bool) {
+	if h == s.lastVisibleHash {
+		return nil, false
+	}
+	// Both the last ANNOUNCED and the last RECORDED generation move to the
+	// live state.
+	s.lastVisibleHash = h
+	s.lastRecordedHash = h
+	s.lastVisibleGen++
+	return append([]func([]byte){}, s.onToolsUpdated...), true
+}
+
+func (s *Server) recordPublishedHash(genHash string) (listeners []func([]byte), emit bool) {
+	// A published generation is announced when it differs from the last one
+	// recorded (a generation a request may still be holding) and from the
+	// live state already announced.
+	if genHash == s.lastRecordedHash {
+		return nil, false
+	}
+	s.lastRecordedHash = genHash
+	if genHash == s.lastVisibleHash {
+		return nil, false
+	}
+	s.lastVisibleHash = genHash
+	s.lastVisibleGen++
+	return append([]func([]byte){}, s.onToolsUpdated...), true
+}
+
+func (s *Server) notifyUpdated(listeners []func([]byte)) {
 	if len(listeners) == 0 {
 		return
 	}

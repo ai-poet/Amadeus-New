@@ -266,8 +266,10 @@ func (tr *testInProcTransport) Recv() <-chan []byte { return tr.recv }
 func (tr *testInProcTransport) Close() error        { tr.once.Do(func() { close(tr.done) }); return nil }
 
 // delayedListTransport interposes on Send: the FIRST tools/list reply is held
-// until release is closed (later ones answer immediately), so a
-// subscription-driven refresh can overtake the initial list.
+// until release is closed (later ones answer immediately). A
+// subscription-driven refresh goroutine can start meanwhile but blocks on
+// refreshMu until the handshake path releases it; the final alignment then
+// re-lists and pushes the current state.
 type delayedListTransport struct {
 	inner     *testInProcTransport
 	firstList chan struct{}
@@ -319,9 +321,10 @@ func TestHandshakeFinalAlignmentOvertakesStaleFirstList(t *testing.T) {
 
 	go func() {
 		<-tr.firstList
-		// The first list is held; flip the gate off and notify so the
-		// subscription-driven refresh starts (and later pushes the clear) while
-		// the stale first reply is still in flight.
+		// The first list is held; flip the gate off and notify. The
+		// subscription-driven refresh goroutine starts but waits on refreshMu;
+		// the handshake's own final re-list delivers the clear once the stale
+		// reply has been overtaken.
 		gate.Store(false)
 		reg.Refresh()
 		time.Sleep(150 * time.Millisecond)

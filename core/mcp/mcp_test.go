@@ -657,3 +657,125 @@ func TestServerCapturePinsOneGenerationPerRequest(t *testing.T) {
 		}
 	}
 }
+
+// TestSnapshotHashIsDeterministic covers review-r6 S3: SnapshotHash and a
+// no-change server Refresh hash the SORTED visible tool list, so repeated
+// calls are stable and never emit spurious notifications/tools/updated.
+func TestSnapshotHashIsDeterministic(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{}}`)
+	reg := NewRegistry()
+	for _, name := range []string{"self.c.tool", "self.a.tool", "self.b.tool"} {
+		reg.Register(Tool{Name: name, Description: name, InputSchema: schema}, nil, func(context.Context, json.RawMessage) (CallToolResult, error) {
+			return NewTextResult("ok", false), nil
+		})
+	}
+	reg.Refresh() // settle the registry's recorded snapshot
+	first := reg.SnapshotHash()
+	for i := 0; i < 200; i++ {
+		if got := reg.SnapshotHash(); got != first {
+			t.Fatalf("SnapshotHash changed between calls (%d): %s != %s", i, got, first)
+		}
+	}
+	srv := NewServer(ServerOptions{Registry: reg})
+	var notifications atomic.Int32
+	srv.OnToolsUpdated(func([]byte) { notifications.Add(1) })
+	gen := srv.ToolsGeneration()
+	for i := 0; i < 200; i++ {
+		srv.Refresh()
+	}
+	if n := notifications.Load(); n != 0 {
+		t.Fatalf("Refresh with an unchanged visible set must not notify: %d", n)
+	}
+	if g := srv.ToolsGeneration(); g != gen {
+		t.Fatalf("Refresh with an unchanged visible set must not bump the generation: %d -> %d", gen, g)
+	}
+}
+
+// TestRegisterReminderToolsGateTypes covers review-r6 S5: unsupported gate
+// types must not fail open; a named func() bool type is rejected loudly
+// instead of silently registering ungated tools.
+func TestRegisterReminderToolsGateTypes(t *testing.T) {
+	backend := &fakeReminderBackend{now: time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC), items: map[string]ReminderItem{}}
+	type namedGate func() bool
+	off := namedGate(func() bool { return false })
+	func() {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("an unsupported gate type must panic, not register an always-enabled gate")
+			}
+		}()
+		RegisterReminderTools(NewRegistry(), backend, off)
+	}()
+	// The supported forms still work: func() bool and a Gater.
+	for _, gate := range []any{func() bool { return false }, GateFunc(func() bool { return false }), PinningGate(func(any, bool) bool { return false }), nil} {
+		reg := NewRegistry()
+		RegisterReminderTools(reg, backend, gate)
+		if gate == nil {
+			if len(NewServer(ServerOptions{Registry: reg}).visibleTools(t.Context())) != 3 {
+				t.Fatalf("nil gate must register ungated tools")
+			}
+			continue
+		}
+		if got := len(NewServer(ServerOptions{Registry: reg}).visibleTools(t.Context())); got != 0 {
+			t.Fatalf("gate %T returning false must hide the reminder tools: %d visible", gate, got)
+		}
+	}
+}
+
+// TestServerRefreshFromRecordsEveryPublishedGeneration covers review-r6 B2:
+// a generation hash recorded for a publish is announced even when the LIVE
+// state has already moved past it (two overlapping publishes), so a request
+// that captured the intermediate generation can never be left with a tool set
+// the model never hears about again.
+func TestServerRefreshFromRecordsEveryPublishedGeneration(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{}}`)
+	var gate atomic.Bool
+	reg := NewRegistry()
+	reg.Register(Tool{Name: "sample", Description: "sample", InputSchema: schema}, GateFunc(gate.Load),
+		func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
+	srv := NewServer(ServerOptions{Registry: reg})
+	var notifications atomic.Int32
+	srv.OnToolsUpdated(func([]byte) { notifications.Add(1) })
+	// Generation hashes as the shell computes them: with the tool visible
+	// (gate on) and hidden (gate off). Register fires no notification, so
+	// the server's announced snapshot is still the construction-time one.
+	gate.Store(true)
+	hashOn := srv.VisibleHash()
+	gate.Store(false)
+	hashOff := srv.VisibleHash()
+	srv.Refresh() // settle the server on the live (tool hidden) state
+	if hashOff == hashOn {
+		t.Fatal("test setup: the two generations must differ")
+	}
+	baseGen := srv.ToolsGeneration()
+	baseNotif := notifications.Load()
+	// A request captured a generation with the tool visible (hashOn), then the
+	// live state moved back to hidden before any Refresh observed that
+	// generation: RefreshFrom(hashOn) still announces it.
+	srv.RefreshFrom(hashOn)
+	if notifications.Load() != baseNotif+1 || srv.ToolsGeneration() != baseGen+1 {
+		t.Fatalf("the intermediate published generation must be announced: notifications=%d gen=%d", notifications.Load(), srv.ToolsGeneration())
+	}
+	gen := srv.ToolsGeneration()
+	// The announcement announced the intermediate generation while the model
+	// still knows the settled hidden state: a plain Refresh of the live
+	// (already known) state must announce that the model is stale — once.
+	srv.Refresh()
+	srv.Refresh()
+	if notifications.Load() != baseNotif+2 || srv.ToolsGeneration() != gen+1 {
+		t.Fatalf("Refresh of a live state the model does not know must notify once: notifications=%d gen=%d", notifications.Load(), srv.ToolsGeneration())
+	}
+	// Re-recording the live generation is then a no-op.
+	srv.RefreshFrom(hashOff)
+	srv.RefreshFrom(hashOff)
+	if notifications.Load() != baseNotif+2 {
+		t.Fatalf("re-recording the live generation must not re-notify: notifications=%d", notifications.Load())
+	}
+	// A later real change still notifies once.
+	gate.Store(true)
+	srv.RefreshFrom(hashOn)
+	srv.Refresh()
+	if notifications.Load() != baseNotif+3 || srv.ToolsGeneration() != gen+2 {
+		t.Fatalf("a later change must notify once: notifications=%d gen=%d", notifications.Load(), srv.ToolsGeneration())
+	}
+}
