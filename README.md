@@ -39,8 +39,8 @@
 
 1. **克隆项目**
    ```bash
-   git clone https://github.com/ai-poet/amadeus-system-new-alpha.git
-   cd amadeus-system-new-alpha
+   git clone https://github.com/ai-poet/Amadeus-New.git
+   cd Amadeus-New
    ```
 
 2. **安装依赖**
@@ -167,7 +167,7 @@
 
 项目提供了预编译的桌面客户端，支持 Windows系统：
 
-1. 访问 [GitHub Releases](https://github.com/ai-poet/amadeus-system-new/releases) 页面
+1. 访问 [GitHub Releases](https://github.com/ai-poet/Amadeus-New/releases) 页面
 2. 安装并运行客户端
 3. 直接试用或者配置必要的参数
 
@@ -220,7 +220,7 @@ C:\Users\你的用户名\AppData\Local\Programs\Amadeus\resources\service\\.env
 version: '3'
 services:
   container:
-    image: ghcr.io/ai-poet/amadeus-system-new-alpha
+    image: ghcr.io/ai-poet/amadeus-new
     ports:
       - "3002:3002"  # 服务端口
     environment:

@@ -1,10 +1,10 @@
 # Embedded Web Frontend (`web/dist`)
 
-`web/dist` contains the production build of the Amadeus Vue frontend (`amadeus-system` `main`), embedded into the Go binary via `//go:embed all:dist` in `web/embed.go` and served by `core/appserver`.
+`web/dist` contains the production build of the Amadeus Vue frontend (`Amadeus-Webview` `main`), embedded into the Go binary via `//go:embed all:dist` in `web/embed.go` and served by `core/appserver`.
 
 ## Rebuilding `web/dist`
 
-From the `amadeus-system` checkout (with `node_modules` installed):
+From the `Amadeus-Webview` checkout (with `node_modules` installed):
 
 ```sh
 NODE_OPTIONS=--max-old-space-size=2048 \

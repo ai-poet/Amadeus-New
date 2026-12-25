@@ -35,8 +35,8 @@ For detailed documentation, please visit: [Amadeus System Documentation Center](
 
 1. **Clone the project**
    ```bash
-   git clone https://github.com/ai-poet/amadeus-system-new-alpha.git
-   cd amadeus-system-new-alpha
+   git clone https://github.com/ai-poet/Amadeus-New.git
+   cd Amadeus-New
    ```
 
 2. **Install dependencies**
@@ -163,7 +163,7 @@ For detailed documentation, please visit: [Amadeus System Documentation Center](
 
 The project provides precompiled desktop clients that support Windows systems:
 
-1. Visit the [GitHub Releases](https://github.com/ai-poet/amadeus-system-new/releases) page
+1. Visit the [GitHub Releases](https://github.com/ai-poet/Amadeus-New/releases) page
 2. Install and run the client
 3. Try it directly or configure necessary parameters
 
@@ -216,7 +216,7 @@ Create a `docker-compose.yml` file with the following content:
 version: '3'
 services:
   container:
-    image: ghcr.io/ai-poet/amadeus-system-new-alpha
+    image: ghcr.io/ai-poet/amadeus-new
     ports:
       - "3002:3002"  # Service port
     environment:
