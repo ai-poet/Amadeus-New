@@ -113,15 +113,18 @@ type Server struct {
 	lastVisibleGen  uint64
 	onToolsUpdated  []func(msg []byte)
 
-	// served maps the ids of the tool-list snapshots that may have been
-	// OBSERVED by a tools/list request (review-r11 B1). A list request can read
-	// a configuration that has not been recorded yet (the shell published it,
-	// CommitPublish has not run); if that state disappears before it is ever
-	// recorded (e.g. a dynamic tool is unregistered meanwhile), the change
-	// X -> Y must still be announced — the request saw X, so the client may
-	// hold X. A tools/list response records its hash here; an evaluation that
-	// records a new baseline clears the set (its client re-list will fetch the
-	// current state). Guarded by mu.
+	// evalSeq counts the change-bookkeeping evaluations (every Refresh and
+	// CommitPublish) — including no-op ones — under evalMu. A tools/list
+	// request snapshots it before reading and compares it after: when an
+	// evaluation ran in between and the state the request read disagrees with
+	// the recorded baseline, the request's state must be announced once
+	// (review-r12 B1) — the client may already hold what it read, and no later
+	// evaluation is guaranteed to look at it again.
+	evalSeq uint64
+	// served maps the hashes returned by tools/list requests that the recorded
+	// baseline does not (yet) reflect; the next evaluation (Refresh or
+	// CommitPublish) compares against it and announces the difference. Guarded
+	// by mu.
 	served map[string]struct{}
 }
 
@@ -169,6 +172,9 @@ func NewServer(opts ServerOptions) *Server {
 		s.Refresh()
 	})
 	s.evalMu.Lock()
+	s.mu.Lock()
+	s.evalSeq++
+	s.mu.Unlock()
 	s.lastVisibleHash = s.visibleHash(context.Background())
 	s.mu.Lock()
 	s.served = make(map[string]struct{})
@@ -280,6 +286,9 @@ func (s *Server) OnToolsUpdated(fn func(msg []byte)) {
 //   - They may call lock-free or s.mu-only accessors such as ToolsGeneration.
 func (s *Server) Refresh() {
 	s.evalMu.Lock()
+	s.mu.Lock()
+	s.evalSeq++
+	s.mu.Unlock()
 	h := s.visibleHash(context.Background())
 	s.mu.Lock()
 	listeners, emit := s.recordHashLocked(h)
@@ -351,6 +360,9 @@ func (s *Server) CommitPublish() PublishCommit {
 	// therefore cannot record a newer baseline that this capture would then
 	// overwrite. Capture and the gates still run outside s.mu.
 	s.evalMu.Lock()
+	s.mu.Lock()
+	s.evalSeq++
+	s.mu.Unlock()
 	h := s.visibleHash(context.Background())
 	s.mu.Lock()
 	listeners, emit := s.recordHashLocked(h)
@@ -380,17 +392,46 @@ func (s *Server) recordHashLocked(h string) (listeners []func([]byte), emit bool
 	return append([]func([]byte){}, s.onToolsUpdated...), true
 }
 
-// noteServed remembers that a tools/list request returned the snapshot with
-// hash h (it may be held by a client even before any recording).
-func (s *Server) noteServed(h string) {
+// noteServed reconciles a tools/list response with hash h that started when
+// the evaluation counter was seq (review-r12 B1). The client may now hold h.
+//
+//   - If the request read the state the server already recorded (h == the
+//     baseline), nothing to do — the client is in sync.
+//   - If an evaluation ran while the request was reading (evalSeq moved) and
+//     the state it returned is not the recorded baseline, the change is
+//     announced right here (the response itself moves the baseline to the
+//     served state; the next evaluation reconciles the live state). This is
+//     the late-response path: no evaluation is guaranteed to look at the read
+//     state again.
+//   - If the returned state is the recorded baseline and no evaluation moved
+//     meanwhile, nothing happens.
+//
+// The served set is cleared on every record: whatever a client has seen is
+// brought up to date by the announcement that accompanies the record.
+func (s *Server) noteServed(h string, seq uint64) {
 	if h == "" {
 		return
 	}
 	s.mu.Lock()
-	if h != s.lastVisibleHash {
-		s.served[h] = struct{}{}
+	// Emit now when the baseline does not match what this response contains
+	// (h != baseline) OR the state the request read was left behind by an
+	// evaluation that ran while it was reading. The test is an OR: the
+	// difference is computed BEFORE served is folded in (recordHashLocked
+	// consumes the whole set), so a state that is read, disappears and comes
+	// back before the evaluation runs is still announced.
+	emit := s.evalSeq != seq || h != s.lastVisibleHash
+	var listeners []func([]byte)
+	if emit {
+		s.lastVisibleHash = h
+		s.lastVisibleGen++
+		listeners = append([]func([]byte){}, s.onToolsUpdated...)
 	}
+	// Nothing outstanding: this response is what the baseline now records.
+	s.served = make(map[string]struct{})
 	s.mu.Unlock()
+	if emit {
+		s.notifyUpdated(listeners)
+	}
 }
 
 // servedUnrecordedLocked reports whether some state that a tools/list request
@@ -485,8 +526,11 @@ func (s *Server) HandleJSONRPC(ctx context.Context, data []byte) ([]byte, bool) 
 
 	case MethodToolsList:
 		reqCtx := s.requestContext(ctx)
+		s.mu.Lock()
+		seq := s.evalSeq
+		s.mu.Unlock()
 		tools := s.visibleTools(reqCtx)
-		s.noteServed(hashTools(tools))
+		s.noteServed(hashTools(tools), seq)
 		return marshalReplyResult(in.ID, map[string]any{"tools": tools}), true
 
 	case MethodToolsCall:

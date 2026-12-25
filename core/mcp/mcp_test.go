@@ -1003,12 +1003,14 @@ func TestServerRefreshDoesNotHoldLockDuringCapture(t *testing.T) {
 // finishCommit calls Finish on an inline-returned PublishCommit.
 func finishCommit(p PublishCommit) { p.Finish() }
 
-// TestServedButUnrecordedListingStillAnnouncesChange covers review-r11 B1: a
-// tools/list request can read a configuration that has not been recorded yet
-// (the shell published it, CommitPublish has not run). If that state then
-// disappears before it is ever recorded (a dynamic tool is unregistered), the
-// change must still be announced: the request saw X, so the client may hold X,
-// and the recorded baseline never went through X.
+// TestServedButUnrecordedListingStillAnnouncesChange covers review-r11/r12 B1:
+// a tools/list request can read a configuration that has not been recorded
+// yet (the shell published it, CommitPublish has not run). The response itself
+// announces that the client holds a state the server has not recorded: the
+// baseline moves to the served state and one notifications/tools/updated is
+// emitted (the client re-lists and picks up the live state). If the served
+// state then disappears (a dynamic tool is unregistered) the reconciliation
+// announces that too — the recorded baseline went through X.
 func TestServedButUnrecordedListingStillAnnouncesChange(t *testing.T) {
 	schema := json.RawMessage(`{"type":"object","properties":{}}`)
 	var gate atomic.Bool
@@ -1032,101 +1034,192 @@ func TestServedButUnrecordedListingStillAnnouncesChange(t *testing.T) {
 	gen0, notif0 := srv.ToolsGeneration(), notifications.Load()
 
 	// The switch opens (a publish published X, not recorded yet) and a
-	// tools/list request reads X.
+	// tools/list request reads X: the response announces the unrecorded state.
 	gate.Store(true)
 	if !strings.Contains(list(), `"name":"x"`) {
 		t.Fatal("expected the served list to contain x")
 	}
-	if srv.ToolsGeneration() != gen0 || notifications.Load() != notif0 {
-		t.Fatal("a tools/list must not record or announce by itself")
-	}
-	// Before any recording of X, the dynamic tool disappears.
-	reg.Unregister("x")
-	// Whatever reconciles now (the server's registry callbacks) sees the empty
-	// state again: the baseline must still be told that a client observed X.
 	if srv.ToolsGeneration() != gen0+1 || notifications.Load() != notif0+1 {
-		t.Fatalf("the served X -> gone change must be announced: gen=%d want %d notifications=%d want %d",
+		t.Fatalf("the served-but-unrecorded X must be announced once: gen=%d want %d notifications=%d want %d",
 			srv.ToolsGeneration(), gen0+1, notifications.Load(), notif0+1)
+	}
+	gen1, notif1 := srv.ToolsGeneration(), notifications.Load()
+	// A second read of the same state is now the recorded baseline: no
+	// further announcement.
+	if !strings.Contains(list(), `"name":"x"`) {
+		t.Fatal("expected x to stay visible")
+	}
+	if srv.ToolsGeneration() != gen1 || notifications.Load() != notif1 {
+		t.Fatalf("re-reading the recorded state must not announce: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
+	}
+	// The dynamic tool disappears: the registry mutation is reconciled and
+	// announced (the recorded baseline went through X).
+	reg.Unregister("x")
+	if srv.ToolsGeneration() != gen1+1 || notifications.Load() != notif1+1 {
+		t.Fatalf("the X -> gone change must be announced: gen=%d want %d notifications=%d want %d",
+			srv.ToolsGeneration(), gen1+1, notifications.Load(), notif1+1)
 	}
 	if !strings.Contains(list(), `"tools":[]`) {
 		t.Fatal("the live list must be empty again")
 	}
-	// After the announcement the served state is reconciled: a plain Refresh
-	// does not re-notify.
-	if srv.ToolsGeneration() != gen0+1 || notifications.Load() != notif0+1 {
-		t.Fatalf("the reconciliation must be recorded once: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
-	}
+	gen2, notif2 := srv.ToolsGeneration(), notifications.Load()
 	srv.Refresh()
-	if srv.ToolsGeneration() != gen0+1 || notifications.Load() != notif0+1 {
+	if srv.ToolsGeneration() != gen2 || notifications.Load() != notif2 {
 		t.Fatalf("a plain Refresh after the reconciliation must be a no-op: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
+	}
+}
+
+// TestLateResponseAfterEveryReconciliationIsAnnounced covers review-r12 B1: a
+// tools/list response is produced after the state it read (X) has already
+// vanished and been reconciled: the request read X (evaluation counter e1),
+// the state flipped and every reconciliation ran (counter e2), and only then
+// does the response return X. The response itself must announce that the
+// client now holds X — a state the recorded baseline no longer reflects — and
+// the next evaluation settles the baseline on the live state.
+//
+// The request's read is paused via the gate (one-shot, armed after setup);
+// the flip's reconciliation runs unpaused and completes before the response.
+func TestLateResponseAfterEveryReconciliationIsAnnounced(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{}}`)
+	var gate atomic.Bool
+	gate.Store(false)
+	var arm atomic.Bool
+	inRead := make(chan struct{})
+	release := make(chan struct{})
+	reg := NewRegistry()
+	reg.Register(Tool{Name: "x", Description: "x", InputSchema: schema}, GateFunc(func() bool {
+		if arm.CompareAndSwap(true, false) {
+			// Sample the gate value when the pause is claimed: the request
+			// will return this state when it resumes.
+			v := gate.Load()
+			close(inRead)
+			<-release
+			return v
+		}
+		return gate.Load()
+	}), func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
+	srv := NewServer(ServerOptions{Registry: reg})
+	var notifications atomic.Int32
+	srv.OnToolsUpdated(func([]byte) { notifications.Add(1) })
+	srv.Refresh()
+	gen0, notif0 := srv.ToolsGeneration(), notifications.Load()
+
+	// The state is {x} and recorded as a publish would leave it.
+	gate.Store(true)
+	finishCommit(srv.CommitPublish())
+	gen1, notif1 := srv.ToolsGeneration(), notifications.Load()
+	if gen1 != gen0+1 || notif1 != notif0+1 {
+		t.Fatalf("setup: showing x must be recorded: gen=%d notifications=%d", gen1, notif1)
+	}
+	// The request captures the {x} generation and starts reading; its gate
+	// evaluation claims the pause (after it saved the gate value).
+	arm.Store(true)
+	var rep []byte
+	done := make(chan struct{})
+	listReq, _ := NewJSONRPCRequest(1, MethodToolsList, map[string]any{})
+	go func() {
+		defer close(done)
+		rep, _ = srv.HandleJSONRPC(context.Background(), listReq)
+	}()
+	<-inRead
+	// While the request is paused (it already sampled the open gate and will
+	// return {x}), the state flips to empty and is reconciled.
+	gate.Store(false)
+	srv.Refresh()
+	if srv.ToolsGeneration() != gen1+1 || notifications.Load() != notif1+1 {
+		t.Fatalf("setup: the flip must be recorded: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
+	}
+	gen2, notif2 := srv.ToolsGeneration(), notifications.Load()
+	// Release the request: its response returns the {x} it read.
+	close(release)
+	<-done
+	if !strings.Contains(string(rep), `"name":"x"`) {
+		t.Fatalf("the request must return the state it read: %s", rep)
+	}
+	// The response carries X while the baseline is empty: it announces once and
+	// records X as the baseline.
+	if srv.ToolsGeneration() != gen2+1 || notifications.Load() != notif2+1 {
+		t.Fatalf("the late response's unrecorded state must be announced once: gen=%d want %d notifications=%d want %d",
+			srv.ToolsGeneration(), gen2+1, notifications.Load(), notif2+1)
+	}
+	// The next evaluation settles the baseline on the live (empty) state.
+	srv.Refresh()
+	if srv.ToolsGeneration() != gen2+2 || notifications.Load() != notif2+2 {
+		t.Fatalf("the follow-up reconciliation must be announced: gen=%d want %d", srv.ToolsGeneration(), gen2+2)
+	}
+	gen3, notif3 := srv.ToolsGeneration(), notifications.Load()
+	live, _ := srv.HandleJSONRPC(context.Background(), listReq)
+	if strings.Contains(string(live), `"name":"x"`) {
+		t.Fatalf("the live list must be empty: %s", live)
+	}
+	if srv.ToolsGeneration() != gen3 || notifications.Load() != notif3 {
+		t.Fatalf("reading the recorded live state must be silent: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
 	}
 }
 
 // TestNewServerAlignsAfterInstallingRegistryListeners covers the construction
 // window of review-r11 B1: the registry listeners are installed BEFORE the
-// first visible hash is taken under evalMu, so a registry change that lands
-// while that first hash is being taken is reconciled after the alignment
-// instead of being lost — the server never ends up with a baseline that no
-// later evaluation can correct.
+// first visible hash is taken. The first Capture samples the OLD (hidden)
+// state and then pauses; the registry change lands while that capture is
+// being taken: the registry's Refresh notifies the server's listener, which
+// blocks on evalMu until the alignment recorded the hidden baseline, then
+// records (and announces) the visible state. Under the old order (first hash
+// taken before the listeners exist) that notification never happens and the
+// server stays on the hidden baseline.
+//
+// The test observes the registration side-effect deterministically: the gate
+// is a function that samples the value and then blocks on the first call, so
+// the hidden value is guaranteed to be what the alignment sees.
 func TestNewServerAlignsAfterInstallingRegistryListeners(t *testing.T) {
 	schema := json.RawMessage(`{"type":"object","properties":{}}`)
-	// Race-free handshake: the constructor's first Capture announces itself
-	// through a channel read by the test goroutine; the test then opens the
-	// gate and runs the registry's Refresh before releasing the Capture.
-	reg := NewRegistry()
 	var gate atomic.Bool
-	reg.Register(Tool{Name: "x", Description: "x", InputSchema: schema}, GateFunc(gate.Load),
-		func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
-	var once sync.Once
-	busy := make(chan struct{})
-	unblock := make(chan struct{})
+	gate.Store(false)
+	inGate := make(chan struct{})
+	releaseGate := make(chan struct{})
+	var arm atomic.Bool // armed only after the Register call below returns
+	var gateOnce sync.Once
+	reg := NewRegistry()
+	reg.Register(Tool{Name: "x", Description: "x", InputSchema: schema}, GateFunc(func() bool {
+		v := gate.Load() // sampled BEFORE the pause: the old (hidden) state
+		if arm.Load() {
+			gateOnce.Do(func() {
+				close(inGate)
+				<-releaseGate
+			})
+		}
+		return v
+	}), func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
+	arm.Store(true)
 	srvCh := make(chan *Server, 1)
 	go func() {
-		srvCh <- NewServer(ServerOptions{
-			Registry: reg,
-			Capture: func() any {
-				// The first Capture (inside NewServer) waits until the test
-				// released it; later Captures pass straight through.
-				select {
-				case <-busy:
-				default:
-					once.Do(func() {
-						close(busy)
-						<-unblock
-					})
-				}
-				return nil
-			},
-		})
+		srvCh <- NewServer(ServerOptions{Registry: reg})
 	}()
-	<-busy
-	// The first visible hash is being taken under evalMu; the listeners are
-	// already installed. A registry change lands now: it must be reconciled
-	// after the alignment (it blocks on evalMu until the constructor's hash is
-	// recorded).
+	<-inGate
+	// The alignment has sampled the hidden state and is paused inside the
+	// capture (under evalMu). The registry change lands now.
 	gate.Store(true)
 	refreshed := make(chan struct{})
 	go func() {
 		defer close(refreshed)
 		reg.Refresh()
 	}()
-	close(unblock)
+	// Give the Refresh goroutine a moment to reach its (blocked) notification;
+	// releasing the gate lets the alignment finish and the queued Refresh run.
+	time.Sleep(20 * time.Millisecond)
+	close(releaseGate)
 	srv := <-srvCh
 	<-refreshed
+	// The alignment recorded the hidden baseline; the queued registry Refresh
+	// then reconciled and recorded the visible state (announced once).
+	if srv.ToolsGeneration() != 1 {
+		t.Fatalf("the construction-window change must be recorded after the alignment: gen=%d want 1", srv.ToolsGeneration())
+	}
+	// The next flip is announced as a new change.
 	var notifications atomic.Int32
 	srv.OnToolsUpdated(func([]byte) { notifications.Add(1) })
-	// The server was built while x went from hidden to visible: the visible
-	// change is either recorded by the alignment itself or by the reconciled
-	// registry Refresh right after — the generation must reflect it and a
-	// later Refresh must not need to fix anything up.
-	listReq, _ := NewJSONRPCRequest(1, MethodToolsList, map[string]any{})
-	rep, _ := srv.HandleJSONRPC(context.Background(), listReq)
-	if !strings.Contains(string(rep), `"name":"x"`) {
-		t.Fatalf("x must be visible: %s", rep)
-	}
-	gen := srv.ToolsGeneration()
+	gate.Store(false)
 	srv.Refresh()
-	if srv.ToolsGeneration() != gen {
-		t.Fatalf("the construction-window change must already be recorded: gen %d -> %d", gen, srv.ToolsGeneration())
+	if notifications.Load() != 1 {
+		t.Fatalf("the flip after the construction-window change must be announced: notifications=%d", notifications.Load())
 	}
 }
