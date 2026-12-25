@@ -863,21 +863,21 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 		s.reminders.ReconcileEnabled()
 	}
 	// Record the visible tool set of THIS published generation while still
-	// holding s.mu (review-r8 B1): the capture (Capture callback + gates, all
+	// holding s.mu (review-r8 B1): the capture (Capture callback + gates, run
 	// outside the Server mutex and without taking any lock this host holds)
-	// and the record happen back to back, and consecutive publishes cannot
-	// interleave them — the recorded hash is always the visible state of the
-	// latest publish, and no stale generation can be recorded after a newer
-	// one. The announcement itself (listeners) runs outside s.mu.
-	ticket := mcp.PublishTicket{}
+	// and the record happen in one call, so consecutive publishes cannot
+	// interleave and the recorded hash is always the visible state of the
+	// latest publish. The announcement is deferred: listeners run only after
+	// s.mu is released (finish below), never under the shell lock.
+	publish := mcp.PublishCommit{}
 	if s.mcpServer != nil {
-		ticket = s.mcpServer.PreparePublish()
-		s.mcpServer.CommitPublish(ticket)
+		publish = s.mcpServer.CommitPublish()
 	}
 	s.mu.Unlock()
 	if s.mcpRegistry != nil {
 		s.mcpRegistry.Refresh()
 	}
+	publish.Finish()
 	snap := s.Capabilities()
 	// Outbound events carry no data (invalidation only): they go to whatever
 	// document the WebView currently shows and have no origin boundary.

@@ -722,12 +722,11 @@ func TestRegisterReminderToolsGateTypes(t *testing.T) {
 	}
 }
 
-// TestServerPublishRecordingIsOrderedByPublish covers review-r8 B1: the
-// recorded visible-tool baseline always follows publish order (the shell does
-// PreparePublish + CommitPublish under its publish mutex), so a late commit
-// of an earlier publish can never poison the baseline and swallow the next
-// real switch. The test drives two publishes and then the real switch without
-// inserting any "repair" Refresh.
+// TestServerPublishRecordingIsOrderedByPublish covers review-r8 B1: a publish
+// records its visible tool set in one call (CommitPublish), in publish order
+// (the publisher's lock), and the announcement is deferred to Finish. The
+// recorded baseline therefore always follows publish order and the next real
+// switch is announced without any "repair" Refresh.
 func TestServerPublishRecordingIsOrderedByPublish(t *testing.T) {
 	schema := json.RawMessage(`{"type":"object","properties":{}}`)
 	var gate atomic.Bool
@@ -742,28 +741,27 @@ func TestServerPublishRecordingIsOrderedByPublish(t *testing.T) {
 	baseGen := srv.ToolsGeneration()
 	baseNotif := notifications.Load()
 
-	// Publish 1 (in its publish critical section): A -> B (gate off). The
-	// record and the announcement happen there, in publish order.
-	publish := func() {
-		ticket := srv.PreparePublish()
-		srv.CommitPublish(ticket)
-	}
+	// Publish A -> B (gate off). Nothing is announced until Finish.
 	gate.Store(false)
-	publish()
+	commit := srv.CommitPublish()
+	if notifications.Load() != baseNotif {
+		t.Fatalf("CommitPublish must not notify before Finish: %d", notifications.Load())
+	}
+	commit.Finish()
 	if notifications.Load() != baseNotif+1 || srv.ToolsGeneration() != baseGen+1 {
 		t.Fatalf("publish to B must be announced: notifications=%d gen=%d", notifications.Load(), srv.ToolsGeneration())
 	}
-	// Publish 2: B -> A (gate on) immediately afterwards.
+	// Publish B -> A (gate on) immediately afterwards.
 	gate.Store(true)
-	publish()
+	srv.CommitPublish().Finish()
 	if srv.ToolsGeneration() != baseGen+2 {
 		t.Fatalf("publish back to A must be recorded: gen=%d", srv.ToolsGeneration())
 	}
 	// The next REAL switch to B must be announced (no repair Refresh needed).
 	gate.Store(false)
-	publish()
-	if srv.ToolsGeneration() != baseGen+3 {
-		t.Fatalf("the next real switch to B was swallowed: gen=%d", srv.ToolsGeneration())
+	srv.CommitPublish().Finish()
+	if srv.ToolsGeneration() != baseGen+3 || notifications.Load() != baseNotif+3 {
+		t.Fatalf("the next real switch to B was swallowed: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
 	}
 	// Registry-driven changes still go through Refresh and are not lost.
 	gate.Store(true)
@@ -771,40 +769,36 @@ func TestServerPublishRecordingIsOrderedByPublish(t *testing.T) {
 	if srv.ToolsGeneration() != baseGen+4 {
 		t.Fatalf("a Refresh change must be recorded: gen=%d", srv.ToolsGeneration())
 	}
-	// Re-committing a ticket that names the current generation is a no-op, and
-	// a zero-value ticket is rejected outright.
-	ticket := srv.PreparePublish()
-	srv.CommitPublish(ticket)
-	srv.CommitPublish(PublishTicket{})
-	if srv.ToolsGeneration() != baseGen+4 {
-		t.Fatalf("duplicate/zero tickets must not bump the generation: gen=%d", srv.ToolsGeneration())
+	// A publish that changes nothing visible records nothing and announces
+	// nothing; a zero PublishCommit.Finish is a no-op.
+	srv.CommitPublish().Finish()
+	PublishCommit{}.Finish()
+	if srv.ToolsGeneration() != baseGen+4 || notifications.Load() != baseNotif+4 {
+		t.Fatalf("unchanged publish must be a no-op: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
 	}
-}
-
-// TestServerZeroPublishTicketIsRejected covers review-r7 S3: a zero-value
-// PublishTicket names no generation and must not be committed (it used to
-// poison the baseline to the empty string and cause phantom notifications).
-func TestServerZeroPublishTicketIsRejected(t *testing.T) {
-	schema := json.RawMessage(`{"type":"object","properties":{}}`)
-	reg := NewRegistry()
-	reg.Register(Tool{Name: "sample", Description: "sample", InputSchema: schema}, nil,
-		func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
-	srv := NewServer(ServerOptions{Registry: reg})
-	var notifications atomic.Int32
-	srv.OnToolsUpdated(func([]byte) { notifications.Add(1) })
-	gen := srv.ToolsGeneration()
-	srv.CommitPublish(PublishTicket{})
-	srv.CommitPublish(PublishTicket{})
-	srv.Refresh()
-	if srv.ToolsGeneration() != gen || notifications.Load() != 0 {
-		t.Fatalf("a zero ticket must be a no-op: gen %d -> %d, notifications=%d", gen, srv.ToolsGeneration(), notifications.Load())
+	// Replaying a FINISHED commit does not re-record anything (there is no
+	// ticket to replay: the commit carries no generation, only its deferred
+	// notification, which is idempotent for the client).
+	gate.Store(false)
+	oldCommit := srv.CommitPublish()
+	gate.Store(true)
+	srv.CommitPublish().Finish() // back to A
+	genAtA := srv.ToolsGeneration()
+	oldCommit.Finish() // re-finishing the old commit only re-notifies; the record stays A
+	if srv.ToolsGeneration() != genAtA {
+		t.Fatalf("re-finishing an old commit must not change the recorded generation: %d -> %d", genAtA, srv.ToolsGeneration())
+	}
+	gate.Store(false)
+	srv.CommitPublish().Finish() // the real switch to B is still announced
+	if srv.ToolsGeneration() != genAtA+1 {
+		t.Fatalf("the real switch after a replayed finish must be announced: gen=%d want %d", srv.ToolsGeneration(), genAtA+1)
 	}
 }
 
 // TestServerRefreshDoesNotHoldLockDuringCapture covers review-r7 S4: the
 // configuration Capture (and gates) run outside the Server mutex, so a
 // Capture callback calling a public Server method (ToolsGeneration) cannot
-// deadlock — in Refresh, in PreparePublish and while recording a publish.
+// deadlock — in Refresh and in CommitPublish.
 func TestServerRefreshDoesNotHoldLockDuringCapture(t *testing.T) {
 	schema := json.RawMessage(`{"type":"object","properties":{}}`)
 	reg := NewRegistry()
@@ -830,9 +824,7 @@ func TestServerRefreshDoesNotHoldLockDuringCapture(t *testing.T) {
 		defer close(done)
 		srv.Refresh()
 		srv.Refresh()
-		ticket := srv.PreparePublish()
-		srv.CommitPublish(ticket)
-		srv.CommitPublish(PublishTicket{})
+		srv.CommitPublish().Finish()
 		_ = srv.VisibleHash()
 	}()
 	select {

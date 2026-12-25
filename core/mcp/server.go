@@ -54,8 +54,8 @@ func WithRequestContext(ctx context.Context, rc RequestContext) context.Context 
 // Pinned returns the configuration generation pinned for the request that ctx
 // belongs to. ok is false when ctx is not a pinned request context: direct
 // gate calls, a Registry.Refresh, tests, or the outer call made by a server
-// evaluation (Refresh / PrepareRefresh / PreparePublished). Those evaluations
-// pin their OWN live snapshot internally, so the switch and the gates of one
+// evaluation (Refresh, CommitPublish, VisibleHash). Those evaluations pin
+// their OWN live snapshot internally, so the switch and the gates of one
 // evaluation still agree; the callback only sees such an internal pin when it
 // is resolved through the request context the evaluation passes on. Callers
 // then fall back to resolving the live config.
@@ -239,17 +239,15 @@ func (s *Server) OnToolsUpdated(fn func(msg []byte)) {
 // registry mutations, tool gates, or mcp.enabled) and emits
 // notifications/tools/updated if so.
 //
-// Change bookkeeping (review-r8 B1). Every evaluation that may change the
-// record runs in two phases:
+// Change bookkeeping (review-r8 B1). All bookkeeping is serialised through
+// evalMu. An evaluation captures the live visible hash OUTSIDE the Server
+// mutex (the Capture callback and the tool gates are caller-supplied and must
+// not run under s.mu) and records it under s.mu; listeners are notified after
+// every Server lock (and evalMu) has been released.
 //
-//	phase 1 (no s.mu, outside any caller lock in Refresh): capture the live
-//	        visible hash — Capture/gates run here
-//	phase 2 (under s.mu): compare/record + copy listeners — pure state only
-//
-// Both phases run under evalMu, so two evaluations are never applied in the
-// opposite order of their capture. A publish is one such evaluation: the
-// shell holds ITS publish mutex while it commits the publish (CommitPublish),
-// which makes the order of publishes = the order of records.
+// Capture callbacks must not call back into the Server (Refresh,
+// CommitPublish, PreparePublish, ToolsGeneration, ...): evalMu is not
+// re-entrant, so a re-entrant call would deadlock.
 func (s *Server) Refresh() {
 	s.evalMu.Lock()
 	h := s.visibleHash(context.Background())
@@ -270,48 +268,53 @@ func (s *Server) VisibleHash() string {
 	return s.visibleHash(context.Background())
 }
 
-// publishTicket is the value a caller (the shell) hands from its publish
-// critical section to the publish of that generation: the visible hash of
-// the snapshot it just published. The zero value carries no hash and is
-// rejected by CommitPublish.
-type publishTicket struct {
-	hash string
+// PublishCommit is the caller-held state of one publish's change bookkeeping
+// (see CommitPublish). It is produced by CommitPublish and consumed by the
+// returned finish function: the publish's notify payload is announced only
+// when that function is called, i.e. after the caller has released its own
+// locks.
+type PublishCommit struct {
+	server    *Server
+	listeners []func([]byte)
 }
 
-// PublishTicket is the shell's proof that it holds its publish mutex: it must
-// only be obtained from PreparePublish while the publish mutex is held, and
-// must be handed back to CommitPublish in the same order as it was obtained.
-type PublishTicket struct {
-	t publishTicket
-}
-
-// PreparePublish captures the visible hash of the configuration that was just
-// published (call it while still holding the publish mutex). It takes no
-// Server lock and runs no change listener: the Capture callback and the tool
-// gates are caller-supplied and must not run under the Server mutex.
-func (s *Server) PreparePublish() PublishTicket {
-	return PublishTicket{t: publishTicket{hash: s.visibleHash(context.Background())}}
-}
-
-// CommitPublish records the generation named by the ticket (under s.mu, pure
-// state) and announces it if it differs from the last recorded hash. Callers
-// that prepared several tickets must commit them in the order they were
-// prepared: the recorded hash is then the visible state of the latest publish,
-// and no generation can be recorded after a newer one.
-//
-// A zero ticket is rejected (no-op): it names no generation.
-func (s *Server) CommitPublish(t PublishTicket) {
-	if t.t.hash == "" {
+// Finish sends the deferred notifications of a publish. It is a no-op when
+// the publish changed nothing visible. Call it AFTER releasing every lock of
+// the caller (the shell's publish mutex, in particular): listeners must never
+// run while the caller holds its own locks.
+func (p PublishCommit) Finish() {
+	if p.server == nil || len(p.listeners) == 0 {
 		return
 	}
+	p.server.notifyUpdated(p.listeners)
+}
+
+// CommitPublish records the visible tool set of the configuration that was
+// just published and returns the deferred announcement. It is meant to be
+// called by the publisher (the shell) while it still holds its publish mutex:
+//
+//   - the visible hash is captured here, OUTSIDE the Server mutex (Capture and
+//     the tool gates run), from the currently published configuration;
+//   - under evalMu+s.mu the hash is compared with the recorded one: when it
+//     differs, the generation is bumped and the listeners are copied; when it
+//     is the same, nothing is recorded and nothing will be announced.
+//
+// Both steps happen in one call and in one order (the publisher's lock order),
+// so publishes are recorded in publish order and a generation can never be
+// recorded after a newer one, nor replayed: there is no ticket to keep around.
+// The caller releases its locks and then calls PublishCommit.Finish(), which
+// emits notifications/tools/updated.
+func (s *Server) CommitPublish() PublishCommit {
+	h := s.visibleHash(context.Background())
 	s.evalMu.Lock()
 	s.mu.Lock()
-	listeners, emit := s.recordHashLocked(t.t.hash)
+	listeners, emit := s.recordHashLocked(h)
 	s.mu.Unlock()
 	s.evalMu.Unlock()
-	if emit {
-		s.notifyUpdated(listeners)
+	if !emit {
+		return PublishCommit{}
 	}
+	return PublishCommit{server: s, listeners: listeners}
 }
 
 // recordHashLocked records h as the current visible-set hash and returns the
