@@ -738,60 +738,168 @@ func TestServerPublishRecordingIsOrderedByPublish(t *testing.T) {
 	var notifications atomic.Int32
 	srv.OnToolsUpdated(func([]byte) { notifications.Add(1) })
 	srv.Refresh() // align on the initial visible state (the tool is visible)
-	baseGen := srv.ToolsGeneration()
-	baseNotif := notifications.Load()
+	gen := srv.ToolsGeneration()
+	notif := notifications.Load()
+	expect := func(t *testing.T, genWant, notifWant int32, gen uint64, notif int32, what string) {
+		t.Helper()
+		if int32(gen) != genWant-0 || notif != notifWant {
+			t.Errorf("%s: gen=%d want %d notifications=%d want %d", what, gen, genWant, notif, notifWant)
+		}
+	}
+	_ = expect
 
 	// Publish A -> B (gate off). Nothing is announced until Finish.
 	gate.Store(false)
 	commit := srv.CommitPublish()
-	if notifications.Load() != baseNotif {
+	if notifications.Load() != notif {
 		t.Fatalf("CommitPublish must not notify before Finish: %d", notifications.Load())
 	}
 	commit.Finish()
-	if notifications.Load() != baseNotif+1 || srv.ToolsGeneration() != baseGen+1 {
-		t.Fatalf("publish to B must be announced: notifications=%d gen=%d", notifications.Load(), srv.ToolsGeneration())
+	if srv.ToolsGeneration() != gen+1 || notifications.Load() != notif+1 {
+		t.Fatalf("publish to B must be announced: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
 	}
+	gen, notif = srv.ToolsGeneration(), notifications.Load()
+
 	// Publish B -> A (gate on) immediately afterwards.
 	gate.Store(true)
-	srv.CommitPublish().Finish()
-	if srv.ToolsGeneration() != baseGen+2 {
-		t.Fatalf("publish back to A must be recorded: gen=%d", srv.ToolsGeneration())
+	finishCommit(srv.CommitPublish())
+	if srv.ToolsGeneration() != gen+1 || notifications.Load() != notif+1 {
+		t.Fatalf("publish back to A must be announced: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
 	}
+	gen, notif = srv.ToolsGeneration(), notifications.Load()
+
 	// The next REAL switch to B must be announced (no repair Refresh needed).
 	gate.Store(false)
-	srv.CommitPublish().Finish()
-	if srv.ToolsGeneration() != baseGen+3 || notifications.Load() != baseNotif+3 {
+	finishCommit(srv.CommitPublish())
+	if srv.ToolsGeneration() != gen+1 || notifications.Load() != notif+1 {
 		t.Fatalf("the next real switch to B was swallowed: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
 	}
-	// Registry-driven changes still go through Refresh and are not lost.
-	gate.Store(true)
-	srv.Refresh()
-	if srv.ToolsGeneration() != baseGen+4 {
-		t.Fatalf("a Refresh change must be recorded: gen=%d", srv.ToolsGeneration())
+	gen, notif = srv.ToolsGeneration(), notifications.Load()
+
+	// A Registry-driven change: a second tool hidden at registration, then its
+	// gate opens and the registry notifies the server via OnChange.
+	var gate2 atomic.Bool
+	reg.Register(Tool{Name: "second", Description: "second", InputSchema: schema}, GateFunc(gate2.Load),
+		func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
+	if srv.ToolsGeneration() != gen || notifications.Load() != notif {
+		t.Fatalf("registering a hidden tool must not change anything: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
+	}
+	gate2.Store(true)
+	reg.Refresh()
+	if srv.ToolsGeneration() != gen+1 || notifications.Load() != notif+1 {
+		t.Fatalf("a Registry-driven change must be recorded: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
+	}
+	gen, notif = srv.ToolsGeneration(), notifications.Load()
+	reg.Refresh() // no visible change: nothing
+	if srv.ToolsGeneration() != gen || notifications.Load() != notif {
+		t.Fatalf("a no-change registry refresh must not notify: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
 	}
 	// A publish that changes nothing visible records nothing and announces
 	// nothing; a zero PublishCommit.Finish is a no-op.
-	srv.CommitPublish().Finish()
-	PublishCommit{}.Finish()
-	if srv.ToolsGeneration() != baseGen+4 || notifications.Load() != baseNotif+4 {
+	finishCommit(srv.CommitPublish())
+	finishCommit(PublishCommit{})
+	if srv.ToolsGeneration() != gen || notifications.Load() != notif {
 		t.Fatalf("unchanged publish must be a no-op: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
 	}
-	// Replaying a FINISHED commit does not re-record anything (there is no
-	// ticket to replay: the commit carries no generation, only its deferred
-	// notification, which is idempotent for the client).
+
+	// Replay: a FINISHED commit (its Finish called again later) never
+	// re-records; the baseline stays coherent and the next real switch is
+	// announced (generation AND notification count).
 	gate.Store(false)
 	oldCommit := srv.CommitPublish()
+	oldCommit.Finish() // truly finished
+	gen, notif = srv.ToolsGeneration(), notifications.Load()
 	gate.Store(true)
-	srv.CommitPublish().Finish() // back to A
-	genAtA := srv.ToolsGeneration()
-	oldCommit.Finish() // re-finishing the old commit only re-notifies; the record stays A
-	if srv.ToolsGeneration() != genAtA {
-		t.Fatalf("re-finishing an old commit must not change the recorded generation: %d -> %d", genAtA, srv.ToolsGeneration())
+	finishCommit(srv.CommitPublish())
+	gen, notif = srv.ToolsGeneration(), notifications.Load()
+	oldCommit.Finish() // replay of a FINISHED commit: no-op (no notification, no record)
+	if srv.ToolsGeneration() != gen {
+		t.Fatalf("re-finishing an old commit must not change the recorded generation: %d -> %d", gen, srv.ToolsGeneration())
+	}
+	if notifications.Load() != notif {
+		t.Fatalf("re-finishing a finished commit must not notify again: %d -> %d", notif, notifications.Load())
 	}
 	gate.Store(false)
-	srv.CommitPublish().Finish() // the real switch to B is still announced
-	if srv.ToolsGeneration() != genAtA+1 {
-		t.Fatalf("the real switch after a replayed finish must be announced: gen=%d want %d", srv.ToolsGeneration(), genAtA+1)
+	finishCommit(srv.CommitPublish()) // the real switch is still announced
+	if srv.ToolsGeneration() != gen+1 || notifications.Load() != notif+1 {
+		t.Fatalf("the real switch after a replayed finish must be announced: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
+	}
+}
+
+// TestCommitPublishHoldsEvalMuDuringEvaluation covers review-r9 B1: a publish
+// evaluates AND records inside one evalMu critical section (exactly like
+// Refresh), so an independent Registry change cannot record its newer baseline
+// before the publish has recorded its capture — the publish's older capture can
+// never overwrite the independent baseline afterwards, and the next real
+// switch is still announced. The publish is paused inside its evaluation via a
+// gated Capture; a concurrent Refresh is started while the publish is paused
+// and must wait for evalMu.
+func TestCommitPublishHoldsEvalMuDuringEvaluation(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{}}`)
+	var gate atomic.Bool
+	gate.Store(true)
+	reg := NewRegistry()
+	reg.Register(Tool{Name: "sample", Description: "sample", InputSchema: schema}, GateFunc(gate.Load),
+		func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
+	var arm atomic.Bool
+	paused := make(chan struct{})
+	release := make(chan struct{})
+	var pauseOnce sync.Once
+	srv := NewServer(ServerOptions{
+		Registry: reg,
+		Capture: func() any {
+			if arm.Load() {
+				pauseOnce.Do(func() {
+					close(paused)
+					<-release
+				})
+			}
+			return nil
+		},
+	})
+	var notifications atomic.Int32
+	srv.OnToolsUpdated(func([]byte) { notifications.Add(1) })
+	srv.Refresh() // settle (arm is still false)
+	genA, notifA := srv.ToolsGeneration(), notifications.Load()
+
+	// The publish pauses inside its Capture (under evalMu). An independent
+	// Refresh that is started while it is paused must queue behind it in
+	// evalMu: it cannot record anything until the publish has recorded. The
+	// gate flips while the publish is paused, so the publish's own capture
+	// (taken after the release) already sees the new state; the queued Refresh
+	// confirms it. One recording, one announcement; the next real switch is
+	// announced again.
+	arm.Store(true)
+	type res struct{ c PublishCommit }
+	commitDone := make(chan res, 1)
+	go func() { commitDone <- res{srv.CommitPublish()} }()
+	<-paused
+	gate.Store(false)
+	refreshDone := make(chan struct{})
+	go func() {
+		defer close(refreshDone)
+		srv.Refresh()
+	}()
+	select {
+	case <-refreshDone:
+		t.Fatal("Refresh recorded while a publish was being evaluated (evalMu not held)")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	commit := <-commitDone
+	commit.c.Finish()
+	<-refreshDone
+	if srv.ToolsGeneration() != genA+1 || notifications.Load() != notifA+1 {
+		t.Fatalf("the publish and the queued Refresh must agree on the new state: gen=%d want %d notifications=%d want %d",
+			srv.ToolsGeneration(), genA+1, notifications.Load(), notifA+1)
+	}
+	// The recorded baseline is the live state: the next real switch back to A
+	// is announced again.
+	gate.Store(true)
+	finishCommit(srv.CommitPublish())
+	if srv.ToolsGeneration() != genA+2 || notifications.Load() != notifA+2 {
+		t.Fatalf("the next real switch must be announced: gen=%d want %d notifications=%d want %d",
+			srv.ToolsGeneration(), genA+2, notifications.Load(), notifA+2)
 	}
 }
 
@@ -824,7 +932,7 @@ func TestServerRefreshDoesNotHoldLockDuringCapture(t *testing.T) {
 		defer close(done)
 		srv.Refresh()
 		srv.Refresh()
-		srv.CommitPublish().Finish()
+		finishCommit(srv.CommitPublish())
 		_ = srv.VisibleHash()
 	}()
 	select {
@@ -836,3 +944,6 @@ func TestServerRefreshDoesNotHoldLockDuringCapture(t *testing.T) {
 		t.Fatalf("Capture must be consulted for the live evaluations: %d", captureCalls.Load())
 	}
 }
+
+// finishCommit calls Finish on an inline-returned PublishCommit.
+func finishCommit(p PublishCommit) { p.Finish() }

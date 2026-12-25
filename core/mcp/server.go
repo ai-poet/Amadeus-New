@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 )
 
 // ServerOptions configures an in-process MCP server.
@@ -97,12 +98,11 @@ type Server struct {
 	capture         func() any
 	onLog           func(format string, args ...any)
 
-	// evalMu orders the change bookkeeping: every evaluation (Refresh, a
-	// publish's CommitPublish) captures its hash and records it while holding
-	// evalMu, so two evaluations are never applied in the opposite order of
-	// their capture. It is never held while a caller's own lock order could
-	// invert (the shell holds its publish mutex around a whole publish, i.e.
-	// around both phases).
+	// evalMu serialises the change bookkeeping: every evaluation (Refresh and a
+	// publish's CommitPublish) captures its hash AND records it while holding
+	// evalMu, so evaluations are never applied in the opposite order of their
+	// capture. It is never held while a caller's own lock order could invert
+	// (the shell holds its publish mutex around the whole CommitPublish).
 	evalMu sync.Mutex
 	mu     sync.Mutex
 	// lastVisibleHash is the visible-set hash of the configuration generation
@@ -239,15 +239,17 @@ func (s *Server) OnToolsUpdated(fn func(msg []byte)) {
 // registry mutations, tool gates, or mcp.enabled) and emits
 // notifications/tools/updated if so.
 //
-// Change bookkeeping (review-r8 B1). All bookkeeping is serialised through
-// evalMu. An evaluation captures the live visible hash OUTSIDE the Server
-// mutex (the Capture callback and the tool gates are caller-supplied and must
-// not run under s.mu) and records it under s.mu; listeners are notified after
-// every Server lock (and evalMu) has been released.
+// Change bookkeeping (review-r8 B1). All bookkeeping (Refresh and
+// CommitPublish alike) is serialised through evalMu: an evaluation captures
+// the live visible hash and records it in one evalMu critical section. The
+// Capture callback and the tool gates are caller-supplied and run outside the
+// Server mutex (under evalMu only); listeners are notified after evalMu and
+// s.mu have both been released.
 //
-// Capture callbacks must not call back into the Server (Refresh,
-// CommitPublish, PreparePublish, ToolsGeneration, ...): evalMu is not
-// re-entrant, so a re-entrant call would deadlock.
+// Lock rules for callbacks:
+//   - Capture / the gates must NOT call methods that take evalMu (Refresh,
+//     CommitPublish): evalMu is not re-entrant and that would deadlock.
+//   - They may call lock-free or s.mu-only accessors such as ToolsGeneration.
 func (s *Server) Refresh() {
 	s.evalMu.Lock()
 	h := s.visibleHash(context.Background())
@@ -269,21 +271,30 @@ func (s *Server) VisibleHash() string {
 }
 
 // PublishCommit is the caller-held state of one publish's change bookkeeping
-// (see CommitPublish). It is produced by CommitPublish and consumed by the
-// returned finish function: the publish's notify payload is announced only
-// when that function is called, i.e. after the caller has released its own
-// locks.
+// (see CommitPublish). CommitPublish returns it; the publish's notify payload
+// is announced only when its Finish method is called, i.e. after the caller
+// has released its own locks.
 type PublishCommit struct {
 	server    *Server
 	listeners []func([]byte)
+	// finished is the once-per-commit guard: a replayed Finish (the same
+	// PublishCommit finished twice) is a no-op, so the announcement of one
+	// publish is delivered at most once and a stale commit can never emit a
+	// spurious notification. It is a pointer so PublishCommit stays a plain
+	// value (no embedded lock): a value returned by CommitPublish can be
+	// copied and passed around freely; the guard is shared by all copies.
+	finished *atomic.Bool
 }
 
-// Finish sends the deferred notifications of a publish. It is a no-op when
-// the publish changed nothing visible. Call it AFTER releasing every lock of
-// the caller (the shell's publish mutex, in particular): listeners must never
-// run while the caller holds its own locks.
+// Finish sends the deferred notifications of a publish, once. It is a no-op
+// when the publish changed nothing visible or was already finished. Call it
+// AFTER releasing every lock of the caller (the shell's publish mutex, in
+// particular): listeners must never run while the caller holds its own locks.
 func (p PublishCommit) Finish() {
-	if p.server == nil || len(p.listeners) == 0 {
+	if p.server == nil || len(p.listeners) == 0 || p.finished == nil {
+		return
+	}
+	if !p.finished.CompareAndSwap(false, true) {
 		return
 	}
 	p.server.notifyUpdated(p.listeners)
@@ -293,20 +304,26 @@ func (p PublishCommit) Finish() {
 // just published and returns the deferred announcement. It is meant to be
 // called by the publisher (the shell) while it still holds its publish mutex:
 //
-//   - the visible hash is captured here, OUTSIDE the Server mutex (Capture and
-//     the tool gates run), from the currently published configuration;
-//   - under evalMu+s.mu the hash is compared with the recorded one: when it
-//     differs, the generation is bumped and the listeners are copied; when it
-//     is the same, nothing is recorded and nothing will be announced.
+//   - under evalMu the visible hash is captured (Capture and the tool gates
+//     run outside the Server mutex) from the currently published configuration;
+//   - under s.mu the hash is compared with the recorded one: when it differs,
+//     the generation is bumped and the listeners are copied; when it is the
+//     same, nothing is recorded and nothing will be announced.
 //
-// Both steps happen in one call and in one order (the publisher's lock order),
-// so publishes are recorded in publish order and a generation can never be
-// recorded after a newer one, nor replayed: there is no ticket to keep around.
-// The caller releases its locks and then calls PublishCommit.Finish(), which
-// emits notifications/tools/updated.
+// Evaluation and recording are one evalMu critical section, exactly like
+// Refresh: an independent Registry change (its own Refresh) is serialised with
+// the publish, so a capture taken before that change can never be recorded
+// after it. Publishes are additionally ordered by the publisher's lock (the
+// shell's). Nothing is kept after the call (no ticket), so a generation can
+// never be replayed. The caller releases its locks and then calls
+// PublishCommit.Finish(), which emits notifications/tools/updated.
 func (s *Server) CommitPublish() PublishCommit {
-	h := s.visibleHash(context.Background())
+	// Evaluate AND record under evalMu (exactly like Refresh): an independent
+	// Registry change that lands while this publish is being evaluated
+	// therefore cannot record a newer baseline that this capture would then
+	// overwrite. Capture and the gates still run outside s.mu.
 	s.evalMu.Lock()
+	h := s.visibleHash(context.Background())
 	s.mu.Lock()
 	listeners, emit := s.recordHashLocked(h)
 	s.mu.Unlock()
@@ -314,7 +331,7 @@ func (s *Server) CommitPublish() PublishCommit {
 	if !emit {
 		return PublishCommit{}
 	}
-	return PublishCommit{server: s, listeners: listeners}
+	return PublishCommit{server: s, listeners: listeners, finished: &atomic.Bool{}}
 }
 
 // recordHashLocked records h as the current visible-set hash and returns the
