@@ -39,10 +39,24 @@ type ReminderBackend interface {
 	DeleteReminder(id string) error
 }
 
+// gateOf normalises a gate source: a Gater (GateFunc, PinningGate) is used
+// as-is, a plain func() bool reads live state, nil means always enabled.
+func gateOf(src any) Gater {
+	switch g := src.(type) {
+	case Gater:
+		return g
+	case func() bool:
+		return GateFunc(g)
+	}
+	return nil
+}
+
 // RegisterReminderTools registers self.reminder.create, self.reminder.list, and
-// self.reminder.cancel on reg, gated by enabled.
-func RegisterReminderTools(reg *Registry, svc ReminderBackend, enabled func() bool) {
-	gate := GateFunc(enabled)
+// self.reminder.cancel on reg, gated by enabled: a plain func() bool (reads
+// live state) or a Gater (PinningGate resolves against the configuration
+// generation pinned for each MCP request).
+func RegisterReminderTools(reg *Registry, svc ReminderBackend, enabled any) {
+	gate := gateOf(enabled)
 
 	reg.Register(Tool{
 		Name: "self.reminder.create",

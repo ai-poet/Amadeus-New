@@ -40,6 +40,11 @@ type Gater interface {
 }
 
 // GateFunc adapts a function to Gater. A nil GateFunc is treated as enabled.
+//
+// A plain GateFunc reads live state on every call (Enabled ignores the
+// request context). For gates that must agree with the server's pinned
+// configuration snapshot for one request, use PinningGate instead: it receives
+// the generation pinned in the request context (see ServerOptions.Capture).
 type GateFunc func() bool
 
 func (f GateFunc) Enabled() bool {
@@ -47,6 +52,13 @@ func (f GateFunc) Enabled() bool {
 		return true
 	}
 	return f()
+}
+
+// ContextGater is a Gater that can resolve itself against a pinned request
+// configuration generation (see RequestContext).
+type ContextGater interface {
+	Gater
+	EnabledWithContext(ctx context.Context) bool
 }
 
 // NewTextResult builds a single text-content CallToolResult.
@@ -167,19 +179,108 @@ type registeredTool struct {
 
 // Registry is a concurrency-safe MCP tool registry with dynamic gate evaluation.
 type Registry struct {
-	mu       sync.RWMutex
-	tools    map[string]registeredTool
-	lastHash string
+	mu    sync.RWMutex
+	tools map[string]registeredTool
+	// lastSel is the sorted selection of the last snapshot (what the
+	// notifications/tools/updated listener was last told about). Gate closures can
+	// flip between a registration and a Refresh without any Registry call, so
+	// a registry mutation re-checks the union of the previous and the new
+	// selection; a plain Refresh compares the live selection with lastSel.
+	lastSel  []string
 	onChange []func()
 }
 
 // NewRegistry creates an empty tool registry.
 func NewRegistry() *Registry {
-	r := &Registry{
+	return &Registry{
 		tools: make(map[string]registeredTool),
 	}
-	r.lastHash = hashTools(nil)
-	return r
+}
+
+// evaluateLocked resolves every tool's gate for ctx and returns the visible
+// tools (unsorted). ctx carries the request's pinned configuration generation:
+// gates that implement ContextGater (PinningGate) resolve against it and agree
+// with the server's mcp.enabled decision for the same request; a plain Gater
+// reads live state. Caller holds r.mu (at least for reading); gate callbacks
+// may read arbitrary state and must not call back into the registry.
+func (r *Registry) evaluateLocked(ctx context.Context) []Tool {
+	visible := make([]Tool, 0, len(r.tools))
+	for _, entry := range r.tools {
+		if entry.gate != nil {
+			var on bool
+			if cg, ok := entry.gate.(ContextGater); ok {
+				on = cg.EnabledWithContext(ctx)
+			} else {
+				on = entry.gate.Enabled()
+			}
+			if !on {
+				continue
+			}
+		}
+		visible = append(visible, entry.tool)
+	}
+	return visible
+}
+
+func namesOf(tools []Tool) []string {
+	out := make([]string, len(tools))
+	for i, t := range tools {
+		out[i] = t.Name
+	}
+	sort.Strings(out)
+	return out
+}
+
+func sameNames(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// changedLocked compares the live tool selection with the recorded snapshot
+// and, when it differs, records the new one (caller holds r.mu for writing).
+// extra names fold into the recorded selection (a registry mutation passes
+// the mutated tool's name, still in r.tools or just removed): a gate that
+// flipped between the previous Refresh and the mutation can then neither hide
+// a change nor manufacture one. The check runs on the live state
+// (context.Background()); it tracks the snapshot the notifications/tools/updated
+// listeners know about. The visible tool set is the tool names (ids), never
+// the schema text.
+func (r *Registry) changedLocked(extra ...string) bool {
+	vis := namesOf(r.evaluateLocked(context.Background()))
+	if !sameNames(vis, r.lastSel) {
+		r.lastSel = unionNames(vis, extra)
+		return true
+	}
+	if len(extra) > 0 {
+		r.lastSel = unionNames(vis, extra)
+	}
+	return false
+}
+
+func unionNames(a, b []string) []string {
+	seen := make(map[string]struct{}, len(a)+len(b))
+	out := make([]string, 0, len(a)+len(b))
+	for _, n := range a {
+		if _, dup := seen[n]; !dup {
+			seen[n] = struct{}{}
+			out = append(out, n)
+		}
+	}
+	for _, n := range b {
+		if _, dup := seen[n]; !dup {
+			seen[n] = struct{}{}
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Register adds or replaces a tool. Invalid schemas panic immediately to catch
@@ -193,7 +294,7 @@ func (r *Registry) Register(t Tool, gate Gater, h Handler) {
 	}
 	r.mu.Lock()
 	r.tools[t.Name] = registeredTool{tool: t, gate: gate, handler: h}
-	cbs := r.checkChangedLocked()
+	cbs := r.checkChangedLocked(t.Name)
 	r.mu.Unlock()
 	runCallbacks(cbs)
 }
@@ -206,36 +307,41 @@ func (r *Registry) Unregister(name string) {
 		return
 	}
 	delete(r.tools, name)
-	cbs := r.checkChangedLocked()
+	cbs := r.checkChangedLocked(name)
 	r.mu.Unlock()
 	runCallbacks(cbs)
 }
 
-// List returns all currently enabled tools sorted by Name.
+// List returns all currently enabled tools sorted by Name (gates resolved
+// against live state).
 func (r *Registry) List() []Tool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.listLocked()
+	return r.listFor(context.Background())
 }
 
-func (r *Registry) listLocked() []Tool {
-	out := make([]Tool, 0, len(r.tools))
-	for _, entry := range r.tools {
-		if entry.gate != nil && !entry.gate.Enabled() {
-			continue
-		}
-		out = append(out, entry.tool)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
+// listFor returns the enabled tools for a request context: ContextGaters
+// (PinningGate) resolve against the configuration generation pinned in ctx.
+func (r *Registry) listFor(ctx context.Context) []Tool {
+	r.mu.RLock()
+	tools := r.evaluateLocked(ctx)
+	r.mu.RUnlock()
+	sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
+	return tools
 }
 
 // Call invokes a visible tool by its original name. Unknown or gated-out tools
-// return an *RPCError with code -32602.
+// return an *RPCError with code -32602. ctx carries the request's pinned
+// configuration generation, so the gate decision matches tools/list.
 func (r *Registry) Call(ctx context.Context, name string, args json.RawMessage) (CallToolResult, error) {
 	r.mu.RLock()
 	entry, ok := r.tools[name]
-	enabled := ok && (entry.gate == nil || entry.gate.Enabled())
+	enabled := ok
+	if enabled && entry.gate != nil {
+		if cg, isCtx := entry.gate.(ContextGater); isCtx {
+			enabled = cg.EnabledWithContext(ctx)
+		} else {
+			enabled = entry.gate.Enabled()
+		}
+	}
 	r.mu.RUnlock()
 	if !enabled {
 		return CallToolResult{}, &RPCError{
@@ -246,11 +352,16 @@ func (r *Registry) Call(ctx context.Context, name string, args json.RawMessage) 
 	return entry.handler(ctx, args)
 }
 
-// SnapshotHash returns the SHA-256 hex digest of the current visible tool list.
+// SnapshotHash returns the SHA-256 hex digest of the current visible tool list
+// (gates resolved against live state).
 func (r *Registry) SnapshotHash() string {
+	return r.snapshotHash(context.Background())
+}
+
+func (r *Registry) snapshotHash(ctx context.Context) string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return hashTools(r.listLocked())
+	return hashTools(r.evaluateLocked(ctx))
 }
 
 // OnChange registers a callback invoked when the visible tool snapshot changes.
@@ -272,15 +383,19 @@ func (r *Registry) Refresh() {
 	runCallbacks(cbs)
 }
 
-func (r *Registry) checkChangedLocked() []func() {
-	h := hashTools(r.listLocked())
-	if h == r.lastHash {
+// checkChangedLocked records a changed selection and returns a COPY of the
+// listener slice (caller holds r.mu; the copy is safe to run after unlocking
+// even while another goroutine appends to r.onChange).
+func (r *Registry) checkChangedLocked(extra ...string) []func() {
+	if !r.changedLocked(extra...) {
 		return nil
 	}
-	r.lastHash = h
 	return append([]func(){}, r.onChange...)
 }
 
+// hashTools is the snapshot digest of the visible tool list: the tool entries
+// exactly as tools/list serializes them (name, description, inputSchema).
+// Callers pass the sorted list.
 func hashTools(tools []Tool) string {
 	if tools == nil {
 		tools = []Tool{}

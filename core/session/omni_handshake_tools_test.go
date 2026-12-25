@@ -319,8 +319,9 @@ func TestHandshakeFinalAlignmentOvertakesStaleFirstList(t *testing.T) {
 
 	go func() {
 		<-tr.firstList
-		// The first list is held; flip the gate off and notify so a refresh
-		// reads the new empty list before the stale reply is delivered.
+		// The first list is held; flip the gate off and notify so the
+		// subscription-driven refresh starts (and later pushes the clear) while
+		// the stale first reply is still in flight.
 		gate.Store(false)
 		reg.Refresh()
 		time.Sleep(150 * time.Millisecond)

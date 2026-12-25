@@ -16,13 +16,67 @@ type ServerOptions struct {
 	ServerVersion   string
 	ProtocolVersion string
 	Enabled         func() bool
-	// Revision, when set, returns a counter that changes whenever the
-	// configuration backing the Enabled/gate callbacks is published (even if
-	// the resulting visible tool set is identical). tools/list uses it to
-	// detect a capability swap that lands between the mcp.enabled read and the
-	// per-tool gate reads, and re-lists a consistent snapshot.
-	Revision func() uint64
-	OnLog    func(format string, args ...any)
+	// Capture, when set, pins the configuration generation for ONE request
+	// (tools/list or tools/call). The server calls it once at the start of the
+	// request and resolves the MCP switch (EnabledCtx / Enabled) AND every
+	// per-tool gate (ContextGater / PinningGate) against that pinned snapshot
+	// (see RequestContext), so one reply can never pair an mcp.enabled value
+	// from one published config with tool gates from another: a config
+	// published (atomically) behind the capture is simply invisible to this
+	// request, and the next request sees all of it or none. With Capture set
+	// there is no retry and no re-list: a single consistent read is the result.
+	Capture func() any
+	// EnabledCtx, when set, resolves the MCP switch for the given request
+	// context (which carries the pinned generation when Capture is set).
+	// Enabled is the plain fallback for callers not using Capture.
+	EnabledCtx func(ctx context.Context) bool
+	OnLog      func(format string, args ...any)
+}
+
+// RequestContext carries the configuration generation pinned by Capture for
+// one in-flight MCP request. Contexts derived from the one passed to
+// Server.HandleJSONRPC inherit it; use Pinned to resolve the config snapshot
+// captured for the request.
+type RequestContext struct {
+	// Gen is the captured generation (the value returned by Capture). Any
+	// comparable value works; the concrete capabilities snapshot is the
+	// caller's to type-assert.
+	Gen any
+}
+
+type requestContextKey struct{}
+
+// WithRequestContext attaches a pinned configuration generation to ctx.
+func WithRequestContext(ctx context.Context, rc RequestContext) context.Context {
+	return context.WithValue(ctx, requestContextKey{}, rc)
+}
+
+// Pinned returns the configuration generation pinned for the request that ctx
+// belongs to. ok is false outside of a captured request (direct gate calls,
+// Refresh, tests); callers then fall back to resolving the live config.
+func Pinned(ctx context.Context) (gen any, ok bool) {
+	rc, ok := ctx.Value(requestContextKey{}).(RequestContext)
+	if !ok {
+		return nil, false
+	}
+	return rc.Gen, true
+}
+
+// PinningGate adapts a single-switch gate (such as the reminders master
+// switch) to the pinned request generation: gate receives the generation
+// pinned for ctx (when ok) instead of reading live state, so it agrees with
+// the server's mcp.enabled decision for the same request.
+func PinningGate(gate func(gen any, pinned bool) bool) Gater {
+	return pinnedGater(gate)
+}
+
+type pinnedGater func(gen any, pinned bool) bool
+
+func (g pinnedGater) Enabled() bool { return g(nil, false) }
+
+func (g pinnedGater) EnabledWithContext(ctx context.Context) bool {
+	gen, ok := Pinned(ctx)
+	return g(gen, ok)
 }
 
 // Server handles JSON-RPC 2.0 MCP requests (initialize, tools/list, tools/call)
@@ -34,7 +88,8 @@ type Server struct {
 	serverVersion   string
 	protocolVersion string
 	enabled         func() bool
-	revision        func() uint64
+	enabledCtxFn    func(ctx context.Context) bool
+	capture         func() any
 	onLog           func(format string, args ...any)
 
 	mu              sync.Mutex
@@ -67,10 +122,11 @@ func NewServer(opts ServerOptions) *Server {
 		serverVersion:   ver,
 		protocolVersion: pv,
 		enabled:         opts.Enabled,
-		revision:        opts.Revision,
+		enabledCtxFn:    opts.EnabledCtx,
+		capture:         opts.Capture,
 		onLog:           opts.OnLog,
 	}
-	s.lastVisibleHash = s.visibleHash()
+	s.lastVisibleHash = s.visibleHash(context.Background())
 	reg.OnChange(func() {
 		s.Refresh()
 	})
@@ -82,7 +138,27 @@ func (s *Server) Registry() *Registry {
 	return s.registry
 }
 
-func (s *Server) isEnabled() bool {
+// requestContext returns the context for ONE MCP request: when Capture is
+// configured the configuration generation is pinned here, once, and every
+// switch/gate resolved for this request (EnabledCtx, the registry's
+// ContextGaters) reads that pinned generation. A context that already carries
+// a pinned generation is left untouched.
+func (s *Server) requestContext(ctx context.Context) context.Context {
+	if s.capture == nil {
+		return ctx
+	}
+	if _, ok := Pinned(ctx); ok {
+		return ctx
+	}
+	return WithRequestContext(ctx, RequestContext{Gen: s.capture()})
+}
+
+// isEnabled reports whether the MCP server is enabled for a request in ctx
+// (which must already carry the pinned generation — see requestContext).
+func (s *Server) isEnabled(ctx context.Context) bool {
+	if s.enabledCtxFn != nil {
+		return s.enabledCtxFn(ctx)
+	}
 	if s.enabled == nil {
 		return true
 	}
@@ -105,49 +181,31 @@ func (s *Server) ToolsGeneration() uint64 {
 	return s.lastVisibleGen
 }
 
-func (s *Server) visibleHash() string {
-	if !s.isEnabled() {
+// visibleHash is the snapshot hash for the configuration currently in force
+// (Refresh / generation tracking; not a captured request).
+func (s *Server) visibleHash(ctx context.Context) string {
+	ctx = s.requestContext(ctx)
+	if !s.isEnabled(ctx) {
 		return hashTools(nil)
 	}
-	return s.registry.SnapshotHash()
+	return s.registry.snapshotHash(ctx)
 }
 
-// configRevision returns the configuration revision when a Revision callback
-// is configured, otherwise the visible-tools generation (which only changes
-// when the visible set changes).
-func (s *Server) configRevision() uint64 {
-	if s.revision != nil {
-		return s.revision()
-	}
-	return s.ToolsGeneration()
-}
-
-// visibleTools returns the current tools/list result.
+// visibleTools returns the tools/list result for a request whose configuration
+// generation was pinned by Capture (when configured).
 //
 // The visibility spans two sources of truth: mcp.enabled (the server's
-// enabled callback) and each tool's gate (in the registry). A capability swap
-// that toggles both between the two reads would yield a list that never
-// existed as a whole (e.g. mcp on + reminders on while the swap was mcp off /
-// reminders on), and when the swap keeps the visible set equal the
-// visible-tools generation does not even change. To avoid publishing such a
-// mixed snapshot, the configuration revision is compared around the list: a
-// swap that lands meanwhile re-lists the consistent state (bounded retries).
-func (s *Server) visibleTools() []Tool {
-	for attempt := 0; attempt < 4; attempt++ {
-		before := s.configRevision()
-		tools := []Tool{}
-		if s.isEnabled() {
-			tools = s.registry.List()
-		}
-		if s.configRevision() == before {
-			return tools
-		}
+// enabled callback) and each tool's gate (in the registry). With Capture the
+// request pins ONE configuration generation in ctx: mcp.enabled and every
+// ContextGater tool gate (PinningGate) resolve from that same snapshot, so a
+// capability change landing mid-request cannot mix generations — there is no
+// retry and no re-list. Without Capture, or for a plain GateFunc gate (live
+// state), each source is evaluated once from whatever is live at that instant.
+func (s *Server) visibleTools(ctx context.Context) []Tool {
+	if !s.isEnabled(ctx) {
+		return []Tool{}
 	}
-	tools := []Tool{}
-	if s.isEnabled() {
-		tools = s.registry.List()
-	}
-	return tools
+	return s.registry.listFor(ctx)
 }
 
 // OnToolsUpdated registers a callback invoked with the encoded JSON-RPC
@@ -166,7 +224,7 @@ func (s *Server) OnToolsUpdated(fn func(msg []byte)) {
 // notifications/tools/updated if so.
 func (s *Server) Refresh() {
 	s.mu.Lock()
-	h := s.visibleHash()
+	h := s.visibleHash(context.Background())
 	if h == s.lastVisibleHash {
 		s.mu.Unlock()
 		return
@@ -254,7 +312,8 @@ func (s *Server) HandleJSONRPC(ctx context.Context, data []byte) ([]byte, bool) 
 		return marshalReplyResult(in.ID, res), true
 
 	case MethodToolsList:
-		return marshalReplyResult(in.ID, map[string]any{"tools": s.visibleTools()}), true
+		reqCtx := s.requestContext(ctx)
+		return marshalReplyResult(in.ID, map[string]any{"tools": s.visibleTools(reqCtx)}), true
 
 	case MethodToolsCall:
 		var params struct {
@@ -269,14 +328,15 @@ func (s *Server) HandleJSONRPC(ctx context.Context, data []byte) ([]byte, bool) 
 		if params.Name == "" {
 			return marshalReplyError(in.ID, -32602, "tools/call 缺少 name"), true
 		}
-		if !s.isEnabled() {
+		reqCtx := s.requestContext(ctx)
+		if !s.isEnabled(reqCtx) {
 			return marshalReplyResult(in.ID, NewTextResult("mcp is disabled", true)), true
 		}
 		args := bytes.TrimSpace(params.Arguments)
 		if len(args) == 0 || bytes.Equal(args, []byte("null")) {
 			args = json.RawMessage(`{}`)
 		}
-		result, err := s.registry.Call(ctx, params.Name, args)
+		result, err := s.registry.Call(reqCtx, params.Name, args)
 		if err != nil {
 			var rpcErr *RPCError
 			if errors.As(err, &rpcErr) {

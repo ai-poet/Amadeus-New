@@ -62,13 +62,12 @@ func main() {
 
 	provider := config.LocalConfigProvider{Path: *configPath}
 	sc, configInvalid, configProblem := loadInitialSystemCapabilities(ctx, provider)
-	var capsHolder atomic.Pointer[config.SystemCapabilities]
-	capsCopy := sc
-	capsHolder.Store(&capsCopy)
-	// capsRevision increments on every capabilities publish (see
-	// shellSystemHost.UpdateCapabilities); the built-in MCP server uses it to
-	// detect a capability swap that lands between its gate reads.
-	var capsRevision atomic.Uint64
+	// capsHolder publishes an immutable capabilities snapshot
+	// (capabilitiesState) with ONE Store, so tools/list, tools/call and the
+	// tool gates all see one single config generation: revision and content
+	// can never be observed half-published.
+	var capsHolder atomic.Pointer[capabilitiesState]
+	capsHolder.Store(newCapabilitiesState(sc, 0))
 
 	token, err := host.NewToken()
 	if err != nil {
@@ -90,13 +89,13 @@ func main() {
 		Path: sc.Reminders.PersistTo,
 		Enabled: func() bool {
 			if p := capsHolder.Load(); p != nil {
-				return p.Reminders.Enabled
+				return p.caps.Reminders.Enabled
 			}
 			return true
 		},
 		Sound: func() bool {
 			if p := capsHolder.Load(); p != nil {
-				return p.Reminders.Sound
+				return p.caps.Reminders.Sound
 			}
 			return true
 		},
@@ -128,25 +127,53 @@ func main() {
 	defer reminderSvc.Close()
 
 	mcpReg := mcp.NewRegistry()
-	mcp.RegisterReminderTools(mcpReg, reminderMCPAdapter{svc: reminderSvc}, func() bool {
-		if p := capsHolder.Load(); p != nil {
-			return p.Reminders.Enabled
+	// captureCaps loads the published capabilities SNAPSHOT (revision + caps
+	// in one immutable object, published with a single atomic Store). The MCP
+	// server calls it once at the start of every tools/list / tools/call and
+	// pins the result in the request context; the MCP switch and every tool
+	// gate below resolve the SAME pinned snapshot, so one reply can never mix
+	// two config generations.
+	captureCaps := func() any {
+		if st := capsHolder.Load(); st != nil {
+			return st
+		}
+		return newCapabilitiesState(config.DefaultSystemCapabilities(), 0)
+	}
+	// pinnedCaps resolves the capabilities from the generation pinned for the
+	// current request (falling back to the live snapshot outside a request).
+	pinnedCaps := func(ctx context.Context) config.SystemCapabilities {
+		gen, ok := mcp.Pinned(ctx)
+		if ok {
+			if st, isState := gen.(*capabilitiesState); isState && st != nil {
+				return st.caps
+			}
+		}
+		if st, isState := captureCaps().(*capabilitiesState); isState && st != nil {
+			return st.caps
+		}
+		return config.DefaultSystemCapabilities()
+	}
+	mcp.RegisterReminderTools(mcpReg, reminderMCPAdapter{svc: reminderSvc}, mcp.PinningGate(func(gen any, pinned bool) bool {
+		if pinned {
+			if st, isState := gen.(*capabilitiesState); isState && st != nil {
+				return st.caps.Reminders.Enabled
+			}
+		}
+		if st := capsHolder.Load(); st != nil {
+			return st.caps.Reminders.Enabled
 		}
 		return true
-	})
+	}))
 	mcpSrv := mcp.NewServer(mcp.ServerOptions{
 		Registry:        mcpReg,
 		ServerName:      sc.MCP.ServerName,
 		ServerVersion:   sc.MCP.ServerVersion,
 		ProtocolVersion: sc.MCP.ProtocolVersion,
-		Enabled: func() bool {
-			if p := capsHolder.Load(); p != nil {
-				return p.MCP.Enabled
-			}
-			return true
+		Capture:         captureCaps,
+		EnabledCtx: func(ctx context.Context) bool {
+			return pinnedCaps(ctx).MCP.Enabled
 		},
-		Revision: capsRevision.Load,
-		OnLog:    log.Printf,
+		OnLog: log.Printf,
 	})
 	mcpClient := mcp.NewClientWithOptions(mcp.ClientOptions{
 		Server: mcpSrv,
@@ -175,7 +202,6 @@ func main() {
 	sysHost = &shellSystemHost{
 		provider:      provider,
 		capsHolder:    &capsHolder,
-		capsRevision:  &capsRevision,
 		reminders:     reminderSvc,
 		mcpRegistry:   mcpReg,
 		mcpServer:     mcpSrv,

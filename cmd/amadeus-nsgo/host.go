@@ -19,6 +19,21 @@ import (
 
 const uiCallTimeout = 5 * time.Second
 
+// capabilitiesState is the immutable published systemCapabilities snapshot.
+// revision increases with every publish; the value is never mutated after it
+// is stored, so one atomic Pointer Load hands a reader both the revision and
+// the capabilities of the SAME publish.
+type capabilitiesState struct {
+	revision uint64
+	caps     config.SystemCapabilities
+}
+
+// newCapabilitiesState builds the next published snapshot (revision = prev+1,
+// or 0 for the initial snapshot).
+func newCapabilitiesState(caps config.SystemCapabilities, prev uint64) *capabilitiesState {
+	return &capabilitiesState{revision: prev + 1, caps: caps}
+}
+
 func mapNotificationPermission(p core.NotificationPermission) string {
 	switch p {
 	case core.NotificationsGranted:
@@ -710,18 +725,22 @@ type mcpProbeState struct {
 // shellSystemHost wires appserver.SystemHost to config persistence, reminders,
 // built-in MCP server, and ScopeHost.
 type shellSystemHost struct {
-	provider     config.LocalConfigProvider
-	capsHolder   *atomic.Pointer[config.SystemCapabilities]
-	capsRevision *atomic.Uint64
-	reminders    *system.ReminderService
-	mcpRegistry  *mcp.Registry
-	mcpServer    *mcp.Server
-	mcpClient    *mcp.Client
-	scopeHost    *ScopeHost
-	platform     string
+	provider config.LocalConfigProvider
+	// capsHolder is the single published capabilities snapshot (revision +
+	// capabilities). It is the only capabilities source: the MCP server's
+	// Capture, its mcp.enabled, the per-tool reminder gate and the reminders
+	// master switch all resolve it with one Load per operation.
+	capsHolder  *atomic.Pointer[capabilitiesState]
+	reminders   *system.ReminderService
+	mcpRegistry *mcp.Registry
+	mcpServer   *mcp.Server
+	mcpClient   *mcp.Client
+	scopeHost   *ScopeHost
+	platform    string
 	// configInvalid is set when the local config exists but could not be
-	// parsed/validated at startup: capability writes are refused until it is
-	// fixed so a default snapshot never overwrites the user's settings.
+	// parsed/validated at startup: capability and reminder writes are refused
+	// (and reminders are not loaded/started) until the file is fixed; the
+	// fixed config is picked up on the next app restart.
 	configInvalid bool
 	configProblem string
 
@@ -762,9 +781,24 @@ var emitReminderDeliveryFailed = func(id string) {}
 
 func (s *shellSystemHost) currentCaps() config.SystemCapabilities {
 	if p := s.capsHolder.Load(); p != nil {
-		return *p
+		return p.caps
 	}
 	return config.DefaultSystemCapabilities()
+}
+
+// publishCaps stores the next capabilities snapshot as ONE atomic publish
+// (caller holds s.mu). Revision and content are never published separately.
+func (s *shellSystemHost) publishCaps(next config.SystemCapabilities) *capabilitiesState {
+	if s.capsHolder == nil {
+		return nil
+	}
+	var prev uint64
+	if cur := s.capsHolder.Load(); cur != nil {
+		prev = cur.revision
+	}
+	st := newCapabilitiesState(next, prev)
+	s.capsHolder.Store(st)
+	return st
 }
 
 func (s *shellSystemHost) Capabilities() host.CapabilitiesSnapshot {
@@ -799,7 +833,7 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 	if s.configInvalid {
 		problem := s.configProblem
 		s.mu.Unlock()
-		return host.CapabilitiesSnapshot{}, fmt.Errorf("local config is invalid (%s): fix it before changing capabilities", problem)
+		return host.CapabilitiesSnapshot{}, fmt.Errorf("local config is invalid (%s): fix the file and restart the app before changing capabilities", problem)
 	}
 	cur := s.currentCaps()
 	next, err := appserver.ApplyCapabilitiesPatch(cur, patch)
@@ -813,14 +847,11 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 		s.mu.Unlock()
 		return host.CapabilitiesSnapshot{}, fmt.Errorf("save systemCapabilities: %w", err)
 	}
-	cp := next
-	// Bump the revision BEFORE publishing the new capabilities: a reader that
-	// sees the old revision with the new snapshot re-lists once more (harmless),
-	// whereas bumping after could let a gate read straddle the swap unseen.
-	if s.capsRevision != nil {
-		s.capsRevision.Add(1)
-	}
-	s.capsHolder.Store(&cp)
+	// One atomic publish: revision and capabilities travel together, so an
+	// MCP request that pinned the previous snapshot keeps seeing the previous
+	// capabilities (and revision) for its whole duration — it can never pair
+	// mcp.enabled from one publish with tool gates from the next.
+	s.publishCaps(next)
 	init, lastErr := s.probeMcp()
 	s.setMCPState(init, lastErr)
 	// The reminders master switch is an input to the scheduler. Reconcile it
@@ -885,11 +916,11 @@ func (s *shellSystemHost) emitDeliveryFailed(string) {
 	s.emit("reminder.deliveryFailed", map[string]any{"failed": true})
 }
 
-// errConfigInvalid is returned by reminder writes while the local config is
-// invalid (the reminder storage is not touched in that state).
+// remindersDisabledByConfig reports why reminder writes are refused while the
+// local config is invalid (the reminder storage is not touched in that state).
 func (s *shellSystemHost) remindersDisabledByConfig() error {
 	if s.configInvalid {
-		return fmt.Errorf("local config is invalid (%s): fix it before changing reminders", s.configProblem)
+		return fmt.Errorf("local config is invalid (%s): fix the file and restart the app before changing reminders", s.configProblem)
 	}
 	return nil
 }

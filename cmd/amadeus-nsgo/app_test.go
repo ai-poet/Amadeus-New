@@ -334,9 +334,8 @@ func TestUpdateCapabilitiesSaveFailureIsReported(t *testing.T) {
 	}
 	provider := config.LocalConfigProvider{Path: brokenPath}
 	def := config.DefaultSystemCapabilities()
-	var holder atomic.Pointer[config.SystemCapabilities]
-	cp := def
-	holder.Store(&cp)
+	var holder atomic.Pointer[capabilitiesState]
+	holder.Store(newCapabilitiesState(def, 0))
 	rem := system.NewReminderService(system.ReminderOptions{Path: filepath.Join(dir, "reminders.json")})
 	defer rem.Close()
 	sysHost := &shellSystemHost{
@@ -363,9 +362,8 @@ func TestUpdateCapabilitiesEmitsBridgeEvent(t *testing.T) {
 	}
 	provider := config.LocalConfigProvider{Path: cfgPath}
 	def := config.DefaultSystemCapabilities()
-	var holder atomic.Pointer[config.SystemCapabilities]
-	cp := def
-	holder.Store(&cp)
+	var holder atomic.Pointer[capabilitiesState]
+	holder.Store(newCapabilitiesState(def, 0))
 	rem := system.NewReminderService(system.ReminderOptions{Path: filepath.Join(dir, "reminders.json")})
 	defer rem.Close()
 	sysHost := &shellSystemHost{provider: provider, capsHolder: &holder, reminders: rem, platform: "linux"}
@@ -417,9 +415,8 @@ func TestShellSystemHostCapabilitiesConcurrentWithUpdate(t *testing.T) {
 	}
 	provider := config.LocalConfigProvider{Path: cfgPath}
 	def := config.DefaultSystemCapabilities()
-	var holder atomic.Pointer[config.SystemCapabilities]
-	cp := def
-	holder.Store(&cp)
+	var holder atomic.Pointer[capabilitiesState]
+	holder.Store(newCapabilitiesState(def, 0))
 	rem := system.NewReminderService(system.ReminderOptions{Path: filepath.Join(dir, "reminders.json")})
 	defer rem.Close()
 	// A real in-process MCP client/server so probeMcp exercises the live path.
@@ -461,6 +458,7 @@ func TestShellSystemHostCapabilitiesConcurrentWithUpdate(t *testing.T) {
 			}
 		}()
 	}
+	startRev := holder.Load().revision
 	for i := 0; i < 8; i++ {
 		if _, err := sysHost.UpdateCapabilities(map[string]any{"mcp": map[string]any{"enabled": i%2 == 0}}); err != nil {
 			t.Fatalf("UpdateCapabilities: %v", err)
@@ -468,6 +466,11 @@ func TestShellSystemHostCapabilitiesConcurrentWithUpdate(t *testing.T) {
 	}
 	close(stop)
 	wg.Wait()
+	// Each publish replaces the immutable snapshot (revision + capabilities
+	// in ONE object): after 8 updates the published revision advanced by 8.
+	if got := holder.Load().revision; got != startRev+8 {
+		t.Fatalf("published revision must advance once per publish: start=%d end=%d", startRev, got)
+	}
 	// A concurrent bridge lookup (system.capabilities op) is race-free too.
 	bridge := host.NewBridge(host.BridgeOptions{Host: newScopeHost(nil), Capabilities: sysHost.Capabilities, Send: func([]byte) {}})
 	wg.Add(1)
@@ -511,9 +514,8 @@ func TestInvalidConfigDisablesCapabilitiesInsteadOfDefaults(t *testing.T) {
 	}
 
 	// The host refuses capability writes while the config is invalid.
-	var holder atomic.Pointer[config.SystemCapabilities]
-	cp := sc
-	holder.Store(&cp)
+	var holder atomic.Pointer[capabilitiesState]
+	holder.Store(newCapabilitiesState(sc, 0))
 	rem := system.NewReminderService(system.ReminderOptions{Path: filepath.Join(dir, "reminders.json")})
 	defer rem.Close()
 	sysHost := &shellSystemHost{
@@ -566,3 +568,248 @@ func TestInvalidConfigDisablesCapabilitiesInsteadOfDefaults(t *testing.T) {
 }
 
 func intPtrInt(v int) *int { return &v }
+
+// startRemindersForTest mirrors main's reminder boot sequence: Load (and the
+// app-lifecycle Start) are skipped and the starter is nil when the local config
+// is invalid (B4); a valid config loads the file and hands the service to the
+// app lifecycle.
+func startRemindersForTest(t *testing.T, svc *system.ReminderService, configInvalid bool) reminderStarter {
+	t.Helper()
+	if configInvalid {
+		// main.go: no Load, no Start on an invalid config.
+		return nil
+	}
+	if err := svc.Load(); err != nil {
+		t.Logf("load reminders warning: %v", err)
+	}
+	return svc
+}
+
+type recordHost struct {
+	mu  sync.Mutex
+	got []system.Notification
+}
+
+func (h *recordHost) Notify(n system.Notification) error {
+	h.mu.Lock()
+	h.got = append(h.got, n)
+	h.mu.Unlock()
+	return nil
+}
+func (h *recordHost) count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.got)
+}
+func (h *recordHost) NotificationPermission() (string, error)        { return "granted", nil }
+func (h *recordHost) RequestNotificationPermission() (string, error) { return "granted", nil }
+func (h *recordHost) PermissionStatus(string) (string, error)        { return "granted", nil }
+func (h *recordHost) RequestPermission(string) (string, error)       { return "granted", nil }
+func (h *recordHost) OpenPermissionSettings(string) (bool, error)    { return true, nil }
+func (h *recordHost) OpenURL(string) error                           { return nil }
+func (h *recordHost) ClipboardRead() (string, error)                 { return "", nil }
+func (h *recordHost) ClipboardWrite(string) error                    { return nil }
+
+// TestInvalidConfigLeavesRemindersUntouchedInMainPath covers review-r5 S4: the
+// B4 fix must hold when the reminder service goes through the SAME boot
+// decision main makes (Load + Start skipped when configInvalid), not just on a
+// manually constructed empty service. A pre-existing reminders file (the
+// persist path from the fail-safe snapshot) must stay byte-identical, no
+// notification may be attempted, and Create/Update/Delete must be refused
+// with the config problem.
+func TestInvalidConfigLeavesRemindersUntouchedInMainPath(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{
+		"apiKey":"k",
+		"role":{"systemPrompt":"p"},
+		"systemCapabilities":{"mcp":{"enabled":false},"reminders":{"enabled":true,"sund":true,"persistTo":"reminders.json"}}
+	}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The user already has a reminder on disk (a missed one inside the
+	// catch-up window): an invalid config must neither consume nor rewrite it.
+	remPath := filepath.Join(dir, "reminders.json")
+	seed := `[{"id":"r-keep","title":"旧提醒","body":"喝水","at":"2026-12-25T11:59:00Z","repeat":"once","enabled":true,"createdAt":"2026-12-25T11:00:00Z"}]`
+	if err := os.WriteFile(remPath, []byte(seed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(remPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	provider := config.LocalConfigProvider{Path: cfgPath}
+	sc, invalid, problem := loadInitialSystemCapabilities(t.Context(), provider)
+	if !invalid || problem == "" {
+		t.Fatalf("invalid config must be reported: invalid=%v problem=%q", invalid, problem)
+	}
+	if sc.Reminders.Enabled || sc.MCP.Enabled {
+		t.Fatalf("fail-safe snapshot must switch everything off: %+v", sc)
+	}
+	h := &recordHost{}
+	rem := system.NewReminderService(system.ReminderOptions{
+		Host:         h,
+		Path:         filepath.Join(dir, "reminders.json"), // the path the user configured; never touched
+		MissedPolicy: sc.Reminders.MissedPolicy,
+		Now:          func() time.Time { return time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC) },
+		OnLog:        t.Logf,
+	})
+	defer rem.Close()
+	starter := startRemindersForTest(t, rem, invalid)
+	if starter != nil {
+		t.Fatal("an invalid config must not hand the reminder service to the app lifecycle (no Start)")
+	}
+
+	var holder atomic.Pointer[capabilitiesState]
+	holder.Store(newCapabilitiesState(sc, 0))
+	sysHost := &shellSystemHost{
+		provider:      provider,
+		capsHolder:    &holder,
+		reminders:     rem,
+		platform:      "linux",
+		configInvalid: invalid,
+		configProblem: problem,
+	}
+	if h.count() != 0 {
+		t.Fatalf("no notification may be attempted on an invalid config: %d", h.count())
+	}
+	if _, err := sysHost.CreateReminder(system.CreateInput{Body: "x", InMinutes: intPtrInt(5)}); err == nil || !strings.Contains(err.Error(), "invalid") {
+		t.Fatalf("CreateReminder must be refused with the config problem: %v", err)
+	}
+	title := "新标题"
+	if _, err := sysHost.UpdateReminder("r-keep", system.ReminderPatch{Title: &title}); err == nil || !strings.Contains(err.Error(), "invalid") {
+		t.Fatalf("UpdateReminder must be refused with the config problem: %v", err)
+	}
+	if err := sysHost.DeleteReminder("r-keep"); err == nil || !strings.Contains(err.Error(), "invalid") {
+		t.Fatalf("DeleteReminder must be refused with the config problem: %v", err)
+	}
+	if len(sysHost.ListReminders()) != 0 {
+		t.Fatalf("no reminders may be listed on an invalid config: %+v", sysHost.ListReminders())
+	}
+	after, err := os.ReadFile(remPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatalf("the reminders file must stay untouched on an invalid config:\nbefore=%s\nafter=%s", before, after)
+	}
+
+	// Control: with a valid config the same helpers DO load, start and catch
+	// up the missed reminder (proving the invalid branch above really skips
+	// the Load/Start decision rather than the test constructing a dead path).
+	validCfg := filepath.Join(dir, "config-valid.json")
+	if err := os.WriteFile(validCfg, []byte(`{"apiKey":"k","role":{"systemPrompt":"p"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	scV, invalidV, _ := loadInitialSystemCapabilities(t.Context(), config.LocalConfigProvider{Path: validCfg})
+	if invalidV || !scV.Reminders.Enabled {
+		t.Fatalf("valid config must load defaults: invalid=%v sc=%+v", invalidV, scV)
+	}
+	hV := &recordHost{}
+	remV := system.NewReminderService(system.ReminderOptions{
+		Host:         hV,
+		Path:         remPath,
+		Now:          func() time.Time { return time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC) },
+		MissedPolicy: scV.Reminders.MissedPolicy,
+		OnLog:        t.Logf,
+	})
+	defer remV.Close()
+	starterV := startRemindersForTest(t, remV, invalidV)
+	if starterV == nil {
+		t.Fatal("a valid config must hand the reminder service to the app lifecycle")
+	}
+	// makeApp starts it off the engine goroutine: simulate the Start call.
+	starterV.Start()
+	if hV.count() != 1 {
+		t.Fatalf("a valid config must catch up the missed reminder: notify=%d", hV.count())
+	}
+	if got, ok := remV.Get("r-keep"); !ok || got.Enabled || got.DeliveryStatus != "delivered" {
+		t.Fatalf("valid config must consume the caught-up reminder: %+v (ok=%v)", got, ok)
+	}
+}
+
+// TestMCPServerPinnedCapabilities covers review-r5 B1 end to end in the shell
+// wiring: the MCP server captures the published capabilities snapshot once
+// per request; the MCP switch and the reminder tool gates resolve that SAME
+// snapshot, so a capability publish landing between the switch and the gate
+// reads cannot produce a tool list that never existed as a published config.
+func TestMCPServerPinnedCapabilities(t *testing.T) {
+	reg := mcp.NewRegistry()
+	backend := &stubReminderBackend{}
+	holder := &atomic.Pointer[capabilitiesState]{}
+	holder.Store(newCapabilitiesState(stateFor(false, false), 0))
+	// The exact wiring main.go uses: the reminder gate resolves the pinned
+	// snapshot from the request context, falling back to the live snapshot.
+	mcp.RegisterReminderTools(reg, backend, mcp.PinningGate(func(gen any, pinned bool) bool {
+		if pinned {
+			if st, ok := gen.(*capabilitiesState); ok && st != nil {
+				return st.caps.Reminders.Enabled
+			}
+		}
+		if st := holder.Load(); st != nil {
+			return st.caps.Reminders.Enabled
+		}
+		return true
+	}))
+	srv := mcp.NewServer(mcp.ServerOptions{
+		Registry: reg,
+		Capture: func() any {
+			return holder.Load()
+		},
+		EnabledCtx: func(ctx context.Context) bool {
+			if gen, ok := mcp.Pinned(ctx); ok {
+				if st, isState := gen.(*capabilitiesState); isState && st != nil {
+					return st.caps.MCP.Enabled
+				}
+			}
+			if st := holder.Load(); st != nil {
+				return st.caps.MCP.Enabled
+			}
+			return true
+		},
+	})
+	// Initial snapshot: MCP on, reminders off -> no reminder tools visible.
+	listReq, _ := mcp.NewJSONRPCRequest(1, mcp.MethodToolsList, map[string]any{})
+	rep, _ := srv.HandleJSONRPC(t.Context(), listReq)
+	if !strings.Contains(string(rep), `"tools":[]`) {
+		t.Fatalf("MCP on + reminders off must list no reminder tools: %s", rep)
+	}
+	// Flip BOTH switches in one publish (MCP off, reminders on): still no
+	// tools, and crucially tools/call is refused as "mcp is disabled".
+	holder.Store(newCapabilitiesState(stateFor(true, false), 1))
+	rep, _ = srv.HandleJSONRPC(t.Context(), listReq)
+	if !strings.Contains(string(rep), `"tools":[]`) {
+		t.Fatalf("MCP off + reminders on must list no reminder tools: %s", rep)
+	}
+	callReq, _ := mcp.NewJSONRPCRequest(2, mcp.MethodToolsCall, map[string]any{"name": "self.reminder.list", "arguments": map[string]any{}})
+	rep, _ = srv.HandleJSONRPC(t.Context(), callReq)
+	if !strings.Contains(string(rep), "mcp is disabled") && !strings.Contains(string(rep), "-32602") {
+		t.Fatalf("tools/call under a pinned disabled MCP must be refused: %s", rep)
+	}
+	// Both on in one publish: the reminder tools are visible and callable.
+	holder.Store(newCapabilitiesState(stateFor(true, true), 2))
+	rep, _ = srv.HandleJSONRPC(t.Context(), listReq)
+	if !strings.Contains(string(rep), "self.reminder.create") || !strings.Contains(string(rep), "self.reminder.list") {
+		t.Fatalf("MCP on + reminders on must list the reminder tools: %s", rep)
+	}
+	rep, _ = srv.HandleJSONRPC(t.Context(), callReq)
+	if !strings.Contains(string(rep), `"isError":false`) {
+		t.Fatalf("tools/call with both switches on must reach the reminder backend: %s", rep)
+	}
+}
+
+func stateFor(mcpOn, remindersOn bool) config.SystemCapabilities {
+	sc := config.DefaultSystemCapabilities()
+	sc.MCP.Enabled = mcpOn
+	sc.Reminders.Enabled = remindersOn
+	return sc
+}
+
+type stubReminderBackend struct{}
+
+func (stubReminderBackend) CreateReminder(in mcp.ReminderCreateParams) (mcp.ReminderItem, error) {
+	return mcp.ReminderItem{ID: "r-1", Title: in.Title, Body: in.Body, At: "2026-12-25T12:00:00Z", Repeat: "once", Enabled: true}, nil
+}
+func (stubReminderBackend) ListReminders() []mcp.ReminderItem { return nil }
+func (stubReminderBackend) DeleteReminder(string) error       { return nil }

@@ -492,3 +492,168 @@ func TestClientSubscriptionAfterCloseIsRefused(t *testing.T) {
 		t.Fatal("callback ran after Close")
 	}
 }
+
+// revisionConfig is a test configuration generation: one immutable object
+// published atomically (revision + the two switches), mirroring the shell's
+// capabilities snapshot.
+type revisionConfig struct {
+	rev        int
+	mcpEnabled bool
+	toolGate   bool
+}
+
+// captureSession wires a Server whose Capture pins the published
+// *revisionConfig and whose tool gate resolves the generation pinned in the
+// request context (falling back to the live snapshot outside a request).
+// Captures that happen while no request is armed (the constructor's initial
+// hash, gate-driven hashes) never block; an armed capture blocks the request
+// in the Capture callback until the test has published the next generation.
+type captureSession struct {
+	t     *testing.T
+	cur   *atomic.Pointer[revisionConfig]
+	srv   *Server
+	armed atomic.Bool
+	got   chan struct{}
+	goon  chan struct{}
+}
+
+func newCaptureSession(t *testing.T, initial revisionConfig) *captureSession {
+	cs := &captureSession{t: t, cur: &atomic.Pointer[revisionConfig]{}, got: make(chan struct{}), goon: make(chan struct{})}
+	cs.cur.Store(&initial)
+	schema := json.RawMessage(`{"type":"object","properties":{}}`)
+	reg := NewRegistry()
+	reg.Register(Tool{Name: "sample", Description: "sample", InputSchema: schema},
+		PinningGate(func(gen any, pinned bool) bool {
+			if pinned {
+				if rc, ok := gen.(*revisionConfig); ok && rc != nil {
+					return rc.toolGate
+				}
+			}
+			return cs.cur.Load().toolGate
+		}),
+		func(context.Context, json.RawMessage) (CallToolResult, error) {
+			return NewTextResult("called", false), nil
+		})
+	cs.srv = NewServer(ServerOptions{
+		Registry: reg,
+		Capture: func() any {
+			rc := cs.cur.Load()
+			if cs.armed.CompareAndSwap(true, false) {
+				close(cs.got)
+				<-cs.goon
+			}
+			return rc
+		},
+		EnabledCtx: func(ctx context.Context) bool {
+			if gen, ok := Pinned(ctx); ok {
+				if rc, isRC := gen.(*revisionConfig); isRC && rc != nil {
+					return rc.mcpEnabled
+				}
+			}
+			return cs.cur.Load().mcpEnabled
+		},
+	})
+	return cs
+}
+
+// request runs req, publishes next (one atomic Store, flipping both switches)
+// right after the request captured its generation, then lets the request
+// finish and restores after so later constructor reads stay decodable.
+func (cs *captureSession) request(req []byte, next, after *revisionConfig) []byte {
+	cs.got = make(chan struct{})
+	cs.goon = make(chan struct{})
+	cs.armed.Store(true)
+	var rep []byte
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rep, _ = cs.srv.HandleJSONRPC(context.Background(), req)
+	}()
+	<-cs.got
+	cs.cur.Store(next)
+	close(cs.goon)
+	<-done
+	if after != nil {
+		cs.cur.Store(after)
+	}
+	return rep
+}
+
+// TestServerCapturePinsOneGenerationPerRequest covers review-r5 B1 at the MCP
+// layer: with Capture configured, tools/list and tools/call resolve
+// mcp.enabled and every tool gate from ONE captured generation. A config
+// published right after the capture (i.e. mid-request) is invisible to that
+// request — the reply is the complete old state, never a mixture that never
+// existed as a published config.
+func TestServerCapturePinsOneGenerationPerRequest(t *testing.T) {
+	states := []revisionConfig{
+		{rev: 1, mcpEnabled: true, toolGate: true},
+		{rev: 2, mcpEnabled: false, toolGate: false},
+		{rev: 3, mcpEnabled: false, toolGate: true},
+		{rev: 4, mcpEnabled: true, toolGate: false},
+	}
+	listReq, _ := NewJSONRPCRequest(1, MethodToolsList, map[string]any{})
+	callReq, _ := NewJSONRPCRequest(2, MethodToolsCall, map[string]any{"name": "sample", "arguments": map[string]any{}})
+	for _, state := range states {
+		next := revisionConfig{rev: state.rev + 100, mcpEnabled: !state.mcpEnabled, toolGate: !state.toolGate}
+		cs := newCaptureSession(t, state)
+
+		// tools/list: pinned to state while next is published mid-request.
+		listRep := cs.request(listReq, &next, &state)
+		var resp struct {
+			Result struct {
+				Tools []Tool `json:"tools"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(listRep, &resp); err != nil {
+			t.Fatalf("decode: %v (%s)", err, listRep)
+		}
+		names := ""
+		for _, tl := range resp.Result.Tools {
+			names += tl.Name + ","
+		}
+		want := ""
+		if state.mcpEnabled && state.toolGate {
+			want = "sample,"
+		}
+		if names != want {
+			t.Fatalf("state %+v: tools/list mixed generations across a mid-request publish: got %q want %q (rep=%s)", state, names, want, listRep)
+		}
+
+		// tools/call: pinned to next while state is published mid-request.
+		back := revisionConfig{rev: state.rev + 200, mcpEnabled: state.mcpEnabled, toolGate: state.toolGate}
+		cs.cur.Store(&next)
+		callRep := cs.request(callReq, &back, &state)
+		wantCalled := next.mcpEnabled && next.toolGate
+		if got := strings.Contains(string(callRep), "called"); got != wantCalled {
+			t.Fatalf("state %+v: tools/call mixed generations: called=%v want=%v (rep=%s)", next, got, wantCalled, callRep)
+		}
+		if !wantCalled {
+			// Refused because the pinned generation has mcp.enabled=false
+			// (isError result) or the gate closed (-32602 unknown tool).
+			refused := strings.Contains(string(callRep), "isError") || strings.Contains(string(callRep), "-32602")
+			if !refused {
+				t.Fatalf("state %+v: refused tools/call must be an error reply: %s", next, callRep)
+			}
+		}
+	}
+
+	// After a publish lands (one atomic Store), the next request sees the
+	// whole new config — never a partial one.
+	{
+		cs := newCaptureSession(t, states[0])
+		for _, check := range []struct {
+			st   revisionConfig
+			want string
+		}{
+			{states[3], `"tools":[]`},      // mcp on, gate off
+			{states[2], `"tools":[]`},      // mcp off, gate on
+			{states[0], `"name":"sample"`}, // both on
+		} {
+			cs.cur.Store(&check.st)
+			if rep, _ := cs.srv.HandleJSONRPC(t.Context(), listReq); !strings.Contains(string(rep), check.want) {
+				t.Fatalf("published config %+v must list %s: %s", check.st, check.want, rep)
+			}
+		}
+	}
+}
