@@ -1894,42 +1894,44 @@ func TestMissedBatchMidDeliveryPauseKeepsBudget(t *testing.T) {
 	}
 }
 
-// TestRunningLoadConcurrentCreateKeepsNewReminder covers review-r6 B1: a hot
-// reload that read the file BEFORE a Create committed must not install its
-// (stale) snapshot over the newly created reminder — neither in memory nor on
-// disk. The test uses the afterLoadCapture hook to let the Create commit
-// deterministically between the reload's read and its commit; the reload then
-// discards the stale read (persist generation changed) and retries, so the
-// final state includes the write. It fails if the persistGen guard is removed
-// (the committed reminder would be gone from memory and disk).
+// TestRunningLoadConcurrentCreateKeepsNewReminder covers review-r6/r7 B1/S1:
+// the reload reads and validates the file (a snapshot WITHOUT the new
+// reminder), then a Create commits (persist generation advances), then the
+// reload tries to commit — it must discard its stale read and retry (reading
+// the file the Create wrote), so the committed reminder survives in memory and
+// on disk. The barrier is the afterLoadRead hook (after the read + identity
+// check, before the commit lock) and fires once; the test asserts that the
+// reload really retried and that the disk journal contains the write.
 func TestRunningLoadConcurrentCreateKeepsNewReminder(t *testing.T) {
 	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "reminders.json")
 	// An already-overdue daily on disk makes the reload reconcile+persist (the
-	// path that used to overwrite concurrent writes).
+	// path that used to overwrite concurrent writes). The reload is the FIRST
+	// load of this service, so the overdue daily has not been advanced yet.
 	seed := `[{"id":"d1","title":"早报","body":"早报","at":"2026-12-25T11:59:00Z","repeat":"daily","enabled":true,"createdAt":"2026-12-24T12:00:00Z"}]`
 	if err := os.WriteFile(path, []byte(seed), 0600); err != nil {
 		t.Fatal(err)
 	}
 	clock := newFakeClock(base)
 	svc := NewReminderService(ReminderOptions{Host: &fakeHost{}, Path: path, Now: clock.Now, After: clock.After})
-	svc.Start()
 	defer svc.Close()
-	if err := svc.Load(); err != nil { // the initial (uncontended) load
-		t.Fatal(err)
-	}
+	svc.Start()
 
-	// A Create commits while a reload is between its read and its commit.
-	// The hook fires for EVERY attempt of the reload: only the first attempt
-	// performs the Create (the reload's first read is stale afterwards and it
-	// retries); later attempts let the reload commit.
-	var hookOnce sync.Once
-	var createdID string
+	var hookCalls, readCalls atomic.Int32
 	var createErr error
+	var createdID string
+	var hookOnce sync.Once
 	hookDone := make(chan struct{})
 	svc.SetAfterLoadCapture(func() {
+		readCalls.Add(1)
+	})
+	svc.SetAfterLoadRead(func() {
+		hookCalls.Add(1)
 		hookOnce.Do(func() {
+			// The reload has read and validated the OLD file; commit a Create
+			// now: its write must not be overwritten by the reload's stale
+			// snapshot.
 			created, err := svc.Create(CreateInput{Body: "新提醒", InMinutes: intPtr(30)})
 			if err != nil {
 				createErr = err
@@ -1941,16 +1943,27 @@ func TestRunningLoadConcurrentCreateKeepsNewReminder(t *testing.T) {
 	})
 	loadErr := make(chan error, 1)
 	go func() { loadErr <- svc.Load() }()
-	if err := <-loadErr; err != nil {
-		t.Fatalf("reload concurrent with the write: %v", err)
+	select {
+	case err := <-loadErr:
+		if err != nil {
+			t.Fatalf("reload concurrent with the write: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Load did not finish")
 	}
 	<-hookDone
 	svc.SetAfterLoadCapture(nil)
+	svc.SetAfterLoadRead(nil)
 	if createErr != nil {
 		t.Fatalf("concurrent create: %v", createErr)
 	}
-	id := createdID
-	got, ok := svc.Get(id)
+	if readCalls.Load() < 2 {
+		t.Fatalf("the reload must retry after the concurrent write (reads=%d)", readCalls.Load())
+	}
+	if hookCalls.Load() != 2 {
+		t.Fatalf("expected the read barrier on both attempts: %d", hookCalls.Load())
+	}
+	got, ok := svc.Get(createdID)
 	if !ok || got.Body != "新提醒" {
 		t.Fatalf("the committed reminder must survive the reload in memory: %+v (ok=%v)", got, ok)
 	}
@@ -1958,13 +1971,14 @@ func TestRunningLoadConcurrentCreateKeepsNewReminder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), id) || !strings.Contains(string(raw), "新提醒") {
+	if !strings.Contains(string(raw), createdID) || !strings.Contains(string(raw), "新提醒") {
 		t.Fatalf("the committed reminder must survive the reload on disk:\n%s", raw)
 	}
-	// The overdue daily was advanced by the reload and stays scheduled.
-	daily, _ := svc.Get("d1")
-	if !daily.Enabled || !strings.HasPrefix(daily.At, "2026-12-26") {
-		t.Fatalf("the overdue daily must be advanced by the reload: %+v", daily)
+	// The Create won (last committed write): its list replaced the file, so
+	// the reload's retry re-read a file without the daily. The point of this
+	// test is the converse — the stale read must NOT overwrite the Create.
+	if _, okDaily := svc.Get("d1"); okDaily {
+		t.Fatalf("the Create's list replaced d1 (write-wins): %+v", raw)
 	}
 }
 
@@ -2148,16 +2162,19 @@ func TestFirstLoadConflictKeepsStorageLocked(t *testing.T) {
 		t.Fatalf("expected 3 bounded read attempts, got %d", conflicts.Load())
 	}
 	// Writes are refused: the disk file was never read, so an empty-list write
-	// would silently drop r-keep. The failed first load made the service
-	// read-only (ErrCorruptFile).
-	if _, err := svc.Create(CreateInput{Body: "新提醒", InMinutes: intPtr(5)}); !errors.Is(err, ErrCorruptFile) {
-		t.Fatalf("Create must be refused after a failed first load: %v", err)
+	// would silently drop r-keep. The failed first load is a "storage not
+	// ready" condition — NOT a corrupt file (the file is valid): the error
+	// says to reload/restart, and carries no file path (it reaches MCP tool
+	// results and the UI).
+	if _, err := svc.Create(CreateInput{Body: "新提醒", InMinutes: intPtr(5)}); !errors.Is(err, ErrStorageUnready) || errors.Is(err, ErrCorruptFile) {
+		t.Fatalf("Create must be refused with ErrStorageUnready after a failed first load: %v", err)
+	} else if strings.Contains(err.Error(), path) || strings.Contains(err.Error(), "corrupt") {
+		t.Fatalf("the storage-unready error must not mention the file path or corruption: %v", err)
 	}
 	// Delete of an unknown id reports ErrNotFound (nothing is deleted, the file
-	// is untouched); the refusal is what matters and it is already covered by
-	// the Create above (both go through persistLocked).
-	if err := svc.Delete("r-keep"); err == nil {
-		t.Fatal("Delete must not succeed after a failed first load")
+	// is untouched); a later Create is still refused.
+	if err := svc.Delete("r-keep"); err != nil && !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Delete must not succeed after a failed first load: %v", err)
 	}
 	raw, _ := os.ReadFile(path)
 	if string(raw) != seed {

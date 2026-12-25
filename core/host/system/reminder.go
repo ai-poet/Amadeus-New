@@ -186,19 +186,24 @@ type ReminderService struct {
 	// skippedSinceArm lists missed occurrences skipped (window exhausted) by
 	// the last timer run and not yet persisted/announced.
 	skippedSinceArm []string
-	// readOnly is set when Load found a file it could not read or parse: the
-	// file is never overwritten until a later Load succeeds (repaired file).
-	readOnly string
-	// afterLoadCapture is a test hook (see export_test.go): called right after
-	// Load captured the persist generation, outside s.mu.
+	// readOnlyErr, when non-nil, explains why the store refuses to persist:
+	// ErrCorruptFile (Load found a file it could not read or parse: the file
+	// is never overwritten until a later Load succeeds) or ErrStorageUnready
+	// (the first Load could not obtain a consistent snapshot: no write may
+	// start from a list that does not reflect the file). A later successful
+	// Load clears it.
+	readOnlyErr error
+	// afterLoadCapture / afterLoadRead are test hooks (see export_test.go):
+	// called right after Load captured the persist generation and right after
+	// it finished reading + validating the file (before the commit lock),
+	// both outside s.mu.
 	afterLoadCapture func()
-	// storageReady is set by a successful Load (or the first successful
-	// persist). loadedOnce records whether this service ever had a
-	// trustworthy view of its file: when it did not, a Load that exhausts its
-	// retries puts the service into readOnly (review-r7 B1) so a Create can
+	afterLoadRead    func()
+	// loadedOnce records whether this service ever had a trustworthy view of
+	// its file: when it did not, a Load that exhausts its retries makes the
+	// store read-only with ErrStorageUnready (review-r7 B1) so a Create can
 	// never write an empty list over reminders that were never read.
-	storageReady bool
-	loadedOnce   bool
+	loadedOnce bool
 }
 
 // missedReminder is one pending catch-up delivery of a missed one-time
@@ -319,6 +324,13 @@ var ErrCorruptFile = errors.New("reminders file is corrupt")
 // succeeds.
 var errLoadSuperseded = errors.New("reminders: reload superseded by concurrent writes")
 
+// ErrStorageUnready is returned by reminder writes while the store has no
+// trustworthy view of its file: the first Load could not complete (a
+// concurrent write kept changing the file while it was being read). The file
+// is intact — it is left untouched until a later Load succeeds. Unlike
+// ErrCorruptFile it does NOT ask the user to repair anything.
+var ErrStorageUnready = errors.New("reminders: cannot load reminder data reliably, please reload or restart the app")
+
 // Load reads reminders from disk. A missing file initializes an empty list
 // (any previous list and its timers are replaced). Invalid JSON or an
 // unreadable existing file returns an error (wrapping ErrCorruptFile) and keeps
@@ -377,6 +389,12 @@ func (s *ReminderService) Load() error {
 			}
 		}
 		s.mu.Lock()
+		afterRead := s.afterLoadRead
+		s.mu.Unlock()
+		if afterRead != nil {
+			afterRead()
+		}
+		s.mu.Lock()
 		if s.persistGen != genBefore {
 			// A write (CRUD, timer fire, delivery result) committed while the
 			// file was being read: the bytes may predate it. Retry.
@@ -386,17 +404,17 @@ func (s *ReminderService) Load() error {
 		if readErr != nil && !os.IsNotExist(readErr) {
 			// The file exists (or cannot be inspected): never overwrite what
 			// could not be read.
-			s.readOnly = fmt.Sprintf("%v", readErr)
+			s.readOnlyErr = fmt.Errorf("%w: read reminders file: %v", ErrCorruptFile, readErr)
 			s.mu.Unlock()
-			return fmt.Errorf("%w: read reminders file: %v", ErrCorruptFile, readErr)
+			return s.readOnlyErr
 		}
 		loaded := make(map[string]Reminder)
 		if readErr == nil {
 			var list []Reminder
 			if parseErr := json.Unmarshal(raw, &list); parseErr != nil {
-				s.readOnly = fmt.Sprintf("%v", parseErr)
+				s.readOnlyErr = fmt.Errorf("%w: parse reminders file: %v", ErrCorruptFile, parseErr)
 				s.mu.Unlock()
-				return fmt.Errorf("%w: parse reminders file: %v", ErrCorruptFile, parseErr)
+				return s.readOnlyErr
 			}
 			for _, r := range list {
 				if strings.TrimSpace(r.ID) == "" {
@@ -414,7 +432,7 @@ func (s *ReminderService) Load() error {
 	// an empty list over reminders that were never read (review-r7 B1).
 	s.mu.Lock()
 	if !s.loadedOnce {
-		s.readOnly = "first load superseded by concurrent writes"
+		s.readOnlyErr = ErrStorageUnready
 	}
 	s.mu.Unlock()
 	return fmt.Errorf("%w (%s)", errLoadSuperseded, path)
@@ -462,8 +480,7 @@ func (s *ReminderService) commitLoadLocked(loaded map[string]Reminder) error {
 	s.items = loaded
 	s.pendingMissed = kept
 	s.stopRetryLocked()
-	s.readOnly = ""
-	s.storageReady = true
+	s.readOnlyErr = nil
 	s.loadedOnce = true
 	// Hot reload: a started service reconciles the freshly loaded list exactly
 	// like Start (timers for future items, overdue daily/weekly advanced to
@@ -1549,10 +1566,12 @@ func (s *ReminderService) fireLockedOrDirect(id string, expectedGen uint64, forc
 
 // persistLocked writes the current list atomically (temp file + rename).
 // Caller holds s.mu. On success it advances s.persistGen (the Load ownership
-// token: see Load) and records the written document.
+// token: see Load).
 func (s *ReminderService) persistLocked() error {
-	if s.readOnly != "" {
-		return fmt.Errorf("%w: refusing to overwrite %s until it is repaired", ErrCorruptFile, s.path)
+	if s.readOnlyErr != nil {
+		// The refusal keeps its cause: a corrupt file (repair it) vs. a
+		// store whose data was not loaded reliably (reload / restart).
+		return s.readOnlyErr
 	}
 	path, err := s.ResolvedPath()
 	if err != nil {
@@ -1600,10 +1619,8 @@ func (s *ReminderService) persistLocked() error {
 	}
 	cleanup = false
 	// Advance the ownership token: a Load that started reading before this
-	// write must not commit its (stale) snapshot over it. The store has now
-	// materialised its file from a known state.
+	// write must not commit its (stale) snapshot over it.
 	s.persistGen++
-	s.storageReady = true
 	return nil
 }
 

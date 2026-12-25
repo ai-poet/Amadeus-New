@@ -872,3 +872,94 @@ func (stubReminderBackend) CreateReminder(in mcp.ReminderCreateParams) (mcp.Remi
 }
 func (stubReminderBackend) ListReminders() []mcp.ReminderItem { return nil }
 func (stubReminderBackend) DeleteReminder(string) error       { return nil }
+
+// TestUpdateCapabilitiesPublishesInOrder covers review-r8 B1 at the shell
+// level: two sequential PUTs that flip the visible tool set back and forth
+// (reminders off -> on, MCP always on) each record/announce their published
+// generation, so the next real switch is always announced — no "repair"
+// Refresh in between.
+func TestUpdateCapabilitiesPublishesInOrder(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"apiKey":"k","role":{"systemPrompt":"p"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	provider := config.LocalConfigProvider{Path: cfgPath}
+	sc := config.DefaultSystemCapabilities()
+	rem := system.NewReminderService(system.ReminderOptions{Path: filepath.Join(dir, "reminders.json")})
+	defer rem.Close()
+	rem.Load()
+	reg := mcp.NewRegistry()
+	holder := &atomic.Pointer[capabilitiesState]{}
+	holder.Store(newCapabilitiesState(sc, 0))
+	mcp.RegisterReminderTools(reg, &stubReminderBackend{}, mcp.PinningGate(func(gen any, pinned bool) bool {
+		if pinned {
+			if st, ok := gen.(*capabilitiesState); ok && st != nil {
+				return st.caps.Reminders.Enabled
+			}
+		}
+		if st := holder.Load(); st != nil {
+			return st.caps.Reminders.Enabled
+		}
+		return true
+	}))
+	srv := mcp.NewServer(mcp.ServerOptions{
+		Registry: reg,
+		Capture:  func() any { return holder.Load() },
+		EnabledCtx: func(ctx context.Context) bool {
+			if gen, ok := mcp.Pinned(ctx); ok {
+				if st, isState := gen.(*capabilitiesState); isState && st != nil {
+					return st.caps.MCP.Enabled
+				}
+			}
+			if st := holder.Load(); st != nil {
+				return st.caps.MCP.Enabled
+			}
+			return true
+		},
+	})
+	sysHost := &shellSystemHost{
+		provider:    provider,
+		capsHolder:  holder,
+		reminders:   rem,
+		mcpRegistry: reg,
+		mcpServer:   srv,
+		platform:    "linux",
+	}
+	var events atomic.Int32
+	srv.OnToolsUpdated(func([]byte) { events.Add(1) })
+	srv.Refresh() // settle on the initial visible state (all tools visible)
+	h := func(on bool) map[string]any { return map[string]any{"reminders": map[string]any{"enabled": on}} }
+	if _, err := sysHost.UpdateCapabilities(h(false)); err != nil {
+		t.Fatal(err)
+	}
+	e1 := events.Load()
+	if _, err := sysHost.UpdateCapabilities(h(true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sysHost.UpdateCapabilities(h(false)); err != nil {
+		t.Fatal(err)
+	}
+	if events.Load() != e1+2 {
+		t.Fatalf("each real switch must be announced: %d -> %d", e1, events.Load())
+	}
+	if e1 == 0 {
+		t.Fatal("the first switch (tools hidden) must be announced")
+	}
+	// A PUT that changes only the MCP switch (reminders already on, so the
+	// tool list stays hidden) changes no visible tool set: no announcement.
+	base := events.Load()
+	if _, err := sysHost.UpdateCapabilities(map[string]any{"mcp": map[string]any{"enabled": false}}); err != nil {
+		t.Fatal(err)
+	}
+	if events.Load() != base {
+		t.Fatalf("an MCP-only switch that keeps the visible set hidden must not announce: %d -> %d", base, events.Load())
+	}
+	// Turning both on in one PUT is a real switch again: announced once.
+	if _, err := sysHost.UpdateCapabilities(map[string]any{"mcp": map[string]any{"enabled": true}, "reminders": map[string]any{"enabled": true}}); err != nil {
+		t.Fatal(err)
+	}
+	if events.Load() != base+1 {
+		t.Fatalf("the switch to a visible tool set must be announced: %d -> %d", base, events.Load())
+	}
+}

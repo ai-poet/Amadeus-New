@@ -97,13 +97,18 @@ type Server struct {
 	capture         func() any
 	onLog           func(format string, args ...any)
 
-	mu sync.Mutex
-	// recordedHash is the visible-set hash of the last configuration
-	// generation whose change was RECORDED (announced) — updated in publish
-	// order by RecordPublished (shell, under its publish mutex) and by Refresh.
-	// lastVisibleHash is the hash the client's model is known to hold; a plain
-	// Refresh announces a transition to the live state when they differ.
-	recordedHash    string
+	// evalMu orders the change bookkeeping: every evaluation (Refresh, a
+	// publish's CommitPublish) captures its hash and records it while holding
+	// evalMu, so two evaluations are never applied in the opposite order of
+	// their capture. It is never held while a caller's own lock order could
+	// invert (the shell holds its publish mutex around a whole publish, i.e.
+	// around both phases).
+	evalMu sync.Mutex
+	mu     sync.Mutex
+	// lastVisibleHash is the visible-set hash of the configuration generation
+	// the server last RECORDED (announced through notifications/tools/updated).
+	// A Refresh / publish records a new generation when its hash differs from
+	// it. lastVisibleGen counts these recordings (see ToolsGeneration).
 	lastVisibleHash string
 	lastVisibleGen  uint64
 	onToolsUpdated  []func(msg []byte)
@@ -138,9 +143,6 @@ func NewServer(opts ServerOptions) *Server {
 		onLog:           opts.OnLog,
 	}
 	s.lastVisibleHash = s.visibleHash(context.Background())
-	s.mu.Lock() // settle the derived field under the same lock as every other use
-	s.recordedHash = s.lastVisibleHash
-	s.mu.Unlock()
 	reg.OnChange(func() {
 		s.Refresh()
 	})
@@ -235,86 +237,93 @@ func (s *Server) OnToolsUpdated(fn func(msg []byte)) {
 
 // Refresh checks whether the effective visible tool set changed (either due to
 // registry mutations, tool gates, or mcp.enabled) and emits
-// notifications/tools/updated if so. A configuration publish that overlaps
-// another publish is tracked in publish order by PreparePublished/Commit (see
-// there); Refresh only compares the live state with the last recorded one.
+// notifications/tools/updated if so.
+//
+// Change bookkeeping (review-r8 B1). Every evaluation that may change the
+// record runs in two phases:
+//
+//	phase 1 (no s.mu, outside any caller lock in Refresh): capture the live
+//	        visible hash — Capture/gates run here
+//	phase 2 (under s.mu): compare/record + copy listeners — pure state only
+//
+// Both phases run under evalMu, so two evaluations are never applied in the
+// opposite order of their capture. A publish is one such evaluation: the
+// shell holds ITS publish mutex while it commits the publish (CommitPublish),
+// which makes the order of publishes = the order of records.
 func (s *Server) Refresh() {
-	ticket := s.PrepareRefresh()
-	s.Commit(ticket)
+	s.evalMu.Lock()
+	h := s.visibleHash(context.Background())
+	s.mu.Lock()
+	listeners, emit := s.recordHashLocked(h)
+	s.mu.Unlock()
+	s.evalMu.Unlock()
+	if emit {
+		s.notifyUpdated(listeners)
+	}
 }
 
 // VisibleHash returns the snapshot digest of the tool set visible RIGHT NOW
 // for the live configuration. It starts from the published state (Capture)
-// and does NOT inherit any business request's pin.
+// and does NOT inherit any business request's pin. It is informational: it
+// does not record anything (a later Refresh records the live state).
 func (s *Server) VisibleHash() string {
 	return s.visibleHash(context.Background())
 }
 
-// RefreshTicket is the pure, lock-free phase of a change announcement: the
-// visible hash of a generation and whatever payload it needs (none today).
-// Commit applies it under the Server mutex and returns the listeners to run
-// outside every lock.
-type RefreshTicket struct {
+// publishTicket is the value a caller (the shell) hands from its publish
+// critical section to the publish of that generation: the visible hash of
+// the snapshot it just published. The zero value carries no hash and is
+// rejected by CommitPublish.
+type publishTicket struct {
 	hash string
 }
 
-// PrepareRefresh computes the live visible hash WITHOUT taking s.mu: the
-// configuration Capture and the tool gates are caller-supplied callbacks and
-// may call back into the Server (e.g. ToolsGeneration), so they must never run
-// under the Server lock (review-r7 S4).
-func (s *Server) PrepareRefresh() RefreshTicket {
-	return RefreshTicket{hash: s.visibleHash(context.Background())}
+// PublishTicket is the shell's proof that it holds its publish mutex: it must
+// only be obtained from PreparePublish while the publish mutex is held, and
+// must be handed back to CommitPublish in the same order as it was obtained.
+type PublishTicket struct {
+	t publishTicket
 }
 
-// PreparePublished computes the ticket for a configuration generation that was
-// just published: the shell calls it while still holding its publish mutex,
-// so tickets are prepared in publish order (review-r7 B2). A later publish can
-// therefore never be applied before an earlier one.
-func (s *Server) PreparePublished() RefreshTicket {
-	return RefreshTicket{hash: s.visibleHash(context.Background())}
+// PreparePublish captures the visible hash of the configuration that was just
+// published (call it while still holding the publish mutex). It takes no
+// Server lock and runs no change listener: the Capture callback and the tool
+// gates are caller-supplied and must not run under the Server mutex.
+func (s *Server) PreparePublish() PublishTicket {
+	return PublishTicket{t: publishTicket{hash: s.visibleHash(context.Background())}}
 }
 
-// Commit applies a ticket: when its hash differs from the last recorded one
-// the generation is bumped and notifications/tools/updated is emitted. A
-// stale ticket (a generation already recorded) is ignored; the live state is
-// NOT re-read here (the next Refresh or publish records it).
-func (s *Server) Commit(t RefreshTicket) {
-	s.mu.Lock()
-	listeners, emit := s.commitLocked(t)
-	s.mu.Unlock()
-	if !emit {
+// CommitPublish records the generation named by the ticket (under s.mu, pure
+// state) and announces it if it differs from the last recorded hash. Callers
+// that prepared several tickets must commit them in the order they were
+// prepared: the recorded hash is then the visible state of the latest publish,
+// and no generation can be recorded after a newer one.
+//
+// A zero ticket is rejected (no-op): it names no generation.
+func (s *Server) CommitPublish(t PublishTicket) {
+	if t.t.hash == "" {
 		return
 	}
-	s.notifyUpdated(listeners)
-}
-
-func (s *Server) commitLocked(t RefreshTicket) (listeners []func([]byte), emit bool) {
-	if t.hash == s.recordedHash {
-		return nil, false
-	}
-	s.recordedHash = t.hash
-	s.lastVisibleHash = t.hash
-	s.lastVisibleGen++
-	return append([]func([]byte){}, s.onToolsUpdated...), true
-}
-
-// refreshLive computes the live visible hash WITHOUT taking s.mu (the
-// configuration Capture and the tool gates are caller-supplied callbacks and
-// may call back into the Server, e.g. ToolsGeneration — they must never run
-// under the Server lock), then applies it.
-func (s *Server) refreshLive() (listeners []func([]byte), emit bool) {
-	h := s.visibleHash(context.Background())
+	s.evalMu.Lock()
 	s.mu.Lock()
-	if h == s.recordedHash {
-		s.mu.Unlock()
+	listeners, emit := s.recordHashLocked(t.t.hash)
+	s.mu.Unlock()
+	s.evalMu.Unlock()
+	if emit {
+		s.notifyUpdated(listeners)
+	}
+}
+
+// recordHashLocked records h as the current visible-set hash and returns the
+// listeners to notify when it differs from the recorded one (caller holds
+// s.mu). Pure state: no callback, no gate, no lock of another object.
+func (s *Server) recordHashLocked(h string) (listeners []func([]byte), emit bool) {
+	if h == "" || h == s.lastVisibleHash {
 		return nil, false
 	}
-	s.recordedHash = h
 	s.lastVisibleHash = h
 	s.lastVisibleGen++
-	listeners = append([]func([]byte){}, s.onToolsUpdated...)
-	s.mu.Unlock()
-	return listeners, true
+	return append([]func([]byte){}, s.onToolsUpdated...), true
 }
 
 func (s *Server) notifyUpdated(listeners []func([]byte)) {

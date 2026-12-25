@@ -862,24 +862,21 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 	if s.reminders != nil {
 		s.reminders.ReconcileEnabled()
 	}
-	// Prepare the change ticket for THIS published generation while still
-	// holding s.mu (review-r7 B2): tickets are then ordered exactly like the
-	// publishes, so no overlapping PUT can collapse a generation into "only
-	// the final one was ever observed". Preparing only computes the visible
-	// hash of the published snapshot (the Capture/gates run outside the
-	// Server mutex); it locks nothing this host holds and runs no callback.
-	ticket := mcp.RefreshTicket{}
+	// Record the visible tool set of THIS published generation while still
+	// holding s.mu (review-r8 B1): the capture (Capture callback + gates, all
+	// outside the Server mutex and without taking any lock this host holds)
+	// and the record happen back to back, and consecutive publishes cannot
+	// interleave them — the recorded hash is always the visible state of the
+	// latest publish, and no stale generation can be recorded after a newer
+	// one. The announcement itself (listeners) runs outside s.mu.
+	ticket := mcp.PublishTicket{}
 	if s.mcpServer != nil {
-		ticket = s.mcpServer.PreparePublished()
+		ticket = s.mcpServer.PreparePublish()
+		s.mcpServer.CommitPublish(ticket)
 	}
 	s.mu.Unlock()
 	if s.mcpRegistry != nil {
 		s.mcpRegistry.Refresh()
-	}
-	if s.mcpServer != nil {
-		// Commit applies the ticket in publish order (stale tickets are
-		// ignored) and announces the generation.
-		s.mcpServer.Commit(ticket)
 	}
 	snap := s.Capabilities()
 	// Outbound events carry no data (invalidation only): they go to whatever

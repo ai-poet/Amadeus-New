@@ -3,8 +3,8 @@ package system
 import "time"
 
 // This file is compiled only into the test binary. It exposes white-box hooks
-// for the external test package (the _test package's tests use them to build
-// deterministic barriers; production code never sees them).
+// for the package's tests (package system, the same package as these files) to
+// build deterministic barriers; production code never sees them.
 
 // PersistGen returns the current persist generation (the ownership token a
 // Load read carries).
@@ -19,6 +19,15 @@ func (s *ReminderService) PersistGen() uint64 {
 func (s *ReminderService) SetAfterLoadCapture(fn func()) {
 	s.mu.Lock()
 	s.afterLoadCapture = fn
+	s.mu.Unlock()
+}
+
+// SetAfterLoadRead, when set, is called by Load right after it read and
+// identity-checked the file, before it takes s.mu to commit (outside s.mu).
+// A test can commit a write here to make the just-read snapshot stale.
+func (s *ReminderService) SetAfterLoadRead(fn func()) {
+	s.mu.Lock()
+	s.afterLoadRead = fn
 	s.mu.Unlock()
 }
 
