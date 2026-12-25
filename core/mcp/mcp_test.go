@@ -740,14 +740,6 @@ func TestServerPublishRecordingIsOrderedByPublish(t *testing.T) {
 	srv.Refresh() // align on the initial visible state (the tool is visible)
 	gen := srv.ToolsGeneration()
 	notif := notifications.Load()
-	expect := func(t *testing.T, genWant, notifWant int32, gen uint64, notif int32, what string) {
-		t.Helper()
-		if int32(gen) != genWant-0 || notif != notifWant {
-			t.Errorf("%s: gen=%d want %d notifications=%d want %d", what, gen, genWant, notif, notifWant)
-		}
-	}
-	_ = expect
-
 	// Publish A -> B (gate off). Nothing is announced until Finish.
 	gate.Store(false)
 	commit := srv.CommitPublish()
@@ -803,37 +795,46 @@ func TestServerPublishRecordingIsOrderedByPublish(t *testing.T) {
 	}
 
 	// Replay: a FINISHED commit (its Finish called again later) never
-	// re-records; the baseline stays coherent and the next real switch is
-	// announced (generation AND notification count).
-	gate.Store(false)
-	oldCommit := srv.CommitPublish()
-	oldCommit.Finish() // truly finished
-	gen, notif = srv.ToolsGeneration(), notifications.Load()
+	// re-records and never notifies again; the baseline stays coherent and
+	// the next real switch is announced (generation AND notification count).
+	// The gate is opened first so that oldCommit is a real emitted commit.
 	gate.Store(true)
-	finishCommit(srv.CommitPublish())
+	oldCommit := srv.CommitPublish()
+	if notifications.Load() != notif {
+		t.Fatalf("CommitPublish must not notify before Finish: %d -> %d", notif, notifications.Load())
+	}
+	oldCommit.Finish() // first Finish: exactly one notification
+	if notifications.Load() != notif+1 || srv.ToolsGeneration() != gen+1 {
+		t.Fatalf("first Finish must announce once: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
+	}
 	gen, notif = srv.ToolsGeneration(), notifications.Load()
-	oldCommit.Finish() // replay of a FINISHED commit: no-op (no notification, no record)
+	gate.Store(false)
+	finishCommit(srv.CommitPublish()) // back to hidden
+	gen, notif = srv.ToolsGeneration(), notifications.Load()
+	// Replay: the same PublishCommit finished again (and a copy of it).
+	oldCommit.Finish()
+	cp := oldCommit
+	cp.Finish()
 	if srv.ToolsGeneration() != gen {
 		t.Fatalf("re-finishing an old commit must not change the recorded generation: %d -> %d", gen, srv.ToolsGeneration())
 	}
 	if notifications.Load() != notif {
 		t.Fatalf("re-finishing a finished commit must not notify again: %d -> %d", notif, notifications.Load())
 	}
-	gate.Store(false)
+	gate.Store(true)
 	finishCommit(srv.CommitPublish()) // the real switch is still announced
 	if srv.ToolsGeneration() != gen+1 || notifications.Load() != notif+1 {
 		t.Fatalf("the real switch after a replayed finish must be announced: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
 	}
 }
 
-// TestCommitPublishHoldsEvalMuDuringEvaluation covers review-r9 B1: a publish
-// evaluates AND records inside one evalMu critical section (exactly like
-// Refresh), so an independent Registry change cannot record its newer baseline
-// before the publish has recorded its capture — the publish's older capture can
-// never overwrite the independent baseline afterwards, and the next real
-// switch is still announced. The publish is paused inside its evaluation via a
-// gated Capture; a concurrent Refresh is started while the publish is paused
-// and must wait for evalMu.
+// TestCommitPublishHoldsEvalMuDuringEvaluation covers review-r9 B1 and
+// review-r10 S1: a publish evaluates AND records inside one evalMu critical
+// section, so a separate evaluation (here a Registry.Refresh -> Server.Refresh)
+// cannot run its evaluation while the publish is paused inside its own
+// evaluation: the concurrent Capture count must stay at 1 while the publish is
+// paused. The pause is claimed with a CAS (not sync.Once, which would
+// serialise the other Capture and hide a wrong lock order).
 func TestCommitPublishHoldsEvalMuDuringEvaluation(t *testing.T) {
 	schema := json.RawMessage(`{"type":"object","properties":{}}`)
 	var gate atomic.Bool
@@ -844,15 +845,14 @@ func TestCommitPublishHoldsEvalMuDuringEvaluation(t *testing.T) {
 	var arm atomic.Bool
 	paused := make(chan struct{})
 	release := make(chan struct{})
-	var pauseOnce sync.Once
+	var captures atomic.Int32
 	srv := NewServer(ServerOptions{
 		Registry: reg,
 		Capture: func() any {
-			if arm.Load() {
-				pauseOnce.Do(func() {
-					close(paused)
-					<-release
-				})
+			captures.Add(1)
+			if arm.CompareAndSwap(true, false) {
+				close(paused)
+				<-release
 			}
 			return nil
 		},
@@ -862,44 +862,96 @@ func TestCommitPublishHoldsEvalMuDuringEvaluation(t *testing.T) {
 	srv.Refresh() // settle (arm is still false)
 	genA, notifA := srv.ToolsGeneration(), notifications.Load()
 
-	// The publish pauses inside its Capture (under evalMu). An independent
-	// Refresh that is started while it is paused must queue behind it in
-	// evalMu: it cannot record anything until the publish has recorded. The
-	// gate flips while the publish is paused, so the publish's own capture
-	// (taken after the release) already sees the new state; the queued Refresh
-	// confirms it. One recording, one announcement; the next real switch is
-	// announced again.
 	arm.Store(true)
+	before := captures.Load()
 	type res struct{ c PublishCommit }
 	commitDone := make(chan res, 1)
 	go func() { commitDone <- res{srv.CommitPublish()} }()
 	<-paused
+	// The publish is paused inside its Capture, holding evalMu. A concurrent
+	// evaluation (the registry's Refresh notifies the server via OnMutate)
+	// must NOT reach its own Capture — it blocks on evalMu. If the publish
+	// evaluated outside evalMu, the second Capture would run now and
+	// increment the counter.
 	gate.Store(false)
 	refreshDone := make(chan struct{})
 	go func() {
 		defer close(refreshDone)
-		srv.Refresh()
+		reg.Refresh()
 	}()
 	select {
 	case <-refreshDone:
-		t.Fatal("Refresh recorded while a publish was being evaluated (evalMu not held)")
+		t.Fatal("a registry Refresh completed while the publish was inside its evalMu section")
 	case <-time.After(100 * time.Millisecond):
+	}
+	if got := captures.Load(); got != before+1 {
+		t.Fatalf("a second evaluation ran while the publish was inside its evalMu section: capture calls=%d (want %d)", got, before+1)
 	}
 	close(release)
 	commit := <-commitDone
 	commit.c.Finish()
 	<-refreshDone
+	// Both evaluations are done: the publish captured the state after the gate
+	// flip (B, the live state); the queued Refresh agrees (one recording).
 	if srv.ToolsGeneration() != genA+1 || notifications.Load() != notifA+1 {
 		t.Fatalf("the publish and the queued Refresh must agree on the new state: gen=%d want %d notifications=%d want %d",
 			srv.ToolsGeneration(), genA+1, notifications.Load(), notifA+1)
 	}
-	// The recorded baseline is the live state: the next real switch back to A
-	// is announced again.
+	// The next real switch back to A is announced again.
 	gate.Store(true)
 	finishCommit(srv.CommitPublish())
 	if srv.ToolsGeneration() != genA+2 || notifications.Load() != notifA+2 {
 		t.Fatalf("the next real switch must be announced: gen=%d want %d notifications=%d want %d",
 			srv.ToolsGeneration(), genA+2, notifications.Load(), notifA+2)
+	}
+}
+
+// TestRegistryBaselineLagDoesNotSwallowServerChange covers review-r10 B1: the
+// registry's own visibility baseline and the server's baseline can diverge (a
+// publish records the server baseline without touching the registry's). A
+// registry change that the registry de-duplicates (registry baseline already
+// matches) must still reconcile the server: the server subscribes to every
+// registry mutation (OnMutate -> Refresh).
+func TestRegistryBaselineLagDoesNotSwallowServerChange(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{}}`)
+	var gate atomic.Bool
+	reg := NewRegistry()
+	srv := NewServer(ServerOptions{Registry: reg})
+	var notifications atomic.Int32
+	srv.OnToolsUpdated(func([]byte) { notifications.Add(1) })
+	register := func() {
+		reg.Register(Tool{Name: "x", Description: "x", InputSchema: schema}, GateFunc(gate.Load),
+			func(context.Context, json.RawMessage) (CallToolResult, error) { return NewTextResult("ok", false), nil })
+	}
+	register() // x registered, hidden
+	srv.Refresh()
+	baseGen, baseNotif := srv.ToolsGeneration(), notifications.Load()
+
+	// 1. The publish opens the gate: the server records x visible, the
+	//    registry's own baseline is still {x hidden} == {} (registry never
+	//    saw it change).
+	gate.Store(true)
+	finishCommit(srv.CommitPublish())
+	if srv.ToolsGeneration() != baseGen+1 || notifications.Load() != baseNotif+1 {
+		t.Fatalf("publish to visible x must be announced: gen=%d notifications=%d", srv.ToolsGeneration(), notifications.Load())
+	}
+	gen, notif := srv.ToolsGeneration(), notifications.Load()
+	// 2. An independent unregister removes x: the registry's baseline was {}
+	//    and is still {} so the registry's change listener stays silent; the
+	//    server must learn that x is gone.
+	reg.Unregister("x")
+	if srv.ToolsGeneration() != gen+1 || notifications.Load() != notif+1 {
+		t.Fatalf("the unregister must be recorded by the server: gen=%d want %d notifications=%d want %d",
+			srv.ToolsGeneration(), gen+1, notifications.Load(), notif+1)
+	}
+	gen, notif = srv.ToolsGeneration(), notifications.Load()
+	// 3. Re-registering the same tool (gate still open) makes x visible again:
+	//    this must be announced — the baseline was x-visible before step 2,
+	//    step 2 recorded the removal, so step 3 is a real change.
+	register()
+	if srv.ToolsGeneration() != gen+1 || notifications.Load() != notif+1 {
+		t.Fatalf("re-registering the visible tool must be announced: gen=%d want %d notifications=%d want %d",
+			srv.ToolsGeneration(), gen+1, notifications.Load(), notif+1)
 	}
 }
 

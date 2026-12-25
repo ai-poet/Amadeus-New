@@ -927,15 +927,19 @@ func TestUpdateCapabilitiesPublishesInOrder(t *testing.T) {
 		platform:    "linux",
 	}
 	var events atomic.Int32
-	var listenerSawLockFree atomic.Bool
+	var listenersUnderLock atomic.Int32
+	var listenersLockFree atomic.Int32
 	srv.OnToolsUpdated(func([]byte) {
 		events.Add(1)
 		// The listener must run AFTER UpdateCapabilities released the shell
 		// publish lock: TryLock succeeds only when the lock is free (and we
-		// immediately unlock it again).
+		// immediately unlock it again). Count BOTH outcomes: any listener
+		// that runs under the lock fails the test.
 		if sysHost.mu.TryLock() {
 			sysHost.mu.Unlock()
-			listenerSawLockFree.Store(true)
+			listenersLockFree.Add(1)
+		} else {
+			listenersUnderLock.Add(1)
 		}
 	})
 	srv.Refresh() // settle on the initial visible state (all tools visible)
@@ -972,7 +976,11 @@ func TestUpdateCapabilitiesPublishesInOrder(t *testing.T) {
 	if events.Load() != base+1 {
 		t.Fatalf("the switch to a visible tool set must be announced: %d -> %d", base, events.Load())
 	}
-	if !listenerSawLockFree.Load() {
-		t.Fatal("the tools/listener must run after the shell publish lock was released")
+	if listenersUnderLock.Load() != 0 {
+		t.Fatalf("%d listener callbacks ran while the shell publish lock was held", listenersUnderLock.Load())
+	}
+	if listenersLockFree.Load() == 0 || listenersLockFree.Load() != events.Load() {
+		t.Fatalf("every listener callback must run after the shell publish lock was released: free=%d events=%d",
+			listenersLockFree.Load(), events.Load())
 	}
 }

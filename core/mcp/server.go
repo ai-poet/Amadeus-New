@@ -146,6 +146,13 @@ func NewServer(opts ServerOptions) *Server {
 	reg.OnChange(func() {
 		s.Refresh()
 	})
+	// Reconcile on every registry mutation too: the registry's own baseline
+	// can lag the server's (a publish records the server baseline without
+	// touching the registry's), so a registry change de-duplicated by the
+	// registry may still change what the server last announced.
+	reg.OnMutate(func() {
+		s.Refresh()
+	})
 	return s
 }
 

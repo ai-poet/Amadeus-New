@@ -183,6 +183,14 @@ type Registry struct {
 	tools    map[string]registeredTool
 	lastHash string
 	onChange []func()
+	// onMutate are notified after every Register/Unregister (and Registry
+	// Refresh re-evaluates the gates), whether or not the registry's own
+	// visibility hash changed. The server uses it for reconciliation: its own
+	// baseline may differ from the registry's (a publish records the server
+	// baseline without touching the registry's), so a registry change that
+	// the registry's own (stale) baseline de-duplicates can still have changed
+	// the visible tool set the server last announced (review-r10 B1).
+	onMutate []func()
 }
 
 // NewRegistry creates an empty tool registry.
@@ -230,9 +238,9 @@ func (r *Registry) Register(t Tool, gate Gater, h Handler) {
 	}
 	r.mu.Lock()
 	r.tools[t.Name] = registeredTool{tool: t, gate: gate, handler: h}
-	cbs := r.checkChangedLocked()
+	notify := r.listenersLocked(r.checkChangedLocked())
 	r.mu.Unlock()
-	runCallbacks(cbs)
+	runCallbacks(notify)
 }
 
 // Unregister removes a tool by name.
@@ -243,9 +251,9 @@ func (r *Registry) Unregister(name string) {
 		return
 	}
 	delete(r.tools, name)
-	cbs := r.checkChangedLocked()
+	notify := r.listenersLocked(r.checkChangedLocked())
 	r.mu.Unlock()
-	runCallbacks(cbs)
+	runCallbacks(notify)
 }
 
 // List returns all currently enabled tools sorted by Name (gates resolved
@@ -314,13 +322,37 @@ func (r *Registry) OnChange(fn func()) {
 	r.mu.Unlock()
 }
 
+// OnMutate registers a callback invoked after every Register, Unregister and
+// Refresh, regardless of whether the registry's own baseline changed (the
+// callback re-evaluates and de-duplicates against its own state).
+func (r *Registry) OnMutate(fn func()) {
+	if fn == nil {
+		return
+	}
+	r.mu.Lock()
+	r.onMutate = append(r.onMutate, fn)
+	r.mu.Unlock()
+}
+
 // Refresh re-evaluates all tool gates and triggers OnChange listeners if the
 // visible tool list changed since the last snapshot.
 func (r *Registry) Refresh() {
 	r.mu.Lock()
-	cbs := r.checkChangedLocked()
+	notify := r.listenersLocked(r.checkChangedLocked())
 	r.mu.Unlock()
-	runCallbacks(cbs)
+	runCallbacks(notify)
+}
+
+// listenersLocked builds the callback set to run after a mutation (caller
+// holds r.mu): the change listeners when the registry's own visibility
+// snapshot changed, plus the always-notified reconciliation listeners.
+func (r *Registry) listenersLocked(changed []func()) []func() {
+	if len(changed) == 0 && len(r.onMutate) == 0 {
+		return nil
+	}
+	notify := append([]func(){}, changed...)
+	notify = append(notify, r.onMutate...)
+	return notify
 }
 
 // checkChangedLocked compares the (sorted) visible snapshot with the last
