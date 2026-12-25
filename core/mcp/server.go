@@ -113,21 +113,30 @@ type Server struct {
 	lastVisibleGen  uint64
 	onToolsUpdated  []func(msg []byte)
 
-	// evalSeq counts EVERY evaluation (Refresh, CommitPublish, the NewServer
-	// alignment) — including no-op ones — under evalMu. A tools/list request
-	// snapshots it BEFORE reading (before Capture) and compares it after: an
-	// evaluation that completed during the read means the state the request
-	// returned may have been superseded (review-r14 B1).
-	evalSeq uint64
+	// completedSeq counts COMPLETED evaluations (Refresh, CommitPublish, the
+	// NewServer alignment), including no-op ones, and is bumped together with
+	// the record under s.mu (review-r15 B1). A tools/list request snapshots
+	// it before reading (before Capture) and compares it after: when it moved,
+	// an evaluation finished during the read — the response may be stale even
+	// though the baseline equals what it returned (an earlier state may have
+	// vanished while the evaluations saw the baseline).
+	completedSeq uint64
+	// openSeq pairs with openDone: while > 0 an evaluation is in progress (its
+	// completedSeq increment not yet taken). A late response waits for the
+	// in-progress evaluation to complete before deciding whether it was
+	// superseded (review-r15 B1: the linearisation point is completion, not
+	// start). openDone is closed and replaced whenever openSeq returns to 0.
+	openSeq  int
+	openDone chan struct{}
 	// unannounced holds hashes returned by tools/list responses that the
 	// recorded baseline does not reflect: the next evaluation's record
 	// compares against them and announces the difference. Guarded by mu.
 	unannounced map[string]struct{}
-	// announced holds hashes whose stale-state announcement was already sent
-	// by a late response: a second late response for the same state is silent.
-	// Cleared whenever the baseline records a change (a fresh round). Guarded
-	// by mu.
-	announced map[string]struct{}
+	// lateEpoch counts the stale-state announcements made by late responses in
+	// the current round; a read remembers the epoch when it sampled
+	// completedSeq. Cleared whenever the baseline records a change. Guarded by
+	// mu.
+	lateEpoch uint64
 }
 
 // NewServer constructs a Server bound to opts.Registry (creating one if nil).
@@ -158,7 +167,7 @@ func NewServer(opts ServerOptions) *Server {
 		capture:         opts.Capture,
 		onLog:           opts.OnLog,
 		unannounced:     make(map[string]struct{}),
-		announced:       make(map[string]struct{}),
+		openDone:        make(chan struct{}),
 	}
 	// Install the registry listeners FIRST (review-r11 B1), then align the
 	// baseline under evalMu: a registry change that lands while the first
@@ -175,13 +184,13 @@ func NewServer(opts ServerOptions) *Server {
 		s.Refresh()
 	})
 	s.evalMu.Lock()
-	s.mu.Lock()
-	s.evalSeq++
-	s.mu.Unlock()
+	s.beginEval()
 	s.lastVisibleHash = s.visibleHash(context.Background())
 	s.mu.Lock()
 	s.unannounced = make(map[string]struct{})
-	s.announced = make(map[string]struct{})
+	s.lateEpoch = 0
+	s.completedSeq++ // an evaluation completed
+	s.endEvalLocked()
 	s.mu.Unlock()
 	s.evalMu.Unlock()
 	return s
@@ -290,16 +299,38 @@ func (s *Server) OnToolsUpdated(fn func(msg []byte)) {
 //   - They may call lock-free or s.mu-only accessors such as ToolsGeneration.
 func (s *Server) Refresh() {
 	s.evalMu.Lock()
-	s.mu.Lock()
-	s.evalSeq++
-	s.mu.Unlock()
+	s.beginEval()
 	h := s.visibleHash(context.Background())
 	s.mu.Lock()
 	listeners, emit := s.recordHashLocked(h)
+	s.completedSeq++ // the evaluation completed (its record is visible)
+	s.endEvalLocked()
 	s.mu.Unlock()
 	s.evalMu.Unlock()
 	if emit {
 		s.notifyUpdated(listeners)
+	}
+}
+
+// beginEval marks an evaluation in progress (caller holds evalMu): late
+// responses wait for it to complete before deciding whether they were
+// superseded.
+func (s *Server) beginEval() {
+	s.mu.Lock()
+	if s.openSeq == 0 {
+		s.openDone = make(chan struct{})
+	}
+	s.openSeq++
+	s.mu.Unlock()
+}
+
+// endEvalLocked marks the evaluation complete (caller holds s.mu): its
+// completedSeq increment must already be visible; waiters are woken when no
+// evaluation is left in progress.
+func (s *Server) endEvalLocked() {
+	s.openSeq--
+	if s.openSeq == 0 {
+		close(s.openDone)
 	}
 }
 
@@ -338,9 +369,6 @@ func (p PublishCommit) Finish() {
 	if !p.finished.CompareAndSwap(false, true) {
 		return
 	}
-	// Always settle the publish state, even when there is no listener to
-	// notify (review-r14 B2).
-	defer p.server.endPublish()
 	p.server.notifyUpdated(p.listeners)
 }
 
@@ -367,12 +395,12 @@ func (s *Server) CommitPublish() PublishCommit {
 	// therefore cannot record a newer baseline that this capture would then
 	// overwrite. Capture and the gates still run outside s.mu.
 	s.evalMu.Lock()
-	s.mu.Lock()
-	s.evalSeq++
-	s.mu.Unlock()
+	s.beginEval()
 	h := s.visibleHash(context.Background())
 	s.mu.Lock()
 	listeners, emit := s.recordHashLocked(h)
+	s.completedSeq++ // the evaluation completed (its record is visible)
+	s.endEvalLocked()
 	s.mu.Unlock()
 	s.evalMu.Unlock()
 	if !emit {
@@ -396,7 +424,7 @@ func (s *Server) recordHashLocked(h string) (listeners []func([]byte), emit bool
 	}
 	s.lastVisibleHash = h
 	s.lastVisibleGen++
-	s.announced = make(map[string]struct{}) // a fresh round of change announcements
+	s.lateEpoch = 0 // a fresh round of late-reading announcements
 	return append([]func([]byte){}, s.onToolsUpdated...), true
 }
 
@@ -413,57 +441,61 @@ func (s *Server) unannouncedLocked(h string) bool {
 }
 
 // noteServed reconciles a tools/list response with hash h that started when
-// the evaluation counter was seq (review-r14 B1). The client may now hold h.
+// the completed-evaluation counter was seq (review-r15 B1). The client may
+// now hold h.
 //
 //   - h == the recorded baseline: the client is in sync, nothing to do.
-//   - an evaluation completed during the read (evalSeq != seq) and h is not
-//     the baseline: the response is late — the state the request holds may
-//     have been superseded by that evaluation (even a no-op one: the state is
-//     real but unrecorded, and no later evaluation is guaranteed to see it).
-//     The response announces a re-list once per state (announced), WITHOUT
-//     touching the baseline: the baseline stays the authoritative recorded
-//     state, so the next real change back to a previously recorded state is
-//     still announced.
-//   - no evaluation completed during the read: the state is merely not
-//     recorded yet; the next evaluation compares its record with it
+//   - completedSeq != seq (an evaluation finished during the read, even a
+//     no-op one) and h is not the baseline: the response is late — the state
+//     it holds may have been superseded, and no later evaluation is guaranteed
+//     to look at it. The response announces a re-list once per late round
+//     (lateEpoch), WITHOUT touching the baseline: the baseline stays the
+//     authoritative recorded state, so the next real change back to a
+//     previously recorded state is still announced.
+//   - if an evaluation is in progress when the response finishes (openSeq >
+//     the value it saw): wait for it to complete and re-check against the
+//     completion counter — the linearisation point is completion, not start.
+//   - otherwise (no evaluation finished during the read): the state is merely
+//     not recorded yet; the next evaluation compares its record with it
 //     (unannounced) and announces the difference.
 func (s *Server) noteServed(h string, seq uint64) {
 	if h == "" {
 		return
 	}
 	s.mu.Lock()
-	if h == s.lastVisibleHash {
+	epoch := s.lateEpoch
+	for {
+		if h == s.lastVisibleHash {
+			s.mu.Unlock()
+			return
+		}
+		if s.completedSeq != seq {
+			if s.lateEpoch == epoch {
+				s.lateEpoch++
+				s.lastVisibleGen++ // the invalidation itself is announced
+				listeners := append([]func([]byte){}, s.onToolsUpdated...)
+				s.mu.Unlock()
+				s.notifyUpdated(listeners)
+				return
+			}
+			s.mu.Unlock()
+			return
+		}
+		if s.openSeq > 0 {
+			// An evaluation is in progress: its outcome decides whether this
+			// response is superseded.
+			wait := s.openDone
+			s.mu.Unlock()
+			<-wait
+			s.mu.Lock()
+			continue
+		}
+		// Nothing completed during the read: the next record compares.
+		s.unannounced[h] = struct{}{}
 		s.mu.Unlock()
 		return
 	}
-	if s.evalSeq != seq {
-		// An evaluation completed during the read and the response holds a
-		// state the baseline does not reflect: the read may have been
-		// superseded. Announce the re-list once per stale state; the baseline
-		// is NOT moved.
-		_, seen := s.announced[h]
-		var listeners []func([]byte)
-		if !seen {
-			s.announced[h] = struct{}{}
-			s.lastVisibleGen++ // the invalidation itself is announced
-			listeners = append([]func([]byte){}, s.onToolsUpdated...)
-		}
-		s.mu.Unlock()
-		if !seen {
-			s.notifyUpdated(listeners)
-		}
-		return
-	}
-	// Not recorded yet (the next record compares against it), whether or not
-	// an unchanged evaluation ran meanwhile.
-	s.unannounced[h] = struct{}{}
-	s.mu.Unlock()
 }
-
-// endPublish is the deferred settle hook of PublishCommit.Finish. It runs
-// after the notification has been delivered (outside every lock) so future
-// publish-scoped bookkeeping has a single place to live.
-func (s *Server) endPublish() {}
 
 func (s *Server) notifyUpdated(listeners []func([]byte)) {
 	if len(listeners) == 0 {
@@ -548,7 +580,7 @@ func (s *Server) HandleJSONRPC(ctx context.Context, data []byte) ([]byte, bool) 
 		// (review-r14 B1): a request that pinned the old state and read after
 		// an evaluation completed is a late response.
 		s.mu.Lock()
-		seq := s.evalSeq
+		seq := s.completedSeq
 		s.mu.Unlock()
 		reqCtx := s.requestContext(ctx)
 		tools := s.visibleTools(reqCtx)
