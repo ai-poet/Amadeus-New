@@ -183,13 +183,14 @@ type Registry struct {
 	tools    map[string]registeredTool
 	lastHash string
 	onChange []func()
-	// onMutate are notified after every Register/Unregister (and Registry
-	// Refresh re-evaluates the gates), whether or not the registry's own
-	// visibility hash changed. The server uses it for reconciliation: its own
-	// baseline may differ from the registry's (a publish records the server
-	// baseline without touching the registry's), so a registry change that
-	// the registry's own (stale) baseline de-duplicates can still have changed
-	// the visible tool set the server last announced (review-r10 B1).
+	// onMutate are notified after every successful Register and Unregister (a
+	// no-op unregister of an unknown name does not notify) and after every
+	// Refresh, whether or not the registry's own visibility hash changed. The
+	// server uses it for reconciliation: its own baseline may differ from the
+	// registry's (a publish records the server baseline without touching the
+	// registry's), so a registry change that the registry's own (stale)
+	// baseline de-duplicates can still have changed the visible tool set the
+	// server last announced (review-r10 B1).
 	onMutate []func()
 }
 
