@@ -1,0 +1,275 @@
+package appserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ai-poet/amadeus-system-new/core/config"
+	"github.com/ai-poet/amadeus-system-new/core/host"
+	"github.com/ai-poet/amadeus-system-new/core/host/system"
+	"github.com/ai-poet/amadeus-system-new/core/transport"
+)
+
+func systemTestStarter(context.Context, SessionRequest, transport.ServerTransport) (Session, error) {
+	return nil, errors.New("unused in system tests")
+}
+
+type fakeSystemHost struct {
+	mu   sync.Mutex
+	caps config.SystemCapabilities
+	svc  *system.ReminderService
+}
+
+func newFakeSystemHost(t *testing.T, reminderPath string) *fakeSystemHost {
+	t.Helper()
+	f := &fakeSystemHost{
+		caps: config.DefaultSystemCapabilities(),
+	}
+	f.svc = system.NewReminderService(system.ReminderOptions{
+		Path: reminderPath,
+		Enabled: func() bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.caps.Reminders.Enabled
+		},
+		Sound: func() bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.caps.Reminders.Sound
+		},
+		Now: func() time.Time { return time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC) },
+	})
+	_ = f.svc.Load()
+	t.Cleanup(f.svc.Close)
+	return f
+}
+
+func (f *fakeSystemHost) Capabilities() host.CapabilitiesSnapshot {
+	f.mu.Lock()
+	sc := f.caps
+	f.mu.Unlock()
+	list := f.svc.List()
+	return host.CapabilitiesSnapshot{
+		Version:  1,
+		Platform: "linux",
+		Capabilities: host.CapabilitiesMap{
+			ScreenCapture: host.ScreenCaptureCap{
+				Supported:   false,
+				Enabled:     sc.ScreenCapture.Enabled,
+				Permission:  "not-gated",
+				Modes:       []string{},
+				FPS:         sc.ScreenCapture.FPS,
+				MaxWidth:    sc.ScreenCapture.MaxWidth,
+				JPEGQuality: sc.ScreenCapture.JPEGQuality,
+				Mode:        sc.ScreenCapture.Mode,
+				Reason:      "P3-P1 未交付",
+			},
+			InputControl: host.InputControlCap{
+				Supported:           false,
+				Enabled:             sc.InputControl.Enabled,
+				Permission:          "unavailable",
+				Hotkey:              sc.InputControl.Hotkey,
+				HotkeyState:         "unsupported",
+				Reason:              "P3-P2 未交付",
+				MaxActionsPerMinute: sc.InputControl.MaxActionsPerMinute,
+				Scope:               sc.InputControl.Scope,
+				ConfirmDangerous:    sc.InputControl.ConfirmDangerous,
+			},
+			Reminders: host.RemindersCap{
+				Supported:  true,
+				Enabled:    sc.Reminders.Enabled,
+				Sound:      sc.Reminders.Sound,
+				Count:      len(list),
+				NextAt:     f.svc.NextTriggerAt(),
+				Permission: "granted",
+			},
+			Notification: host.NotificationCap{Permission: "granted"},
+			MCP: host.MCPCap{
+				Enabled:         sc.MCP.Enabled,
+				Initialized:     true,
+				Tools:           3,
+				ServerName:      sc.MCP.ServerName,
+				ServerVersion:   sc.MCP.ServerVersion,
+				ProtocolVersion: sc.MCP.ProtocolVersion,
+			},
+			Bridge: host.BridgeCap{Version: 1, Ops: host.SupportedBridgeOps()},
+		},
+		Permissions: map[string]string{"notifications": "granted"},
+	}
+}
+
+func (f *fakeSystemHost) UpdateCapabilities(patch map[string]any) (host.CapabilitiesSnapshot, error) {
+	f.mu.Lock()
+	next, err := ApplyCapabilitiesPatch(f.caps, patch)
+	if err != nil {
+		f.mu.Unlock()
+		return host.CapabilitiesSnapshot{}, err
+	}
+	f.caps = next
+	f.mu.Unlock()
+	return f.Capabilities(), nil
+}
+
+func (f *fakeSystemHost) ListReminders() []system.Reminder { return f.svc.List() }
+func (f *fakeSystemHost) CreateReminder(in system.CreateInput) (system.Reminder, error) {
+	return f.svc.Create(in)
+}
+func (f *fakeSystemHost) UpdateReminder(id string, patch system.ReminderPatch) (system.Reminder, error) {
+	return f.svc.Update(id, patch)
+}
+func (f *fakeSystemHost) DeleteReminder(id string) error { return f.svc.Delete(id) }
+func (f *fakeSystemHost) RequestPermission(name string) (string, error) {
+	return "granted", nil
+}
+
+func TestSystemUnavailableWhenNil(t *testing.T) {
+	h, err := NewHandler(Options{SessionStarter: systemTestStarter})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/system/capabilities", nil))
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"code":503`) {
+		t.Fatalf("nil SystemHost = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSystemCapabilitiesRemindersAndToken(t *testing.T) {
+	remPath := filepath.Join(t.TempDir(), "reminders.json")
+	fsh := newFakeSystemHost(t, remPath)
+	const token = "secret-test-token"
+
+	h, err := NewHandler(Options{
+		SessionStarter: systemTestStarter,
+		SystemHost:     fsh,
+		SystemToken:    token,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	do := func(method, path, body string, withToken bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if withToken {
+			req.Header.Set("X-Amadeus-Token", token)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// GET capabilities without token succeeds and carries no-store.
+	rec := do(http.MethodGet, "/api/system/capabilities", "", false)
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("GET capabilities = %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"reminders"`) || !strings.Contains(rec.Body.String(), `"mcp"`) {
+		t.Fatalf("unexpected capabilities body: %s", rec.Body.String())
+	}
+
+	// PUT capabilities without token -> 401.
+	if rec := do(http.MethodPut, "/api/system/capabilities", `{"reminders":{"enabled":false}}`, false); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("PUT without token = %d, want 401", rec.Code)
+	}
+
+	// PUT capabilities with invalid field -> 400.
+	if rec := do(http.MethodPut, "/api/system/capabilities", `{"reminders":{"bogus":1}}`, true); rec.Code != http.StatusBadRequest {
+		t.Fatalf("PUT bogus field = %d, want 400", rec.Code)
+	}
+
+	// Disable reminders -> POST reminder returns 403.
+	if rec := do(http.MethodPut, "/api/system/capabilities", `{"reminders":{"enabled":false}}`, true); rec.Code != http.StatusOK {
+		t.Fatalf("PUT disable reminders = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodPost, "/api/system/reminders", `{"body":"喝水","in_minutes":5}`, true); rec.Code != http.StatusForbidden {
+		t.Fatalf("POST reminder while disabled = %d, want 403", rec.Code)
+	}
+
+	// Re-enable reminders -> POST reminder succeeds.
+	if rec := do(http.MethodPut, "/api/system/capabilities", `{"reminders":{"enabled":true}}`, true); rec.Code != http.StatusOK {
+		t.Fatalf("PUT enable reminders = %d", rec.Code)
+	}
+	rec = do(http.MethodPost, "/api/system/reminders", `{"title":"喝水","body":"记得喝水","in_minutes":10}`, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST reminder = %d %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		Code int             `json:"code"`
+		Data system.Reminder `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Code != 0 || created.Data.ID == "" || created.Data.Body != "记得喝水" {
+		t.Fatalf("unexpected created response: %+v", created)
+	}
+
+	// GET reminders returns item and total=1.
+	rec = do(http.MethodGet, "/api/system/reminders", "", false)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), created.Data.ID) || !strings.Contains(rec.Body.String(), `"total":1`) {
+		t.Fatalf("GET reminders = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Restart (new Handler + new fakeSystemHost sharing remPath) still sees persisted reminder.
+	fsh2 := newFakeSystemHost(t, remPath)
+	h2, err := NewHandler(Options{SessionStarter: systemTestStarter, SystemHost: fsh2, SystemToken: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recRestart := httptest.NewRecorder()
+	h2.ServeHTTP(recRestart, httptest.NewRequest(http.MethodGet, "/api/system/reminders", nil))
+	if recRestart.Code != http.StatusOK || !strings.Contains(recRestart.Body.String(), created.Data.ID) {
+		t.Fatalf("after restart GET reminders = %d %s", recRestart.Code, recRestart.Body.String())
+	}
+
+	// PATCH disables reminder.
+	rec = do(http.MethodPatch, "/api/system/reminders/"+created.Data.ID, `{"enabled":false}`, true)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":false`) {
+		t.Fatalf("PATCH reminder = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Unknown ID -> 404.
+	if rec := do(http.MethodPatch, "/api/system/reminders/r-missing", `{"enabled":true}`, true); rec.Code != http.StatusNotFound {
+		t.Fatalf("PATCH missing = %d, want 404", rec.Code)
+	}
+
+	// DELETE removes reminder.
+	if rec := do(http.MethodDelete, "/api/system/reminders/"+created.Data.ID, "", true); rec.Code != http.StatusOK {
+		t.Fatalf("DELETE reminder = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = do(http.MethodGet, "/api/system/reminders", "", false)
+	if !strings.Contains(rec.Body.String(), `"items":[]`) || !strings.Contains(rec.Body.String(), `"total":0`) {
+		t.Fatalf("after DELETE GET reminders = %s", rec.Body.String())
+	}
+
+	// Permission request valid vs invalid.
+	if rec := do(http.MethodPost, "/api/system/permission/request", `{"name":"notifications"}`, true); rec.Code != http.StatusOK {
+		t.Fatalf("POST permission/request = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodPost, "/api/system/permission/request", `{"name":"invalid"}`, true); rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST invalid permission = %d, want 400", rec.Code)
+	}
+
+	// P3-P1/P2 routes return 404 (still token-checked).
+	if rec := do(http.MethodPost, "/api/system/screen/capture", `{}`, false); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("screen/capture without token = %d, want 401", rec.Code)
+	}
+	if rec := do(http.MethodPost, "/api/system/screen/capture", `{}`, true); rec.Code != http.StatusNotFound {
+		t.Fatalf("screen/capture = %d, want 404", rec.Code)
+	}
+	if rec := do(http.MethodPost, "/api/system/control/start", `{}`, true); rec.Code != http.StatusNotFound {
+		t.Fatalf("control/start = %d, want 404", rec.Code)
+	}
+}

@@ -101,6 +101,7 @@ func (s *ChatSession) startOmniSession(o Options) error {
 	if err != nil {
 		return err
 	}
+	s.setOmniTools(tools, definitions)
 	mode := OmniTTSModeExternalTTS
 	if o.NativeAudio {
 		mode = OmniTTSModeAudio
@@ -218,7 +219,7 @@ func (s *ChatSession) startOmniSession(o Options) error {
 		TTSMode:     mode,
 		ExternalTTS: externalTTS,
 		ToolExecutor: func(ctx context.Context, name, arguments string) (string, error) {
-			return executeOmniTool(ctx, tools, name, arguments)
+			return executeOmniTool(ctx, s.currentOmniTools(), name, arguments)
 		},
 		Callbacks: callbacks,
 	})
@@ -228,6 +229,11 @@ func (s *ChatSession) startOmniSession(o Options) error {
 	s.omniSession = omniSession
 	if err := omniSession.Start(s.ctx); err != nil {
 		return err
+	}
+	if s.mcpClient != nil {
+		s.mcpClient.OnToolsChanged(func() {
+			go s.refreshOmniTools(s.ctx)
+		})
 	}
 	return s.replayOmniHistory(omniSession.client)
 }

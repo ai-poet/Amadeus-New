@@ -2,6 +2,7 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -52,11 +53,12 @@ type Qwen struct {
 }
 
 type File struct {
-	APIKey      string `json:"apiKey"`
-	Qwen        Qwen   `json:"qwen"`
-	Role        Role   `json:"role"`
-	HistoryPath string `json:"historyPath,omitempty"`
-	Skin        string `json:"skin,omitempty"`
+	APIKey             string              `json:"apiKey"`
+	Qwen               Qwen                `json:"qwen"`
+	Role               Role                `json:"role"`
+	HistoryPath        string              `json:"historyPath,omitempty"`
+	Skin               string              `json:"skin,omitempty"`
+	SystemCapabilities *SystemCapabilities `json:"systemCapabilities,omitempty"`
 }
 
 type UserConfigProvider interface {
@@ -168,6 +170,10 @@ func (f File) UserConfig() (UConfig, error) {
 	if err != nil {
 		return UConfig{}, err
 	}
+	sysCaps := DefaultSystemCapabilities()
+	if f.SystemCapabilities != nil {
+		sysCaps = f.SystemCapabilities.Normalized()
+	}
 	return UConfig{
 		SystemPrompt: rolePrompt, RoleName: f.Role.Name, UserPersona: f.Role.UserPersona,
 		UserProfile: UserProfile{Nickname: strings.TrimSpace(f.Role.UserName)},
@@ -186,7 +192,7 @@ func (f File) UserConfig() (UConfig, error) {
 		Intent:     IntentConfig{Provider: "nointent"},
 		MemoryMode: "none", Memory: MemoryConfig{Provider: "none"},
 		TTSLanguage: translateTo, ChatHistoryConf: history, HistoryPath: strings.TrimSpace(f.HistoryPath),
-		Skin: skin,
+		Skin: skin, SystemCapabilities: sysCaps,
 	}, nil
 }
 
@@ -209,6 +215,21 @@ func (p LocalConfigProvider) SaveSkin(skin string) error {
 	if err != nil {
 		return err
 	}
+	return p.writeConfigDoc(func(doc map[string]any) {
+		doc["skin"] = normalized
+	})
+}
+
+// SaveSystemCapabilities updates the "systemCapabilities" block in the local
+// JSON config file while preserving existing fields and file permissions.
+func (p LocalConfigProvider) SaveSystemCapabilities(sc SystemCapabilities) error {
+	normalized := sc.Normalized()
+	return p.writeConfigDoc(func(doc map[string]any) {
+		doc["systemCapabilities"] = normalized
+	})
+}
+
+func (p LocalConfigProvider) writeConfigDoc(mutate func(doc map[string]any)) error {
 	path, err := p.ResolvedPath()
 	if err != nil {
 		return err
@@ -218,13 +239,15 @@ func (p LocalConfigProvider) SaveSkin(skin string) error {
 		return err
 	}
 	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&doc); err != nil {
 		return fmt.Errorf("invalid local config JSON (%T)", err)
 	}
 	if doc == nil {
 		doc = make(map[string]any)
 	}
-	doc["skin"] = normalized
+	mutate(doc)
 	encoded, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err

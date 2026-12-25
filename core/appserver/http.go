@@ -121,6 +121,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleAPI(w, r, strings.TrimPrefix(p, "/xiaozhi"))
 		return
 	}
+	if p == "/api/system" || strings.HasPrefix(p, "/api/system/") {
+		h.handleSystem(w, r)
+		return
+	}
 	h.handleStatic(w, r)
 }
 

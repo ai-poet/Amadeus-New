@@ -10,7 +10,9 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/ai-poet/amadeus-system-new/core/config"
+	"github.com/ai-poet/amadeus-system-new/core/mcp"
 	"github.com/ai-poet/amadeus-system-new/core/omni"
+	"github.com/ai-poet/amadeus-system-new/core/session/intent"
 	"github.com/ai-poet/amadeus-system-new/core/store"
 	"github.com/ai-poet/amadeus-system-new/core/transport"
 )
@@ -28,6 +30,8 @@ type Options struct {
 	IdleClose time.Duration
 	// NativeAudio requests PCM from realtime instead of translating and synthesizing its text.
 	NativeAudio bool
+	// MCP connects the session to the built-in client MCP server in-process.
+	MCP *mcp.Client
 }
 
 type ChatSession struct {
@@ -38,6 +42,10 @@ type ChatSession struct {
 	history          store.History
 	omniSession      *OmniSession
 	ttsManager       *TTSManager
+	mcpClient        *mcp.Client
+	toolsMu          sync.RWMutex
+	toolsMap         map[string]intent.InvokableTool
+	toolsHash        string
 	videoFrameMu     sync.RWMutex
 	videoFrameBuffer []VideoFrame
 	closeOnce        sync.Once
@@ -66,6 +74,7 @@ func Start(ctx context.Context, configProvider config.UserConfigProvider, output
 	ctx, cancel := context.WithCancel(ctx)
 	s := &ChatSession{
 		ctx: ctx, cancel: cancel, transport: output, history: history,
+		mcpClient: options.MCP,
 		clientState: ClientState{
 			DeviceID: request.DeviceID, AgentID: request.AgentID, SessionID: "local",
 			InputAudioFormat: omniNativeFormat(),
@@ -105,6 +114,9 @@ func (s *ChatSession) Err() error {
 
 func (s *ChatSession) Close() error {
 	s.closeOnce.Do(func() {
+		if s.mcpClient != nil {
+			s.mcpClient.OnToolsChanged(nil)
+		}
 		s.cancel()
 		if s.omniSession != nil {
 			_ = s.omniSession.Close()

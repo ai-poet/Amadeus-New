@@ -48,6 +48,7 @@ type UConfig struct {
 	ChatHistoryConf    int          `json:"chat_history_conf"`
 	HistoryPath        string       `json:"history_path,omitempty"`
 	ContextMaxTokens   int          `json:"context_max_tokens,omitempty"`
-	TTSLanguage        string       `json:"tts_language,omitempty"`
-	Skin               string       `json:"skin,omitempty"`
+	TTSLanguage        string             `json:"tts_language,omitempty"`
+	Skin               string             `json:"skin,omitempty"`
+	SystemCapabilities SystemCapabilities `json:"system_capabilities,omitempty"`
 }

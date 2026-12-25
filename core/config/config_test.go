@@ -210,3 +210,88 @@ func TestLocalConfigSkinAndSaveSkin(t *testing.T) {
 		t.Fatal("expected error for invalid skin")
 	}
 }
+
+func TestSystemCapabilitiesDefaultsReadAndSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	// Legacy config without systemCapabilities must remain readable and use defaults.
+	if err := os.WriteFile(path, []byte(`{"apiKey":"fake-key","role":{"name":"红莉栖","systemPrompt":"你好"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := LocalConfigProvider{Path: path}
+	cfg, err := p.GetUserConfigWithContext(t.Context(), UserConfigRequest{})
+	if err != nil {
+		t.Fatalf("read legacy config: %v", err)
+	}
+	def := DefaultSystemCapabilities()
+	if cfg.SystemCapabilities != def {
+		t.Fatalf("legacy config SystemCapabilities = %+v, want %+v", cfg.SystemCapabilities, def)
+	}
+
+	// Explicit systemCapabilities with partial/invalid fields gets normalized.
+	if err := os.WriteFile(path, []byte(`{
+		"apiKey":"fake-key",
+		"role":{"name":"红莉栖","systemPrompt":"你好"},
+		"systemCapabilities":{
+			"screenCapture":{"enabled":false,"fps":0,"mode":"bogus"},
+			"inputControl":{"enabled":false,"confirmDangerous":true,"scope":"bad"},
+			"reminders":{"enabled":true,"sound":false,"missedPolicy":"invalid"},
+			"mcp":{"enabled":true}
+		}
+	}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = p.GetUserConfigWithContext(t.Context(), UserConfigRequest{})
+	if err != nil {
+		t.Fatalf("read config with systemCapabilities: %v", err)
+	}
+	sc := cfg.SystemCapabilities
+	if sc.ScreenCapture.Enabled || sc.ScreenCapture.FPS != def.ScreenCapture.FPS || sc.ScreenCapture.Mode != "pick" {
+		t.Fatalf("screenCapture normalized unexpectedly: %+v", sc.ScreenCapture)
+	}
+	if sc.InputControl.Enabled || !sc.InputControl.ConfirmDangerous || sc.InputControl.Scope != "fullscreen" || sc.InputControl.Hotkey != def.InputControl.Hotkey {
+		t.Fatalf("inputControl normalized unexpectedly: %+v", sc.InputControl)
+	}
+	if !sc.Reminders.Enabled || sc.Reminders.Sound || sc.Reminders.MissedPolicy != "fireOnce" || sc.Reminders.PersistTo != def.Reminders.PersistTo {
+		t.Fatalf("reminders normalized unexpectedly: %+v", sc.Reminders)
+	}
+	if !sc.MCP.Enabled || sc.MCP.ServerName != "amadeus-nsgo" || sc.MCP.ProtocolVersion != "2025-06-18" {
+		t.Fatalf("mcp normalized unexpectedly: %+v", sc.MCP)
+	}
+
+	// SaveSystemCapabilities persists cleanly while preserving other fields and file permissions.
+	updated := def
+	updated.Reminders.Enabled = false
+	updated.Reminders.Sound = false
+	updated.Reminders.MissedPolicy = "skip"
+	updated.ScreenCapture.FPS = 5
+	updated.ScreenCapture.Mode = "stream"
+	updated.MCP.Enabled = false
+	if err := p.SaveSystemCapabilities(updated); err != nil {
+		t.Fatalf("SaveSystemCapabilities: %v", err)
+	}
+	cfg, err = p.GetUserConfigWithContext(t.Context(), UserConfigRequest{})
+	if err != nil {
+		t.Fatalf("read after SaveSystemCapabilities: %v", err)
+	}
+	if cfg.SystemCapabilities != updated {
+		t.Fatalf("after SaveSystemCapabilities = %+v, want %+v", cfg.SystemCapabilities, updated)
+	}
+	if cfg.RoleName != "红莉栖" || cfg.Llm.Config["api_key"] != "fake-key" {
+		t.Fatalf("other fields altered after SaveSystemCapabilities: role=%q", cfg.RoleName)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0077 != 0 {
+		t.Fatalf("config permissions leaked: %o", info.Mode().Perm())
+	}
+
+	// Unknown top-level field must still be rejected.
+	if err := os.WriteFile(path, []byte(`{"apiKey":"fake-key","role":{"systemPrompt":"你好"},"unknownTop":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.GetUserConfigWithContext(t.Context(), UserConfigRequest{}); err == nil {
+		t.Fatal("expected error for unknown top-level field")
+	}
+}

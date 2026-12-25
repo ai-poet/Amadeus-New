@@ -15,5 +15,34 @@
     "name": "牧濑红莉栖",
     "systemPrompt": "你是牧濑红莉栖，聪明理性，偶尔会开个玩笑。用中文简短自然地回应。",
     "userName": "雷斯吉宁教授"
+  },
+  "systemCapabilities": {
+    "screenCapture": {
+      "enabled": true,
+      "fps": 2,
+      "maxWidth": 1280,
+      "jpegQuality": 70,
+      "autoIncludeInVision": false,
+      "mode": "pick"
+    },
+    "inputControl": {
+      "enabled": false,
+      "hotkey": "mod+shift+Escape",
+      "confirmDangerous": true,
+      "maxActionsPerMinute": 30,
+      "scope": "fullscreen"
+    },
+    "reminders": {
+      "enabled": true,
+      "sound": true,
+      "persistTo": "~/.amadeus/reminders.json",
+      "missedPolicy": "fireOnce"
+    },
+    "mcp": {
+      "enabled": true,
+      "serverName": "amadeus-nsgo",
+      "serverVersion": "1.0.0",
+      "protocolVersion": "2025-06-18"
+    }
   }
 }

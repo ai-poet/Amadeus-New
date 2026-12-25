@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ai-poet/amadeus-system-new/core/config"
+	"github.com/ai-poet/amadeus-system-new/core/host"
 	"github.com/ai-poet/amadeus-system-new/core/session"
 	"github.com/ai-poet/amadeus-system-new/core/transport"
 )
@@ -71,6 +72,12 @@ type Options struct {
 	// DisableAutoLogin skips injecting the localStorage auto-login bootstrap script
 	// into served index.html responses.
 	DisableAutoLogin bool
+	// SystemHost handles /api/system/* requests (nil returns 503).
+	SystemHost SystemHost
+	// SystemToken enables X-Amadeus-Token enforcement for non-GET /api/system/* routes.
+	SystemToken string
+	// Platform overrides the default runtime.GOOS platform mapping.
+	Platform string
 }
 
 // Server is a running local HTTP/WS instance.
@@ -87,9 +94,12 @@ type Server struct {
 
 // Handler implements http.Handler for both API/WS endpoints and SPA assets.
 type Handler struct {
-	opts      Options
-	starter   SessionStarter
-	skinSaver func(string) error
+	opts        Options
+	starter     SessionStarter
+	skinSaver   func(string) error
+	systemHost  SystemHost
+	systemToken string
+	platform    string
 
 	mu          sync.RWMutex
 	user        userInfoDTO
@@ -115,8 +125,15 @@ func NewHandler(opts Options) (*Handler, error) {
 	}
 
 	localEmail := "local@amadeus.local"
+	platform := strings.TrimSpace(opts.Platform)
+	if platform == "" {
+		platform = host.CurrentPlatform()
+	}
 	h := &Handler{
 		opts:        opts,
+		systemHost:  opts.SystemHost,
+		systemToken: opts.SystemToken,
+		platform:    platform,
 		agentName:   "牧濑红莉栖",
 		skin:        "default",
 		skinVersion: 1,
