@@ -710,14 +710,15 @@ type mcpProbeState struct {
 // shellSystemHost wires appserver.SystemHost to config persistence, reminders,
 // built-in MCP server, and ScopeHost.
 type shellSystemHost struct {
-	provider    config.LocalConfigProvider
-	capsHolder  *atomic.Pointer[config.SystemCapabilities]
-	reminders   *system.ReminderService
-	mcpRegistry *mcp.Registry
-	mcpServer   *mcp.Server
-	mcpClient   *mcp.Client
-	scopeHost   *ScopeHost
-	platform    string
+	provider     config.LocalConfigProvider
+	capsHolder   *atomic.Pointer[config.SystemCapabilities]
+	capsRevision *atomic.Uint64
+	reminders    *system.ReminderService
+	mcpRegistry  *mcp.Registry
+	mcpServer    *mcp.Server
+	mcpClient    *mcp.Client
+	scopeHost    *ScopeHost
+	platform     string
 	// configInvalid is set when the local config exists but could not be
 	// parsed/validated at startup: capability writes are refused until it is
 	// fixed so a default snapshot never overwrites the user's settings.
@@ -814,16 +815,19 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 	}
 	cp := next
 	s.capsHolder.Store(&cp)
+	if s.capsRevision != nil {
+		s.capsRevision.Add(1)
+	}
 	init, lastErr := s.probeMcp()
 	s.setMCPState(init, lastErr)
-	s.mu.Unlock()
-
-	// The reminders master switch is an input to the scheduler: tell the
-	// service so a switch-off pauses pending catch-up deliveries and a
-	// switch-on re-arms them (per-entry nextRetryAt).
-	if s.reminders != nil && next.Reminders.Enabled != cur.Reminders.Enabled {
-		s.reminders.SetEnabled(next.Reminders.Enabled)
+	// The reminders master switch is an input to the scheduler. Reconcile it
+	// while still holding s.mu (the order of concurrent PUTs is the order of
+	// their publishes): the service re-reads the published state itself, so a
+	// stale boolean can never be applied out of order.
+	if s.reminders != nil {
+		s.reminders.ReconcileEnabled()
 	}
+	s.mu.Unlock()
 	if s.mcpRegistry != nil {
 		s.mcpRegistry.Refresh()
 	}
@@ -878,19 +882,40 @@ func (s *shellSystemHost) emitDeliveryFailed(string) {
 	s.emit("reminder.deliveryFailed", map[string]any{"failed": true})
 }
 
+// errConfigInvalid is returned by reminder writes while the local config is
+// invalid (the reminder storage is not touched in that state).
+func (s *shellSystemHost) remindersDisabledByConfig() error {
+	if s.configInvalid {
+		return fmt.Errorf("local config is invalid (%s): fix it before changing reminders", s.configProblem)
+	}
+	return nil
+}
+
 func (s *shellSystemHost) ListReminders() []system.Reminder {
+	if s.configInvalid {
+		return []system.Reminder{}
+	}
 	return s.reminders.List()
 }
 
 func (s *shellSystemHost) CreateReminder(in system.CreateInput) (system.Reminder, error) {
+	if err := s.remindersDisabledByConfig(); err != nil {
+		return system.Reminder{}, err
+	}
 	return s.reminders.Create(in)
 }
 
 func (s *shellSystemHost) UpdateReminder(id string, patch system.ReminderPatch) (system.Reminder, error) {
+	if err := s.remindersDisabledByConfig(); err != nil {
+		return system.Reminder{}, err
+	}
 	return s.reminders.Update(id, patch)
 }
 
 func (s *shellSystemHost) DeleteReminder(id string) error {
+	if err := s.remindersDisabledByConfig(); err != nil {
+		return err
+	}
 	return s.reminders.Delete(id)
 }
 

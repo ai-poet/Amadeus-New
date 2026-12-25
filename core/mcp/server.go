@@ -16,7 +16,13 @@ type ServerOptions struct {
 	ServerVersion   string
 	ProtocolVersion string
 	Enabled         func() bool
-	OnLog           func(format string, args ...any)
+	// Revision, when set, returns a counter that changes whenever the
+	// configuration backing the Enabled/gate callbacks is published (even if
+	// the resulting visible tool set is identical). tools/list uses it to
+	// detect a capability swap that lands between the mcp.enabled read and the
+	// per-tool gate reads, and re-lists a consistent snapshot.
+	Revision func() uint64
+	OnLog    func(format string, args ...any)
 }
 
 // Server handles JSON-RPC 2.0 MCP requests (initialize, tools/list, tools/call)
@@ -28,6 +34,7 @@ type Server struct {
 	serverVersion   string
 	protocolVersion string
 	enabled         func() bool
+	revision        func() uint64
 	onLog           func(format string, args ...any)
 
 	mu              sync.Mutex
@@ -60,6 +67,7 @@ func NewServer(opts ServerOptions) *Server {
 		serverVersion:   ver,
 		protocolVersion: pv,
 		enabled:         opts.Enabled,
+		revision:        opts.Revision,
 		onLog:           opts.OnLog,
 	}
 	s.lastVisibleHash = s.visibleHash()
@@ -104,23 +112,34 @@ func (s *Server) visibleHash() string {
 	return s.registry.SnapshotHash()
 }
 
+// configRevision returns the configuration revision when a Revision callback
+// is configured, otherwise the visible-tools generation (which only changes
+// when the visible set changes).
+func (s *Server) configRevision() uint64 {
+	if s.revision != nil {
+		return s.revision()
+	}
+	return s.ToolsGeneration()
+}
+
 // visibleTools returns the current tools/list result.
 //
 // The visibility spans two sources of truth: mcp.enabled (the server's
 // enabled callback) and each tool's gate (in the registry). A capability swap
 // that toggles both between the two reads would yield a list that never
 // existed as a whole (e.g. mcp on + reminders on while the swap was mcp off /
-// reminders on). To avoid publishing such a mixed snapshot, the visible-tools
-// generation is compared around the list: a Refresh that landed meanwhile
-// re-lists the consistent state (bounded retries; the last attempt wins).
+// reminders on), and when the swap keeps the visible set equal the
+// visible-tools generation does not even change. To avoid publishing such a
+// mixed snapshot, the configuration revision is compared around the list: a
+// swap that lands meanwhile re-lists the consistent state (bounded retries).
 func (s *Server) visibleTools() []Tool {
 	for attempt := 0; attempt < 4; attempt++ {
-		before := s.ToolsGeneration()
+		before := s.configRevision()
 		tools := []Tool{}
 		if s.isEnabled() {
 			tools = s.registry.List()
 		}
-		if s.ToolsGeneration() == before {
+		if s.configRevision() == before {
 			return tools
 		}
 	}

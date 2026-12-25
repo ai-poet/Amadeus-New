@@ -754,7 +754,7 @@ func TestMasterSwitchOffPausesPendingMissed(t *testing.T) {
 	h.mu.Lock()
 	h.notifyErr = nil
 	h.mu.Unlock()
-	s2.SetEnabled(true)
+	s2.ReconcileEnabled()
 	c2.Advance(time.Second)
 	got, _ = s2.Get(rem.ID)
 	if got.Enabled || got.DeliveryStatus != "delivered" {
@@ -965,7 +965,7 @@ func TestMasterSwitchResumeViaSetEnabled(t *testing.T) {
 	defer s2.Close()
 	// Turn the switch off: no retry timer is armed.
 	enabled.Store(false)
-	s2.SetEnabled(false)
+	s2.ReconcileEnabled()
 	c2.Advance(time.Minute)
 	if got := len(h.list()); got != 1 {
 		t.Fatalf("no retries while the master switch is off: %d attempts", got)
@@ -975,7 +975,7 @@ func TestMasterSwitchResumeViaSetEnabled(t *testing.T) {
 	h.mu.Lock()
 	h.notifyErr = nil
 	h.mu.Unlock()
-	s2.SetEnabled(true)
+	s2.ReconcileEnabled()
 	c2.Advance(31 * time.Second)
 	got, _ := s2.Get(rem.ID)
 	if got.Enabled || got.DeliveryStatus != "delivered" {
@@ -1005,13 +1005,13 @@ func TestMasterSwitchOffThenExpiredSkips(t *testing.T) {
 	s2.Start()
 	defer s2.Close()
 	enabled.Store(false)
-	s2.SetEnabled(false)
+	s2.ReconcileEnabled()
 	c2.Advance(10 * time.Minute) // past the window (ends base+6m)
 	if got := len(h.list()); got != 1 {
 		t.Fatalf("no retries while disabled: %d", got)
 	}
 	enabled.Store(true)
-	s2.SetEnabled(true)
+	s2.ReconcileEnabled()
 	c2.Advance(time.Second)
 	got, _ := s2.Get(rem.ID)
 	if got.Enabled || got.DeliveryStatus != "failed" {
@@ -1034,11 +1034,18 @@ func TestDeleteCancelsQueuedBatchDelivery(t *testing.T) {
 	c2 := newFakeClock(base.Add(2 * time.Minute))
 	var svc *ReminderService
 	var sent []string
+	// The Start batch iterates a map (order unspecified), so the first
+	// delivered reminder is whichever arrives first: while it is being
+	// delivered, the user deletes the other one.
+	aID, bID := aRem.ID, bRem.ID
 	h := hostFuncNotify(func(n Notification) error {
 		sent = append(sent, n.Body)
-		if n.Body == "A" {
-			// While A is being delivered, the user deletes B.
-			_ = svc.Delete(bRem.ID)
+		if len(sent) == 1 {
+			if n.ID == "amadeus:reminder:"+aID {
+				_ = svc.Delete(bID)
+			} else {
+				_ = svc.Delete(aID)
+			}
 		}
 		return nil
 	})
@@ -1048,11 +1055,11 @@ func TestDeleteCancelsQueuedBatchDelivery(t *testing.T) {
 	}
 	svc.Start()
 	defer svc.Close()
-	if len(sent) != 1 || sent[0] != "A" {
-		t.Fatalf("deleted reminder B must not be delivered: sent=%v", sent)
+	if len(sent) != 1 {
+		t.Fatalf("deleted reminder must not be delivered: sent=%v", sent)
 	}
-	if _, ok := svc.Get(aRem.ID); !ok {
-		t.Fatal("A should still exist")
+	if len(svc.List()) != 1 {
+		t.Fatalf("one reminder should remain after deleting the other: %+v", svc.List())
 	}
 }
 
@@ -1186,5 +1193,151 @@ func TestOnDeliveryFailedSignalIsContentFree(t *testing.T) {
 	defer mu.Unlock()
 	if len(failedIDs) != 1 || failedIDs[0] != rem.ID {
 		t.Fatalf("expected one failure signal for %s, got %v", rem.ID, failedIDs)
+	}
+}
+
+// TestReconcileEnabledReadsLatestState covers review-r4 B1: ReconcileEnabled
+// takes no boolean; it re-reads the master switch itself, so a stale
+// notification order cannot stop the timer for a switch that is actually on.
+func TestReconcileEnabledReadsLatestState(t *testing.T) {
+	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "reminders.json")
+	c1 := newFakeClock(base)
+	s1 := NewReminderService(ReminderOptions{Host: &fakeHost{}, Path: path, Now: c1.Now, After: c1.After})
+	rem, _ := s1.Create(CreateInput{Body: "喝水", At: base.Add(time.Minute).Format(time.RFC3339)})
+	s1.Close()
+
+	var enabled atomic.Bool
+	enabled.Store(true)
+	c2 := newFakeClock(base.Add(2 * time.Minute))
+	h := &fakeHost{notifyErr: errors.New("down")}
+	s2 := NewReminderService(ReminderOptions{Host: h, Path: path, Enabled: enabled.Load, Now: c2.Now, After: c2.After, MissedPolicy: "fireOnce"})
+	if err := s2.Load(); err != nil {
+		t.Fatal(err)
+	}
+	s2.Start()
+	defer s2.Close()
+	// Switch off, then on again, then a stale "off" notification arrives late
+	// — ReconcileEnabled re-reads the (now on) state and keeps the timer armed.
+	enabled.Store(false)
+	s2.ReconcileEnabled()
+	enabled.Store(true)
+	s2.ReconcileEnabled()
+	s2.ReconcileEnabled()
+	c2.Advance(30 * time.Second)
+	got, _ := s2.Get(rem.ID)
+	if !got.Enabled {
+		t.Fatalf("reminder must stay pending after a re-enabled switch: %+v", got)
+	}
+	s2.mu.Lock()
+	timer := s2.retryTimer != nil
+	s2.mu.Unlock()
+	if !timer {
+		t.Fatal("retry timer must stay armed for an enabled switch")
+	}
+}
+
+// TestCloseStopsDeliveryAndPersistence covers review-r4 B2: Close is the
+// delivery lifecycle boundary — queued deliveries are dropped and a result
+// arriving after Close does not mutate or persist the reminder file.
+func TestCloseStopsDeliveryAndPersistence(t *testing.T) {
+	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "reminders.json")
+	c1 := newFakeClock(base)
+	s1 := NewReminderService(ReminderOptions{Host: &fakeHost{}, Path: path, Now: c1.Now, After: c1.After})
+	_, _ = s1.Create(CreateInput{Body: "A", At: base.Add(time.Minute).Format(time.RFC3339)})
+	_, _ = s1.Create(CreateInput{Body: "B", At: base.Add(time.Minute).Add(time.Second).Format(time.RFC3339)})
+	s1.Close()
+	before, _ := os.ReadFile(path)
+
+	c2 := newFakeClock(base.Add(2 * time.Minute))
+	var svc *ReminderService
+	var calls int
+	h := hostFuncNotify(func(n Notification) error {
+		calls++
+		// Close while the first delivery is in progress.
+		svc.Close()
+		return nil
+	})
+	svc = NewReminderService(ReminderOptions{Host: h, Path: path, Now: c2.Now, After: c2.After, MissedPolicy: "fireOnce"})
+	if err := svc.Load(); err != nil {
+		t.Fatal(err)
+	}
+	svc.Start()
+	if calls != 1 {
+		t.Fatalf("Close during the batch must stop the remaining delivery: calls=%d", calls)
+	}
+	after, _ := os.ReadFile(path)
+	if string(after) != string(before) {
+		t.Fatalf("a result after Close must not persist the reminder file:\nbefore=%s\nafter=%s", before, after)
+	}
+}
+
+// TestQueuedCatchUpRechecksDeadline covers review-r4 S1: a catch-up queued in
+// a batch whose window expires while an earlier delivery is blocking is
+// skipped, not sent.
+func TestQueuedCatchUpRechecksDeadline(t *testing.T) {
+	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "reminders.json")
+	c1 := newFakeClock(base)
+	// A at base+1m (window ends base+6m); B at base+1m+59s (window ends base+6m59s).
+	s1 := NewReminderService(ReminderOptions{Host: &fakeHost{}, Path: path, Now: c1.Now, After: c1.After})
+	_, _ = s1.Create(CreateInput{Body: "A", At: base.Add(time.Minute).Format(time.RFC3339)})
+	_, _ = s1.Create(CreateInput{Body: "B", At: base.Add(time.Minute + 59*time.Second).Format(time.RFC3339)})
+	s1.Close()
+
+	// Restart at base+5m59s: both are in window (A ends at +6m, B at +6m59s).
+	c2 := newFakeClock(base.Add(5*time.Minute + 59*time.Second))
+	var svc *ReminderService
+	var sent []string
+	h := hostFuncNotify(func(n Notification) error {
+		sent = append(sent, n.Body)
+		// The first delivery takes 2 seconds (past A's window; B's window
+		// still valid? B ends at +6m59s so +6m01s still valid). Advance to
+		// simulate a slow delivery that blows BOTH windows.
+		c2.Advance(2 * time.Minute)
+		return nil
+	})
+	svc = NewReminderService(ReminderOptions{Host: h, Path: path, Now: c2.Now, After: c2.After, MissedPolicy: "fireOnce"})
+	if err := svc.Load(); err != nil {
+		t.Fatal(err)
+	}
+	svc.Start()
+	defer svc.Close()
+	if len(sent) != 1 {
+		t.Fatalf("the queued catch-up whose window expired during the batch must be skipped: sent=%v", sent)
+	}
+}
+
+// TestScheduledRepeatedFailureStillNotifies covers review-r4 S4: each daily
+// occurrence is a separate event; the same failure on the next day still emits
+// an invalidation and a failure signal.
+func TestScheduledRepeatedFailureStillNotifies(t *testing.T) {
+	base := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
+	clock := newFakeClock(base)
+	h := &fakeHost{notifyErr: errors.New("denied")}
+	var changes, failed atomic.Int32
+	svc := NewReminderService(ReminderOptions{
+		Host:             h,
+		Path:             filepath.Join(t.TempDir(), "r.json"),
+		Now:              clock.Now,
+		After:            clock.After,
+		OnChange:         func() { changes.Add(1) },
+		OnDeliveryFailed: func(string) { failed.Add(1) },
+	})
+	defer svc.Close()
+	svc.Start()
+	if _, err := svc.Create(CreateInput{Body: "早报", Time: "09:30", Repeat: "daily"}); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(24 * time.Hour)
+	c1 := changes.Load()
+	f1 := failed.Load()
+	clock.Advance(24 * time.Hour)
+	if failed.Load() != f1+1 {
+		t.Fatalf("second occurrence's identical failure must still signal: %d -> %d", f1, failed.Load())
+	}
+	if changes.Load() != c1+1 {
+		t.Fatalf("second occurrence must still emit OnChange: %d -> %d", c1, changes.Load())
 	}
 }

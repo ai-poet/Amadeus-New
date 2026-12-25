@@ -124,12 +124,12 @@ func waitForClearingUpdate(t *testing.T, events <-chan map[string]json.RawMessag
 }
 
 // TestStartOmniSessionClearsToolsDisabledDuringHandshake covers R-B3: a tool
-// gate change that lands while the realtime handshake is dialling (the
-// subscription refresh cannot push yet because the OmniSession is not
-// published; its list predates the publication) must not be marked applied by
-// the handshake, and the handshake must not mark the newer desired snapshot
-// applied either. After Start the session must send an explicit tools:[]
-// clear so the model-side tool list is revoked.
+// gate change that lands while the realtime handshake is dialling. The
+// subscription-triggered refresh waits on refreshMu (held by startOmniSession
+// until the final alignment) and the OmniSession is not published yet, so the
+// change cannot be pushed during Start. The handshake must not mark the newer
+// desired snapshot applied; the final alignment (after Start) re-lists and
+// must send an explicit tools:[] clear so the model-side tool list is revoked.
 func TestStartOmniSessionClearsToolsDisabledDuringHandshake(t *testing.T) {
 	var gate atomic.Bool
 	gate.Store(true)
@@ -142,8 +142,10 @@ func TestStartOmniSessionClearsToolsDisabledDuringHandshake(t *testing.T) {
 	s, events := startSessionWithDialHook(t, client, func() {
 		// Before the dial: the handshake session.update will carry the tool
 		// (sc.Tools was built by loadOmniTools while the gate was on).
-		// Change the visible tools now; the debounced subscription refresh runs
-		// during the dial, lists 0 tools, and cannot push (no OmniSession yet).
+		// Change the visible tools now: the debounced subscription refresh
+		// fires during the dial but blocks on refreshMu (held by
+		// startOmniSession), so the change is only picked up by the final
+		// alignment after Start.
 		gate.Store(false)
 		reg.Refresh()
 		time.Sleep(250 * time.Millisecond) // debounce fires during the dial
@@ -155,10 +157,9 @@ func TestStartOmniSessionClearsToolsDisabledDuringHandshake(t *testing.T) {
 	}
 }
 
-// TestStartOmniSessionCompensatesGateChangeRightBeforeDial covers the half
-// where nobody was subscribed when the notification fired: the generation
-// change between the first ListTools and the subscription must still be
-// compensated after Start.
+// TestStartOmniSessionCompensatesGateChangeRightBeforeDial covers a gate
+// change landing between the first ListTools and the dial: the final
+// alignment after Start re-lists and must still push the clear.
 func TestStartOmniSessionCompensatesGateChangeRightBeforeDial(t *testing.T) {
 	var gate atomic.Bool
 	gate.Store(true)
@@ -301,11 +302,11 @@ func (d *delayedListTransport) Send(ctx context.Context, msg []byte) error {
 func (d *delayedListTransport) Recv() <-chan []byte { return d.inner.Recv() }
 func (d *delayedListTransport) Close() error        { return d.inner.Close() }
 
-// TestHandshakeFinalAlignmentOvertakesStaleFirstList covers review-r3 B4: the
-// first tools/list reply is delayed; a tools/updated notification lets a
-// refresh read the newer (empty) list first; when the stale first reply finally
-// arrives, the handshake's final re-list must still push the clear so the model
-// side matches the server.
+// TestHandshakeFinalAlignmentOvertakesStaleFirstList covers a stale first
+// tools/list reply: the reply is delayed and captured while the tool was still
+// visible; the gate is flipped off meanwhile; when the stale reply arrives the
+// handshake snapshot is stale and the final re-list must push the clear so the
+// model side matches the server.
 func TestHandshakeFinalAlignmentOvertakesStaleFirstList(t *testing.T) {
 	var gate atomic.Bool
 	gate.Store(true)

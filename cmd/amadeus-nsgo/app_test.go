@@ -532,6 +532,20 @@ func TestInvalidConfigDisablesCapabilitiesInsteadOfDefaults(t *testing.T) {
 	if !strings.Contains(string(after), `"sund":false`) {
 		t.Fatalf("invalid config was overwritten: %s", after)
 	}
+	// Reminder writes are refused and the list is empty while the config is
+	// invalid (the default-path reminders file must not be touched).
+	if err := sysHost.DeleteReminder("r-x"); err == nil {
+		t.Fatal("reminder delete must be refused while the config is invalid")
+	}
+	if _, err := sysHost.CreateReminder(system.CreateInput{Body: "x", InMinutes: intPtrInt(5)}); err == nil {
+		t.Fatal("reminder create must be refused while the config is invalid")
+	}
+	if len(sysHost.ListReminders()) != 0 {
+		t.Fatal("no reminders should be listed while the config is invalid")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "reminders.json")); !os.IsNotExist(err) {
+		t.Fatalf("the reminders file must not be created while the config is invalid: %v", err)
+	}
 
 	// A missing config (first run) still uses the defaults, not fail-safe.
 	missing := config.LocalConfigProvider{Path: filepath.Join(dir, "no-such-config.json")}
@@ -550,3 +564,5 @@ func TestInvalidConfigDisablesCapabilitiesInsteadOfDefaults(t *testing.T) {
 		t.Fatalf("valid config should load: invalid=%v sc=%+v", invalid3, sc3)
 	}
 }
+
+func intPtrInt(v int) *int { return &v }

@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -15,71 +13,6 @@ import (
 
 	"github.com/ai-poet/amadeus-system-new/core/omni"
 )
-
-// startSlowFakeQwen starts a Qwen-dialect fake upstream whose server reads
-// whole frames (so the handshake can finish) but only after gate is closed;
-// a large in-flight write then keeps the socket full while the test drives
-// concurrent writes.
-func startSlowFakeQwen(t *testing.T, gate chan struct{}) (*OmniSession, chan map[string]json.RawMessage, *websocket.Conn) {
-	t.Helper()
-	connCh := make(chan *websocket.Conn, 1)
-	events := make(chan map[string]json.RawMessage, 256)
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		connCh <- c
-		// One read gives the handshake session.update a place to land; after
-		// that, no reads happen until the gate opens, so the client's next
-		// writes fill the socket buffers and stay in flight.
-		if _, _, err := c.ReadMessage(); err != nil {
-			return
-		}
-		<-gate
-		for {
-			_, payload, err := c.ReadMessage()
-			if err != nil {
-				return
-			}
-			var ev map[string]json.RawMessage
-			if err := json.Unmarshal(payload, &ev); err != nil {
-				return
-			}
-			events <- ev
-		}
-	}))
-	t.Cleanup(func() { srv.Close() })
-
-	cfg := omni.DefaultQwenSessionConfig(false, "longanlingxin", "")
-	session, err := NewOmniSession(OmniSessionConfig{
-		Session: cfg,
-		Upstream: omni.ClientConfig{
-			URL:     "ws" + strings.TrimPrefix(srv.URL, "http") + "/api-ws/v1/realtime",
-			Model:   "qwen3.8-omni-flash-realtime",
-			Dialect: omni.DialectQwen,
-		},
-		TTSMode:          OmniTTSModeAudio,
-		HandshakeTimeout: 5 * time.Second,
-		TurnTimeout:      5 * time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = session.Close() })
-	started := make(chan error, 1)
-	go func() { started <- session.Start(context.Background()) }()
-	c := <-connCh
-	writeRealtimeEvent(t, c, omni.SessionEvent{Type: omni.EventSessionCreated})
-	time.Sleep(50 * time.Millisecond)
-	writeRealtimeEvent(t, c, omni.SessionEvent{Type: omni.EventSessionUpdated})
-	if err := <-started; err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	waitOmniState(t, session, OmniStateReady)
-	return session, events, c
-}
 
 // holdWriteConn wraps a net.Conn: once the test enables holding, the next
 // WebSocket frame write blocks inside Write until release is closed, so the
@@ -235,10 +168,8 @@ func TestUpdateToolsClearMatchesClientSendFrameShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	ev := readRealtimeEvent(t, events, omni.EventSessionUpdate)
-	for k := range ev {
-		if k != "type" && k != "session" && k != "event_id" {
-			t.Fatalf("clear frame has unexpected top-level key %q: %v", k, ev)
-		}
+	if len(ev) != 2 {
+		t.Fatalf("clear frame top-level keys = %v, want exactly type+session", ev)
 	}
 	var sess map[string]json.RawMessage
 	if err := json.Unmarshal(ev["session"], &sess); err != nil {

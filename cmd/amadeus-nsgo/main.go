@@ -65,6 +65,10 @@ func main() {
 	var capsHolder atomic.Pointer[config.SystemCapabilities]
 	capsCopy := sc
 	capsHolder.Store(&capsCopy)
+	// capsRevision increments on every capabilities publish (see
+	// shellSystemHost.UpdateCapabilities); the built-in MCP server uses it to
+	// detect a capability swap that lands between its gate reads.
+	var capsRevision atomic.Uint64
 
 	token, err := host.NewToken()
 	if err != nil {
@@ -108,7 +112,12 @@ func main() {
 		},
 		OnLog: log.Printf,
 	})
-	if err := reminderSvc.Load(); err != nil {
+	if configInvalid {
+		// The local config is invalid: do not touch the (default-path) reminders
+		// file at all — no Load, no Start, no missed catch-up persist. Reminder
+		// writes are refused by the system host until the config is fixed.
+		log.Printf("amadeus-nsgo: local config is invalid; reminder storage is left untouched until it is fixed")
+	} else if err := reminderSvc.Load(); err != nil {
 		// Load keeps the previous (empty) list and reports the parse/read error;
 		// the reminder service stays read-only for the corrupt file until it is fixed.
 		log.Printf("amadeus-nsgo: load reminders warning: %v", err)
@@ -136,7 +145,8 @@ func main() {
 			}
 			return true
 		},
-		OnLog: log.Printf,
+		Revision: capsRevision.Load,
+		OnLog:    log.Printf,
 	})
 	mcpClient := mcp.NewClientWithOptions(mcp.ClientOptions{
 		Server: mcpSrv,
@@ -165,6 +175,7 @@ func main() {
 	sysHost = &shellSystemHost{
 		provider:      provider,
 		capsHolder:    &capsHolder,
+		capsRevision:  &capsRevision,
 		reminders:     reminderSvc,
 		mcpRegistry:   mcpReg,
 		mcpServer:     mcpSrv,
@@ -214,13 +225,19 @@ func main() {
 	})
 	initJS := srv.AutoLoginScript() + "\n" + bridgeJS
 
+	var remindersStarter reminderStarter = reminderSvc
+	if configInvalid {
+		// Invalid config: never start reminder scheduling/catch-up (default
+		// storage path would be consumed and persisted).
+		remindersStarter = nil
+	}
 	nsgo.Run(makeApp(appOptions{
 		URL:       srv.URL,
 		InitJS:    initJS,
 		NoTray:    *noTray,
 		ScopeHost: scopeHost,
 		SysHost:   sysHost,
-		Reminders: reminderSvc,
+		Reminders: remindersStarter,
 	}), nsgo.WindowSize(430, 900))
 }
 
