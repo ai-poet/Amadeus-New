@@ -76,8 +76,8 @@ type Reminder struct {
 	ID              string `json:"id"`
 	Title           string `json:"title"`
 	Body            string `json:"body"`
-	At              string `json:"at"` // RFC3339
-	Repeat          string `json:"repeat"` // once | daily | weekly
+	At              string `json:"at"`                // RFC3339
+	Repeat          string `json:"repeat"`            // once | daily | weekly
 	Weekday         int    `json:"weekday,omitempty"` // 1..7 (ISO Mon..Sun)
 	Enabled         bool   `json:"enabled"`
 	CreatedAt       string `json:"createdAt"`
