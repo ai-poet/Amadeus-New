@@ -9,17 +9,18 @@ import (
 
 // Deps holds shared dependencies passed into every screen builder.
 type Deps struct {
-	Ctrl        *appstate.AppController
-	Snap        *core.Signal[appstate.AppSnapshot]
-	StageEngine *core.Signal[*stage.Engine]
-	StageCache  *stage.AssetImageCache
-	DrawerOpen  *core.Signal[bool]
+	Ctrl           *appstate.AppController
+	Snap           *core.Signal[appstate.AppSnapshot]
+	StageEngine    *core.Signal[*stage.Engine]
+	StageCache     *stage.AssetImageCache
+	DrawerOpen     *core.Signal[bool]
+	SkinPicker     *core.Signal[SkinPickerState]
 
 	Push       func(name string, param ...string)
 	Replace    func(name string, param ...string)
 	Pop        func()
 	PopToRoot  func()
-	SwitchSkin func(skin stage.SkinID)
+	SwitchSkin func(skin stage.SkinID) error
 }
 
 func (d *Deps) OpenDrawer() {

@@ -311,3 +311,146 @@ func TestStageBusHydrateAutoTickAndDetachRace(t *testing.T) {
 		t.Fatal("detaching stale engine wiped active engine")
 	}
 }
+
+func TestSkinSwitchRigPoseCrossfadeKeepsHeadAndRefs(t *testing.T) {
+	ResetEntryMemory()
+	ResetTextureRefs()
+	defM, xmasM := loadRealManifests(t)
+
+	loader := &spyLoader{}
+	hasLoaded := func(p string) bool {
+		loader.mu.Lock()
+		defer loader.mu.Unlock()
+		for _, item := range loader.loaded {
+			if item == p {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. Mount default skin engine and verify rig head is visible & loaded.
+	eDef1 := NewEngine(EngineOptions{
+		BaseURL:         defM.BaseURL,
+		Manifest:        defM,
+		DefaultManifest: defM,
+		DefaultBaseURL:  defM.BaseURL,
+		BottomInset:     114,
+		Random:          func() float64 { return 0.0 },
+		Loader:          loader,
+		DisableTimers:   true,
+	})
+	if err := eDef1.Mount(430, 800); err != nil {
+		t.Fatalf("eDef1.Mount: %v", err)
+	}
+	snapDef1 := eDef1.Snapshot()
+	if !snapDef1.Head.Visible || snapDef1.Head.FrontPath == "" || snapDef1.Head.FrontAlp != 1 {
+		t.Fatalf("default rig head invalid after mount: %+v", snapDef1.Head)
+	}
+	if !hasLoaded(snapDef1.Head.FrontPath) {
+		t.Fatalf("default head not loaded: %q", snapDef1.Head.FrontPath)
+	}
+
+	// 2. Rig -> Pose crossfade must keep head back-layer visible at p=0 (no decapitated frame),
+	//    and settle cleanly to pose-full after FadePoseMS ticks.
+	eDef1.TryIdlePose(poseReasonEntry)
+	snapFade0 := eDef1.Snapshot()
+	if !snapFade0.Head.Visible || !snapFade0.Head.BackVis || snapFade0.Head.BackAlpha < 0.99 {
+		t.Fatalf("rig->pose p=0 dropped head layer before pose faded in: %+v", snapFade0.Head)
+	}
+	if !snapFade0.Body.BackVis || snapFade0.Body.FrontPath == "" {
+		t.Fatalf("rig->pose p=0 missing body crossfade: %+v", snapFade0.Body)
+	}
+	eDef1.Tick(FadePoseMS + 20)
+	snapPosed := eDef1.Snapshot()
+	if snapPosed.Body.FrontAlp != 1 || snapPosed.Body.BackVis {
+		t.Fatalf("rig->pose did not commit after FadePoseMS: %+v", snapPosed.Body)
+	}
+	if snapPosed.Head.Visible {
+		t.Fatalf("posed steady state should hide empty head layer, got %+v", snapPosed.Head)
+	}
+
+	// 3. Switch to Christmas skin (mount new before destroying old).
+	eXmas := NewEngine(EngineOptions{
+		BaseURL:         xmasM.BaseURL,
+		Manifest:        xmasM,
+		DefaultManifest: defM,
+		DefaultBaseURL:  defM.BaseURL,
+		BottomInset:     114,
+		Random:          func() float64 { return 0.0 },
+		Loader:          loader,
+		DisableTimers:   true,
+	})
+	if err := eXmas.Mount(430, 800); err != nil {
+		t.Fatalf("eXmas.Mount: %v", err)
+	}
+	eDef1.Destroy()
+
+	snapXmas := eXmas.Snapshot()
+	if !snapXmas.Head.Visible || snapXmas.Head.FrontAlp != 1 {
+		t.Fatalf("christmas head not visible after mount: %+v", snapXmas.Head)
+	}
+	if !hasLoaded(snapXmas.Head.FrontPath) || snapXmas.Head.FrontPath[:len(ChristmasSpritesBaseAsset)] != ChristmasSpritesBaseAsset {
+		t.Fatalf("christmas head path wrong or unloaded: %q", snapXmas.Head.FrontPath)
+	}
+	eXmas.TryIdlePose(poseReasonEntry)
+	if s := eXmas.Snapshot(); !s.Head.Visible || !s.Head.BackVis {
+		t.Fatalf("christmas rig->pose p=0 dropped head: %+v", s.Head)
+	}
+	eXmas.Tick(FadePoseMS + 20)
+	if s := eXmas.Snapshot(); s.Body.FrontAlp != 1 || s.Body.BackVis {
+		t.Fatalf("christmas rig->pose failed to commit: %+v", s.Body)
+	}
+	// PreviewEmotion bypasses pose/motion throttle and immediately shows xmas_happy.
+	if err := eXmas.PreviewEmotion(EmotionHappy); err != nil {
+		t.Fatalf("PreviewEmotion(happy): %v", err)
+	}
+	if got := eXmas.CurrentExpression(); got != "xmas_happy" {
+		t.Fatalf("PreviewEmotion(happy) expression = %q, want xmas_happy", got)
+	}
+	eXmas.Tick(FadeExpressionMS + 20)
+	if s := eXmas.Snapshot(); !s.Head.Visible || s.Head.FrontAlp != 1 || s.Head.FrontPath == "" {
+		t.Fatalf("christmas PreviewEmotion(happy) head invalid: %+v", s.Head)
+	}
+
+	// 4. Switch back to default skin (mount new before destroying old).
+	eDef2 := NewEngine(EngineOptions{
+		BaseURL:         defM.BaseURL,
+		Manifest:        defM,
+		DefaultManifest: defM,
+		DefaultBaseURL:  defM.BaseURL,
+		BottomInset:     114,
+		Random:          func() float64 { return 0.0 },
+		Loader:          loader,
+		DisableTimers:   true,
+	})
+	if err := eDef2.Mount(430, 800); err != nil {
+		t.Fatalf("eDef2.Mount: %v", err)
+	}
+	eXmas.Destroy()
+	defer eDef2.Destroy()
+
+	snapDef2 := eDef2.Snapshot()
+	if !snapDef2.Head.Visible || snapDef2.Head.FrontAlp != 1 || snapDef2.Head.FrontPath == "" {
+		t.Fatalf("default head broken after switching back from christmas: %+v", snapDef2.Head)
+	}
+	if rc := TextureRefCount(snapDef2.Head.FrontPath); rc != 1 {
+		t.Fatalf("default head texture refcount = %d, want 1", rc)
+	}
+
+	// 5. Multiple AddOnDirty listeners do not clobber each other.
+	var c1, c2 int
+	unsub1 := eDef2.AddOnDirty(func() { c1++ })
+	unsub2 := eDef2.AddOnDirty(func() { c2++ })
+	eDef2.Resize(400, 700)
+	if c1 == 0 || c2 == 0 {
+		t.Fatalf("expected both dirty listeners to fire, got c1=%d c2=%d", c1, c2)
+	}
+	unsub2()
+	prev1, prev2 := c1, c2
+	eDef2.Resize(430, 800)
+	if c1 <= prev1 || c2 != prev2 {
+		t.Fatalf("unsubscribing listener 2 broke listener 1: c1=%d->%d c2=%d->%d", prev1, c1, prev2, c2)
+	}
+	unsub1()
+}

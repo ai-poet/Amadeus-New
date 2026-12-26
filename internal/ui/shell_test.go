@@ -17,6 +17,7 @@ import (
 	"github.com/ai-poet/amadeus-system-new/core/host/system"
 	"github.com/ai-poet/amadeus-system-new/internal/appstate"
 	"github.com/ai-poet/amadeus-system-new/internal/platform"
+	"github.com/ai-poet/amadeus-system-new/internal/stage"
 	"github.com/ai-poet/amadeus-system-new/internal/ui"
 )
 
@@ -284,5 +285,68 @@ func TestIncomingCallAutoNavigationAndDecline(t *testing.T) {
 	app.WaitFor("id:am-screen-call", 2*time.Second)
 	app.WaitFor("text:起床做实验啦！", 2*time.Second)
 	app.Press("id:am-call-cancel")
+	app.WaitFor("id:am-screen-stage", 2*time.Second)
+}
+
+func TestStageSkinPickerScenePairingAndStageSettingsPreview(t *testing.T) {
+	ctrl, _ := newTestController(t)
+	var handle *ui.ShellHandle
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return ui.AppShell(cx, ui.ShellOptions{
+			Ctrl:            ctrl,
+			SkipBoot:        true,
+			SkipAutoConnect: true,
+			OnReady:         func(h *ui.ShellHandle) { handle = h },
+		})
+	}, nsgotest.Size(430, 900), resourceAssetReader())
+
+	app.WaitFor("id:am-screen-stage", 2*time.Second)
+	origScene := ctrl.StageBus.Scene()
+
+	// Open skin picker panel from StageScreen right rail.
+	app.Press("id:am-stage-skin")
+	app.WaitFor("id:am-skin-picker", 2*time.Second)
+	app.WaitFor("id:am-skin-opt-default", 2*time.Second)
+	app.WaitFor("id:am-skin-opt-christmas", 2*time.Second)
+
+	// Switch to Christmas skin -> pairs scene to desk/night and closes modal.
+	app.Press("id:am-skin-opt-christmas")
+	app.WaitForGone("id:am-skin-picker", 2*time.Second)
+	app.WaitUntil(2*time.Second, func() bool {
+		sc := ctrl.StageBus.Scene()
+		return ctrl.Skin.Current() == stage.SkinChristmas &&
+			sc.Place == stage.SceneDesk && sc.Time == stage.SceneNight
+	})
+
+	// Re-open picker and dismiss via backdrop.
+	app.Press("id:am-stage-skin")
+	app.WaitFor("id:am-skin-picker", 2*time.Second)
+	app.Press("id:am-skin-picker-backdrop")
+	app.WaitForGone("id:am-skin-picker", 2*time.Second)
+
+	// Switch back to Default skin -> restores original scene.
+	app.Press("id:am-stage-skin")
+	app.WaitFor("id:am-skin-picker", 2*time.Second)
+	app.Press("id:am-skin-opt-default")
+	app.WaitForGone("id:am-skin-picker", 2*time.Second)
+	app.WaitUntil(2*time.Second, func() bool {
+		sc := ctrl.StageBus.Scene()
+		return ctrl.Skin.Current() == stage.SkinDefault && sc.Place == origScene.Place
+	})
+
+	// StageSettings preview: switch skin and tap emotion chip without breaking main stage.
+	handle.NavigateTo("/stage-settings")
+	app.WaitFor("id:am-stage-settings-preview", 2*time.Second)
+	app.WaitFor("id:am-stage-skin-christmas", 2*time.Second)
+	app.Press("id:am-stage-skin-christmas")
+	app.WaitUntil(2*time.Second, func() bool {
+		return ctrl.Skin.Current() == stage.SkinChristmas
+	})
+	app.Press("id:am-stage-emo-happy")
+	app.Press("id:am-stage-skin-default")
+	app.WaitUntil(2*time.Second, func() bool {
+		return ctrl.Skin.Current() == stage.SkinDefault
+	})
+	app.Press("id:am-header-back")
 	app.WaitFor("id:am-screen-stage", 2*time.Second)
 }

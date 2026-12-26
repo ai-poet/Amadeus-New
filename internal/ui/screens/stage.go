@@ -23,6 +23,42 @@ func StageScreen(cx *core.Scope, d *Deps) core.Node {
 	pendingSend := core.NewSignal(cx, false)
 	inputRef := &core.Ref{}
 
+	skinPicker := d.SkinPicker
+	if skinPicker == nil {
+		skinPicker = core.NewSignal(cx, SkinPickerState{})
+	}
+
+	openSkinPicker := func() {
+		skinPicker.Set(skinPicker.GetUntracked().OpenPanel())
+	}
+
+	closeSkinPicker := func() {
+		if next, handled := skinPicker.GetUntracked().ClosePanel(); handled {
+			skinPicker.Set(next)
+		}
+	}
+
+	selectSkin := func(target stage.SkinID) {
+		cur := d.Snap.Get().Skin
+		next, shouldSwitch := skinPicker.GetUntracked().BeginSelect(cur, target)
+		skinPicker.Set(next)
+		if !shouldSwitch || d.SwitchSkin == nil {
+			return
+		}
+		go func() {
+			err := d.SwitchSkin(target)
+			if cx.Disposed() {
+				return
+			}
+			cx.Post(func() {
+				if cx.Disposed() {
+					return
+				}
+				skinPicker.Set(skinPicker.GetUntracked().FinishSelect(err))
+			})
+		}()
+	}
+
 	// Ensure stage bottomInset = 114 for StageView layout.
 	cx.Effect(func() {
 		if eng := d.StageEngine.Get(); eng != nil {
@@ -149,15 +185,7 @@ func StageScreen(cx *core.Scope, d *Deps) core.Node {
 			Gap:       8,
 		},
 		Children: []core.Node{
-			components.AmButtonSmall("换装", components.ButtonOutline, func() {
-				next := stage.SkinChristmas
-				if d.Snap.Get().Skin == stage.SkinChristmas {
-					next = stage.SkinDefault
-				}
-				if d.SwitchSkin != nil {
-					d.SwitchSkin(next)
-				}
-			}, "am-stage-skin"),
+			components.AmButtonSmall("换装", components.ButtonOutline, openSkinPicker, "am-stage-skin"),
 			components.AmButtonSmall("识图", components.ButtonGhost, func() { d.Push("vision") }, "am-stage-vision"),
 			core.Show{
 				When: func() bool {
@@ -407,6 +435,93 @@ func StageScreen(cx *core.Scope, d *Deps) core.Node {
 		},
 	})
 
+	skinOptionNodes := make([]core.Node, 0, len(SkinOptions))
+	for _, opt := range SkinOptions {
+		o := opt
+		skinOptionNodes = append(skinOptionNodes, core.View{
+			TestID: "am-skin-opt-" + string(o.ID),
+			Role:   core.RoleButton,
+			StyleFunc: func() core.Style {
+				active := d.Snap.Get().Skin == o.ID
+				saving := skinPicker.Get().Saving != ""
+				bg := theme.Surface
+				border := theme.Line
+				if active {
+					bg = theme.GoldSoft
+					border = theme.Gold
+				}
+				op := core.Alpha(1)
+				if saving {
+					op = core.Alpha(0.65)
+				}
+				return core.Style{
+					Direction:      core.Row,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifySpaceBetween,
+					Background:     bg,
+					BorderWidth:    1,
+					BorderColor:    border,
+					CornerRadius:   theme.RadiusCard,
+					Padding:        core.Symmetric(11, 14),
+					Opacity:        op,
+				}
+			},
+			OnPress: func(core.PressEvent) {
+				selectSkin(o.ID)
+			},
+			Children: []core.Node{
+				core.Text{
+					Content: o.Label,
+					StyleFunc: func() core.Style {
+						col := theme.TextHi
+						if d.Snap.Get().Skin == o.ID {
+							col = theme.Gold
+						}
+						return core.Style{
+							Color:      col,
+							FontFamily: theme.FontSans,
+							FontSize:   14,
+							FontWeight: core.FontWeightMedium,
+						}
+					},
+				},
+				core.Text{
+					ContentFunc: func() string {
+						st := skinPicker.Get()
+						if st.Saving == o.ID {
+							return "切换中…"
+						}
+						if d.Snap.Get().Skin == o.ID {
+							return "✓"
+						}
+						return ""
+					},
+					StyleFunc: func() core.Style {
+						col := theme.Gold
+						if skinPicker.Get().Saving == o.ID {
+							col = theme.Amber
+						}
+						return core.Style{
+							Color:      col,
+							FontFamily: theme.FontMono,
+							FontSize:   12,
+							FontWeight: core.FontWeightSemibold,
+						}
+					},
+				},
+			},
+		})
+	}
+
+	skinPickerModal := components.AmModal(
+		func() bool { return skinPicker.Get().Open },
+		"换装",
+		closeSkinPicker,
+		func() bool { return skinPicker.Get().Saving != "" },
+		"am-skin-picker",
+		skinOptionNodes...,
+	)
+
 	_ = fmt.Sprintf
 	return core.View{
 		TestID: "am-screen-stage",
@@ -422,6 +537,7 @@ func StageScreen(cx *core.Scope, d *Deps) core.Node {
 			topHUD,
 			rightRail,
 			bottomDock,
+			skinPickerModal,
 		},
 	}
 }

@@ -15,6 +15,7 @@ type AssetImageCache struct {
 	cx      *core.Scope
 	sources map[string]core.ImageSource
 	keepers map[string]func()
+	gen     map[string]uint64
 }
 
 func NewAssetImageCache(cx *core.Scope) *AssetImageCache {
@@ -22,6 +23,7 @@ func NewAssetImageCache(cx *core.Scope) *AssetImageCache {
 		cx:      cx,
 		sources: map[string]core.ImageSource{},
 		keepers: map[string]func(){},
+		gen:     map[string]uint64{},
 	}
 	if cx != nil {
 		cx.OnMemoryPressure(func(_ core.MemoryPressure) {
@@ -42,6 +44,8 @@ func (c *AssetImageCache) Load(path string) error {
 	}
 	src := core.Src(path)
 	c.sources[path] = src
+	c.gen[path]++
+	loadGen := c.gen[path]
 	cx := c.cx
 	c.mu.Unlock()
 
@@ -49,7 +53,10 @@ func (c *AssetImageCache) Load(path string) error {
 		cx.Post(func() {
 			release := cx.KeepImage(src)
 			c.mu.Lock()
-			if _, still := c.sources[path]; still {
+			if _, still := c.sources[path]; still && c.gen[path] == loadGen {
+				if prev := c.keepers[path]; prev != nil {
+					prev()
+				}
 				c.keepers[path] = release
 			} else if release != nil {
 				release()
@@ -63,6 +70,7 @@ func (c *AssetImageCache) Load(path string) error {
 func (c *AssetImageCache) Unload(path string) {
 	c.mu.Lock()
 	delete(c.sources, path)
+	c.gen[path]++
 	rel := c.keepers[path]
 	delete(c.keepers, path)
 	cx := c.cx
@@ -331,63 +339,88 @@ func CanvasView(cx *core.Scope, props CanvasViewProps) core.Node {
 	elapsedSec := 0.0
 	lastAt := time.Time{}
 
+	// Animate whenever the window is visible (Active or Inactive); pause only in Background.
+	// Desktop windows without OS focus (and headless Xvfb windows without a WM) report LifecycleInactive
+	// while still visible on screen — pausing there froze crossfades mid-transition.
+	isVisible := func() bool {
+		return cx.Env().Lifecycle() != core.LifecycleBackground
+	}
+
 	var stopRAF func()
+	var unsubDirty func()
 	var schedule func()
 	schedule = func() {
-		if cx.Disposed() {
+		if cx.Disposed() || stopRAF != nil {
 			return
 		}
-		stopRAF = cx.RequestAnimationFrame(func(at time.Time) {
-			stopRAF = nil
-			eng := props.Engine()
-			if eng == nil {
-				return
-			}
-			dt := 16.67
-			if !lastAt.IsZero() {
-				d := at.Sub(lastAt).Seconds() * 1000.0
-				if d > 0 && d < 100 {
-					dt = d
+		// Run under CanvasView's scope cx so an enclosing cx.Effect re-run never
+		// silently cancels the RAF while leaving stopRAF non-nil.
+		cx.Run(func() {
+			stopRAF = cx.RequestAnimationFrame(func(at time.Time) {
+				stopRAF = nil
+				eng := props.Engine()
+				if eng == nil {
+					return
 				}
-			}
-			lastAt = at
-			elapsedSec += dt / 1000.0
-			eng.Tick(dt)
-			tickSig.Set(tickSig.GetUntracked() + 1)
-			if eng.NeedsAnimation() && cx.Env().Lifecycle() == core.LifecycleActive {
-				schedule()
-			}
+				dt := 16.67
+				if !lastAt.IsZero() {
+					d := at.Sub(lastAt).Seconds() * 1000.0
+					if d > 0 && d < 100 {
+						dt = d
+					}
+				}
+				lastAt = at
+				elapsedSec += dt / 1000.0
+				eng.Tick(dt)
+				tickSig.Set(tickSig.GetUntracked() + 1)
+				if eng.NeedsAnimation() && isVisible() {
+					schedule()
+				}
+			})
 		})
 	}
 
 	cx.Effect(func() {
+		if unsubDirty != nil {
+			unsubDirty()
+			unsubDirty = nil
+		}
+		if stopRAF != nil {
+			stopRAF()
+			stopRAF = nil
+		}
 		eng := props.Engine()
-		active := cx.Env().Lifecycle() == core.LifecycleActive
+		visible := isVisible()
 		if eng != nil {
-			eng.SetOnDirty(func() {
+			unsubDirty = eng.AddOnDirty(func() {
 				if cx.Disposed() {
 					return
 				}
 				cx.Post(func() {
+					if cx.Disposed() {
+						return
+					}
 					tickSig.Set(tickSig.GetUntracked() + 1)
-					if stopRAF == nil && eng.NeedsAnimation() && cx.Env().Lifecycle() == core.LifecycleActive {
+					if stopRAF == nil && eng.NeedsAnimation() && isVisible() {
 						lastAt = time.Time{}
 						schedule()
 					}
 				})
 			})
+			// Force an immediate redraw when the Engine instance changes (e.g. skin swap).
+			tickSig.Set(tickSig.GetUntracked() + 1)
 		}
-		if eng != nil && active && eng.NeedsAnimation() && stopRAF == nil {
+		if eng != nil && visible && eng.NeedsAnimation() {
 			lastAt = time.Time{}
 			schedule()
-		}
-		if (!active || eng == nil) && stopRAF != nil {
-			stopRAF()
-			stopRAF = nil
 		}
 	})
 
 	cx.Cleanup(func() {
+		if unsubDirty != nil {
+			unsubDirty()
+			unsubDirty = nil
+		}
 		if stopRAF != nil {
 			stopRAF()
 			stopRAF = nil
@@ -437,7 +470,7 @@ func CanvasView(cx *core.Scope, props CanvasViewProps) core.Node {
 				return
 			}
 			snap := eng.Snapshot()
-			if snap.ViewportW <= 0 || snap.ViewportH <= 0 {
+			if math.Abs(snap.ViewportW-float64(size.Width)) > 0.5 || math.Abs(snap.ViewportH-float64(size.Height)) > 0.5 {
 				eng.Resize(float64(size.Width), float64(size.Height))
 				snap = eng.Snapshot()
 			}

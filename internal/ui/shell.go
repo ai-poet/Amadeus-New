@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -63,14 +64,23 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 
 	nav := base.NewNav(cx, Route{Name: RouteStage})
 	drawerOpen := core.NewSignal(cx, false)
+	skinPicker := core.NewSignal(cx, screens.SkinPickerState{})
 	bootVisible := core.NewSignal(cx, !opts.SkipBoot && !cx.Env().ReduceMotion())
 	stageCache := stage.NewAssetImageCache(cx)
 	stageEngineSig := core.NewSignal[*stage.Engine](cx, nil)
 
 	// Load default + selected skin manifests from packaged resources/sprites/ via cx.ReadAsset.
+	// mountSeq prevents out-of-order async ReadAsset callbacks from overwriting a newer skin.
 	var defaultManifest *stage.SpriteManifest
+	var mountSeq uint64
 	mountSkin := func(skin stage.SkinID) {
+		mountSeq++
+		seq := mountSeq
+
 		loadEngine := func(skinManifest *stage.SpriteManifest, defManifest *stage.SpriteManifest) {
+			if seq != mountSeq || cx.Disposed() {
+				return
+			}
 			oldEng := stageEngineSig.GetUntracked()
 			eng := stage.NewEngine(stage.EngineOptions{
 				BaseURL:         skinManifest.BaseURL,
@@ -93,17 +103,22 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 		}
 
 		readManifest := func(assetURI, baseAsset string, done func(*stage.SpriteManifest)) {
-			cx.ReadAsset(assetURI, func(data []byte, err error) {
-				if err != nil || len(data) == 0 {
-					done(nil)
-					return
-				}
-				m, pErr := stage.ParseSpriteManifest(data, baseAsset)
-				if pErr != nil {
-					done(nil)
-					return
-				}
-				done(m)
+			cx.Run(func() {
+				cx.ReadAsset(assetURI, func(data []byte, err error) {
+					if seq != mountSeq || cx.Disposed() {
+						return
+					}
+					if err != nil || len(data) == 0 {
+						done(nil)
+						return
+					}
+					m, pErr := stage.ParseSpriteManifest(data, baseAsset)
+					if pErr != nil {
+						done(nil)
+						return
+					}
+					done(m)
+				})
 			})
 		}
 
@@ -122,6 +137,9 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 		}
 
 		ensureDefault(func(defM *stage.SpriteManifest) {
+			if seq != mountSeq || cx.Disposed() {
+				return
+			}
 			if skin == stage.SkinChristmas {
 				readManifest("asset:sprites/christmas/manifest.json", stage.ChristmasSpritesBaseAsset, func(xM *stage.SpriteManifest) {
 					if xM == nil {
@@ -134,6 +152,27 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 			}
 			loadEngine(defM, defM)
 		})
+	}
+
+	// Pair Christmas skin with its desk/night Christmas room and restore the previous scene on Default.
+	var sceneMu sync.Mutex
+	var savedSceneBeforeChristmas *stage.SceneState
+	pairSceneForSkin := func(skin stage.SkinID) {
+		sceneMu.Lock()
+		defer sceneMu.Unlock()
+		if skin == stage.SkinChristmas {
+			if savedSceneBeforeChristmas == nil {
+				sc := ctrl.StageBus.Scene()
+				savedSceneBeforeChristmas = &sc
+			}
+			ctrl.StageBus.SetScene(stage.SceneDesk, stage.SceneNight, stage.SceneModeManual)
+			return
+		}
+		if savedSceneBeforeChristmas != nil {
+			sc := *savedSceneBeforeChristmas
+			savedSceneBeforeChristmas = nil
+			ctrl.StageBus.SetScene(sc.Place, sc.Time, sc.Mode)
+		}
 	}
 
 	mountSkin(ctrl.Skin.Current())
@@ -169,7 +208,7 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 		}
 	})
 
-	// Android predictive back / hardware back priority: Lightbox -> Confirm -> Drawer -> Nav stack.
+	// Android predictive back / hardware back priority: Lightbox -> Confirm -> SkinPicker -> Drawer -> Nav stack.
 	cx.OnBackPress(func() bool {
 		s := snapSig.GetUntracked()
 		if len(s.LightboxImage) > 0 || s.LightboxURL != "" {
@@ -178,6 +217,10 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 		}
 		if s.PendingConfirm != nil {
 			ctrl.ResolveToolConfirm(false)
+			return true
+		}
+		if next, handled := skinPicker.GetUntracked().ClosePanel(); handled {
+			skinPicker.Set(next)
 			return true
 		}
 		if drawerOpen.GetUntracked() {
@@ -191,6 +234,22 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 		return false
 	})
 
+	// Desktop Escape key dismisses active overlays (skin picker / drawer / lightbox).
+	cx.OnKey("escape", func() {
+		if next, handled := skinPicker.GetUntracked().ClosePanel(); handled {
+			skinPicker.Set(next)
+			return
+		}
+		if drawerOpen.GetUntracked() {
+			drawerOpen.Set(false)
+			return
+		}
+		s := snapSig.GetUntracked()
+		if len(s.LightboxImage) > 0 || s.LightboxURL != "" {
+			ctrl.CloseLightbox()
+		}
+	})
+
 	handle := &ShellHandle{cx: cx, nav: nav}
 	if opts.OnReady != nil {
 		opts.OnReady(handle)
@@ -201,7 +260,16 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 		startupCtx := cx.Context()
 		go func() {
 			if ctrl.Auth.IsLoggedIn() {
+				before := ctrl.Skin.Current()
 				ctrl.Skin.Sync(startupCtx)
+				if after := ctrl.Skin.Current(); after != before && !cx.Disposed() {
+					pairSceneForSkin(after)
+					cx.Post(func() {
+						if !cx.Disposed() {
+							mountSkin(after)
+						}
+					})
+				}
 			}
 			if ctrl.Auth.IsLoggedIn() || ctrl.Prefs.Get().BackendMode == "local" {
 				_ = ctrl.EnsureSession(startupCtx, "")
@@ -215,6 +283,7 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 		StageEngine: stageEngineSig,
 		StageCache:  stageCache,
 		DrawerOpen:  drawerOpen,
+		SkinPicker:  skinPicker,
 		Push: func(name string, param ...string) {
 			p := ""
 			if len(param) > 0 {
@@ -235,9 +304,29 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 			}
 		},
 		PopToRoot: func() { nav.PopToRoot() },
-		SwitchSkin: func(skin stage.SkinID) {
-			ctrl.Skin.Select(context.Background(), skin, ctrl.Auth.IsLoggedIn())
-			mountSkin(skin)
+		SwitchSkin: func(skin stage.SkinID) error {
+			if skin != stage.SkinChristmas {
+				skin = stage.SkinDefault
+			}
+			if err := ctrl.Skin.Select(context.Background(), skin, ctrl.Auth.IsLoggedIn()); err != nil {
+				ctrl.Toast("切换皮肤失败："+err.Error(), "error")
+				return err
+			}
+			effective := ctrl.Skin.Current()
+			pairSceneForSkin(effective)
+			if !cx.Disposed() {
+				cx.Post(func() {
+					if !cx.Disposed() {
+						mountSkin(effective)
+					}
+				})
+			}
+			if effective == stage.SkinChristmas {
+				ctrl.Toast("已切换为圣诞皮肤", "success")
+			} else {
+				ctrl.Toast("已切换为默认皮肤", "success")
+			}
+			return nil
 		},
 	}
 

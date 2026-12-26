@@ -530,25 +530,46 @@ func (s *SkinStore) Sync(ctx context.Context) {
 	}
 }
 
-func (s *SkinStore) Select(ctx context.Context, skin stage.SkinID, loggedIn bool) {
+func (s *SkinStore) Select(ctx context.Context, skin stage.SkinID, loggedIn bool) error {
 	if skin != stage.SkinChristmas {
 		skin = stage.SkinDefault
 	}
+	eff := skin
+	var nextVersion int
+	var hasVersion bool
+	if loggedIn && s.api != nil {
+		cfg, err := s.api.SelectSkin(ctx, skin)
+		if err != nil {
+			return err
+		}
+		if cfg != nil {
+			cand := cfg.Effective
+			if cand == "" {
+				cand = cfg.Current
+			}
+			if cand == stage.SkinChristmas || cand == stage.SkinDefault {
+				eff = cand
+			}
+			if cfg.SkinVersion > 0 {
+				nextVersion = cfg.SkinVersion
+				hasVersion = true
+			}
+		}
+	}
 	s.mu.Lock()
-	s.current = skin
+	s.current = eff
+	if hasVersion {
+		s.version = nextVersion
+	}
 	cb := s.onChange
 	s.mu.Unlock()
 	if s.kv != nil {
-		s.kv.SetString(storageSkinChoice, string(skin))
+		s.kv.SetString(storageSkinChoice, string(eff))
 	}
 	if cb != nil {
-		cb(skin)
+		cb(eff)
 	}
-	if loggedIn && s.api != nil {
-		go func() {
-			_, _ = s.api.SelectSkin(ctx, skin)
-		}()
-	}
+	return nil
 }
 
 // ---------------------------------------------------------------- OrderWatcher (External Checkout Polling)

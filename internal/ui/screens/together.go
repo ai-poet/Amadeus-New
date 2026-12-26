@@ -42,9 +42,13 @@ func TogetherScreen(cx *core.Scope, d *Deps) core.Node {
 	}()
 
 	stopCamera := func() {
+		wasOn := camOn.GetUntracked()
 		camOn.Set(false)
 		if d.Ctrl.Camera != nil {
 			d.Ctrl.Camera.Stop()
+		}
+		if wasOn {
+			go func() { _ = d.Ctrl.SendVideoControl("stop") }()
 		}
 	}
 
@@ -73,10 +77,8 @@ func TogetherScreen(cx *core.Scope, d *Deps) core.Node {
 				})
 			},
 			func(idx int, tsMS int64, jpegData []byte) {
-				// Forward video_frame on live connection.
-				_ = idx
-				_ = tsMS
-				_ = jpegData
+				// Forward video_frame on live connection (silently dropped when disconnected).
+				_ = d.Ctrl.SendVideoFrame(idx, tsMS, jpegData)
 			},
 			func(err error) {
 				d.Ctrl.Toast("摄像头异常: "+err.Error(), "error")
@@ -84,6 +86,7 @@ func TogetherScreen(cx *core.Scope, d *Deps) core.Node {
 		)
 		if d.Ctrl.Camera.Start(camera.FacingFront) {
 			camOn.Set(true)
+			go func() { _ = d.Ctrl.SendVideoControl("start") }()
 		} else {
 			d.Ctrl.Toast("未获得摄像头权限或设备无摄像头", "error")
 		}

@@ -9,11 +9,153 @@ import (
 )
 
 // StageSettingsScreen implements /stage-settings (StageSettingsView.vue):
-// mini live stage preview, desk/lounge place toggle, auto/manual noon/night switch,
-// clickable expression preview chips, and autoBlink/breathing/lipSync switches.
+// dedicated mini live stage preview, exclusive skin/place/time chips,
+// clickable 21-emotion preview chips, and autoBlink/breathing/lipSync switches.
 func StageSettingsScreen(cx *core.Scope, d *Deps) core.Node {
+	previewEngSig := core.NewSignal[*stage.Engine](cx, nil)
+	selectedEmotion := core.NewSignal(cx, d.Snap.Get().Emotion)
+	skinSaving := core.NewSignal(cx, stage.SkinID(""))
+
+	var defaultManifest *stage.SpriteManifest
+	var mountSeq uint64
+	var mountedSkin stage.SkinID
+
+	mountPreview := func(skin stage.SkinID) {
+		if skin != stage.SkinChristmas {
+			skin = stage.SkinDefault
+		}
+		mountSeq++
+		seq := mountSeq
+		mountedSkin = skin
+
+		loadEngine := func(skinManifest, defManifest *stage.SpriteManifest) {
+			if seq != mountSeq || cx.Disposed() {
+				return
+			}
+			oldEng := previewEngSig.GetUntracked()
+			eng := stage.NewEngine(stage.EngineOptions{
+				BaseURL:         skinManifest.BaseURL,
+				Manifest:        skinManifest,
+				DefaultManifest: defManifest,
+				DefaultBaseURL:  defManifest.BaseURL,
+				BottomInset:     0,
+				Loader:          d.StageCache,
+			})
+			_ = eng.Mount(398, 260)
+			dp := d.Ctrl.StageBus.Display()
+			eng.SetAutoBlink(dp.AutoBlink)
+			eng.SetBreathing(dp.Breathing)
+			previewEngSig.Set(eng)
+			if oldEng != nil {
+				oldEng.Destroy()
+			}
+		}
+
+		readManifest := func(assetURI, baseAsset string, done func(*stage.SpriteManifest)) {
+			cx.Run(func() {
+				cx.ReadAsset(assetURI, func(data []byte, err error) {
+					if seq != mountSeq || cx.Disposed() {
+						return
+					}
+					if err != nil || len(data) == 0 {
+						done(nil)
+						return
+					}
+					m, pErr := stage.ParseSpriteManifest(data, baseAsset)
+					if pErr != nil {
+						done(nil)
+						return
+					}
+					done(m)
+				})
+			})
+		}
+
+		ensureDefault := func(next func(*stage.SpriteManifest)) {
+			if defaultManifest != nil {
+				next(defaultManifest)
+				return
+			}
+			readManifest("asset:sprites/manifest.json", stage.SpritesBaseAsset, func(m *stage.SpriteManifest) {
+				if m == nil {
+					m, _ = stage.ParseSpriteManifest([]byte(`{}`), stage.SpritesBaseAsset)
+				}
+				defaultManifest = m
+				next(m)
+			})
+		}
+
+		ensureDefault(func(defM *stage.SpriteManifest) {
+			if seq != mountSeq || cx.Disposed() {
+				return
+			}
+			if skin == stage.SkinChristmas {
+				readManifest("asset:sprites/christmas/manifest.json", stage.ChristmasSpritesBaseAsset, func(xM *stage.SpriteManifest) {
+					if xM == nil {
+						loadEngine(defM, defM)
+						return
+					}
+					loadEngine(xM, defM)
+				})
+				return
+			}
+			loadEngine(defM, defM)
+		})
+	}
+
+	skinMemo := core.NewMemo(cx, func() stage.SkinID {
+		sk := d.Snap.Get().Skin
+		if sk != stage.SkinChristmas {
+			return stage.SkinDefault
+		}
+		return stage.SkinChristmas
+	})
+
+	cx.Effect(func() {
+		skin := skinMemo.Get()
+		if mountedSkin != skin || previewEngSig.GetUntracked() == nil {
+			mountPreview(skin)
+		}
+	})
+
+	cx.Effect(func() {
+		dp := d.Snap.Get().Display
+		if eng := previewEngSig.Get(); eng != nil {
+			eng.SetAutoBlink(dp.AutoBlink)
+			eng.SetBreathing(dp.Breathing)
+			if !dp.LipSync {
+				eng.CloseMouth()
+			}
+		}
+	})
+
+	cx.Cleanup(func() {
+		mountSeq++
+		if eng := previewEngSig.GetUntracked(); eng != nil {
+			eng.Destroy()
+		}
+	})
+
+	selectSkin := func(target stage.SkinID) {
+		if skinSaving.GetUntracked() != "" || d.Snap.Get().Skin == target || d.SwitchSkin == nil {
+			return
+		}
+		skinSaving.Set(target)
+		go func() {
+			_ = d.SwitchSkin(target)
+			if cx.Disposed() {
+				return
+			}
+			cx.Post(func() {
+				if !cx.Disposed() {
+					skinSaving.Set("")
+				}
+			})
+		}()
+	}
+
 	bgFunc := func() string {
-		eng := d.StageEngine.Get()
+		eng := previewEngSig.Get()
 		sc := d.Snap.Get().Scene
 		if eng == nil {
 			return ""
@@ -25,15 +167,29 @@ func StageSettingsScreen(cx *core.Scope, d *Deps) core.Node {
 	exprButtons := make([]core.Node, 0, len(stage.AllEmotions))
 	for _, emo := range stage.AllEmotions {
 		e := emo
-		exprButtons = append(exprButtons, components.AmButtonSmall(stage.EmotionLabel(string(e)), components.ButtonOutline, func() {
-			if eng := d.StageEngine.Get(); eng != nil {
-				go func() { _ = eng.ApplyEmotion(e) }()
-			}
-		}))
+		exprButtons = append(exprButtons, components.AmToggleChip(
+			stage.EmotionLabel(string(e)),
+			func() bool { return selectedEmotion.Get() == e },
+			func() {
+				selectedEmotion.Set(e)
+				eng := previewEngSig.GetUntracked()
+				if eng == nil {
+					d.Ctrl.Toast("预览立绘尚未就绪，请稍候", "error")
+					return
+				}
+				go func() {
+					if err := eng.PreviewEmotion(e); err != nil {
+						d.Ctrl.Toast("切换表情失败："+err.Error(), "error")
+					}
+				}()
+			},
+			"am-stage-emo-"+string(e),
+		))
 	}
 
 	return components.PageShell("舞台设置", d.Pop, nil,
 		core.View{
+			TestID: "am-stage-settings-preview",
 			Style: core.Style{
 				Width:        core.Pct(100),
 				Height:       core.Pt(260),
@@ -44,7 +200,8 @@ func StageSettingsScreen(cx *core.Scope, d *Deps) core.Node {
 			},
 			Children: []core.Node{
 				stage.CanvasView(cx, stage.CanvasViewProps{
-					Engine:       func() *stage.Engine { return d.StageEngine.Get() },
+					TestID:       "am-stage-settings-canvas",
+					Engine:       func() *stage.Engine { return previewEngSig.Get() },
 					Cache:        d.StageCache,
 					Background:   bgFunc,
 					SingingLevel: func() float64 { return d.Snap.Get().Level },
@@ -56,26 +213,30 @@ func StageSettingsScreen(cx *core.Scope, d *Deps) core.Node {
 			core.View{
 				Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 8},
 				Children: []core.Node{
-					components.AmButtonSmall("默认皮肤", components.ButtonOutline, func() {
-						if d.SwitchSkin != nil {
-							d.SwitchSkin(stage.SkinDefault)
-						}
-					}),
-					components.AmButtonSmall("圣诞皮肤", components.ButtonOutline, func() {
-						if d.SwitchSkin != nil {
-							d.SwitchSkin(stage.SkinChristmas)
-						}
-					}),
-					components.AmButtonSmall("休息室", components.ButtonGhost, func() { d.Ctrl.StageBus.SetPlace(stage.SceneLounge) }),
-					components.AmButtonSmall("书桌", components.ButtonGhost, func() { d.Ctrl.StageBus.SetPlace(stage.SceneDesk) }),
-					components.AmButtonSmall("白天", components.ButtonGhost, func() {
+					components.AmToggleChip("默认皮肤", func() bool {
+						return d.Snap.Get().Skin != stage.SkinChristmas
+					}, func() { selectSkin(stage.SkinDefault) }, "am-stage-skin-default"),
+					components.AmToggleChip("圣诞皮肤", func() bool {
+						return d.Snap.Get().Skin == stage.SkinChristmas
+					}, func() { selectSkin(stage.SkinChristmas) }, "am-stage-skin-christmas"),
+					components.AmToggleChip("休息室", func() bool {
+						return d.Snap.Get().Scene.Place == stage.SceneLounge
+					}, func() { d.Ctrl.StageBus.SetPlace(stage.SceneLounge) }, "am-stage-place-lounge"),
+					components.AmToggleChip("书桌", func() bool {
+						return d.Snap.Get().Scene.Place == stage.SceneDesk
+					}, func() { d.Ctrl.StageBus.SetPlace(stage.SceneDesk) }, "am-stage-place-desk"),
+					components.AmToggleChip("白天", func() bool {
+						return d.Snap.Get().Scene.Time == stage.SceneNoon
+					}, func() {
 						sc := d.Ctrl.StageBus.Scene()
 						d.Ctrl.StageBus.SetScene(sc.Place, stage.SceneNoon, stage.SceneModeManual)
-					}),
-					components.AmButtonSmall("夜晚", components.ButtonGhost, func() {
+					}, "am-stage-time-noon"),
+					components.AmToggleChip("夜晚", func() bool {
+						return d.Snap.Get().Scene.Time == stage.SceneNight
+					}, func() {
 						sc := d.Ctrl.StageBus.Scene()
 						d.Ctrl.StageBus.SetScene(sc.Place, stage.SceneNight, stage.SceneModeManual)
-					}),
+					}, "am-stage-time-night"),
 				},
 			},
 			components.AmSwitchRow("时段自动跟随系统时间", "06:00–18:00 白天，其余时间自动切换夜晚", func() bool {

@@ -1063,6 +1063,37 @@ func (c *AppController) SendCapturedPCM16(samples []int16) {
 	_ = tr.SendAudioPCM16(samples)
 }
 
+// SendVideoControl notifies the active realtime transport of camera start/stop when connected.
+func (c *AppController) SendVideoControl(action string) error {
+	if action == "" {
+		return nil
+	}
+	c.mu.RLock()
+	tr := c.transport
+	connected := c.connection == wsclient.StateConnected
+	c.mu.RUnlock()
+	if !connected || tr == nil {
+		return nil
+	}
+	return tr.SendVideoControl(action)
+}
+
+// SendVideoFrame forwards a JPEG camera frame to the active realtime transport when connected.
+// Frames arriving while disconnected are silently dropped (never queued or logged in a loop).
+func (c *AppController) SendVideoFrame(index int, tsMS int64, jpeg []byte) error {
+	if len(jpeg) == 0 {
+		return nil
+	}
+	c.mu.RLock()
+	tr := c.transport
+	connected := c.connection == wsclient.StateConnected
+	c.mu.RUnlock()
+	if !connected || tr == nil {
+		return nil
+	}
+	return tr.SendVideoFrame(index, tsMS, jpeg)
+}
+
 func (c *AppController) ToggleLonerMode() {
 	c.mu.Lock()
 	c.loner = !c.loner

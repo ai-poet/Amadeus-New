@@ -1,14 +1,20 @@
 package appstate
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/ai-poet/amadeus-system-new/internal/backend"
+	"github.com/ai-poet/amadeus-system-new/internal/cloudapi"
 	"github.com/ai-poet/amadeus-system-new/internal/platform"
 	"github.com/ai-poet/amadeus-system-new/internal/stage"
 	"github.com/ai-poet/amadeus-system-new/internal/wsclient"
@@ -92,6 +98,12 @@ func TestSessionLogTombstonesAndGrouping(t *testing.T) {
 
 func TestPrefsDNDClockAndSanitizePhone(t *testing.T) {
 	p := DefaultPrefs() // 00:30 - 07:00
+	if p.ManagerBaseURL != "https://cyberspirit.io/xiaozhi" {
+		t.Fatalf("DefaultPrefs ManagerBaseURL = %q, want production", p.ManagerBaseURL)
+	}
+	if p.RealtimeWSURL != "wss://realtime.cyberspirit.io/xiaozhi/v1" {
+		t.Fatalf("DefaultPrefs RealtimeWSURL = %q, want production", p.RealtimeWSURL)
+	}
 	if !IsInDndPeriod(p, time.Date(2026, 12, 26, 2, 15, 0, 0, time.Local)) {
 		t.Fatal("02:15 should be inside 00:30-07:00 DND")
 	}
@@ -147,7 +159,7 @@ func TestMCPEndpointVisionRewriteAndConfirmGate(t *testing.T) {
 		_ = json.Unmarshal(raw, &m)
 		sent = append(sent, m)
 		return nil
-	}, "wss://test-realtime.cyberspirit.io/xiaozhi/v1")
+	}, "wss://realtime.cyberspirit.io/xiaozhi/v1")
 
 	initParams, _ := json.Marshal(map[string]any{
 		"protocolVersion": "2025-06-18",
@@ -165,7 +177,7 @@ func TestMCPEndpointVisionRewriteAndConfirmGate(t *testing.T) {
 		Params:  initParams,
 	})
 	vis := ep.VisionEndpoint()
-	if vis == nil || vis.URL != "https://test-realtime.cyberspirit.io/xiaozhi/api/vision" || vis.Token != "vtok" {
+	if vis == nil || vis.URL != "https://realtime.cyberspirit.io/xiaozhi/api/vision" || vis.Token != "vtok" {
 		t.Fatalf("VisionEndpoint rewrite failed: %+v", vis)
 	}
 
@@ -202,5 +214,179 @@ func TestNullpoChainAndGuestChatController(t *testing.T) {
 	snap := ctrl.Snapshot()
 	if len(snap.Messages) != 2 || snap.Messages[1].Role != "assistant" {
 		t.Fatalf("unexpected nullpo messages: %+v", snap.Messages)
+	}
+}
+
+type fakeVideoFrame struct {
+	idx  int
+	tsMS int64
+	jpeg []byte
+}
+
+type fakeTransport struct {
+	mu       sync.Mutex
+	events   chan backend.RealtimeEvent
+	frames   []fakeVideoFrame
+	controls []string
+}
+
+func newFakeTransport() *fakeTransport {
+	return &fakeTransport{events: make(chan backend.RealtimeEvent, 16)}
+}
+
+func (f *fakeTransport) Mode() backend.BackendMode                                  { return backend.ModeCloud }
+func (f *fakeTransport) Connect(context.Context, backend.ConnectConfig) error       { return nil }
+func (f *fakeTransport) Disconnect() error                                          { return nil }
+func (f *fakeTransport) ReconnectNow() error                                        { return nil }
+func (f *fakeTransport) SetListenMode(wsclient.ListenMode)                          {}
+func (f *fakeTransport) SendListen(string, wsclient.ListenMode, *string) error      { return nil }
+func (f *fakeTransport) SendText(backend.TextTurn) error                            { return nil }
+func (f *fakeTransport) SendRegenerate(backend.RegenerateTurn) error                { return nil }
+func (f *fakeTransport) SendImage(backend.ImageTurn) error                          { return nil }
+func (f *fakeTransport) SendAudioPCM16([]int16) error                               { return nil }
+func (f *fakeTransport) FlushAudioSilence() error                                   { return nil }
+func (f *fakeTransport) SendAbort(string) error                                     { return nil }
+func (f *fakeTransport) SendScreenState(string, json.RawMessage) error              { return nil }
+func (f *fakeTransport) SendPresence(string) error                                  { return nil }
+func (f *fakeTransport) SendMCP(any) error                                          { return nil }
+func (f *fakeTransport) Events() <-chan backend.RealtimeEvent                       { return f.events }
+
+func (f *fakeTransport) SendVideoControl(action string) error {
+	f.mu.Lock()
+	f.controls = append(f.controls, action)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeTransport) SendVideoFrame(index int, tsMS int64, jpeg []byte) error {
+	f.mu.Lock()
+	cp := append([]byte(nil), jpeg...)
+	f.frames = append(f.frames, fakeVideoFrame{idx: index, tsMS: tsMS, jpeg: cp})
+	f.mu.Unlock()
+	return nil
+}
+
+func TestAppControllerSendVideoFrameConnectedAndDisconnected(t *testing.T) {
+	ctrl := NewAppController(ControllerOptions{KV: &memKV{}, DataDir: t.TempDir()})
+	defer ctrl.Close()
+
+	// Nil transport & idle state: no panic, silently ignored.
+	if err := ctrl.SendVideoFrame(1, 1000, []byte{0xff, 0xd8}); err != nil {
+		t.Fatalf("SendVideoFrame when disconnected returned err: %v", err)
+	}
+	if err := ctrl.SendVideoControl("start"); err != nil {
+		t.Fatalf("SendVideoControl when disconnected returned err: %v", err)
+	}
+
+	ft := newFakeTransport()
+	ctrl.mu.Lock()
+	ctrl.transport = ft
+	ctrl.connection = wsclient.StateConnecting
+	ctrl.mu.Unlock()
+
+	// Not yet connected -> dropped silently.
+	if err := ctrl.SendVideoFrame(1, 1000, []byte{0xff, 0xd8}); err != nil {
+		t.Fatalf("SendVideoFrame while connecting: %v", err)
+	}
+	if len(ft.frames) != 0 {
+		t.Fatalf("expected 0 frames while connecting, got %d", len(ft.frames))
+	}
+
+	// Connected -> forwarded cleanly.
+	ctrl.mu.Lock()
+	ctrl.connection = wsclient.StateConnected
+	ctrl.mu.Unlock()
+
+	payload := []byte{0xff, 0xd8, 0xff, 0xd9}
+	if err := ctrl.SendVideoControl("start"); err != nil {
+		t.Fatalf("SendVideoControl(start): %v", err)
+	}
+	if err := ctrl.SendVideoFrame(2, 1700000000000, payload); err != nil {
+		t.Fatalf("SendVideoFrame while connected: %v", err)
+	}
+	if err := ctrl.SendVideoFrame(3, 1700000003000, nil); err != nil {
+		t.Fatalf("empty JPEG should be ignored cleanly: %v", err)
+	}
+	if err := ctrl.SendVideoControl("stop"); err != nil {
+		t.Fatalf("SendVideoControl(stop): %v", err)
+	}
+
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	if len(ft.frames) != 1 || ft.frames[0].idx != 2 || ft.frames[0].tsMS != 1700000000000 || !bytes.Equal(ft.frames[0].jpeg, payload) {
+		t.Fatalf("unexpected forwarded frames: %+v", ft.frames)
+	}
+	if len(ft.controls) != 2 || ft.controls[0] != "start" || ft.controls[1] != "stop" {
+		t.Fatalf("unexpected video controls: %+v", ft.controls)
+	}
+}
+
+func TestSkinStoreSelectSuccessAndFailureRollback(t *testing.T) {
+	failServer := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/xiaozhi/api/skin-config/selection" {
+			http.NotFound(w, r)
+			return
+		}
+		if failServer {
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 500, "msg": "服务繁忙", "data": nil})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"msg":  "ok",
+			"data": map[string]any{
+				"current":     "christmas",
+				"effective":   "christmas",
+				"skinVersion": 2,
+			},
+		})
+	}))
+	defer srv.Close()
+
+	kv := &memKV{}
+	api := cloudapi.NewClient(srv.URL+"/xiaozhi", srv.Client())
+	store := NewSkinStore(api, kv)
+
+	var changes []stage.SkinID
+	store.SetOnChange(func(sk stage.SkinID) { changes = append(changes, sk) })
+
+	// 1. Server failure must return error and NOT mutate state or KV.
+	if err := store.Select(context.Background(), stage.SkinChristmas, true); err == nil {
+		t.Fatal("expected error when server rejects skin selection")
+	}
+	if store.Current() != stage.SkinDefault {
+		t.Fatalf("skin mutated on failure: got %q, want default", store.Current())
+	}
+	if raw, ok := kv.GetString(storageSkinChoice); ok && raw != "" {
+		t.Fatalf("KV mutated on failure: %q", raw)
+	}
+	if len(changes) != 0 {
+		t.Fatalf("onChange fired on failure: %v", changes)
+	}
+
+	// 2. Server success updates skin, version, KV, and notifies listener.
+	failServer = false
+	if err := store.Select(context.Background(), stage.SkinChristmas, true); err != nil {
+		t.Fatalf("Select(christmas) unexpected error: %v", err)
+	}
+	if store.Current() != stage.SkinChristmas || store.Version() != 2 {
+		t.Fatalf("unexpected state after success: skin=%q ver=%d", store.Current(), store.Version())
+	}
+	if raw, _ := kv.GetString(storageSkinChoice); raw != string(stage.SkinChristmas) {
+		t.Fatalf("KV not updated: %q", raw)
+	}
+	if len(changes) != 1 || changes[0] != stage.SkinChristmas {
+		t.Fatalf("unexpected changes: %v", changes)
+	}
+
+	// 3. Guest mode (loggedIn=false) updates locally without network.
+	failServer = true
+	if err := store.Select(context.Background(), stage.SkinDefault, false); err != nil {
+		t.Fatalf("guest Select(default) unexpected error: %v", err)
+	}
+	if store.Current() != stage.SkinDefault {
+		t.Fatalf("guest skin not updated: %q", store.Current())
 	}
 }

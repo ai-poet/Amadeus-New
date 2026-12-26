@@ -17,11 +17,18 @@ import (
 )
 
 const (
-	DefaultManagerBaseURL  = "https://test.cyberspirit.io/xiaozhi"
-	DefaultRealtimeWSURL   = "wss://test-realtime.cyberspirit.io/xiaozhi/v1"
-	DefaultRequestTimeout  = 30 * time.Second
-	DefaultUploadTimeout   = 120 * time.Second
-	ProductAmadeus         = "amadeus"
+	prodDefaultManagerBaseURL = "https://cyberspirit.io/xiaozhi"
+	prodDefaultRealtimeWSURL  = "wss://realtime.cyberspirit.io/xiaozhi/v1"
+	DefaultRequestTimeout     = 30 * time.Second
+	DefaultUploadTimeout      = 120 * time.Second
+	ProductAmadeus            = "amadeus"
+)
+
+// DefaultManagerBaseURL and DefaultRealtimeWSURL default to production endpoints
+// and may be overridden at build time via -ldflags "-X ...".
+var (
+	DefaultManagerBaseURL = prodDefaultManagerBaseURL
+	DefaultRealtimeWSURL  = prodDefaultRealtimeWSURL
 )
 
 // APIError represents an application-level or HTTP-level error returned by manager-api.

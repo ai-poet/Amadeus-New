@@ -265,7 +265,9 @@ type Engine struct {
 	blinkTimer    *time.Timer
 	idlePoseTimer *time.Timer
 
-	onDirty func()
+	nextDirtyID    int
+	dirtyListeners map[int]func()
+	onDirty        func()
 }
 
 // NewEngine creates a new StageEngine instance. Call Mount(vw, vh) to initialize entry look and layout.
@@ -338,6 +340,7 @@ func NewEngine(opts EngineOptions) *Engine {
 		poseCursor:      map[string]int{},
 		lastEmotionPick: map[string]string{},
 		loaded:          map[string]struct{}{},
+		dirtyListeners:  map[int]func(){},
 	}
 	e.underlay.Transform.ScaleX, e.underlay.Transform.ScaleY = unit, unit
 	e.body.Transform.ScaleX, e.body.Transform.ScaleY = unit, unit
@@ -345,18 +348,49 @@ func NewEngine(opts EngineOptions) *Engine {
 	return e
 }
 
-// SetOnDirty registers a callback invoked whenever state/textures change.
+// SetOnDirty registers the primary dirty callback invoked whenever state/textures change.
 func (e *Engine) SetOnDirty(fn func()) {
 	e.mu.Lock()
 	e.onDirty = fn
 	e.mu.Unlock()
 }
 
+// AddOnDirty registers an additional dirty listener and returns an unsubscribe func.
+// Multiple CanvasViews observing the same Engine can attach/detach without clobbering each other.
+func (e *Engine) AddOnDirty(fn func()) func() {
+	if fn == nil {
+		return func() {}
+	}
+	e.mu.Lock()
+	e.nextDirtyID++
+	id := e.nextDirtyID
+	if e.dirtyListeners == nil {
+		e.dirtyListeners = map[int]func(){}
+	}
+	e.dirtyListeners[id] = fn
+	e.mu.Unlock()
+	return func() {
+		e.mu.Lock()
+		delete(e.dirtyListeners, id)
+		e.mu.Unlock()
+	}
+}
+
 func (e *Engine) notifyDirty() {
 	e.mu.Lock()
-	fn := e.onDirty
+	primary := e.onDirty
+	var listeners []func()
+	if len(e.dirtyListeners) > 0 {
+		listeners = make([]func(), 0, len(e.dirtyListeners))
+		for _, fn := range e.dirtyListeners {
+			listeners = append(listeners, fn)
+		}
+	}
 	e.mu.Unlock()
-	if fn != nil {
+	if primary != nil {
+		primary()
+	}
+	for _, fn := range listeners {
 		fn()
 	}
 }
@@ -636,6 +670,14 @@ func (e *Engine) commitFadeLocked() {
 	for _, l := range e.fade.layers {
 		l.Commit()
 	}
+	if e.pose != "" {
+		if e.head.FrontPath == "" {
+			e.head.Visible = false
+		}
+		if e.mouth.FrontPath == "" {
+			e.mouth.Visible = false
+		}
+	}
 	e.fade = nil
 	e.mouthFadeBack = nil
 }
@@ -726,6 +768,18 @@ func (e *Engine) pickEmotionCandidateLocked(emotion Emotion, candidates []string
 	picked := pool[idx]
 	e.lastEmotionPick[string(emotion)] = picked
 	return picked
+}
+
+// PreviewEmotion immediately displays the primary expression for emotion without
+// idle-pose/motion-hold throttling (intended for StageSettings interactive preview).
+func (e *Engine) PreviewEmotion(emotion Emotion) error {
+	e.mu.Lock()
+	candidates := e.resolveEmotionCandidatesLocked(emotion)
+	e.mu.Unlock()
+	if len(candidates) == 0 {
+		return nil
+	}
+	return e.SetExpression(candidates[0], "", true)
 }
 
 // ApplyEmotion applies one of the 21 server emotions, respecting motion hold and pose throttle.
@@ -1040,6 +1094,7 @@ func (e *Engine) ApplyPose(expression, poseID string) error {
 		return nil
 	}
 	now := e.nowFn()
+	wasPosed := e.pose != ""
 	e.expression = target
 	e.pose = poseID
 	if !ClosedEyesEnabled {
@@ -1050,12 +1105,25 @@ func (e *Engine) ApplyPose(expression, poseID string) error {
 	e.mouthVersion++
 	e.eyeVersion++
 
-	e.swapGroupLocked([]layerWrite{
+	writes := []layerWrite{
 		{e.body, fullPath},
 		{e.underlay, ""},
-	}, FadePoseMS)
-	e.head.Visible = false
-	e.mouth.Visible = false
+	}
+	if !wasPosed {
+		if e.head.Visible && e.head.FrontPath != "" {
+			writes = append(writes, layerWrite{e.head, ""})
+		}
+		if e.mouth.Visible && e.mouth.FrontPath != "" {
+			writes = append(writes, layerWrite{e.mouth, ""})
+		}
+	}
+	e.swapGroupLocked(writes, FadePoseMS)
+	if e.fade == nil || !containsLayer(e.fade.layers, e.head) {
+		e.head.Visible = false
+	}
+	if e.fade == nil || !containsLayer(e.fade.layers, e.mouth) {
+		e.mouth.Visible = false
+	}
 	e.scalePartsLocked()
 
 	needClosedEyes := ClosedEyesEnabled && e.eye == EyeClosed && eyesClosedFile != ""
@@ -1067,6 +1135,7 @@ func (e *Engine) ApplyPose(expression, poseID string) error {
 		if err := e.loadTexture(eyePath); err == nil {
 			e.mu.Lock()
 			if !e.destroyed && token == e.version && eyeToken == e.eyeVersion && e.eye == EyeClosed {
+				e.head.Commit()
 				e.head.SetTextureNow(eyePath)
 				e.head.Visible = true
 			}
@@ -1104,7 +1173,9 @@ func (e *Engine) syncPoseMouth(formToken uint64) error {
 	e.mouthVersion++
 	token := e.mouthVersion
 	if file == "" {
-		e.mouth.Visible = false
+		if !e.mouth.IsFading() {
+			e.mouth.Visible = false
+		}
 		e.positionMouthLocked()
 		e.mu.Unlock()
 		e.notifyDirty()
@@ -1121,6 +1192,7 @@ func (e *Engine) syncPoseMouth(formToken uint64) error {
 		e.mu.Unlock()
 		return nil
 	}
+	e.mouth.Commit()
 	e.mouth.SetTextureNow(mouthPath)
 	e.mouth.Visible = true
 	e.positionMouthLocked()
@@ -1377,7 +1449,9 @@ func (e *Engine) SetEye(state EyeState) error {
 		if src != nil {
 			if pose, ok := src.entry.Poses[e.pose]; ok && pose.Files.EyesClosed != "" {
 				if state != EyeClosed {
-					e.head.Visible = false
+					if !e.head.IsFading() {
+						e.head.Visible = false
+					}
 					e.mu.Unlock()
 					e.notifyDirty()
 					return nil
@@ -1389,6 +1463,7 @@ func (e *Engine) SetEye(state EyeState) error {
 				}
 				e.mu.Lock()
 				if !e.destroyed && token == e.eyeVersion && formToken == e.version {
+					e.head.Commit()
 					e.head.SetTextureNow(eyePath)
 					e.head.Visible = true
 				}

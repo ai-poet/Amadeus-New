@@ -110,3 +110,16 @@ func TestResolveAvatarURLAndAlarmPayload(t *testing.T) {
 		t.Fatalf("BuildAlarmPayload = %+v", p)
 	}
 }
+
+func TestDefaultProductionEndpoints(t *testing.T) {
+	if DefaultManagerBaseURL != "https://cyberspirit.io/xiaozhi" {
+		t.Fatalf("DefaultManagerBaseURL = %q, want production URL", DefaultManagerBaseURL)
+	}
+	if DefaultRealtimeWSURL != "wss://realtime.cyberspirit.io/xiaozhi/v1" {
+		t.Fatalf("DefaultRealtimeWSURL = %q, want production WS URL", DefaultRealtimeWSURL)
+	}
+	c := NewClient("", nil)
+	if c.BaseURL() != "https://cyberspirit.io/xiaozhi" {
+		t.Fatalf("NewClient default BaseURL = %q, want production URL", c.BaseURL())
+	}
+}

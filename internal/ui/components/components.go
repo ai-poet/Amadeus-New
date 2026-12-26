@@ -138,6 +138,186 @@ func AmButtonSmall(label string, variant ButtonVariant, onPress func(), testID .
 	}
 }
 
+// AmToggleChip renders a compact chip button whose gold highlight reactively tracks active().
+func AmToggleChip(label string, active func() bool, onPress func(), testID ...string) core.Node {
+	tid := ""
+	if len(testID) > 0 {
+		tid = testID[0]
+	}
+	return core.View{
+		TestID: tid,
+		Role:   core.RoleButton,
+		StyleFunc: func() core.Style {
+			bg := theme.SurfaceCard
+			border := theme.Line
+			if active != nil && active() {
+				bg = theme.GoldSoft
+				border = theme.Gold
+			}
+			return core.Style{
+				Background:     bg,
+				BorderWidth:    1,
+				BorderColor:    border,
+				CornerRadius:   theme.RadiusChip,
+				Padding:        core.Symmetric(6, 12),
+				JustifyContent: core.JustifyCenter,
+				AlignItems:     core.AlignCenter,
+			}
+		},
+		OnPress: func(core.PressEvent) {
+			if onPress != nil {
+				onPress()
+			}
+		},
+		Children: []core.Node{
+			core.Text{
+				Content: label,
+				StyleFunc: func() core.Style {
+					fg := theme.Text2
+					if active != nil && active() {
+						fg = theme.Gold
+					}
+					return core.Style{
+						Color:      fg,
+						FontFamily: theme.FontMono,
+						FontSize:   12,
+						FontWeight: core.FontWeightMedium,
+					}
+				},
+			},
+		},
+	}
+}
+
+// AmModal renders a centered/floating modal overlay with dimmed backdrop and title header.
+// Pressing the backdrop invokes onClose; callers can block closing while a save is in progress.
+func AmModal(
+	open func() bool,
+	title string,
+	onClose func(),
+	closeDisabled func() bool,
+	testID string,
+	children ...core.Node,
+) core.Node {
+	return core.Show{
+		When: open,
+		Then: func(cx *core.Scope) core.Node {
+			panelKids := make([]core.Node, 0, len(children)+1)
+			panelKids = append(panelKids, core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifySpaceBetween,
+					Padding:        core.Edges{Bottom: 10},
+					BorderColor:    theme.Line,
+					Borders:        core.Edges{Bottom: 1},
+				},
+				Children: []core.Node{
+					core.Text{
+						Content: title,
+						Style: core.Style{
+							Color:           theme.Gold,
+							FontFamily:      theme.FontMono,
+							FontSize:        13,
+							FontWeight:      core.FontWeightSemibold,
+							LetterSpacingEm: 0.16,
+						},
+					},
+					core.View{
+						TestID: testID + "-close",
+						Role:   core.RoleButton,
+						StyleFunc: func() core.Style {
+							op := core.Alpha(1)
+							if closeDisabled != nil && closeDisabled() {
+								op = core.Alpha(0.4)
+							}
+							return core.Style{
+								Background:     theme.SurfaceCard,
+								BorderWidth:    1,
+								BorderColor:    theme.Line,
+								CornerRadius:   theme.RadiusChip,
+								Padding:        core.Symmetric(4, 10),
+								Opacity:        op,
+								JustifyContent: core.JustifyCenter,
+								AlignItems:     core.AlignCenter,
+							}
+						},
+						OnPress: func(core.PressEvent) {
+							if closeDisabled != nil && closeDisabled() {
+								return
+							}
+							if onClose != nil {
+								onClose()
+							}
+						},
+						Children: []core.Node{
+							core.Text{
+								Content: "✕",
+								Style: core.Style{
+									Color:      theme.Text2,
+									FontFamily: theme.FontMono,
+									FontSize:   12,
+								},
+							},
+						},
+					},
+				},
+			})
+			panelKids = append(panelKids, children...)
+
+			return core.View{
+				TestID: testID,
+				Style: core.Style{
+					Position:       core.Absolute,
+					Top:            core.Pt(0),
+					Left:           core.Pt(0),
+					Right:          core.Pt(0),
+					Bottom:         core.Pt(0),
+					ZIndex:         9500,
+					JustifyContent: core.JustifyCenter,
+					AlignItems:     core.AlignCenter,
+					Padding:        core.All(24),
+				},
+				Children: []core.Node{
+					core.View{
+						TestID: testID + "-backdrop",
+						Style: core.Style{
+							Position:   core.Absolute,
+							Top:        core.Pt(0),
+							Left:       core.Pt(0),
+							Right:      core.Pt(0),
+							Bottom:     core.Pt(0),
+							Background: theme.OverlayBackdrop,
+						},
+						OnPress: func(core.PressEvent) {
+							if closeDisabled != nil && closeDisabled() {
+								return
+							}
+							if onClose != nil {
+								onClose()
+							}
+						},
+					},
+					core.View{
+						TestID: testID + "-panel",
+						Style: core.Style{
+							Width:        core.Pt(268),
+							Background:   theme.BgBar,
+							BorderWidth:  1,
+							BorderColor:  theme.LineGold,
+							CornerRadius: theme.RadiusCard,
+							Padding:      core.All(16),
+							Direction:    core.Column,
+							Gap:          10,
+						},
+						Children: panelKids,
+					},
+				},
+			}
+		},
+	}
+}
+
 // PageHeader renders the dark-gold navigation bar with safe-area top inset.
 func PageHeader(title string, onBack func(), right core.Node) core.Node {
 	left := core.Node(core.View{Style: core.Style{Width: core.Pt(56)}})
