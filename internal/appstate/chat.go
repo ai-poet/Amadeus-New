@@ -24,11 +24,15 @@ import (
 
 const (
 	abortSilenceWindow = 2500 * time.Millisecond
-	awaitingReplyFuse  = 30 * time.Second
 	maxChatMessages    = 300
 	idleGreetingAfter  = 2 * time.Hour
 	selfReviewTurns    = 10
+	permissionsSeenKey = "permissionsSeen"
 )
+
+// awaitingReplyFuse bounds how long SendText/SendImage waits for a reply before timing out.
+// Defined as a package var so unit tests can shorten the fuse cleanly.
+var awaitingReplyFuse = 30 * time.Second
 
 // ChatMessage is one rendered bubble in StageView / HistoryView / TogetherView.
 type ChatMessage struct {
@@ -41,6 +45,7 @@ type ChatMessage struct {
 	ImageData []byte `json:"-"`
 	ImageURL  string `json:"imageUrl,omitempty"`
 	Pending   bool   `json:"pending,omitempty"`
+	Failed    bool   `json:"failed,omitempty"`
 }
 
 // ToastMessage is one transient notification banner.
@@ -80,6 +85,7 @@ type AppSnapshot struct {
 	Emotion          stage.Emotion
 	EmotionSeq       uint64
 	Error            string
+	LastSendError    string
 	LoggedIn         bool
 	Skin             stage.SkinID
 	Scene            stage.SceneState
@@ -139,6 +145,7 @@ type AppController struct {
 	emotion         stage.Emotion
 	emotionSeq      uint64
 	lastError       string
+	lastSendError   string
 	lastUserAt      time.Time
 	turnsSinceRev   int
 
@@ -367,6 +374,7 @@ func (c *AppController) Snapshot() AppSnapshot {
 		Emotion:        c.emotion,
 		EmotionSeq:     c.emotionSeq,
 		Error:          c.lastError,
+		LastSendError:  c.lastSendError,
 		LoggedIn:       c.Auth.IsLoggedIn(),
 		Skin:           c.Skin.Current(),
 		Scene:          c.StageBus.Scene(),
@@ -682,19 +690,33 @@ func (c *AppController) eventLoop(tr backend.RealtimeTransport, stopCh <-chan st
 func (c *AppController) handleRealtimeEvent(ev backend.RealtimeEvent) {
 	switch ev.Kind {
 	case backend.EventState:
+		var disconnectedToast string
 		c.mu.Lock()
 		c.connection = ev.State
 		if ev.State == wsclient.StateConnected && c.Sfx != nil {
 			c.Sfx.Stop()
 		}
 		if ev.State == wsclient.StateClosed || ev.State == wsclient.StateFailed {
+			wasWaiting := c.awaitingReply
 			c.awaitingReply = false
 			c.speaking = false
+			c.clearAwaitTimerLocked()
+			c.failPendingAssistantLocked()
+			if wasWaiting && c.lastSendError == "" {
+				disconnectedToast = "连接已断开，未能收到回复，请重试"
+				c.lastSendError = disconnectedToast
+				if c.lastError == "" {
+					c.lastError = disconnectedToast
+				}
+			}
 			if c.Sfx != nil {
 				c.Sfx.Stop()
 			}
 		}
 		c.mu.Unlock()
+		if disconnectedToast != "" {
+			c.Toast(disconnectedToast, "error")
+		}
 		c.bump()
 
 	case backend.EventReady:
@@ -706,6 +728,7 @@ func (c *AppController) handleRealtimeEvent(ev backend.RealtimeEvent) {
 			c.agentID = ev.AgentID
 		}
 		c.lastError = ""
+		c.lastSendError = ""
 		c.mu.Unlock()
 		if c.Duplex != nil && ev.AudioParams.SampleRate > 0 {
 			c.Duplex.ConfigurePlayback(ev.AudioParams.SampleRate)
@@ -743,29 +766,41 @@ func (c *AppController) handleRealtimeEvent(ev backend.RealtimeEvent) {
 		go c.MCPEndpoint.Handle(context.Background(), ev.MCPPayload)
 
 	case backend.EventServerError:
-		c.clearAwaitTimer()
+		msg := friendlyRealtimeError(ev.Text)
 		c.mu.Lock()
+		c.clearAwaitTimerLocked()
 		c.awaitingReply = false
 		c.speaking = false
 		c.reviewing = false
-		c.lastError = ev.Text
+		c.failPendingAssistantLocked()
+		c.lastError = msg
+		c.lastSendError = msg
 		c.mu.Unlock()
-		if ev.Text != "" {
-			c.Toast(ev.Text, "error")
+		if msg != "" {
+			c.Toast(msg, "error")
 		}
 		c.bump()
 
 	case backend.EventError:
+		msg := friendlyRealtimeError(ev.Text)
 		c.mu.Lock()
-		c.lastError = ev.Text
+		c.lastError = msg
+		if ev.Fatal {
+			c.clearAwaitTimerLocked()
+			c.awaitingReply = false
+			c.speaking = false
+			c.failPendingAssistantLocked()
+			c.lastSendError = msg
+		}
 		c.mu.Unlock()
-		if ev.Fatal && ev.Text != "" {
-			c.Toast(ev.Text, "error")
+		if ev.Fatal && msg != "" {
+			c.Toast(msg, "error")
 		}
 		c.bump()
 
 	case backend.EventGoodbye:
 		c.mu.Lock()
+		c.clearAwaitTimerLocked()
 		c.speaking = false
 		c.awaitingReply = false
 		c.mu.Unlock()
@@ -829,6 +864,47 @@ func (c *AppController) applyEmotion(emo stage.Emotion) {
 	c.bump()
 }
 
+func isSendableConnectionState(st wsclient.ConnectionState) bool {
+	switch st {
+	case wsclient.StateConnected, wsclient.StateConnecting, wsclient.StateHandshaking, wsclient.StateReconnecting:
+		return true
+	default:
+		return false
+	}
+}
+
+func friendlyRealtimeError(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "read local config") || (strings.Contains(lower, "config.json") && strings.Contains(lower, "no such file")) {
+		return "本地直连配置文件未找到，请通过 -config 参数或在设置页配置本地 JSON 路径"
+	}
+	if strings.Contains(lower, "local session not connected") {
+		return "本地直连会话未建立，请检查本地配置文件后重试"
+	}
+	return trimmed
+}
+
+// PermissionsSeen reports whether the user has already passed the first-run permissions screen.
+func (c *AppController) PermissionsSeen() bool {
+	if c == nil || c.KV == nil {
+		return false
+	}
+	v, ok := c.KV.GetString(permissionsSeenKey)
+	return ok && strings.TrimSpace(v) != ""
+}
+
+// MarkPermissionsSeen records that the user has seen the permissions screen.
+func (c *AppController) MarkPermissionsSeen() {
+	if c == nil || c.KV == nil {
+		return
+	}
+	c.KV.SetString(permissionsSeenKey, "1")
+}
+
 // ---------------------------------------------------------------- Messaging, Voice, Regenerate, Guest Mode
 
 func (c *AppController) SendText(text string, suppressTTS bool) error {
@@ -839,6 +915,9 @@ func (c *AppController) SendText(text string, suppressTTS bool) error {
 
 	// 1. Local zero-cost nullpo easter egg (works offline & in guest mode!)
 	if IsNullpo(trimmed) {
+		c.mu.Lock()
+		c.lastSendError = ""
+		c.mu.Unlock()
 		c.appendMessage("user", trimmed, false, nil)
 		egg := TriggerNullpo(c.KV)
 		c.appendMessage("assistant", egg.Text, false, nil)
@@ -849,20 +928,48 @@ func (c *AppController) SendText(text string, suppressTTS bool) error {
 		return nil
 	}
 
-	// 2. Guest mode (unauthenticated in Cloud mode): local Kurisu voice line response
-	if c.Prefs.Get().BackendMode == backend.ModeCloud && !c.Auth.IsLoggedIn() {
+	p := c.Prefs.Get()
+
+	// 2. Guest mode (unauthenticated in Cloud mode): surface clear error and never silently hang.
+	if p.BackendMode == backend.ModeCloud && !c.Auth.IsLoggedIn() {
+		msg := "请先登录账号后再发送消息（或切换本地直连模式）"
+		c.mu.Lock()
+		c.awaitingReply = false
+		c.clearAwaitTimerLocked()
+		c.lastError = msg
+		c.lastSendError = msg
+		c.mu.Unlock()
 		c.appendMessage("user", trimmed, false, nil)
-		c.PlayGuestGreeting()
-		return nil
+		c.Toast(msg, "error")
+		c.bump()
+		return fmt.Errorf("%s", msg)
 	}
 
 	c.mu.Lock()
 	tr := c.transport
+	conn := c.connection
+	if tr == nil || !isSendableConnectionState(conn) {
+		msg := "实时服务未连接，请检查网络或重新连接后重试"
+		if p.BackendMode == backend.ModeLocal {
+			msg = "本地直连未连接，请检查本地配置文件路径后重试"
+		}
+		c.awaitingReply = false
+		c.clearAwaitTimerLocked()
+		c.lastError = msg
+		c.lastSendError = msg
+		c.mu.Unlock()
+		c.appendMessage("user", trimmed, false, nil)
+		c.Toast(msg, "error")
+		c.bump()
+		return fmt.Errorf("transport not connected (%s)", conn)
+	}
 	c.lastUserAt = time.Now()
+	c.lastError = ""
+	c.lastSendError = ""
 	c.awaitingReply = true
 	c.abortedUntil = time.Time{}
 	c.turnsSinceRev++
-	needReview := c.Prefs.Get().SelfReview && c.turnsSinceRev >= selfReviewTurns
+	needReview := p.SelfReview && c.turnsSinceRev >= selfReviewTurns
 	if needReview {
 		c.turnsSinceRev = 0
 	}
@@ -870,13 +977,8 @@ func (c *AppController) SendText(text string, suppressTTS bool) error {
 	c.mu.Unlock()
 
 	c.appendMessage("user", trimmed, false, nil)
-	if tr == nil {
-		c.Toast("实时服务未连接，请稍后重试", "error")
-		return fmt.Errorf("transport not connected")
-	}
 
 	diary := c.buildDiaryContext()
-	p := c.Prefs.Get()
 	var personaPtr *string
 	if strings.TrimSpace(p.UserPersona) != "" {
 		v := strings.TrimSpace(p.UserPersona)
@@ -889,19 +991,62 @@ func (c *AppController) SendText(text string, suppressTTS bool) error {
 		UserPersona:  personaPtr,
 		DiaryContext: diary,
 	})
+	if err != nil {
+		msg := friendlyRealtimeError(err.Error())
+		if msg == "" {
+			msg = "发送失败，请重试"
+		}
+		c.mu.Lock()
+		c.awaitingReply = false
+		c.clearAwaitTimerLocked()
+		c.lastError = msg
+		c.lastSendError = msg
+		c.mu.Unlock()
+		c.Toast(msg, "error")
+		c.bump()
+		return err
+	}
 	c.scheduleIdleGreeting()
 	if needReview {
 		go c.triggerSilentSelfReview()
 	}
-	return err
+	return nil
 }
 
 func (c *AppController) SendImage(jpegBytes []byte, prompt string, suppressTTS bool) error {
 	if len(jpegBytes) == 0 {
 		return nil
 	}
+	p := c.Prefs.Get()
+	if p.BackendMode == backend.ModeCloud && !c.Auth.IsLoggedIn() {
+		msg := "请先登录账号后再发送图片"
+		c.mu.Lock()
+		c.awaitingReply = false
+		c.clearAwaitTimerLocked()
+		c.lastError = msg
+		c.lastSendError = msg
+		c.mu.Unlock()
+		c.Toast(msg, "error")
+		c.bump()
+		return fmt.Errorf("%s", msg)
+	}
+
 	c.mu.Lock()
 	tr := c.transport
+	conn := c.connection
+	if tr == nil || !isSendableConnectionState(conn) {
+		msg := "实时服务未连接，无法发送图片"
+		c.awaitingReply = false
+		c.clearAwaitTimerLocked()
+		c.lastError = msg
+		c.lastSendError = msg
+		c.mu.Unlock()
+		c.Toast(msg, "error")
+		c.bump()
+		return fmt.Errorf("transport not connected")
+	}
+	c.lastError = ""
+	c.lastSendError = ""
 	c.awaitingReply = true
 	c.abortedUntil = time.Time{}
 	c.armAwaitTimerLocked()
@@ -912,21 +1057,42 @@ func (c *AppController) SendImage(jpegBytes []byte, prompt string, suppressTTS b
 		label = "[图片]"
 	}
 	c.appendMessage("user", label, false, jpegBytes)
-	if tr == nil {
-		return fmt.Errorf("transport not connected")
-	}
-	return tr.SendImage(backend.ImageTurn{
+	err := tr.SendImage(backend.ImageTurn{
 		JPEG:        jpegBytes,
 		Format:      "jpeg",
 		Text:        strings.TrimSpace(prompt),
 		SuppressTTS: suppressTTS,
 	})
+	if err != nil {
+		msg := friendlyRealtimeError(err.Error())
+		c.mu.Lock()
+		c.awaitingReply = false
+		c.clearAwaitTimerLocked()
+		c.lastError = msg
+		c.lastSendError = msg
+		c.mu.Unlock()
+		c.Toast(msg, "error")
+		c.bump()
+	}
+	return err
 }
 
 // RegenerateLast uses cyber-spirit-server's native type:"regenerate" protocol.
 func (c *AppController) RegenerateLast(suppressTTS bool) error {
 	c.mu.Lock()
 	tr := c.transport
+	conn := c.connection
+	if tr == nil || !isSendableConnectionState(conn) {
+		msg := "实时服务未连接，无法重新生成"
+		c.awaitingReply = false
+		c.clearAwaitTimerLocked()
+		c.lastError = msg
+		c.lastSendError = msg
+		c.mu.Unlock()
+		c.Toast(msg, "error")
+		c.bump()
+		return fmt.Errorf("transport not connected")
+	}
 	var lastAssistAt int64
 	var msgID string
 	for i := len(c.messages) - 1; i >= 0; i-- {
@@ -937,6 +1103,8 @@ func (c *AppController) RegenerateLast(suppressTTS bool) error {
 			break
 		}
 	}
+	c.lastError = ""
+	c.lastSendError = ""
 	c.awaitingReply = true
 	c.armAwaitTimerLocked()
 	c.mu.Unlock()
@@ -945,13 +1113,22 @@ func (c *AppController) RegenerateLast(suppressTTS bool) error {
 		c.SessionLog.MarkAssistantReplaced(lastAssistAt)
 	}
 	c.bump()
-	if tr == nil {
-		return fmt.Errorf("transport not connected")
-	}
-	return tr.SendRegenerate(backend.RegenerateTurn{
+	err := tr.SendRegenerate(backend.RegenerateTurn{
 		MessageID:   msgID,
 		SuppressTTS: suppressTTS,
 	})
+	if err != nil {
+		msg := friendlyRealtimeError(err.Error())
+		c.mu.Lock()
+		c.awaitingReply = false
+		c.clearAwaitTimerLocked()
+		c.lastError = msg
+		c.lastSendError = msg
+		c.mu.Unlock()
+		c.Toast(msg, "error")
+		c.bump()
+	}
+	return err
 }
 
 // Abort interrupts active speech/generation and opens the 2.5s silence drop window.
@@ -1188,6 +1365,7 @@ func (c *AppController) PlayGuestGreeting() {
 func (c *AppController) ClearChat() {
 	c.mu.Lock()
 	c.messages = nil
+	c.lastSendError = ""
 	c.mu.Unlock()
 	c.SessionLog.Clear()
 	c.bump()
@@ -1374,17 +1552,29 @@ func (c *AppController) finalizePendingAssistantLocked() {
 	}
 }
 
+func (c *AppController) failPendingAssistantLocked() {
+	if n := len(c.messages); n > 0 && c.messages[n-1].Role == "assistant" && c.messages[n-1].Pending {
+		c.messages[n-1].Pending = false
+		c.messages[n-1].Failed = true
+	}
+}
+
 func (c *AppController) armAwaitTimerLocked() {
 	c.clearAwaitTimerLocked()
 	c.awaitTimer = time.AfterFunc(awaitingReplyFuse, func() {
+		msg := "等待回复超时，请检查网络后重试"
 		c.mu.Lock()
 		if !c.awaitingReply {
 			c.mu.Unlock()
 			return
 		}
 		c.awaitingReply = false
+		c.awaitTimer = nil
+		c.failPendingAssistantLocked()
+		c.lastError = msg
+		c.lastSendError = msg
 		c.mu.Unlock()
-		c.Toast("等待回复超时，请重试", "error")
+		c.Toast(msg, "error")
 		c.bump()
 	})
 }

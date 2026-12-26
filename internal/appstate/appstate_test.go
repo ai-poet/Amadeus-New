@@ -228,6 +228,8 @@ type fakeTransport struct {
 	events   chan backend.RealtimeEvent
 	frames   []fakeVideoFrame
 	controls []string
+	sendErr  error
+	texts    []backend.TextTurn
 }
 
 func newFakeTransport() *fakeTransport {
@@ -240,7 +242,13 @@ func (f *fakeTransport) Disconnect() error                                      
 func (f *fakeTransport) ReconnectNow() error                                        { return nil }
 func (f *fakeTransport) SetListenMode(wsclient.ListenMode)                          {}
 func (f *fakeTransport) SendListen(string, wsclient.ListenMode, *string) error      { return nil }
-func (f *fakeTransport) SendText(backend.TextTurn) error                            { return nil }
+func (f *fakeTransport) SendText(turn backend.TextTurn) error {
+	f.mu.Lock()
+	f.texts = append(f.texts, turn)
+	err := f.sendErr
+	f.mu.Unlock()
+	return err
+}
 func (f *fakeTransport) SendRegenerate(backend.RegenerateTurn) error                { return nil }
 func (f *fakeTransport) SendImage(backend.ImageTurn) error                          { return nil }
 func (f *fakeTransport) SendAudioPCM16([]int16) error                               { return nil }
@@ -388,5 +396,149 @@ func TestSkinStoreSelectSuccessAndFailureRollback(t *testing.T) {
 	}
 	if store.Current() != stage.SkinDefault {
 		t.Fatalf("guest skin not updated: %q", store.Current())
+	}
+}
+
+func TestSendTextGuestAndDisconnectedSurfacesErrorAndNeverHangs(t *testing.T) {
+	// 1. Unauthenticated Cloud mode (guest) -> error + toast, no awaitingReply, user message kept.
+	ctrl := NewAppController(ControllerOptions{KV: &memKV{}, DataDir: t.TempDir()})
+	defer ctrl.Close()
+
+	if err := ctrl.SendText("ping test 123", true); err == nil {
+		t.Fatal("guest cloud SendText must return error instead of silent wait")
+	}
+	snap := ctrl.Snapshot()
+	if snap.AwaitingReply {
+		t.Fatal("guest cloud SendText must not leave AwaitingReply=true")
+	}
+	if snap.LastSendError == "" {
+		t.Fatal("guest cloud SendText must populate LastSendError")
+	}
+	if len(snap.Toasts) == 0 || snap.Toasts[len(snap.Toasts)-1].Kind != "error" {
+		t.Fatalf("expected error toast, got %+v", snap.Toasts)
+	}
+	if len(snap.Messages) != 1 || snap.Messages[0].Text != "ping test 123" {
+		t.Fatalf("user message should be preserved in timeline, got %+v", snap.Messages)
+	}
+
+	// 2. Local direct mode with nil/failed transport -> clear Chinese error, no awaitingReply.
+	ctrl.Prefs.Update(func(p *AppPrefs) { p.BackendMode = backend.ModeLocal })
+	if err := ctrl.SendText("hello local", true); err == nil {
+		t.Fatal("disconnected local SendText must return error")
+	}
+	snap = ctrl.Snapshot()
+	if snap.AwaitingReply {
+		t.Fatal("disconnected local SendText must not leave AwaitingReply=true")
+	}
+	if !strings.Contains(snap.LastSendError, "本地直连") {
+		t.Fatalf("expected Chinese local-mode error, got %q", snap.LastSendError)
+	}
+
+	// 3. Transport SendText returns an error -> resets awaitingReply and surfaces error.
+	ft := newFakeTransport()
+	ft.sendErr = os.ErrClosed
+	ctrl.mu.Lock()
+	ctrl.transport = ft
+	ctrl.connection = wsclient.StateConnected
+	ctrl.mu.Unlock()
+
+	if err := ctrl.SendText("hello fail", true); err == nil {
+		t.Fatal("expected error from failing transport.SendText")
+	}
+	snap = ctrl.Snapshot()
+	if snap.AwaitingReply {
+		t.Fatal("failed transport.SendText must reset AwaitingReply")
+	}
+	if snap.LastSendError == "" {
+		t.Fatal("failed transport.SendText must set LastSendError")
+	}
+
+	// 4. Fatal EventError (missing local config) & EventState(StateFailed) clear awaitingReply & pending bubble.
+	ft.sendErr = nil
+	if err := ctrl.SendText("trigger wait", true); err != nil {
+		t.Fatalf("SendText failed unexpectedly: %v", err)
+	}
+	ctrl.mu.Lock()
+	ctrl.appendOrConcatAssistantLocked("半句回复")
+	ctrl.mu.Unlock()
+
+	ctrl.handleRealtimeEvent(backend.RealtimeEvent{
+		Kind:  backend.EventError,
+		Text:  "read local config: open /root/.amadeus/config.json: no such file or directory",
+		Fatal: true,
+	})
+	snap = ctrl.Snapshot()
+	if snap.AwaitingReply {
+		t.Fatal("fatal EventError must clear AwaitingReply")
+	}
+	if !strings.Contains(snap.LastSendError, "本地直连配置文件") {
+		t.Fatalf("expected friendly Chinese local config error, got %q", snap.LastSendError)
+	}
+	last := snap.Messages[len(snap.Messages)-1]
+	if last.Role != "assistant" || last.Pending || !last.Failed {
+		t.Fatalf("pending assistant should be marked Failed on fatal error, got %+v", last)
+	}
+}
+
+func TestSendTextAwaitReplyFuseTimeout(t *testing.T) {
+	origFuse := awaitingReplyFuse
+	awaitingReplyFuse = 80 * time.Millisecond
+	defer func() { awaitingReplyFuse = origFuse }()
+
+	ctrl := NewAppController(ControllerOptions{KV: &memKV{}, DataDir: t.TempDir()})
+	defer ctrl.Close()
+	ctrl.Prefs.Update(func(p *AppPrefs) { p.BackendMode = backend.ModeLocal })
+
+	ft := newFakeTransport()
+	ctrl.mu.Lock()
+	ctrl.transport = ft
+	ctrl.connection = wsclient.StateConnected
+	ctrl.mu.Unlock()
+
+	if err := ctrl.SendText("wait timeout", true); err != nil {
+		t.Fatalf("SendText: %v", err)
+	}
+	if !ctrl.Snapshot().AwaitingReply {
+		t.Fatal("expected AwaitingReply=true immediately after SendText")
+	}
+	ctrl.mu.Lock()
+	ctrl.appendOrConcatAssistantLocked("流式一半")
+	ctrl.mu.Unlock()
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if !ctrl.Snapshot().AwaitingReply {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	snap := ctrl.Snapshot()
+	if snap.AwaitingReply {
+		t.Fatal("awaitingReplyFuse did not reset AwaitingReply")
+	}
+	if !strings.Contains(snap.LastSendError, "超时") {
+		t.Fatalf("expected timeout error in LastSendError, got %q", snap.LastSendError)
+	}
+	last := snap.Messages[len(snap.Messages)-1]
+	if last.Role != "assistant" || last.Pending || !last.Failed {
+		t.Fatalf("pending streaming bubble must be marked Failed after fuse timeout, got %+v", last)
+	}
+}
+
+func TestPermissionsSeenPersistence(t *testing.T) {
+	kv := &memKV{}
+	ctrl := NewAppController(ControllerOptions{KV: kv, DataDir: t.TempDir()})
+	defer ctrl.Close()
+
+	if ctrl.PermissionsSeen() {
+		t.Fatal("PermissionsSeen should default to false")
+	}
+	ctrl.MarkPermissionsSeen()
+	if !ctrl.PermissionsSeen() {
+		t.Fatal("PermissionsSeen should be true after MarkPermissionsSeen")
+	}
+	if raw, ok := kv.GetString(permissionsSeenKey); !ok || raw != "1" {
+		t.Fatalf("expected KV key %q = 1, got (%q, %v)", permissionsSeenKey, raw, ok)
 	}
 }

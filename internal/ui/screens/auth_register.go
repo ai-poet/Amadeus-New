@@ -9,6 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/nsgo-dev/nsgo/core"
 
+	"github.com/ai-poet/amadeus-system-new/internal/appstate"
+	"github.com/ai-poet/amadeus-system-new/internal/backend"
 	"github.com/ai-poet/amadeus-system-new/internal/cloudapi"
 	"github.com/ai-poet/amadeus-system-new/internal/ui/components"
 	"github.com/ai-poet/amadeus-system-new/internal/ui/theme"
@@ -117,14 +119,23 @@ func RegisterScreen(cx *core.Scope, d *Deps) core.Node {
 					refreshCaptcha()
 					return
 				}
+				d.Ctrl.Prefs.Update(func(pr *appstate.AppPrefs) { pr.BackendMode = backend.ModeCloud })
 				d.Ctrl.Toast("注册成功，已自动登录", "success")
-				go func() { _ = d.Ctrl.EnsureSession(context.Background(), "") }()
-				d.PopToRoot()
+				go func() {
+					d.Ctrl.Skin.Sync(context.Background())
+					_ = d.Ctrl.EnsureSession(context.Background(), "")
+					d.Ctrl.SyncNativeAlarms(context.Background())
+				}()
+				NavigatePostAuth(d)
 			})
 		}()
 	}
 
-	return components.PageShell("注册账号", d.Pop, nil,
+	return core.View{
+		TestID: "am-screen-register",
+		Style:  core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+		Children: []core.Node{
+			components.PageShell("注册账号", d.Pop, nil,
 		components.AmEmphasisCard(
 			core.Input{TestID: "am-reg-username", Placeholder: "用户名", Value: func() string { return username.Get() }, OnChange: func(v string) { username.Set(v) }, Style: theme.InputStyle()},
 			core.Input{TestID: "am-reg-email", Placeholder: "邮箱地址", Value: func() string { return email.Get() }, OnChange: func(v string) { email.Set(v) }, Style: theme.InputStyle()},
@@ -180,5 +191,7 @@ func RegisterScreen(cx *core.Scope, d *Deps) core.Node {
 			},
 			components.AmButton("完成注册", components.ButtonPrimary, submit, "am-reg-submit"),
 		),
-	)
+			),
+		},
+	}
 }

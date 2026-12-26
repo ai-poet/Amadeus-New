@@ -544,6 +544,83 @@ func AmListRow(title, subtitle, trailing string, onPress func(), testID ...strin
 	}
 }
 
+// AmListRowFunc renders a touch-friendly pressable row with a reactive trailing value.
+func AmListRowFunc(title, subtitle string, trailing func() string, onPress func(), testID ...string) core.Node {
+	tid := ""
+	if len(testID) > 0 {
+		tid = testID[0]
+	}
+	leftKids := []core.Node{
+		core.Text{
+			Content: title,
+			Style: core.Style{
+				Color:      theme.TextHi,
+				FontFamily: theme.FontSans,
+				FontSize:   14,
+				FontWeight: core.FontWeightMedium,
+			},
+		},
+	}
+	if subtitle != "" {
+		leftKids = append(leftKids, core.Text{
+			Content: subtitle,
+			Style: core.Style{
+				Color:      theme.Text2,
+				FontFamily: theme.FontSans,
+				FontSize:   12,
+			},
+		})
+	}
+	rightKids := []core.Node{}
+	if trailing != nil {
+		rightKids = append(rightKids, core.Text{
+			ContentFunc: trailing,
+			Style: core.Style{
+				Color:      theme.Amber,
+				FontFamily: theme.FontMono,
+				FontSize:   12,
+			},
+		})
+	}
+	if onPress != nil {
+		rightKids = append(rightKids, core.Text{
+			Content: "›",
+			Style: core.Style{
+				Color:    theme.Text3,
+				FontSize: 18,
+			},
+		})
+	}
+	return core.View{
+		TestID: tid,
+		Role:   core.RoleButton,
+		Style: core.Style{
+			Direction:      core.Row,
+			AlignItems:     core.AlignCenter,
+			JustifyContent: core.JustifySpaceBetween,
+			Padding:        core.Symmetric(10, 4),
+			BorderColor:    theme.Line,
+			Borders:        core.Edges{Bottom: 1},
+			Gap:            10,
+		},
+		OnPress: func(core.PressEvent) {
+			if onPress != nil {
+				onPress()
+			}
+		},
+		Children: []core.Node{
+			core.View{
+				Style:    core.Style{Direction: core.Column, Gap: 2, FlexGrow: 1},
+				Children: leftKids,
+			},
+			core.View{
+				Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+				Children: rightKids,
+			},
+		},
+	}
+}
+
 // AmSwitchRow renders a setting row with a reactive native ui.Switch.
 func AmSwitchRow(title, subtitle string, checked func() bool, onChange func(bool), testID ...string) core.Node {
 	tid := ""
@@ -591,6 +668,59 @@ func AmSwitchRow(title, subtitle string, checked func() bool, onChange func(bool
 				Label:    title,
 				Checked:  checked,
 				OnChange: onChange,
+			},
+		},
+	}
+}
+
+// AmSwitchRowDisabled renders a muted, non-interactive setting row for unshipped/locked capabilities.
+func AmSwitchRowDisabled(title, subtitle string, checked func() bool, testID ...string) core.Node {
+	tid := ""
+	if len(testID) > 0 {
+		tid = testID[0]
+	}
+	leftKids := []core.Node{
+		core.Text{
+			Content: title,
+			Style: core.Style{
+				Color:      theme.Text2,
+				FontFamily: theme.FontSans,
+				FontSize:   14,
+				FontWeight: core.FontWeightMedium,
+			},
+		},
+	}
+	if subtitle != "" {
+		leftKids = append(leftKids, core.Text{
+			Content: subtitle,
+			Style: core.Style{
+				Color:      theme.Text3,
+				FontFamily: theme.FontSans,
+				FontSize:   12,
+			},
+		})
+	}
+	return core.View{
+		Style: core.Style{
+			Direction:      core.Row,
+			AlignItems:     core.AlignCenter,
+			JustifyContent: core.JustifySpaceBetween,
+			Padding:        core.Symmetric(8, 2),
+			BorderColor:    theme.Line,
+			Borders:        core.Edges{Bottom: 1},
+			Gap:            12,
+			Opacity:        core.Alpha(0.7),
+		},
+		Children: []core.Node{
+			core.View{
+				Style:    core.Style{Direction: core.Column, Gap: 2, FlexGrow: 1},
+				Children: leftKids,
+			},
+			ui.Switch{
+				TestID:   tid,
+				Label:    title,
+				Checked:  checked,
+				Disabled: func() bool { return true },
 			},
 		},
 	}

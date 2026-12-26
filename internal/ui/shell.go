@@ -65,6 +65,7 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 	nav := base.NewNav(cx, Route{Name: RouteStage})
 	drawerOpen := core.NewSignal(cx, false)
 	skinPicker := core.NewSignal(cx, screens.SkinPickerState{})
+	guestGateOpen := core.NewSignal(cx, false)
 	bootVisible := core.NewSignal(cx, !opts.SkipBoot && !cx.Env().ReduceMotion())
 	stageCache := stage.NewAssetImageCache(cx)
 	stageEngineSig := core.NewSignal[*stage.Engine](cx, nil)
@@ -223,6 +224,10 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 			skinPicker.Set(next)
 			return true
 		}
+		if guestGateOpen.GetUntracked() {
+			guestGateOpen.Set(false)
+			return true
+		}
 		if drawerOpen.GetUntracked() {
 			drawerOpen.Set(false)
 			return true
@@ -238,6 +243,10 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 	cx.OnKey("escape", func() {
 		if next, handled := skinPicker.GetUntracked().ClosePanel(); handled {
 			skinPicker.Set(next)
+			return
+		}
+		if guestGateOpen.GetUntracked() {
+			guestGateOpen.Set(false)
 			return
 		}
 		if drawerOpen.GetUntracked() {
@@ -278,12 +287,13 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 	}
 
 	deps := &screens.Deps{
-		Ctrl:        ctrl,
-		Snap:        snapSig,
-		StageEngine: stageEngineSig,
-		StageCache:  stageCache,
-		DrawerOpen:  drawerOpen,
-		SkinPicker:  skinPicker,
+		Ctrl:          ctrl,
+		Snap:          snapSig,
+		StageEngine:   stageEngineSig,
+		StageCache:    stageCache,
+		DrawerOpen:    drawerOpen,
+		SkinPicker:    skinPicker,
+		GuestGateOpen: guestGateOpen,
 		Push: func(name string, param ...string) {
 			p := ""
 			if len(param) > 0 {

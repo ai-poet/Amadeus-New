@@ -1,6 +1,8 @@
 package main
 
 import (
+	"strings"
+
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 
@@ -12,10 +14,28 @@ import (
 )
 
 type appOptions struct {
+	ConfigPath      string
 	NoTray          bool
 	SkipBoot        bool
 	SkipAutoConnect bool
 	Desktop         *desktopRuntime
+}
+
+// applyConfigPathPrefs seeds AppPrefs.LocalConfigPath from the CLI -config flag
+// when no explicit local config path has been saved in prefs yet.
+func applyConfigPathPrefs(prefs *appstate.PrefsStore, configPath string) {
+	path := strings.TrimSpace(configPath)
+	if prefs == nil || path == "" {
+		return
+	}
+	if strings.TrimSpace(prefs.Get().LocalConfigPath) != "" {
+		return
+	}
+	prefs.Update(func(p *appstate.AppPrefs) {
+		if strings.TrimSpace(p.LocalConfigPath) == "" {
+			p.LocalConfigPath = path
+		}
+	})
 }
 
 // reminderStarter is the subset of the reminder service the desktop lifecycle drives.
@@ -68,6 +88,7 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			Camera:  cam,
 			Desktop: opts.Desktop.Hooks(),
 		})
+		applyConfigPathPrefs(ctrl.Prefs, opts.ConfigPath)
 
 		cx.Cleanup(func() {
 			cam.Stop()

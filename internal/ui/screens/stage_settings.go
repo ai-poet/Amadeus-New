@@ -45,6 +45,9 @@ func StageSettingsScreen(cx *core.Scope, d *Deps) core.Node {
 			dp := d.Ctrl.StageBus.Display()
 			eng.SetAutoBlink(dp.AutoBlink)
 			eng.SetBreathing(dp.Breathing)
+			if sel := selectedEmotion.GetUntracked(); sel != "" && sel != stage.EmotionNeutral {
+				_ = eng.PreviewEmotion(sel)
+			}
 			previewEngSig.Set(eng)
 			if oldEng != nil {
 				oldEng.Destroy()
@@ -180,6 +183,9 @@ func StageSettingsScreen(cx *core.Scope, d *Deps) core.Node {
 				go func() {
 					if err := eng.PreviewEmotion(e); err != nil {
 						d.Ctrl.Toast("切换表情失败："+err.Error(), "error")
+					}
+					if mainEng := d.Ctrl.StageBus.Engine(); mainEng != nil && mainEng != eng {
+						_ = mainEng.PreviewEmotion(e)
 					}
 				}()
 			},

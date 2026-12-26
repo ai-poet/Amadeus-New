@@ -8,6 +8,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 
+	"github.com/ai-poet/amadeus-system-new/internal/backend"
 	"github.com/ai-poet/amadeus-system-new/internal/stage"
 	"github.com/ai-poet/amadeus-system-new/internal/ui/components"
 	"github.com/ai-poet/amadeus-system-new/internal/ui/theme"
@@ -26,6 +27,20 @@ func StageScreen(cx *core.Scope, d *Deps) core.Node {
 	skinPicker := d.SkinPicker
 	if skinPicker == nil {
 		skinPicker = core.NewSignal(cx, SkinPickerState{})
+	}
+	guestGateOpen := d.GuestGateOpen
+	if guestGateOpen == nil {
+		guestGateOpen = core.NewSignal(cx, false)
+	}
+	isGuest := func() bool {
+		s := d.Snap.Get()
+		return !s.LoggedIn && s.Prefs.BackendMode == backend.ModeCloud
+	}
+	openGuestGate := func() {
+		guestGateOpen.Set(true)
+	}
+	closeGuestGate := func() {
+		guestGateOpen.Set(false)
 	}
 
 	openSkinPicker := func() {
@@ -67,6 +82,10 @@ func StageScreen(cx *core.Scope, d *Deps) core.Node {
 	})
 
 	doSend := func() {
+		if isGuest() {
+			openGuestGate()
+			return
+		}
 		text := strings.TrimSpace(draft.GetUntracked())
 		if text == "" {
 			return
@@ -76,6 +95,10 @@ func StageScreen(cx *core.Scope, d *Deps) core.Node {
 	}
 
 	submitDraft := func() {
+		if isGuest() {
+			openGuestGate()
+			return
+		}
 		if composing.GetUntracked() {
 			pendingSend.Set(true)
 			return
@@ -84,6 +107,10 @@ func StageScreen(cx *core.Scope, d *Deps) core.Node {
 	}
 
 	pickPhoto := func() {
+		if isGuest() {
+			openGuestGate()
+			return
+		}
 		cx.PickFiles(core.PickFilesOptions{
 			Types: []string{"image/*"},
 		}, func(files []core.File, err error) {
@@ -352,58 +379,122 @@ func StageScreen(cx *core.Scope, d *Deps) core.Node {
 		},
 	}
 
-	// Bottom composer row
-	composerRow := core.View{
-		Style: core.Style{
-			Direction:  core.Row,
-			AlignItems: core.AlignCenter,
-			Gap:        8,
-		},
-		Children: []core.Node{
-			components.AmButtonSmall("图", components.ButtonGhost, pickPhoto, "am-stage-photo"),
-			core.Input{
-				Ref:          inputRef,
-				TestID:       "am-stage-input",
-				Placeholder:  "说点什么…（试试输入 ぬるぽ）",
-				Value:        func() string { return draft.Get() },
-				Multiline:    false,
+	// Bottom composer row: gated in unauthenticated cloud guest mode (mirrors StageView.vue stage__input-gate).
+	composerRow := core.Show{
+		When: isGuest,
+		Then: func(cx *core.Scope) core.Node {
+			return core.View{
+				TestID: "am-stage-guest-gate",
+				Role:   core.RoleButton,
+				Label:  "登录后开始对话",
 				Style: core.Style{
-					FlexGrow:         1,
-					Background:       theme.Surface,
-					BorderWidth:      1,
-					BorderColor:      theme.LineGold,
-					CornerRadius:     theme.RadiusCard,
-					Color:            theme.TextHi,
-					PlaceholderColor: theme.Text3,
-					FontFamily:       theme.FontSans,
-					FontSize:         14,
-					Padding:          core.Symmetric(9, 12),
-					MinHeight:        core.Pt(42),
+					Direction:  core.Row,
+					AlignItems: core.AlignCenter,
+					Gap:        8,
 				},
-				OnChange: func(v string) { draft.Set(v) },
-				OnCompositionChange: func(c core.Composition) {
-					composing.Set(c.Composing)
-					if !c.Composing && pendingSend.GetUntracked() {
-						pendingSend.Set(false)
-						doSend()
-					}
+				OnPress: func(core.PressEvent) { openGuestGate() },
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{
+							FlexGrow:       1,
+							Background:     theme.Surface,
+							BorderWidth:    1,
+							BorderColor:    theme.LineGold,
+							CornerRadius:   theme.RadiusCard,
+							Padding:        core.Symmetric(10, 12),
+							MinHeight:      core.Pt(42),
+							JustifyContent: core.JustifyCenter,
+						},
+						Children: []core.Node{
+							core.Text{
+								Content: "登录后开始对话…",
+								Style: core.Style{
+									Color:      theme.Text3,
+									FontFamily: theme.FontSans,
+									FontSize:   14,
+								},
+							},
+						},
+					},
+					core.View{
+						Style: core.Style{
+							Background:     theme.GoldSoft,
+							BorderWidth:    1,
+							BorderColor:    theme.LineGold,
+							CornerRadius:   theme.RadiusChip,
+							Padding:        core.Symmetric(8, 12),
+							JustifyContent: core.JustifyCenter,
+							AlignItems:     core.AlignCenter,
+						},
+						Children: []core.Node{
+							core.Text{
+								Content: "登录",
+								Style: core.Style{
+									Color:      theme.Gold,
+									FontFamily: theme.FontMono,
+									FontSize:   12,
+									FontWeight: core.FontWeightMedium,
+								},
+							},
+						},
+					},
 				},
-				OnSubmit: func(string) { submitDraft() },
-			},
-			core.Show{
-				When: func() bool {
-					s := d.Snap.Get()
-					return s.Speaking || s.AwaitingReply
+			}
+		},
+		Else: func(cx *core.Scope) core.Node {
+			return core.View{
+				Style: core.Style{
+					Direction:  core.Row,
+					AlignItems: core.AlignCenter,
+					Gap:        8,
 				},
-				Then: func(cx *core.Scope) core.Node {
-					return components.AmButtonSmall("打断", components.ButtonDanger, func() {
-						d.Ctrl.Abort("user_interrupt")
-					}, "am-stage-abort")
+				Children: []core.Node{
+					components.AmButtonSmall("图", components.ButtonGhost, pickPhoto, "am-stage-photo"),
+					core.Input{
+						Ref:         inputRef,
+						TestID:      "am-stage-input",
+						Placeholder: "说点什么…（试试输入 ぬるぽ）",
+						Value:       func() string { return draft.Get() },
+						Multiline:   false,
+						Style: core.Style{
+							FlexGrow:         1,
+							Background:       theme.Surface,
+							BorderWidth:      1,
+							BorderColor:      theme.LineGold,
+							CornerRadius:     theme.RadiusCard,
+							Color:            theme.TextHi,
+							PlaceholderColor: theme.Text3,
+							FontFamily:       theme.FontSans,
+							FontSize:         14,
+							Padding:          core.Symmetric(9, 12),
+							MinHeight:        core.Pt(42),
+						},
+						OnChange: func(v string) { draft.Set(v) },
+						OnCompositionChange: func(c core.Composition) {
+							composing.Set(c.Composing)
+							if !c.Composing && pendingSend.GetUntracked() {
+								pendingSend.Set(false)
+								doSend()
+							}
+						},
+						OnSubmit: func(string) { submitDraft() },
+					},
+					core.Show{
+						When: func() bool {
+							s := d.Snap.Get()
+							return s.Speaking || s.AwaitingReply
+						},
+						Then: func(cx *core.Scope) core.Node {
+							return components.AmButtonSmall("打断", components.ButtonDanger, func() {
+								d.Ctrl.Abort("user_interrupt")
+							}, "am-stage-abort")
+						},
+						Else: func(cx *core.Scope) core.Node {
+							return components.AmButtonSmall("发送", components.ButtonPrimary, submitDraft, "am-stage-send")
+						},
+					},
 				},
-				Else: func(cx *core.Scope) core.Node {
-					return components.AmButtonSmall("发送", components.ButtonPrimary, submitDraft, "am-stage-send")
-				},
-			},
+			}
 		},
 	}
 
@@ -522,6 +613,32 @@ func StageScreen(cx *core.Scope, d *Deps) core.Node {
 		skinOptionNodes...,
 	)
 
+	guestLoginDialog := components.AmModal(
+		func() bool { return guestGateOpen.Get() },
+		"登录后开始对话",
+		closeGuestGate,
+		nil,
+		"am-guest-login-dialog",
+		core.Text{
+			Content: "登录账号后即可发送消息、语音交流并保存对话记录。",
+			Style: core.Style{
+				Color:      theme.Text2,
+				FontFamily: theme.FontSans,
+				FontSize:   13,
+			},
+		},
+		core.View{
+			Style: core.Style{Direction: core.Row, Gap: 10, JustifyContent: core.JustifyEnd, Margin: core.Edges{Top: 6}},
+			Children: []core.Node{
+				components.AmButtonSmall("取消", components.ButtonGhost, closeGuestGate, "am-guest-login-cancel"),
+				components.AmButtonSmall("去登录", components.ButtonPrimary, func() {
+					closeGuestGate()
+					d.Push("login")
+				}, "am-guest-login-confirm"),
+			},
+		},
+	)
+
 	_ = fmt.Sprintf
 	return core.View{
 		TestID: "am-screen-stage",
@@ -538,6 +655,7 @@ func StageScreen(cx *core.Scope, d *Deps) core.Node {
 			rightRail,
 			bottomDock,
 			skinPickerModal,
+			guestLoginDialog,
 		},
 	}
 }

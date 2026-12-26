@@ -69,12 +69,16 @@ func LoginScreen(cx *core.Scope, d *Deps) core.Node {
 					_ = d.Ctrl.EnsureSession(context.Background(), "")
 					d.Ctrl.SyncNativeAlarms(context.Background())
 				}()
-				d.PopToRoot()
+				NavigatePostAuth(d)
 			})
 		}()
 	}
 
-	return components.PageShell("登录 AMADEUS", d.Pop, nil,
+	return core.View{
+		TestID: "am-screen-login",
+		Style:  core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+		Children: []core.Node{
+			components.PageShell("登录 AMADEUS", d.Pop, nil,
 		core.View{
 			Style: core.Style{Direction: core.Column, AlignItems: core.AlignCenter, Padding: core.Symmetric(12, 0), Gap: 8},
 			Children: []core.Node{
@@ -173,5 +177,7 @@ func LoginScreen(cx *core.Scope, d *Deps) core.Node {
 				d.PopToRoot()
 			}, "am-switch-local-mode"),
 		),
-	)
+			),
+		},
+	}
 }

@@ -85,9 +85,7 @@ func SystemScreen(cx *core.Scope, d *Deps) core.Node {
 					components.AmSwitchRow("屏幕查看能力 (P3-P1)", "允许模型在授权下读取桌面画面", func() bool { return capsSig.Get().ScreenCapture.Enabled }, func(on bool) {
 						updateCaps(func(c *config.SystemCapabilities) { c.ScreenCapture.Enabled = on })
 					}),
-					components.AmSwitchRow("输入控制能力 (P3-P2)", "允许模型在授权下模拟桌面键鼠输入", func() bool { return capsSig.Get().InputControl.Enabled }, func(on bool) {
-						updateCaps(func(c *config.SystemCapabilities) { c.InputControl.Enabled = on })
-					}),
+					components.AmSwitchRowDisabled("输入控制能力 (P3-P2)", "P3-P2 尚未交付，暂不可用", func() bool { return false }, "am-system-input-control"),
 					components.AmListRow("打开本地提醒管理", "查看或新建桌面端定时提醒", "", func() { d.Push("reminders") }),
 				)
 			},

@@ -31,6 +31,30 @@ For detailed documentation, please visit: [Amadeus System Documentation Center](
 
 ## 🚀 Development Guide
 
+### Native NSGo Client
+
+The pure-Go native client lives in `cmd/amadeus-nsgo` (powered by NSGo) and targets macOS, Windows, Linux, iOS, and Android.
+
+1. **Run in development mode** (hot reload, bundles `resources/` automatically)
+   ```bash
+   cd cmd/amadeus-nsgo
+   go tool nsgo dev
+   ```
+
+2. **Build a packaged release** (flattens `resources/` beside the executable automatically)
+   ```bash
+   cd cmd/amadeus-nsgo
+   # Linux x64 (or macos_arm64 / windows_x64)
+   go tool nsgo build -target linux_x64
+   ```
+
+3. **Asset layout when using plain `go build`**
+   NSGo resolves `asset:` URIs relative to the **executable's directory**. Plain `go build -o ./amadeus-nsgo ./cmd/amadeus-nsgo` does not bundle assets, which causes a black stage or missing sprites/audio at runtime. When running a plain `go build` binary, flatten the contents of `cmd/amadeus-nsgo/resources/*` (`sprites/`, `brand/`, `ui/`, `audio/`) directly beside the executable.
+
+4. **Runtime flags**
+   - `-config <path>`: path to the local JSON configuration file (defaults to `~/.amadeus/config.json`) for local direct mode and desktop reminders/MCP services.
+   - `-no-tray`: disable the desktop system tray and hide-on-close behavior.
+
 ### Frontend Development Setup
 
 1. **Clone the project**

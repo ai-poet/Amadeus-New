@@ -32,7 +32,8 @@ func main() {
 	defer rt.Close()
 
 	nsgo.Run(makeApp(appOptions{
-		NoTray:  *noTray,
-		Desktop: rt,
+		ConfigPath: *configPath,
+		NoTray:     *noTray,
+		Desktop:    rt,
 	}), nsgo.WindowSize(430, 900))
 }

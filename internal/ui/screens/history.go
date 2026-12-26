@@ -88,7 +88,16 @@ func HistoryScreen(cx *core.Scope, d *Deps) core.Node {
 					components.AmButtonSmall("←", components.ButtonGhost, d.Pop, "am-history-back"),
 					components.AmStatusDot(func() wsclient.ConnectionState { return d.Snap.Get().Connection }),
 					core.Text{
-						Content: "RINE · 牧瀬红莉栖",
+						ContentFunc: func() string {
+							s := d.Snap.Get()
+							if s.AwaitingReply && !s.Speaking {
+								return "RINE · 思考中…"
+							}
+							if s.Speaking {
+								return "RINE · 回复中…"
+							}
+							return "RINE · 牧瀬红莉栖"
+						},
 						Style: core.Style{
 							Color:           theme.Gold,
 							FontFamily:      theme.FontMono,
@@ -176,6 +185,15 @@ func HistoryScreen(cx *core.Scope, d *Deps) core.Node {
 							}
 							if !isUser {
 								footerKids = append(footerKids, core.Show{
+									When: func() bool { return item().Failed },
+									Then: func(cx *core.Scope) core.Node {
+										return core.Text{
+											Content: "回复中断",
+											Style:   core.Style{Color: theme.Crimson, FontFamily: theme.FontMono, FontSize: 10},
+										}
+									},
+								})
+								footerKids = append(footerKids, core.Show{
 									When: func() bool {
 										msgs := d.Snap.Get().Messages
 										return index() == len(msgs)-1 && !item().Pending
@@ -183,9 +201,7 @@ func HistoryScreen(cx *core.Scope, d *Deps) core.Node {
 									Then: func(cx *core.Scope) core.Node {
 										return components.AmButtonSmall("重新生成", components.ButtonGhost, func() {
 											go func() {
-												if err := d.Ctrl.RegenerateLast(true); err != nil {
-													d.Ctrl.Toast(err.Error(), "error")
-												}
+												_ = d.Ctrl.RegenerateLast(true)
 											}()
 										}, "am-history-regenerate")
 									},
@@ -220,6 +236,69 @@ func HistoryScreen(cx *core.Scope, d *Deps) core.Node {
 							}
 						},
 					),
+					core.Show{
+						When: func() bool {
+							s := d.Snap.Get()
+							return s.AwaitingReply && !s.Speaking
+						},
+						Then: func(cx *core.Scope) core.Node {
+							return core.View{
+								TestID: "am-history-thinking",
+								Style: core.Style{
+									Width:      core.Pct(100),
+									Direction:  core.Column,
+									AlignItems: core.AlignStart,
+								},
+								Children: []core.Node{
+									core.View{
+										Style: core.Style{
+											Background:   theme.BgWarm,
+											BorderWidth:  1,
+											BorderColor:  theme.LineGold,
+											CornerRadius: 8,
+											Padding:      core.Symmetric(8, 12),
+										},
+										Children: []core.Node{
+											core.Text{
+												Content: "思考中…",
+												Style: core.Style{
+													Color:      theme.Gold,
+													FontFamily: theme.FontMono,
+													FontSize:   12,
+												},
+											},
+										},
+									},
+								},
+							}
+						},
+					},
+					core.Show{
+						When: func() bool { return strings.TrimSpace(d.Snap.Get().LastSendError) != "" },
+						Then: func(cx *core.Scope) core.Node {
+							return core.View{
+								TestID: "am-history-error",
+								Style: core.Style{
+									Width:        core.Pct(100),
+									Background:   theme.CrimsonSoft,
+									BorderWidth:  1,
+									BorderColor:  theme.Crimson,
+									CornerRadius: theme.RadiusCard,
+									Padding:      core.Symmetric(8, 12),
+								},
+								Children: []core.Node{
+									core.Text{
+										ContentFunc: func() string { return "⚠ " + d.Snap.Get().LastSendError },
+										Style: core.Style{
+											Color:      theme.Crimson,
+											FontFamily: theme.FontSans,
+											FontSize:   12,
+										},
+									},
+								},
+							}
+						},
+					},
 				},
 			},
 		},
@@ -271,7 +350,37 @@ func HistoryScreen(cx *core.Scope, d *Deps) core.Node {
 			core.Show{
 				When: func() bool { return d.Snap.Get().AwaitingReply || d.Snap.Get().Speaking },
 				Then: func(cx *core.Scope) core.Node {
-					return components.AmButtonSmall("停止", components.ButtonDanger, func() { d.Ctrl.Abort("user_stop") })
+					return core.View{
+						TestID: "am-history-stop",
+						Role:   core.RoleButton,
+						Style: core.Style{
+							Background:     theme.CrimsonSoft,
+							BorderWidth:    1,
+							BorderColor:    theme.Crimson,
+							CornerRadius:   theme.RadiusChip,
+							Padding:        core.Symmetric(6, 12),
+							JustifyContent: core.JustifyCenter,
+							AlignItems:     core.AlignCenter,
+						},
+						OnPress: func(core.PressEvent) { d.Ctrl.Abort("user_stop") },
+						Children: []core.Node{
+							core.Text{
+								ContentFunc: func() string {
+									s := d.Snap.Get()
+									if s.AwaitingReply && !s.Speaking {
+										return "思考中…"
+									}
+									return "停止"
+								},
+								Style: core.Style{
+									Color:      theme.Crimson,
+									FontFamily: theme.FontMono,
+									FontSize:   12,
+									FontWeight: core.FontWeightMedium,
+								},
+							},
+						},
+					}
 				},
 				Else: func(cx *core.Scope) core.Node {
 					return components.AmButtonSmall("发送", components.ButtonPrimary, submitDraft, "am-history-send")

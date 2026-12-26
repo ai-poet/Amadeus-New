@@ -35,6 +35,30 @@
 
 ## 🚀 开发步骤
 
+### NSGo 原生客户端构建
+
+纯 Go 原生客户端位于 `cmd/amadeus-nsgo`（基于 NSGo），支持 macOS、Windows、Linux、iOS 与 Android。
+
+1. **开发热重载运行**（自动打包 `resources/` 资源）
+   ```bash
+   cd cmd/amadeus-nsgo
+   go tool nsgo dev
+   ```
+
+2. **打包发布构建**（会将 `resources/` 下的资源自动平铺到产物目录）
+   ```bash
+   cd cmd/amadeus-nsgo
+   # Linux x64（也可换为 macos_arm64 / windows_x64）
+   go tool nsgo build -target linux_x64
+   ```
+
+3. **直接使用 `go build` 时的资源说明**
+   NSGo 的 `asset:` 路径按**可执行文件所在目录**解析。纯 `go build -o ./amadeus-nsgo ./cmd/amadeus-nsgo` 不会自动嵌入或拷贝资源，直接运行会导致舞台黑屏或立绘/音频资源缺失。如需运行纯 `go build` 产物，请手动将 `cmd/amadeus-nsgo/resources/*`（即 `sprites/`、`brand/`、`ui/`、`audio/`）平铺复制到可执行文件同级目录下。
+
+4. **常用启动参数**
+   - `-config <path>`：指定本地 JSON 配置文件路径（默认 `~/.amadeus/config.json`），用于本地直连模式与桌面本地提醒/MCP 服务。
+   - `-no-tray`：关闭桌面系统托盘与关闭窗口时隐藏到托盘的行为。
+
 ### 前端开发环境搭建
 
 1. **克隆项目**

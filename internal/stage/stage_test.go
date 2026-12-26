@@ -454,3 +454,57 @@ func TestSkinSwitchRigPoseCrossfadeKeepsHeadAndRefs(t *testing.T) {
 	}
 	unsub1()
 }
+
+func TestPreviewEmotionAll21DefaultAndChristmas(t *testing.T) {
+	ResetEntryMemory()
+	ResetTextureRefs()
+	defM, xmasM := loadRealManifests(t)
+
+	for _, tc := range []struct {
+		name     string
+		manifest *SpriteManifest
+	}{
+		{"default", defM},
+		{"christmas", xmasM},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loader := &spyLoader{}
+			eng := NewEngine(EngineOptions{
+				BaseURL:         tc.manifest.BaseURL,
+				Manifest:        tc.manifest,
+				DefaultManifest: defM,
+				DefaultBaseURL:  defM.BaseURL,
+				BottomInset:     0,
+				Random:          func() float64 { return 0.0 },
+				Loader:          loader,
+				DisableTimers:   true,
+			})
+			defer eng.Destroy()
+			if err := eng.Mount(398, 260); err != nil {
+				t.Fatalf("Mount: %v", err)
+			}
+			// Put engine into an idle pose so PreviewEmotion proves it bypasses pose/motion hold.
+			eng.TryIdlePose(poseReasonEntry)
+			eng.Tick(FadePoseMS + 20)
+
+			for _, emo := range AllEmotions {
+				if err := eng.PreviewEmotion(emo); err != nil {
+					t.Fatalf("PreviewEmotion(%s): %v", emo, err)
+				}
+				wantList := tc.manifest.EmotionMap[emo]
+				if len(wantList) == 0 {
+					t.Fatalf("manifest missing emotionMap entry for %s", emo)
+				}
+				want := ResolveExpressionName(wantList[0])
+				if got := eng.CurrentExpression(); got != want {
+					t.Fatalf("PreviewEmotion(%s) expression = %q, want %q", emo, got, want)
+				}
+				eng.Tick(FadeExpressionMS + 20)
+				snap := eng.Snapshot()
+				if !snap.Head.Visible || snap.Head.FrontPath == "" || snap.Head.FrontAlp < 0.99 {
+					t.Fatalf("PreviewEmotion(%s) head snapshot invalid after fade: %+v", emo, snap.Head)
+				}
+			}
+		})
+	}
+}

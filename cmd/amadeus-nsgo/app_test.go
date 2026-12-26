@@ -21,6 +21,7 @@ import (
 	"github.com/ai-poet/amadeus-system-new/core/host"
 	"github.com/ai-poet/amadeus-system-new/core/host/system"
 	"github.com/ai-poet/amadeus-system-new/core/mcp"
+	"github.com/ai-poet/amadeus-system-new/internal/appstate"
 )
 
 func TestScopeHostPureLogicAndMappings(t *testing.T) {
@@ -876,5 +877,47 @@ func TestUpdateCapabilitiesPublishesInOrder(t *testing.T) {
 	if listenersLockFree.Load() == 0 || listenersLockFree.Load() != events.Load() {
 		t.Fatalf("every listener callback must run after the shell publish lock was released: free=%d events=%d",
 			listenersLockFree.Load(), events.Load())
+	}
+}
+
+type testKVStore struct {
+	data map[string]string
+}
+
+func (k *testKVStore) GetString(key string) (string, bool) {
+	v, ok := k.data[key]
+	return v, ok
+}
+
+func (k *testKVStore) SetString(key, value string) {
+	if k.data == nil {
+		k.data = map[string]string{}
+	}
+	k.data[key] = value
+}
+
+func TestApplyConfigPathPrefs(t *testing.T) {
+	kv := &testKVStore{}
+	prefs := appstate.NewPrefsStore(kv)
+
+	// Empty -config leaves LocalConfigPath empty (falls back to ~/.amadeus/config.json).
+	applyConfigPathPrefs(prefs, "   ")
+	if got := prefs.Get().LocalConfigPath; got != "" {
+		t.Fatalf("expected empty LocalConfigPath, got %q", got)
+	}
+
+	// Non-empty -config seeds LocalConfigPath when prefs has none.
+	applyConfigPathPrefs(prefs, "/tmp/custom/real_config.json")
+	if got := prefs.Get().LocalConfigPath; got != "/tmp/custom/real_config.json" {
+		t.Fatalf("LocalConfigPath = %q, want /tmp/custom/real_config.json", got)
+	}
+
+	// Existing user-saved LocalConfigPath is preserved rather than overwritten.
+	prefs.Update(func(p *appstate.AppPrefs) {
+		p.LocalConfigPath = "/home/user/override.json"
+	})
+	applyConfigPathPrefs(prefs, "/tmp/another.json")
+	if got := prefs.Get().LocalConfigPath; got != "/home/user/override.json" {
+		t.Fatalf("user override should be preserved, got %q", got)
 	}
 }

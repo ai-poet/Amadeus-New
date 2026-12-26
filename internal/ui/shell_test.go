@@ -16,6 +16,7 @@ import (
 	"github.com/ai-poet/amadeus-system-new/core/config"
 	"github.com/ai-poet/amadeus-system-new/core/host/system"
 	"github.com/ai-poet/amadeus-system-new/internal/appstate"
+	"github.com/ai-poet/amadeus-system-new/internal/backend"
 	"github.com/ai-poet/amadeus-system-new/internal/platform"
 	"github.com/ai-poet/amadeus-system-new/internal/stage"
 	"github.com/ai-poet/amadeus-system-new/internal/ui"
@@ -152,6 +153,8 @@ func TestRouteFromPathAllProductionRoutes(t *testing.T) {
 
 func TestStageNullpoEasterEggAndSubtitle(t *testing.T) {
 	ctrl, _ := newTestController(t)
+	// Switch to local mode so the active composer (not the cloud guest gate) is mounted.
+	ctrl.Prefs.Update(func(p *appstate.AppPrefs) { p.BackendMode = backend.ModeLocal })
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return ui.AppShell(cx, ui.ShellOptions{
 			Ctrl:            ctrl,
@@ -349,4 +352,148 @@ func TestStageSkinPickerScenePairingAndStageSettingsPreview(t *testing.T) {
 	})
 	app.Press("id:am-header-back")
 	app.WaitFor("id:am-screen-stage", 2*time.Second)
+}
+
+func TestPermissionsScreenResolvesSystemPermissions(t *testing.T) {
+	ctrl, _ := newTestController(t)
+	if ctrl.PermissionsSeen() {
+		t.Fatal("PermissionsSeen should start false")
+	}
+	var handle *ui.ShellHandle
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return ui.AppShell(cx, ui.ShellOptions{
+			Ctrl:            ctrl,
+			SkipBoot:        true,
+			SkipAutoConnect: true,
+			OnReady:         func(h *ui.ShellHandle) { handle = h },
+		})
+	}, nsgotest.Size(430, 900), resourceAssetReader())
+
+	handle.NavigateTo("/permissions")
+	app.WaitFor("id:am-screen-permissions", 2*time.Second)
+	app.WaitFor("id:am-sysperm-mic", 2*time.Second)
+	app.WaitFor("id:am-sysperm-cam", 2*time.Second)
+	app.WaitFor("id:am-sysperm-notif", 2*time.Second)
+	app.WaitFor("id:am-sysperm-loc", 2*time.Second)
+
+	// None of the 4 system permission rows should remain stuck at "检测中".
+	app.WaitForGone("text:检测中", 2*time.Second)
+	app.WaitFor("id:am-sysperm-mic >> text:未申请", 2*time.Second)
+	app.WaitFor("id:am-sysperm-cam >> text:未申请", 2*time.Second)
+	app.WaitFor("id:am-sysperm-notif >> text:未申请", 2*time.Second)
+	app.WaitFor("id:am-sysperm-loc >> text:未申请", 2*time.Second)
+	if !ctrl.PermissionsSeen() {
+		t.Fatal("visiting /permissions must mark permissionsSeen in KV")
+	}
+}
+
+func TestSystemScreenDisablesInputControlP3P2(t *testing.T) {
+	ctrl, _ := newTestController(t)
+	var setCalls int
+	origSet := ctrl.Desktop.SetCapabilities
+	ctrl.Desktop.SetCapabilities = func(next config.SystemCapabilities) error {
+		setCalls++
+		return origSet(next)
+	}
+	var handle *ui.ShellHandle
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return ui.AppShell(cx, ui.ShellOptions{
+			Ctrl:            ctrl,
+			SkipBoot:        true,
+			SkipAutoConnect: true,
+			OnReady:         func(h *ui.ShellHandle) { handle = h },
+		})
+	}, nsgotest.Size(430, 900), resourceAssetReader())
+
+	handle.NavigateTo("/system")
+	app.WaitFor("text:输入控制能力 (P3-P2)", 2*time.Second)
+	app.WaitFor("text:P3-P2 尚未交付，暂不可用", 2*time.Second)
+	sw := app.WaitFor("id:am-system-input-control", 2*time.Second)
+	if sw == nil || !sw.Props.Disabled {
+		t.Fatalf("expected P3-P2 input control switch to be disabled, got %+v", sw)
+	}
+	if setCalls != 0 {
+		t.Fatalf("SetCapabilities should not be called, got %d", setCalls)
+	}
+}
+
+func TestStageSettingsEmotionChipsUpdateEngine(t *testing.T) {
+	ctrl, _ := newTestController(t)
+	var handle *ui.ShellHandle
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return ui.AppShell(cx, ui.ShellOptions{
+			Ctrl:            ctrl,
+			SkipBoot:        true,
+			SkipAutoConnect: true,
+			OnReady:         func(h *ui.ShellHandle) { handle = h },
+		})
+	}, nsgotest.Size(430, 900), resourceAssetReader())
+
+	handle.NavigateTo("/stage-settings")
+	app.WaitFor("id:am-stage-settings-preview", 2*time.Second)
+	app.WaitFor("id:am-stage-emo-happy", 2*time.Second)
+
+	app.Press("id:am-stage-emo-happy")
+	app.WaitUntil(2*time.Second, func() bool {
+		eng := ctrl.StageBus.Engine()
+		return eng != nil && eng.CurrentExpression() == "happy"
+	})
+
+	app.Press("id:am-stage-emo-surprised")
+	app.WaitUntil(2*time.Second, func() bool {
+		eng := ctrl.StageBus.Engine()
+		return eng != nil && eng.CurrentExpression() == "sided_surprised"
+	})
+}
+
+func TestStageGuestGateDialogAndLoginNavigation(t *testing.T) {
+	ctrl, _ := newTestController(t)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return ui.AppShell(cx, ui.ShellOptions{
+			Ctrl:            ctrl,
+			SkipBoot:        true,
+			SkipAutoConnect: true,
+		})
+	}, nsgotest.Size(430, 900), resourceAssetReader())
+
+	app.WaitFor("id:am-screen-stage", 2*time.Second)
+	app.WaitFor("id:am-stage-guest-gate", 2*time.Second)
+
+	// Tapping the guest gate opens the login prompt dialog; cancel dismisses it.
+	app.Press("id:am-stage-guest-gate")
+	app.WaitFor("id:am-guest-login-dialog", 2*time.Second)
+	app.WaitFor("id:am-guest-login-dialog >> text:登录后开始对话", 2*time.Second)
+	app.Press("id:am-guest-login-cancel")
+	app.WaitForGone("id:am-guest-login-dialog", 2*time.Second)
+
+	// Tapping confirm navigates to /login.
+	app.Press("id:am-stage-guest-gate")
+	app.WaitFor("id:am-guest-login-dialog", 2*time.Second)
+	app.Press("id:am-guest-login-confirm")
+	app.WaitFor("id:am-screen-login", 2*time.Second)
+}
+
+func TestHistoryScreenGuestSendShowsErrorNotSilentHang(t *testing.T) {
+	ctrl, _ := newTestController(t)
+	var handle *ui.ShellHandle
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return ui.AppShell(cx, ui.ShellOptions{
+			Ctrl:            ctrl,
+			SkipBoot:        true,
+			SkipAutoConnect: true,
+			OnReady:         func(h *ui.ShellHandle) { handle = h },
+		})
+	}, nsgotest.Size(430, 900), resourceAssetReader())
+
+	handle.NavigateTo("/history")
+	app.WaitFor("id:am-screen-history", 2*time.Second)
+
+	app.Type("id:am-history-input", "ping test 123")
+	app.Press("id:am-history-send")
+
+	app.WaitFor("id:am-history-error", 2*time.Second)
+	app.WaitFor("text:ping test 123", 2*time.Second)
+	if ctrl.Snapshot().AwaitingReply {
+		t.Fatal("HistoryScreen guest send must not hang in AwaitingReply")
+	}
 }
