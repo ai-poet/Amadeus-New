@@ -4,6 +4,7 @@ package session
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -41,6 +42,7 @@ type ChatSession struct {
 	transport        transport.ServerTransport
 	history          store.History
 	omniSession      *OmniSession
+	chatSession      *chatCompletionsSession
 	ttsManager       *TTSManager
 	mcpClient        *mcp.Client
 	mcpUnsub         func()
@@ -87,6 +89,16 @@ func Start(ctx context.Context, configProvider config.UserConfigProvider, output
 			DeviceConfig:     cfg,
 		},
 	}
+	if strings.EqualFold(strings.TrimSpace(cfg.Llm.Provider), "openai_chat") {
+		if err := s.startChatCompletionsSession(options); err != nil {
+			_ = s.Close()
+			return nil, err
+		}
+		return s, nil
+	}
+	if cfg.NativeAudio {
+		options.NativeAudio = true
+	}
 	if err := s.startOmniSession(options); err != nil {
 		_ = s.Close()
 		return nil, err
@@ -96,17 +108,59 @@ func Start(ctx context.Context, configProvider config.UserConfigProvider, output
 
 // AppendAudio sends little-endian PCM16, 16 kHz mono. At microphone speed,
 // pass one InputFrameBytes chunk every InputFrameMS milliseconds.
-func (s *ChatSession) AppendAudio(pcm []byte) error { return s.omniSession.AppendAudio(pcm) }
-func (s *ChatSession) Interrupt() error             { return s.omniSession.Interrupt() }
-func (s *ChatSession) State() OmniState             { return s.omniSession.State() }
-func (s *ChatSession) History() []store.Message     { return s.history.Messages() }
-func (s *ChatSession) HistoryPath() string          { return s.clientState.DeviceConfig.HistoryPath }
-func (s *ChatSession) Done() <-chan struct{}        { return s.ctx.Done() }
+func (s *ChatSession) AppendAudio(pcm []byte) error {
+	if s.chatSession != nil {
+		return s.chatSession.AppendAudio(pcm)
+	}
+	return s.omniSession.AppendAudio(pcm)
+}
+
+// CommitAudio flushes buffered audio for non-realtime providers with STT configured.
+func (s *ChatSession) CommitAudio(ctx context.Context) error {
+	if s.chatSession != nil {
+		return s.chatSession.CommitAudio(ctx)
+	}
+	return nil
+}
+
+func (s *ChatSession) Interrupt() error {
+	if s.chatSession != nil {
+		return s.chatSession.Interrupt()
+	}
+	return s.omniSession.Interrupt()
+}
+
+func (s *ChatSession) State() OmniState {
+	if s.chatSession != nil {
+		return s.chatSession.State()
+	}
+	return s.omniSession.State()
+}
+
+func (s *ChatSession) History() []store.Message { return s.history.Messages() }
+func (s *ChatSession) HistoryPath() string      { return s.clientState.DeviceConfig.HistoryPath }
+func (s *ChatSession) Done() <-chan struct{}    { return s.ctx.Done() }
 
 func (s *ChatSession) SendText(ctx context.Context, text string, textOnly bool) error {
+	if s.chatSession != nil {
+		return s.chatSession.SendText(ctx, text, textOnly)
+	}
 	return s.omniSession.createUserMessage(withSuppressTTS(ctx, textOnly), []omni.ConversationContent{
 		{Type: "input_text", Text: text},
 	})
+}
+
+func (s *ChatSession) SendImage(ctx context.Context, dataURL, prompt string, textOnly bool) error {
+	if s.chatSession != nil {
+		return s.chatSession.SendImage(ctx, dataURL, prompt, textOnly)
+	}
+	content := []omni.ConversationContent{
+		{Type: "input_image", ImageURL: dataURL},
+	}
+	if p := strings.TrimSpace(prompt); p != "" {
+		content = append(content, omni.ConversationContent{Type: "input_text", Text: p})
+	}
+	return s.omniSession.createUserMessage(withSuppressTTS(ctx, textOnly), content)
 }
 
 func (s *ChatSession) Err() error {
@@ -129,7 +183,11 @@ func (s *ChatSession) Close() error {
 		s.cancel()
 		s.mu.Lock()
 		omni := s.omniSession
+		chat := s.chatSession
 		s.mu.Unlock()
+		if chat != nil {
+			_ = chat.Close()
+		}
 		if omni != nil {
 			_ = omni.Close()
 			omni.wg.Wait()

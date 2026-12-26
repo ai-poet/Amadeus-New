@@ -1,0 +1,525 @@
+//go:build (darwin && !ios) || windows || (linux && !android)
+
+package main
+
+import (
+	"math"
+	"math/rand/v2"
+	"strings"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+)
+
+var petIdleQuips = []string{
+	"别光盯着桌面发呆啊，有什么事直接说。",
+	"实验进度怎么样了？需要我提醒你什么吗？",
+	"哼，叫我出来的话，至少说点有意思的话题吧。",
+	"点我可以直接输入，右键可以给我换衣服哦。",
+}
+
+const (
+	petBaseWidth      = core.Points(260)
+	petBaseHeight     = core.Points(356)
+	petSpriteWidth    = core.Points(236)
+	petSpriteHeight   = core.Points(236)
+	petBubbleDuration = 6 * time.Second
+)
+
+func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node {
+	// Persist dragged window position automatically whenever desktop.Frame changes.
+	var saveStop func() bool
+	petScope.Effect(func() {
+		f := desktop.Frame(petScope)
+		if f.Width < 120 || f.Height < 120 || !f.Move {
+			return
+		}
+		x, y := float32(f.X), float32(f.Y)
+		if saveStop != nil {
+			saveStop()
+		}
+		saveStop = petScope.AfterFunc(250*time.Millisecond, func() {
+			c.recordFramePosition(x, y)
+		})
+	})
+
+	// Reactive animation signals (only active while petScope is alive).
+	breathY := core.NewSignal[core.Points](petScope, 0)
+	blinking := core.NewSignal(petScope, false)
+	hovered := core.NewSignal(petScope, false)
+	draft := core.NewSignal(petScope, "")
+	composing := core.NewSignal(petScope, false)
+	pendingSubmit := core.NewSignal(petScope, false)
+	inputRef := &core.Ref{}
+
+	// Lightweight ~24fps breathing loop + periodic natural blinking + bubble expiry.
+	var phase float64
+	nextBlinkAt := time.Now().Add(time.Duration(2600+rand.IntN(3600)) * time.Millisecond)
+	var blinkEndAt time.Time
+
+	var animStop func() bool
+	var scheduleTick func()
+	scheduleTick = func() {
+		if petScope.Disposed() {
+			return
+		}
+		petScope.Run(func() {
+			animStop = petScope.AfterFunc(42*time.Millisecond, func() {
+				if petScope.Disposed() {
+					return
+				}
+				if !desktop.Minimized(petScope) {
+					phase += 0.105
+					if phase > math.Pi*2 {
+						phase -= math.Pi * 2
+					}
+					offset := core.Points(math.Sin(phase) * 2.5)
+					if hovered.GetUntracked() {
+						offset -= 2.0
+					}
+					breathY.Set(offset)
+
+					now := time.Now()
+					if blinking.GetUntracked() {
+						if now.After(blinkEndAt) {
+							blinking.Set(false)
+							nextBlinkAt = now.Add(time.Duration(2600+rand.IntN(3600)) * time.Millisecond)
+						}
+					} else if now.After(nextBlinkAt) {
+						blinking.Set(true)
+						blinkEndAt = now.Add(110 * time.Millisecond)
+					}
+
+					// Expire transient local bubble text after 6 seconds.
+					if until := c.bubbleExpireSig.GetUntracked(); !until.IsZero() && now.After(until) {
+						c.localBubbleSig.Set("")
+						c.bubbleExpireSig.Set(time.Time{})
+					}
+				}
+				scheduleTick()
+			})
+		})
+	}
+	scheduleTick()
+	petScope.Cleanup(func() {
+		if animStop != nil {
+			animStop()
+		}
+		if saveStop != nil {
+			saveStop()
+		}
+	})
+
+	// Escape collapses the quick input capsule.
+	petScope.OnKey("Escape", func() {
+		if c.quickInputSig.GetUntracked() {
+			c.quickInputSig.Set(false)
+		}
+	})
+
+	activeFrame := core.NewMemoFunc(petScope, func() petSpriteFrame {
+		var snap StageSnapshot
+		if c.hub != nil && c.hub.Signal() != nil {
+			snap = c.hub.Signal().Get()
+		}
+		skin := c.skinOverrideSig.Get()
+		if skin == "" {
+			skin = snap.Skin
+		}
+		if skin == "" {
+			skin = "default"
+		}
+		expr := snap.Expression
+		if hovered.Get() && !snap.Speaking && (expr == "" || expr == "neutral" || expr == "normal") {
+			expr = "happy"
+		}
+		lvl := float32(0)
+		if snap.Speaking {
+			lvl = snap.MouthLevel
+			if lvl < 0.16 {
+				// Subtle lip motion fallback if speaking=true while level ticks between frames.
+				lvl = float32(0.18 + 0.25*math.Abs(math.Sin(phase*2.5)))
+			}
+		}
+		return c.sprites.ResolveFrame(skin, expr, blinking.Get(), lvl)
+	}, nil)
+
+	bubbleText := core.NewMemo(petScope, func() string {
+		now := time.Now()
+		var snap StageSnapshot
+		if c.hub != nil && c.hub.Signal() != nil {
+			snap = c.hub.Signal().Get()
+		}
+		// 1. Timed reminders always take top priority so they are never hidden by idle/sending tips.
+		if strings.TrimSpace(snap.ReminderText) != "" && now.Sub(snap.ReminderAt) < 12*time.Second {
+			return "⏰ " + strings.TrimSpace(snap.ReminderText)
+		}
+		local := strings.TrimSpace(c.localBubbleSig.Get())
+		localAt := c.localBubbleAt.Get()
+		sub := strings.TrimSpace(snap.Subtitle)
+		subActive := sub != "" && (snap.Speaking || now.Sub(snap.SubtitleAt) < petBubbleDuration)
+
+		// 2. If both a live subtitle and a local bubble exist, prefer whichever arrived more recently
+		// (so the assistant's reply immediately replaces "正在回应…").
+		if subActive && (local == "" || snap.SubtitleAt.After(localAt)) {
+			return sub
+		}
+		if local != "" {
+			return local
+		}
+		return ""
+	})
+
+	isRecording := func() bool {
+		if c.hub != nil && c.hub.Signal() != nil {
+			return c.hub.Signal().Get().Recording
+		}
+		return false
+	}
+
+	submitText := func(raw string) {
+		text := strings.TrimSpace(raw)
+		if text == "" {
+			return
+		}
+		draft.Set("")
+		c.quickInputSig.Set(false)
+		c.showLocalBubble("正在回应…", 3*time.Second)
+		if c.emitEvent != nil {
+			c.emitEvent("pet.quickAction", map[string]any{
+				"action": "sendText",
+				"text":   text,
+			})
+		}
+	}
+
+	triggerSubmit := func() {
+		if composing.GetUntracked() {
+			pendingSubmit.Set(true)
+			return
+		}
+		submitText(draft.GetUntracked())
+	}
+
+	openContextMenu := func(ev core.ContextMenuEvent) {
+		st := c.Status()
+		nextSkinLabel := "换装：圣诞服装"
+		if st.Skin == "christmas" {
+			nextSkinLabel = "换装：默认服装"
+		}
+		items := []desktop.MenuItem{
+			{
+				Label: "打开主窗口",
+				OnSelect: func() {
+					if c.showMain != nil {
+						c.showMain()
+					}
+				},
+			},
+			{
+				Label: "切换快捷输入栏",
+				OnSelect: func() {
+					c.quickInputSig.Set(!c.quickInputSig.GetUntracked())
+				},
+			},
+			{Separator: true},
+			{
+				Label:    nextSkinLabel,
+				OnSelect: c.ToggleSkin,
+			},
+			{
+				Label:     "始终置顶",
+				Checkable: true,
+				Checked:   st.AlwaysOnTop,
+				OnSelect:  c.ToggleAlwaysOnTop,
+			},
+			{
+				Label:     "全桌面跟随",
+				Checkable: true,
+				Checked:   st.AllWorkspaces,
+				OnSelect:  c.ToggleAllWorkspaces,
+			},
+			{
+				Label:     "锁定鼠标穿透（防误触）",
+				Checkable: true,
+				Checked:   st.ClickThroughLocked,
+				OnSelect:  c.ToggleClickThroughLocked,
+			},
+			{Separator: true},
+			{
+				Label: "隐藏桌宠",
+				OnSelect: func() {
+					_ = c.Hide()
+				},
+			},
+		}
+		desktop.PopupMenu(petScope, items, ev.PagePosition, nil)
+	}
+
+	spriteLayer := func(getSrc func() core.ImageSource, offsetFn func() core.Transform) core.Node {
+		return core.Image{
+			SourceFunc:   getSrc,
+			ResizeMode:   core.Contain,
+			HitTestAlpha: 0.08,
+			StyleFunc: func() core.Style {
+				st := core.Style{
+					Position: core.Absolute,
+					Top:      core.Pt(0),
+					Left:     core.Pt(0),
+					Width:    core.Pct(100),
+					Height:   core.Pct(100),
+				}
+				if offsetFn != nil {
+					st.Transform = offsetFn()
+				}
+				return st
+			},
+		}
+	}
+
+	return core.View{
+		TestID: "pet-root",
+		Style: core.Style{
+			Width:          core.Pct(100),
+			Height:         core.Pct(100),
+			Direction:      core.Column,
+			AlignItems:     core.AlignCenter,
+			JustifyContent: core.JustifyEnd,
+			Padding:        core.Edges{Top: 6, Right: 8, Bottom: 8, Left: 8},
+			Gap:            4,
+		},
+		Children: []core.Node{
+			// Top dark-gold subtitle / reminder bubble (auto-fades after 6s).
+			core.Show{
+				When: func() bool { return bubbleText.Get() != "" },
+				Then: func(*core.Scope) core.Node {
+					return core.View{
+						TestID: "pet-bubble",
+						Desktop: core.DesktopViewProps{
+							WindowDrag: core.WindowDragOff,
+						},
+						OnPress: func(core.PressEvent) {
+							if c.showMain != nil {
+								c.showMain()
+							}
+						},
+						Style: core.Style{
+							MaxWidth:     core.Pt(236),
+							Padding:      core.Symmetric(7, 11),
+							Background:   core.RGBA(0x120E18, 0.90),
+							BorderWidth:  1,
+							BorderColor:  core.RGBA(0xFFD700, 0.55),
+							CornerRadius: 10,
+							ShadowColor:  core.RGBA(0x000000, 0.55),
+							ShadowRadius: 10,
+						},
+						Children: []core.Node{
+							core.Text{
+								TestID:      "pet-bubble-text",
+								ContentFunc: bubbleText.Get,
+								MaxLines:    3,
+								Style: core.Style{
+									Color:        core.RGB(0xF5EFE0),
+									FontSize:     11,
+									LineHeight:   16,
+									TextOverflow: core.EllipsizeTail,
+								},
+							},
+						},
+					}
+				},
+			},
+
+			// Layered WebP character silhouette with pixel alpha hit-testing,
+			// borderless WindowDrag, hover reaction, tap-to-toggle capsule, and native right-click menu.
+			core.View{
+				TestID: "pet-sprite-stage",
+				Desktop: core.DesktopViewProps{
+					WindowDrag: core.WindowDragOn,
+				},
+				OnMouseEnter: func(core.MouseEvent) { hovered.Set(true) },
+				OnMouseLeave: func(core.MouseEvent) { hovered.Set(false) },
+				OnContextMenu: openContextMenu,
+				OnPress: func(ev core.PressEvent) {
+					if ev.Clicks >= 2 {
+						if c.showMain != nil {
+							c.showMain()
+						}
+						return
+					}
+					next := !c.quickInputSig.GetUntracked()
+					c.quickInputSig.Set(next)
+					if !next && bubbleText.GetUntracked() == "" {
+						c.showLocalBubble(petIdleQuips[rand.IntN(len(petIdleQuips))], 4*time.Second)
+					}
+				},
+				StyleFunc: func() core.Style {
+					return core.Style{
+						Position: core.Relative,
+						Width:    core.Pt(petSpriteWidth),
+						Height:   core.Pt(petSpriteHeight),
+						Transform: core.Transform{
+							TranslateY: breathY.Get(),
+						},
+					}
+				},
+				Children: []core.Node{
+					spriteLayer(func() core.ImageSource { return activeFrame.Get().Underlay }, nil),
+					spriteLayer(func() core.ImageSource { return activeFrame.Get().Body }, nil),
+					spriteLayer(func() core.ImageSource { return activeFrame.Get().Head }, nil),
+					spriteLayer(
+						func() core.ImageSource { return activeFrame.Get().Mouth },
+						func() core.Transform {
+							fr := activeFrame.Get()
+							if fr.MouthOffsetX == 0 && fr.MouthOffsetY == 0 {
+								return core.Transform{}
+							}
+							return core.Transform{
+								TranslateX: core.Points(fr.MouthOffsetX * float32(petSpriteWidth)),
+								TranslateY: core.Points(fr.MouthOffsetY * float32(petSpriteHeight)),
+							}
+						},
+					),
+				},
+			},
+
+			// Bottom mini quick-voice / quick-text input capsule.
+			core.Show{
+				When: c.quickInputSig.Get,
+				Then: func(*core.Scope) core.Node {
+					return core.View{
+						TestID: "pet-quick-capsule",
+						Desktop: core.DesktopViewProps{
+							WindowDrag: core.WindowDragOff,
+						},
+						Style: core.Style{
+							Width:          core.Pt(240),
+							Height:         core.Pt(38),
+							Direction:      core.Row,
+							AlignItems:     core.AlignCenter,
+							Gap:            6,
+							Padding:        core.Symmetric(4, 6),
+							Background:     core.RGBA(0x110E16, 0.94),
+							BorderWidth:    1,
+							BorderColor:    core.RGBA(0xFFD700, 0.62),
+							CornerRadius:   19,
+							ShadowColor:    core.RGBA(0x000000, 0.65),
+							ShadowRadius:   12,
+						},
+						Children: []core.Node{
+							// Left: one-tap voice listen toggle
+							core.View{
+								TestID: "pet-voice-btn",
+								Desktop: core.DesktopViewProps{
+									WindowDrag: core.WindowDragOff,
+								},
+								OnPress: func(core.PressEvent) {
+									if c.emitEvent != nil {
+										c.emitEvent("pet.quickAction", map[string]any{"action": "toggleListen"})
+									}
+								},
+								StyleFunc: func() core.Style {
+									rec := isRecording()
+									bg := core.RGBA(0xFFD700, 0.14)
+									border := core.RGBA(0xFFD700, 0.55)
+									if rec {
+										bg = core.RGB(0xDC143C)
+										border = core.RGB(0xFF6B81)
+									}
+									return core.Style{
+										Width:          core.Pt(28),
+										Height:         core.Pt(28),
+										CornerRadius:   14,
+										Background:     bg,
+										BorderWidth:    1,
+										BorderColor:    border,
+										AlignItems:     core.AlignCenter,
+										JustifyContent: core.JustifyCenter,
+									}
+								},
+								Children: []core.Node{
+									core.Text{
+										ContentFunc: func() string {
+											if isRecording() {
+												return "■"
+											}
+											return "🎙"
+										},
+										Style: core.Style{
+											Color:    core.RGB(0xFFD700),
+											FontSize: 12,
+										},
+									},
+								},
+							},
+							// Middle: native quick-text core.Input with IME safety
+							core.Input{
+								TestID:         "pet-quick-input",
+								Ref:            inputRef,
+								Value:          draft.Get,
+								Placeholder:    "跟红莉栖说一句…",
+								AutoFocus:      true,
+								SubmitBehavior: core.SubmitBehaviorSubmit,
+								ReturnKeyType:  core.ReturnKeySend,
+								OnChange: func(v string) {
+									draft.Set(v)
+								},
+								OnCompositionChange: func(ev core.Composition) {
+									composing.Set(ev.Composing)
+									if !ev.Composing && pendingSubmit.GetUntracked() {
+										pendingSubmit.Set(false)
+										submitText(draft.GetUntracked())
+									}
+								},
+								OnSubmit: func(string) {
+									triggerSubmit()
+								},
+								Style: core.Style{
+									FlexGrow:         1,
+									Height:           core.Pt(28),
+									Color:            core.RGB(0xF5EFE0),
+									PlaceholderColor: core.RGBA(0xB8AE9E, 0.7),
+									FontSize:         12,
+									Padding:          core.Symmetric(0, 4),
+								},
+							},
+							// Right: expand main workbench window
+							core.View{
+								TestID: "pet-open-main-btn",
+								Desktop: core.DesktopViewProps{
+									WindowDrag: core.WindowDragOff,
+								},
+								OnPress: func(core.PressEvent) {
+									c.quickInputSig.Set(false)
+									if c.showMain != nil {
+										c.showMain()
+									}
+								},
+								Style: core.Style{
+									Width:          core.Pt(28),
+									Height:         core.Pt(28),
+									CornerRadius:   14,
+									Background:     core.RGBA(0xFFFFFF, 0.06),
+									BorderWidth:    1,
+									BorderColor:    core.RGBA(0xFFD700, 0.35),
+									AlignItems:     core.AlignCenter,
+									JustifyContent: core.JustifyCenter,
+								},
+								Children: []core.Node{
+									core.Text{
+										Content: "↗",
+										Style: core.Style{
+											Color:    core.RGB(0xFFD700),
+											FontSize: 13,
+										},
+									},
+								},
+							},
+						},
+					}
+				},
+			},
+		},
+	}
+}

@@ -9,7 +9,7 @@ import { isNsgoHost, nsgoCall, nsgoToken, type NsgoPickedFile } from './nsgo';
  * X-Amadeus-Token 保护的 /api/system/picked/<id> 流式拉取成标准 File 对象。
  */
 
-async function fetchPickedAsFile(info: NsgoPickedFile): Promise<File> {
+export async function fetchPickedAsFile(info: NsgoPickedFile): Promise<File> {
   const headers: Record<string, string> = {};
   const token = nsgoToken();
   if (token) headers['X-Amadeus-Token'] = token;

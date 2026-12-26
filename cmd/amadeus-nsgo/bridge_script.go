@@ -8,15 +8,22 @@ import (
 
 // BridgeScriptOptions configures the window.__AMADEUS_NATIVE__ bootstrap snippet.
 type BridgeScriptOptions struct {
-	Version     int
-	Platform    string
-	Token       string
-	OS          string
-	AppVersion  string
-	AppBuild    string
-	DeviceID    string
-	BackendMode string
-	AndroidHost bool
+	Version            int
+	Platform           string
+	Token              string
+	OS                 string
+	AppVersion         string
+	AppBuild           string
+	DeviceID           string
+	BackendMode        string
+	ProfileID          string
+	ProfileName        string
+	ProviderKind       string
+	SupportsVoiceInput bool
+	SupportsTTS        bool
+	TTSMode            string
+	AndroidHost        bool
+	PetSupported       bool
 }
 
 // NativeBridgeScript generates an idempotent JS snippet injected before page
@@ -43,6 +50,16 @@ func NativeBridgeScript(opts BridgeScriptOptions) string {
 		appBuild = "200"
 	}
 	isMobile := platform == "ios" || platform == "android"
+	isDesktop := platform == "macos" || platform == "windows" || platform == "linux"
+
+	supportsVoice := opts.SupportsVoiceInput
+	supportsTTS := opts.SupportsTTS
+	// Preserve sensible defaults when callers leave capability booleans unset
+	// alongside an empty ProviderKind (e.g. legacy callers/tests).
+	if opts.ProviderKind == "" {
+		supportsVoice = true
+		supportsTTS = true
+	}
 
 	meta := map[string]any{
 		"version":  ver,
@@ -50,18 +67,26 @@ func NativeBridgeScript(opts BridgeScriptOptions) string {
 		"platform": platform,
 		"token":    opts.Token,
 		"info": map[string]any{
-			"platform":    platform,
-			"os":          osStr,
-			"version":     appVer,
-			"build":       appBuild,
-			"deviceId":    opts.DeviceID,
-			"backendMode": opts.BackendMode,
+			"platform":           platform,
+			"os":                 osStr,
+			"version":            appVer,
+			"build":              appBuild,
+			"deviceId":           opts.DeviceID,
+			"backendMode":        opts.BackendMode,
+			"profileId":          opts.ProfileID,
+			"profileName":        opts.ProfileName,
+			"providerKind":       opts.ProviderKind,
+			"supportsVoiceInput": supportsVoice,
+			"supportsTts":        supportsTTS,
+			"ttsMode":            opts.TTSMode,
 		},
 		"capabilities": map[string]any{
 			"notify":        true,
 			"clipboard":     true,
 			"camera":        true,
 			"filePicker":    "bridge",
+			"fileDrop":      isDesktop,
+			"desktopPet":    isDesktop && opts.PetSupported,
 			"screenCapture": false,
 			"inputControl":  false,
 			"reminders":     true,
@@ -87,7 +112,19 @@ window.addEventListener("message",function(e){
   var msg=e&&e.data;
   if(typeof msg==="string"){try{msg=JSON.parse(msg);}catch(_){return;}}
   if(!msg||typeof msg!=="object")return;
-  if(msg.event){return;}
+  if(msg.event){
+    if(msg.event==="backend.changed"&&msg.data&&typeof msg.data==="object"&&meta.info){
+      var d=msg.data;
+      if(typeof d.mode==="string")meta.info.backendMode=d.mode;
+      if(typeof d.profileId==="string")meta.info.profileId=d.profileId;
+      if(typeof d.profileName==="string")meta.info.profileName=d.profileName;
+      if(typeof d.kind==="string")meta.info.providerKind=d.kind;
+      if(typeof d.supportsVoiceInput==="boolean")meta.info.supportsVoiceInput=d.supportsVoiceInput;
+      if(typeof d.supportsTts==="boolean")meta.info.supportsTts=d.supportsTts;
+      if(typeof d.ttsMode==="string")meta.info.ttsMode=d.ttsMode;
+    }
+    return;
+  }
   if(msg.id&&pending[msg.id]){
     var h=pending[msg.id];
     delete pending[msg.id];

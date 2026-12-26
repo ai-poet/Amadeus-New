@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Music, Play, Square, Trash2, Upload } from 'lucide-vue-next';
-import { computed, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { formatDuration, formatFileSize, musicApi, type AgentMusic } from '@/app/api';
 import {
@@ -18,6 +18,11 @@ import { useAsyncResource } from '@/app/composables/useAsyncResource';
 import { toast } from '@/app/platform/feedback';
 import { pickNsgoFile, useNsgoFilePicker } from '@/app/platform/filePicker';
 import { unwrapPaged } from '@/app/platform/http';
+import {
+  isAudioPickedFile,
+  onDroppedFiles,
+  readDroppedFile,
+} from '@/app/platform/nsgoDesktopBridge';
 import { useAmDeviceStore } from '@/app/stores/device';
 
 /**
@@ -50,7 +55,27 @@ const { loading, error, load, refresh } = useAsyncResource(async () => {
   items.value = unwrapPaged(page);
 });
 
+let offDrop: (() => void) | null = null;
+
+onMounted(() => {
+  offDrop = onDroppedFiles((files) => {
+    const audioFiles = files.filter(isAudioPickedFile);
+    if (!audioFiles.length || !agentId.value || uploading.value) return;
+    void (async () => {
+      for (const info of audioFiles) {
+        try {
+          const f = await readDroppedFile(info);
+          await uploadAudioFile(f);
+        } catch (err) {
+          toast(err instanceof Error ? err.message : `导入 ${info.name} 失败`, 'error');
+        }
+      }
+    })();
+  });
+});
+
 onUnmounted(() => {
+  offDrop?.();
   stop();
 });
 

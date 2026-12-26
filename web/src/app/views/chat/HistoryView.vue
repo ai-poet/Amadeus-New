@@ -14,6 +14,12 @@ import { useTypewriter } from '@/app/composables/useTypewriter';
 import { toast } from '@/app/platform/feedback';
 import { clockOf, dayOf } from '@/app/platform/format';
 import { unwrapPaged } from '@/app/platform/http';
+import { prepareChatImage } from '@/app/platform/image';
+import {
+  isImagePickedFile,
+  onDroppedFiles,
+  readDroppedFile,
+} from '@/app/platform/nsgoDesktopBridge';
 import { backOrChat } from '@/app/router/backButton';
 import { clearChatRecords } from '@/app/services/chat/clearRecords';
 import { findMatchingTimelineEntry, mergeTimelineEntries } from '@/app/services/chat/chatHistory';
@@ -414,7 +420,22 @@ function newDay(i: number): boolean {
   return dayOf(entries.value[i].at) !== dayOf(entries.value[i - 1].at);
 }
 
+let offDrop: (() => void) | null = null;
+
 onMounted(async () => {
+  offDrop = onDroppedFiles((files) => {
+    const firstImg = files.find(isImagePickedFile);
+    if (!firstImg) return;
+    void (async () => {
+      try {
+        const f = await readDroppedFile(firstImg);
+        const { dataUrl } = await prepareChatImage(f);
+        if (!unmounted) pendingImage.value = dataUrl;
+      } catch (err) {
+        toast(err instanceof Error ? err.message : '读取拖入图片失败', 'error');
+      }
+    })();
+  });
   // 若 loadInitial 在挂载前就完成了（如切回 RINE 或从缓存秒开），此时 scroller 已就绪，补一次贴底
   if (entries.value.length || typing.value || chat.awaitingReply) {
     stickToBottom.value = true;
@@ -429,6 +450,7 @@ onBeforeUnmount(() => {
   unmounted = true;
   scrollSeq += 1;
   cancelScheduledScroll();
+  offDrop?.();
 });
 
 // ---------------------------------------------------------------- 发送

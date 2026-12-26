@@ -54,7 +54,7 @@ func main() {
 		ListenAddr:  *listenAddr,
 		BackendMode: *backendMode,
 		NoTray:      *noTray,
-	}), nsgo.WindowSize(430, 900))
+	}), platformWindowOptions()...)
 }
 
 func startAppServer(ctx context.Context, addr string, opts appserver.Options) (*appserver.Server, string, error) {

@@ -209,7 +209,7 @@ function go(route?: string) {
         <span v-if="chat.sessionId"> · session {{ chat.sessionId.slice(0, 8) }}</span>
       </p>
 
-      <div class="group-list">
+      <div class="group-list am-grid-2">
         <AmCard v-for="g in groups" :key="g.id">
           <h2 class="group__title">{{ g.title }}</h2>
           <p class="group__desc">{{ g.desc }}</p>
@@ -278,7 +278,7 @@ function go(route?: string) {
   word-break: break-all;
 }
 
-.group-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; }
+.group-list { margin-bottom: 20px; }
 
 .group__title { margin: 0 0 4px; font-size: 15px; font-weight: 500; color: var(--text); }
 .group__desc {

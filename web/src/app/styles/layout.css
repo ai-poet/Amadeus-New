@@ -54,3 +54,28 @@
   font-size: 11px;
   color: var(--text-3);
 }
+
+:where([data-am-app]) .am-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+@media (min-width: 860px) {
+  :where([data-am-app]) .page__body {
+    max-width: 860px;
+    width: 100%;
+    margin: 0 auto;
+    padding: 32px 32px 24px;
+  }
+
+  :where([data-am-app]) .am-grid-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  /* 桌面宽屏显示左侧常驻导航栏时彻底隐藏移动端抽屉把手，窗口缩窄后自动回退 */
+  .am-shell--rail .drawer-trigger {
+    display: none !important;
+  }
+}

@@ -9,6 +9,7 @@ import { toast } from '@/app/platform/feedback';
 import { getBaseUrl } from '@/app/platform/http';
 import { appProfile, isAndroid } from '@/app/platform/native';
 import { hasNsgoAndroidHost, isNsgoHost } from '@/app/platform/nsgo';
+import { activeBackendState } from '@/app/platform/nsgoProviders';
 import { checkNativeVersion, isNewerThanInstalled, storedBundleVersion, type NativeVersion } from '@/app/platform/ota';
 import { getPrefs, nextSwitchValue, setPrefs, type AppPrefs } from '@/app/platform/prefs';
 import { setStorage } from '@/app/platform/storage';
@@ -35,6 +36,7 @@ const auth = useAmAuthStore();
 const skin = useAmSkinStore();
 
 const prefs = ref<AppPrefs>(getPrefs());
+const inNsgo = isNsgoHost();
 const showAndroidKeepAlive = !isNsgoHost() || hasNsgoAndroidHost();
 const showApkUpdate = !isNsgoHost() || isAndroid();
 
@@ -301,6 +303,14 @@ function logout() {
 
       <AmSectionTitle>系统</AmSectionTitle>
       <AmCard class="group">
+        <AmListRow
+          v-if="inNsgo"
+          title="连接与模型（Provider）"
+          desc="切换赛灵云端、通义千问 / OpenAI 实时语音或 DeepSeek / Ollama"
+          :value="activeBackendState.profileName"
+          chevron
+          @click="router.push({ name: 'providers' })"
+        />
         <AmListRow v-if="showAndroidKeepAlive" title="后台保活" desc="锁屏后继续听（录音走前台服务）">
           <AmSwitch :model-value="prefs.keepAlive" label="后台保活" @update:model-value="(v) => save({ keepAlive: v })" />
         </AmListRow>

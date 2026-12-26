@@ -1,16 +1,15 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue';
-import { isMobileHost } from '@/app/platform/native';
+import { isDesktopHost, isMobileHost } from '@/app/platform/native';
 
 /**
- * 设计稿里每屏都有的系统状态栏。真机上系统状态栏本来就在
- * （iOS/Android 真机已自带系统状态栏），
- * 再画一条就是两个时钟并排 —— 所以手机真机壳整个不渲染，
- * 只在桌面/Web 预览里补出设计稿的完整观感。
+ * 设计稿里每屏都有的系统状态栏。
+ * iOS / Android 真机自带系统状态栏，macOS / Windows / Linux 桌面端本身不是手机，
+ * 都不再渲染虚假的 `5G · 86%` 状态栏，仅在普通浏览器窄屏预览时保留。
  */
-const native = isMobileHost();
+const hiddenInNativeHost = isMobileHost() || isDesktopHost();
 const now = ref(new Date());
-const t = native ? null : setInterval(() => { now.value = new Date(); }, 30_000);
+const t = hiddenInNativeHost ? null : setInterval(() => { now.value = new Date(); }, 30_000);
 onUnmounted(() => { if (t) clearInterval(t); });
 
 const clock = computed(() =>
@@ -19,7 +18,7 @@ const clock = computed(() =>
 </script>
 
 <template>
-  <div v-if="!native" class="sb">
+  <div v-if="!hiddenInNativeHost" class="sb">
     <span class="num">{{ clock }}</span>
     <span class="sb__right"><slot>5G · 86%</slot></span>
   </div>

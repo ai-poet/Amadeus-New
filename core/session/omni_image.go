@@ -248,5 +248,7 @@ func (s *ChatSession) HandleVideoControl(action string) {
 	// Lock ordering: Omni may take the cache while holding its internal
 	// videoMu. Do not hold videoFrameMu while calling into Omni.
 	s.takeCachedVideoFrames()
-	s.omniSession.HandleVideoControl(action)
+	if s.omniSession != nil {
+		s.omniSession.HandleVideoControl(action)
+	}
 }

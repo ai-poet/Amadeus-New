@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/ai-poet/amadeus-system-new/core/host/system"
 )
@@ -192,23 +193,89 @@ type AndroidHostBackend interface {
 	AudioBgOpenBackgroundPopupSettings() error
 }
 
+// StageStatePayload carries throttled stage/pet sync fields posted by the frontend.
+type StageStatePayload struct {
+	Skin        string  `json:"skin,omitempty"`
+	Expression  string  `json:"expression,omitempty"`
+	Pose        string  `json:"pose,omitempty"`
+	Speaking    *bool   `json:"speaking,omitempty"`
+	Recording   *bool   `json:"recording,omitempty"`
+	MouthLevel  *float32 `json:"mouthLevel,omitempty"`
+	Subtitle    *string `json:"subtitle,omitempty"`
+	Connection  string  `json:"connection,omitempty"`
+	BackendName string  `json:"backendName,omitempty"`
+}
+
+// StageSyncBackend is an optional Backend extension for syncing main-window
+// stage state to the native desktop pet.
+type StageSyncBackend interface {
+	SyncStageState(payload StageStatePayload) error
+}
+
+// PetControlRequest queries or mutates desktop pet window settings.
+type PetControlRequest struct {
+	Action             string   `json:"action"` // "status" | "show" | "hide" | "toggle" | "update"
+	AlwaysOnTop        *bool    `json:"alwaysOnTop,omitempty"`
+	AllWorkspaces      *bool    `json:"allWorkspaces,omitempty"`
+	ClickThroughLocked *bool    `json:"clickThroughLocked,omitempty"`
+	Skin               *string  `json:"skin,omitempty"`
+	Scale              *float32 `json:"scale,omitempty"`
+}
+
+// PetStatus reports desktop pet availability and live preferences.
+type PetStatus struct {
+	Supported          bool    `json:"supported"`
+	Visible            bool    `json:"visible"`
+	Enabled            bool    `json:"enabled"`
+	AlwaysOnTop        bool    `json:"alwaysOnTop"`
+	AllWorkspaces      bool    `json:"allWorkspaces"`
+	ClickThroughLocked bool    `json:"clickThroughLocked"`
+	Skin               string  `json:"skin"`
+	Scale              float32 `json:"scale"`
+	Reason             string  `json:"reason,omitempty"`
+}
+
+// PetControlBackend is an optional Backend extension controlling the desktop pet.
+type PetControlBackend interface {
+	ControlPet(req PetControlRequest) (PetStatus, error)
+}
+
+// HotKeyUpdateRequest toggles or rebinds a global desktop hotkey.
+type HotKeyUpdateRequest struct {
+	ID          string  `json:"id"`
+	Enabled     *bool   `json:"enabled,omitempty"`
+	Combination *string `json:"combination,omitempty"`
+}
+
+// HotKeyBackend is an optional Backend extension managing global desktop hotkeys.
+type HotKeyBackend interface {
+	UpdateHotKey(req HotKeyUpdateRequest) ([]HotKeyCap, error)
+}
+
 // BridgeOptions configures a WebView message Bridge.
 type BridgeOptions struct {
-	Host           Backend
-	Capabilities   func() CapabilitiesSnapshot
-	Send           func(msg []byte)
-	AllowedOrigins []string
-	OnLog          func(format string, args ...any)
+	Host               Backend
+	Capabilities       func() CapabilitiesSnapshot
+	Send               func(msg []byte)
+	AllowedOrigins     []string
+	OnLog              func(format string, args ...any)
+	EnableReplayBuffer bool
 }
 
 // Bridge validates origins, decodes bridge requests, dispatches ops to Host,
 // and encodes replies with source:"bridge".
 type Bridge struct {
-	host           Backend
-	capabilities   func() CapabilitiesSnapshot
-	send           func(msg []byte)
-	allowedOrigins []string
-	onLog          func(format string, args ...any)
+	host               Backend
+	capabilities       func() CapabilitiesSnapshot
+	send               func(msg []byte)
+	allowedOrigins     []string
+	onLog              func(format string, args ...any)
+	enableReplayBuffer bool
+
+	replayMu     sync.Mutex
+	pageReady    bool
+	stickyEvents map[string][]byte
+	queuedEvents [][]byte
 }
 
 // NewBridge builds a Bridge with default loopback allowed origins.
@@ -218,11 +285,13 @@ func NewBridge(opts BridgeOptions) *Bridge {
 		origins = []string{"http://127.0.0.1:", "http://localhost:"}
 	}
 	return &Bridge{
-		host:           opts.Host,
-		capabilities:   opts.Capabilities,
-		send:           opts.Send,
-		allowedOrigins: origins,
-		onLog:          opts.OnLog,
+		host:               opts.Host,
+		capabilities:       opts.Capabilities,
+		send:               opts.Send,
+		allowedOrigins:     origins,
+		onLog:              opts.OnLog,
+		enableReplayBuffer: opts.EnableReplayBuffer,
+		stickyEvents:       make(map[string][]byte),
 	}
 }
 
@@ -331,7 +400,59 @@ func (b *Bridge) HandleMessage(origin, data string) ([]byte, bool) {
 	return reply, true
 }
 
-// EmitEvent pushes an unsolicited event (no id) to the WebView page.
+func isStickyEvent(event string) bool {
+	switch event {
+	case "backend.changed", "app.stateChange", "network.change":
+		return true
+	default:
+		return false
+	}
+}
+
+func isQueueableEvent(event string) bool {
+	switch event {
+	case "amadeusIncomingCall", "reminder.deliveryFailed", "file.dropped", "pet.quickAction":
+		return true
+	default:
+		return false
+	}
+}
+
+// ResetReady marks the WebView page as unready (for example when reloading after
+// a renderer crash) so subsequent events buffer until bridge.ready fires again.
+func (b *Bridge) ResetReady() {
+	b.replayMu.Lock()
+	b.pageReady = false
+	b.replayMu.Unlock()
+}
+
+// MarkReady marks the page ready and replays buffered sticky + queued events in order.
+func (b *Bridge) MarkReady() int {
+	b.replayMu.Lock()
+	b.pageReady = true
+	var toSend [][]byte
+	for _, name := range []string{"backend.changed", "app.stateChange", "network.change"} {
+		if raw, ok := b.stickyEvents[name]; ok {
+			toSend = append(toSend, raw)
+		}
+	}
+	if len(b.queuedEvents) > 0 {
+		toSend = append(toSend, b.queuedEvents...)
+		b.queuedEvents = nil
+	}
+	b.replayMu.Unlock()
+
+	if b.send != nil {
+		for _, raw := range toSend {
+			b.send(raw)
+		}
+	}
+	return len(toSend)
+}
+
+// EmitEvent pushes an unsolicited event (no id) to the WebView page. When
+// EnableReplayBuffer is active, events arriving before bridge.ready are
+// buffered and replayed once the page confirms readiness.
 func (b *Bridge) EmitEvent(event string, data any) {
 	if b.send == nil || strings.TrimSpace(event) == "" {
 		return
@@ -344,10 +465,33 @@ func (b *Bridge) EmitEvent(event string, data any) {
 	if err != nil {
 		return
 	}
+	if !b.enableReplayBuffer {
+		b.send(msg)
+		return
+	}
+	b.replayMu.Lock()
+	if isStickyEvent(event) {
+		b.stickyEvents[event] = msg
+	}
+	if !b.pageReady {
+		if isQueueableEvent(event) {
+			if len(b.queuedEvents) >= 32 {
+				b.queuedEvents = b.queuedEvents[1:]
+			}
+			b.queuedEvents = append(b.queuedEvents, msg)
+		}
+		b.replayMu.Unlock()
+		return
+	}
+	b.replayMu.Unlock()
 	b.send(msg)
 }
 
 func (b *Bridge) dispatch(req Request) Response {
+	if req.Op == "bridge.ready" {
+		replayed := b.MarkReady()
+		return Response{OK: true, Result: map[string]any{"ok": true, "replayed": replayed}}
+	}
 	if req.Op == "system.capabilities" {
 		if b.capabilities != nil {
 			return Response{OK: true, Result: b.capabilities()}
@@ -677,6 +821,50 @@ func (b *Bridge) dispatch(req Request) Response {
 			return errResp("failed", err.Error())
 		}
 		return Response{OK: true, Result: map[string]any{"ok": true}}
+
+	case "stage.syncState":
+		syncer, ok := b.host.(StageSyncBackend)
+		if !ok {
+			return Response{OK: true, Result: map[string]any{"ok": true}}
+		}
+		var args StageStatePayload
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		if err := syncer.SyncStageState(args); err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: map[string]any{"ok": true}}
+
+	case "pet.control":
+		pet, ok := b.host.(PetControlBackend)
+		if !ok {
+			return Response{OK: true, Result: PetStatus{Supported: false, Reason: "仅桌面端支持透明桌宠"}}
+		}
+		var args PetControlRequest
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		st, err := pet.ControlPet(args)
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: st}
+
+	case "hotkeys.update":
+		hk, ok := b.host.(HotKeyBackend)
+		if !ok {
+			return errResp("unsupported", "global hotkeys unsupported on this platform")
+		}
+		var args HotKeyUpdateRequest
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		list, err := hk.UpdateHotKey(args)
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: map[string]any{"hotkeys": list}}
 
 	case "alarm.sync", "alarm.capabilities", "alarm.openExactSettings", "alarm.openFullScreenSettings",
 		"call.consumePending",

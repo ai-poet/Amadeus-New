@@ -24,6 +24,7 @@ export const appRoutes: RouteRecordRaw[] = [
   { path: '/login', name: 'login', component: () => import('@/app/views/auth/LoginView.vue'), meta: { public: true } },
   { path: '/register', name: 'register', component: () => import('@/app/views/auth/RegisterView.vue'), meta: { public: true } },
   { path: '/retrieve-password', name: 'retrieve-password', component: () => import('@/app/views/auth/RetrievePasswordView.vue'), meta: { public: true } },
+  { path: '/providers', name: 'providers', component: () => import('@/app/views/account/ProvidersView.vue'), meta: { public: true } },
 
   { path: '/permissions', name: 'permissions', component: () => import('@/app/views/auth/PermissionsView.vue'), meta: { public: true } },
   { path: '/call', name: 'call', component: () => import('@/app/views/chat/IncomingCallView.vue'), meta: { public: true } },

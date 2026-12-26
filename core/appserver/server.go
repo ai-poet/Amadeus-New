@@ -94,6 +94,10 @@ type Options struct {
 	CloudHTTPTransport http.RoundTripper
 	// CloudWSDialer optionally overrides the WS dialer for cloud proxying (tests).
 	CloudWSDialer *websocket.Dialer
+	// ProviderManager manages multi-protocol Provider profiles and hot-switching.
+	ProviderManager *config.ProviderManager
+	// OnBackendChanged is called whenever the active provider switches at runtime.
+	OnBackendChanged func(BackendChangedEvent)
 }
 
 // Server is a running local HTTP/WS instance.
@@ -113,16 +117,24 @@ type Handler struct {
 	opts        Options
 	starter     SessionStarter
 	skinSaver   func(string) error
-	systemHost  SystemHost
-	systemToken string
-	platform    string
-	picked      *PickedStore
+	systemHost       SystemHost
+	systemToken      string
+	platform         string
+	picked           *PickedStore
+	providers        *config.ProviderManager
+	onBackendChanged func(BackendChangedEvent)
 
-	mu              sync.RWMutex
-	configuredMode  string
-	activeMode      string
-	cloudManagerURL string
-	cloudWSURL      string
+	mu                 sync.RWMutex
+	configuredMode     string
+	activeMode         string
+	activeProfileID    string
+	activeProfileName  string
+	activeProfileKind  config.ProviderKind
+	supportsVoiceInput bool
+	supportsTTS        bool
+	activeTTSMode      config.TTSMode
+	cloudManagerURL    string
+	cloudWSURL         string
 	user            userInfoDTO
 	agentName       string
 	sysPrompt       string
@@ -169,17 +181,21 @@ func NewHandler(opts Options) (*Handler, error) {
 		platform = host.CurrentPlatform()
 	}
 	h := &Handler{
-		opts:            opts,
-		systemHost:      opts.SystemHost,
-		systemToken:     opts.SystemToken,
-		platform:        platform,
-		picked:          picked,
-		configuredMode:  configuredMode,
-		cloudManagerURL: cloudMgr,
-		cloudWSURL:      cloudWS,
-		agentName:       "牧濑红莉栖",
-		skin:            "default",
-		skinVersion:     1,
+		opts:               opts,
+		systemHost:         opts.SystemHost,
+		systemToken:        opts.SystemToken,
+		platform:           platform,
+		picked:             picked,
+		providers:          opts.ProviderManager,
+		onBackendChanged:   opts.OnBackendChanged,
+		configuredMode:     configuredMode,
+		cloudManagerURL:    cloudMgr,
+		cloudWSURL:         cloudWS,
+		supportsVoiceInput: true,
+		supportsTTS:        true,
+		agentName:          "牧濑红莉栖",
+		skin:               "default",
+		skinVersion:        1,
 		user: userInfoDTO{
 			ID:       localUserID,
 			Username: localUserID,
@@ -194,6 +210,12 @@ func NewHandler(opts Options) (*Handler, error) {
 
 	if opts.SessionStarter != nil {
 		h.starter = opts.SessionStarter
+	} else if opts.ProviderManager != nil {
+		provider := opts.ProviderManager
+		sessionOpts := opts.SessionOptions
+		h.starter = func(ctx context.Context, _ SessionRequest, output transport.ServerTransport) (Session, error) {
+			return session.Start(ctx, provider, output, sessionOpts)
+		}
 	} else if opts.ConfigProvider != nil {
 		provider := opts.ConfigProvider
 		sessionOpts := opts.SessionOptions
@@ -202,7 +224,9 @@ func NewHandler(opts Options) (*Handler, error) {
 		}
 	}
 
-	if opts.ConfigPath != "" {
+	if opts.ProviderManager != nil {
+		h.skinSaver = opts.ProviderManager.SaveSkin
+	} else if opts.ConfigPath != "" {
 		lp := config.LocalConfigProvider{Path: opts.ConfigPath}
 		h.skinSaver = lp.SaveSkin
 	} else if lp, ok := opts.ConfigProvider.(config.LocalConfigProvider); ok {
@@ -215,10 +239,14 @@ func NewHandler(opts Options) (*Handler, error) {
 	h.loadInitialMetadata()
 	h.devices = []deviceDTO{h.defaultDeviceLocked()}
 
-	h.mu.Lock()
-	active, _, _ := h.resolveActiveModeLocked()
-	h.activeMode = active
-	h.mu.Unlock()
+	if opts.ProviderManager != nil {
+		h.syncFromActiveProfile(false)
+	} else {
+		h.mu.Lock()
+		active, _, _ := h.resolveActiveModeLocked()
+		h.activeMode = active
+		h.mu.Unlock()
+	}
 
 	return h, nil
 }

@@ -54,6 +54,14 @@ func (h *Handler) handleSystem(w http.ResponseWriter, r *http.Request) {
 		h.handleBackend(w, r)
 		return
 	}
+	if sub == "/providers" || strings.HasPrefix(sub, "/providers/") {
+		if !host.CheckToken(r, h.systemToken) {
+			writeSystemError(w, http.StatusUnauthorized, "invalid or missing X-Amadeus-Token")
+			return
+		}
+		h.handleProviders(w, r, sub)
+		return
+	}
 
 	if h.systemHost == nil {
 		writeSystemError(w, http.StatusServiceUnavailable, "system capabilities unavailable")

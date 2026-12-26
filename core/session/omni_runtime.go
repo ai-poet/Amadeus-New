@@ -12,6 +12,7 @@ import (
 	log "github.com/ai-poet/amadeus-system-new/core/internal/diag"
 	"github.com/ai-poet/amadeus-system-new/core/omni"
 	"github.com/ai-poet/amadeus-system-new/core/providers/qwenmt"
+	"github.com/ai-poet/amadeus-system-new/core/providers/tts/openaitts"
 	"github.com/ai-poet/amadeus-system-new/core/providers/tts/qwenaudio"
 	"github.com/ai-poet/amadeus-system-new/core/store"
 	"github.com/ai-poet/amadeus-system-new/core/transport"
@@ -151,28 +152,36 @@ func (s *ChatSession) startOmniSession(o Options) error {
 
 	var externalTTS OmniExternalTTS
 	if !o.NativeAudio {
-		if o.Synthesizer == nil {
-			if cfg.Tts.Provider != "qwen_audio_tts" {
-				unlockRefresh()
-				return ErrNoExternalTTS
+		if strings.EqualFold(strings.TrimSpace(cfg.Tts.Provider), "off") && o.Synthesizer == nil {
+			externalTTS = &textOnlyExternalTTS{transport: s.transport}
+		} else {
+			if o.Synthesizer == nil {
+				switch strings.ToLower(strings.TrimSpace(cfg.Tts.Provider)) {
+				case "qwen_audio_tts":
+					o.Synthesizer = qwenaudio.NewQwenAudioTTSProvider(cfg.Tts.Config)
+				case "openai_tts":
+					o.Synthesizer = openaitts.NewOpenAITTSProvider(cfg.Tts.Config)
+				default:
+					unlockRefresh()
+					return ErrNoExternalTTS
+				}
 			}
-			o.Synthesizer = qwenaudio.NewQwenAudioTTSProvider(cfg.Tts.Config)
-		}
-		if o.Translator == nil && cfg.TranslateLLM.Provider != "" && cfg.TTSLanguage != "" {
-			translate := cfg.TranslateLLM
-			o.Translator = qwenmt.Client{
-				URL:    omniConfigString(translate.Config, "base_url", ""),
-				APIKey: omniConfigString(translate.Config, "api_key", ""),
-				Model:  omniConfigString(translate.Config, "model", translate.Model),
+			if o.Translator == nil && cfg.TranslateLLM.Provider != "" && cfg.TTSLanguage != "" {
+				translate := cfg.TranslateLLM
+				o.Translator = qwenmt.Client{
+					URL:    omniConfigString(translate.Config, "base_url", ""),
+					APIKey: omniConfigString(translate.Config, "api_key", ""),
+					Model:  omniConfigString(translate.Config, "model", translate.Model),
+				}
 			}
+			s.ttsManager = &TTSManager{
+				transport:      s.transport,
+				synthesizer:    o.Synthesizer,
+				translator:     o.Translator,
+				targetLanguage: cfg.TTSLanguage,
+			}
+			externalTTS = &omniManagerExternalTTS{manager: s.ttsManager}
 		}
-		s.ttsManager = &TTSManager{
-			transport:      s.transport,
-			synthesizer:    o.Synthesizer,
-			translator:     o.Translator,
-			targetLanguage: cfg.TTSLanguage,
-		}
-		externalTTS = &omniManagerExternalTTS{manager: s.ttsManager}
 	}
 
 	native := &omniTransportOutput{transport: s.transport}
@@ -217,7 +226,7 @@ func (s *ChatSession) startOmniSession(o Options) error {
 		callbacks.Audio = func(pcm []byte) { s.checkTransport(native.Audio(pcm)) }
 		callbacks.Text = func(text string) { s.checkTransport(s.transport.SendSentenceStart(text)) }
 		callbacks.PlaybackPending = native.pending
-	} else {
+	} else if s.ttsManager != nil {
 		callbacks.PlaybackPending = s.ttsManager.pending
 	}
 

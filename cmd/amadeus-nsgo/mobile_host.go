@@ -6,8 +6,13 @@ import (
 	"runtime"
 	"sync/atomic"
 
+	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 )
+
+func platformWindowOptions() []nsgo.Option {
+	return nil
+}
 
 // defaultDataRoot returns cx.DataDir() on iOS and Android because
 // os.UserHomeDir() either fails (Android) or points to a non-writable sandbox root (iOS).
@@ -34,4 +39,9 @@ func attachPlatformChrome(cx *core.Scope, _ bool, _ func(string), onBack func(),
 		}
 	}
 	return func() {}
+}
+
+func platformPetSupported(_ *core.Scope) bool { return false }
+
+func attachDesktopServices(_ *core.Scope, _ *bootedRuntime, _ *StageStateHub, _ func(), _ func(string), _ func(string, any)) {
 }

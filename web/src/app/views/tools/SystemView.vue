@@ -15,10 +15,14 @@ import {
 } from '@/app/components/am';
 import { toast } from '@/app/platform/feedback';
 import {
+  controlDesktopPet,
   fetchSystemCapabilities,
+  isNsgoDesktop,
   isNsgoHost,
   nsgoCall,
   onNsgoEvent,
+  type NsgoHotKeyCap,
+  type NsgoPetStatus,
   type SystemCapabilitiesSnapshot,
   updateSystemCapabilities,
 } from '@/app/platform/nsgo';
@@ -31,10 +35,89 @@ import {
 
 const router = useRouter();
 const supported = isNsgoHost();
+const isDesktop = isNsgoDesktop();
 
 const loading = ref(false);
 const saving = ref(false);
 const snapshot = ref<SystemCapabilitiesSnapshot | null>(null);
+const petStatus = ref<NsgoPetStatus | null>(null);
+const petSaving = ref(false);
+const hotkeySaving = ref('');
+
+function hotkeyStateLabel(state: string): string {
+  switch (state) {
+    case 'registered':
+      return '已注册';
+    case 'taken':
+      return '已被占用';
+    case 'pending':
+      return '注册中';
+    case 'disabled':
+      return '已关闭';
+    default:
+      return '当前会话不支持';
+  }
+}
+
+function hotkeyStateTone(state: string): 'success' | 'danger' | 'gold' | 'neutral' {
+  switch (state) {
+    case 'registered':
+      return 'success';
+    case 'taken':
+      return 'danger';
+    case 'pending':
+      return 'gold';
+    default:
+      return 'neutral';
+  }
+}
+
+async function refreshPetStatus() {
+  if (!isDesktop) return;
+  try {
+    petStatus.value = await controlDesktopPet({ action: 'status' });
+  } catch {
+    petStatus.value = null;
+  }
+}
+
+async function updatePet(patch: {
+  action?: 'show' | 'hide' | 'toggle' | 'update';
+  alwaysOnTop?: boolean;
+  allWorkspaces?: boolean;
+  clickThroughLocked?: boolean;
+}) {
+  if (!isDesktop || petSaving.value) return;
+  petSaving.value = true;
+  try {
+    petStatus.value = await controlDesktopPet({
+      action: patch.action ?? 'update',
+      alwaysOnTop: patch.alwaysOnTop,
+      allWorkspaces: patch.allWorkspaces,
+      clickThroughLocked: patch.clickThroughLocked,
+    });
+    if (petStatus.value && !petStatus.value.supported && petStatus.value.reason) {
+      toast(petStatus.value.reason, 'info', 4000);
+    }
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '更新桌宠设置失败', 'error');
+  } finally {
+    petSaving.value = false;
+  }
+}
+
+async function toggleHotKey(hk: NsgoHotKeyCap, enabled: boolean) {
+  if (hotkeySaving.value) return;
+  hotkeySaving.value = hk.id;
+  try {
+    await nsgoCall('hotkeys.update', { id: hk.id, enabled });
+    await load();
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '更新全局热键失败', 'error');
+  } finally {
+    hotkeySaving.value = '';
+  }
+}
 
 const PERMISSION_KEYS = [
   'microphone',
@@ -63,6 +146,7 @@ async function load() {
   try {
     const snap = await fetchSystemCapabilities();
     if (seq === loadSeq) snapshot.value = snap;
+    await refreshPetStatus();
   } catch (e) {
     if (seq === loadSeq) toast(e instanceof Error ? e.message : '读取系统能力失败', 'error');
   } finally {
@@ -160,6 +244,7 @@ onUnmounted(() => {
       <AmSkeleton v-else-if="loading && !snapshot" :rows="4" />
 
       <template v-else-if="snapshot">
+        <div class="am-grid-2 sys-grid">
         <AmCard class="card">
           <div class="meta-row">
             <span class="meta__label">平台</span>
@@ -184,6 +269,69 @@ onUnmounted(() => {
               @update:model-value="toggle('mcp.enabled', $event)"
             />
           </AmListRow>
+        </AmCard>
+
+        <AmCard v-if="isDesktop" class="card">
+          <div class="meta-row">
+            <h2 class="section__title" style="margin: 0">桌面透明桌宠</h2>
+            <AmBadge :tone="petStatus?.supported ? (petStatus.visible ? 'success' : 'neutral') : 'amber'">
+              {{ !petStatus?.supported ? '受限' : (petStatus.visible ? '显示中' : '已隐藏') }}
+            </AmBadge>
+          </div>
+          <p v-if="petStatus && !petStatus.supported && petStatus.reason" class="meta-sub">
+            {{ petStatus.reason }}
+          </p>
+          <AmListRow bare title="显示透明桌宠" desc="像素级透明穿透、呼吸眨眼与口型同步">
+            <AmSwitch
+              :model-value="Boolean(petStatus?.visible)"
+              label="显示透明桌宠"
+              :disabled="petSaving || !petStatus?.supported"
+              @update:model-value="(v) => updatePet({ action: v ? 'show' : 'hide' })"
+            />
+          </AmListRow>
+          <AmListRow bare title="始终置顶">
+            <AmSwitch
+              :model-value="petStatus?.alwaysOnTop ?? true"
+              label="桌宠始终置顶"
+              :disabled="petSaving || !petStatus?.supported"
+              @update:model-value="(v) => updatePet({ alwaysOnTop: v })"
+            />
+          </AmListRow>
+          <AmListRow bare title="全桌面空间跟随">
+            <AmSwitch
+              :model-value="petStatus?.allWorkspaces ?? true"
+              label="全桌面跟随"
+              :disabled="petSaving || !petStatus?.supported"
+              @update:model-value="(v) => updatePet({ allWorkspaces: v })"
+            />
+          </AmListRow>
+          <AmListRow bare title="锁定鼠标穿透" desc="防误触，锁定时可在此处或托盘解锁">
+            <AmSwitch
+              :model-value="Boolean(petStatus?.clickThroughLocked)"
+              label="锁定鼠标穿透"
+              :disabled="petSaving || !petStatus?.supported"
+              @update:model-value="(v) => updatePet({ clickThroughLocked: v })"
+            />
+          </AmListRow>
+        </AmCard>
+
+        <AmCard v-if="isDesktop && snapshot.capabilities.hotkeys?.length" class="card">
+          <h2 class="section__title">全局快捷键</h2>
+          <div v-for="hk in snapshot.capabilities.hotkeys" :key="hk.id" class="perm-item">
+            <div class="perm-item__info">
+              <span class="perm-item__name">{{ hk.label }}</span>
+              <span class="perm-item__status num">{{ hk.combination }}</span>
+            </div>
+            <div class="perm-item__acts">
+              <AmBadge :tone="hotkeyStateTone(hk.state)">{{ hotkeyStateLabel(hk.state) }}</AmBadge>
+              <AmSwitch
+                :model-value="hk.enabled"
+                :label="`启用 ${hk.label}`"
+                :disabled="hotkeySaving === hk.id"
+                @update:model-value="(v) => toggleHotKey(hk, v)"
+              />
+            </div>
+          </div>
         </AmCard>
 
         <AmCard class="card">
@@ -266,6 +414,7 @@ onUnmounted(() => {
             </div>
           </div>
         </AmCard>
+        </div>
       </template>
     </div>
     <AmFooterNote>仅本机生效，配置保存于 ~/.amadeus/config.json</AmFooterNote>

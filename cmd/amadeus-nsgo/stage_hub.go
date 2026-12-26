@@ -1,0 +1,179 @@
+package main
+
+import (
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+
+	"github.com/ai-poet/amadeus-system-new/core/host"
+)
+
+// StageSnapshot is the shared real-time state synchronized between the main
+// WebView window and the native desktop pet window via NSGo Signals.
+type StageSnapshot struct {
+	Skin          string    `json:"skin"`        // "default" | "christmas"
+	Expression    string    `json:"expression"`  // "normal" | "happy" | "blush" | ...
+	Pose          string    `json:"pose"`        // optional pose key
+	Speaking      bool      `json:"speaking"`
+	Recording     bool      `json:"recording"`
+	MouthLevel    float32   `json:"mouthLevel"`  // 0.0 ~ 1.0
+	Subtitle      string    `json:"subtitle"`    // current spoken line for pet bubble
+	SubtitleAt    time.Time `json:"subtitleAt"`
+	ReminderText  string    `json:"reminderText"`
+	ReminderAt    time.Time `json:"reminderAt"`
+	Connection    string    `json:"connection"`  // "connected" | "connecting" | "offline"
+	BackendName   string    `json:"backendName"` // active Provider name
+}
+
+// StageStateHub holds a cross-window reactive NSGo Signal alongside a
+// concurrency-safe mirror so background goroutines can publish updates cleanly.
+type StageStateHub struct {
+	cx  *core.Scope
+	sig *core.Signal[StageSnapshot]
+
+	mu   sync.RWMutex
+	snap StageSnapshot
+}
+
+func newStageStateHub(cx *core.Scope) *StageStateHub {
+	initial := StageSnapshot{
+		Skin:       "default",
+		Expression: "normal",
+		Connection: "offline",
+	}
+	var sig *core.Signal[StageSnapshot]
+	if cx != nil {
+		sig = core.NewSignal(cx, initial)
+	}
+	return &StageStateHub{
+		cx:   cx,
+		sig:  sig,
+		snap: initial,
+	}
+}
+
+// Signal returns the reactive NSGo signal for engine-goroutine UI bindings.
+func (h *StageStateHub) Signal() *core.Signal[StageSnapshot] {
+	if h == nil {
+		return nil
+	}
+	return h.sig
+}
+
+// Snapshot returns the latest state copy safe for reading from any goroutine.
+func (h *StageStateHub) Snapshot() StageSnapshot {
+	if h == nil {
+		return StageSnapshot{}
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.snap
+}
+
+func (h *StageStateHub) publishLocked() {
+	next := h.snap
+	if h.sig == nil || h.cx == nil || h.cx.Disposed() {
+		return
+	}
+	h.cx.Post(func() {
+		if !h.cx.Disposed() {
+			h.sig.Set(next)
+		}
+	})
+}
+
+// ApplyPatch merges a frontend stage.syncState update into the hub.
+func (h *StageStateHub) ApplyPatch(p host.StageStatePayload) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	if skin := strings.TrimSpace(p.Skin); skin == "default" || skin == "christmas" {
+		h.snap.Skin = skin
+	}
+	if expr := strings.TrimSpace(p.Expression); expr != "" {
+		h.snap.Expression = expr
+	}
+	if p.Pose != "" {
+		h.snap.Pose = strings.TrimSpace(p.Pose)
+	}
+	if p.Speaking != nil {
+		h.snap.Speaking = *p.Speaking
+	}
+	if p.Recording != nil {
+		h.snap.Recording = *p.Recording
+	}
+	if p.MouthLevel != nil {
+		lvl := *p.MouthLevel
+		if lvl < 0 {
+			lvl = 0
+		} else if lvl > 1 {
+			lvl = 1
+		}
+		h.snap.MouthLevel = lvl
+	}
+	if p.Subtitle != nil {
+		sub := strings.TrimSpace(*p.Subtitle)
+		if sub != h.snap.Subtitle {
+			h.snap.Subtitle = sub
+			if sub != "" {
+				h.snap.SubtitleAt = time.Now()
+			}
+		}
+	}
+	if conn := strings.TrimSpace(p.Connection); conn != "" {
+		h.snap.Connection = conn
+	}
+	if name := strings.TrimSpace(p.BackendName); name != "" {
+		h.snap.BackendName = name
+	}
+	h.publishLocked()
+	h.mu.Unlock()
+}
+
+// SetSkin updates the active skin across windows.
+func (h *StageStateHub) SetSkin(skin string) {
+	if h == nil {
+		return
+	}
+	skin = strings.TrimSpace(skin)
+	if skin != "default" && skin != "christmas" {
+		return
+	}
+	h.mu.Lock()
+	h.snap.Skin = skin
+	h.publishLocked()
+	h.mu.Unlock()
+}
+
+// SetBackendName updates the active provider label.
+func (h *StageStateHub) SetBackendName(name string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.snap.BackendName = strings.TrimSpace(name)
+	h.publishLocked()
+	h.mu.Unlock()
+}
+
+// SetReminderBubble displays a transient reminder notice above the desktop pet.
+func (h *StageStateHub) SetReminderBubble(title, body string) {
+	if h == nil {
+		return
+	}
+	text := strings.TrimSpace(body)
+	if t := strings.TrimSpace(title); t != "" && t != "Amadeus" && t != text {
+		text = t + "：" + text
+	}
+	if text == "" {
+		return
+	}
+	h.mu.Lock()
+	h.snap.ReminderText = text
+	h.snap.ReminderAt = time.Now()
+	h.publishLocked()
+	h.mu.Unlock()
+}

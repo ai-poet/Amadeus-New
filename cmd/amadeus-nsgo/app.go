@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"log"
 	"net/url"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -53,6 +55,8 @@ type bootedRuntime struct {
 	reminderSvc *system.ReminderService
 	reminders   reminderStarter
 	mcpClient   *mcp.Client
+	providers   *config.ProviderManager
+	webFS       fs.FS
 }
 
 func (b *bootedRuntime) close() {
@@ -72,7 +76,16 @@ func (b *bootedRuntime) close() {
 	}
 }
 
-func bootEmbeddedRuntime(ctx context.Context, opts appOptions, dataRoot string, nativeBridge *platform.NativeBridge) (*bootedRuntime, error) {
+func bootEmbeddedRuntime(
+	ctx context.Context,
+	opts appOptions,
+	dataRoot string,
+	nativeBridge *platform.NativeBridge,
+	keychainStore config.SecretStore,
+	stageHub *StageStateHub,
+	petSupported bool,
+	onBackendChanged func(appserver.BackendChangedEvent),
+) (*bootedRuntime, error) {
 	webFS := opts.WebFS
 	if webFS == nil {
 		var err error
@@ -84,6 +97,40 @@ func bootEmbeddedRuntime(ctx context.Context, opts appOptions, dataRoot string, 
 
 	cfgPath, defaultRemindersPath := resolvePlatformPaths(opts.ConfigPath, dataRoot)
 	provider := config.LocalConfigProvider{Path: cfgPath}
+
+	var providersPath string
+	if strings.TrimSpace(dataRoot) != "" {
+		providersPath = filepath.Join(dataRoot, "providers.json")
+	}
+	fallbackSecretsPath := filepath.Join(filepath.Dir(providersPath), "secrets.json")
+	if providersPath == "" {
+		if resolvedCfg, rErr := provider.ResolvedPath(); rErr == nil && resolvedCfg != "" {
+			providersPath = filepath.Join(filepath.Dir(resolvedCfg), "providers.json")
+			fallbackSecretsPath = filepath.Join(filepath.Dir(resolvedCfg), "secrets.json")
+		}
+	}
+	var secretStore config.SecretStore = &config.FileSecretStore{Path: fallbackSecretsPath}
+	if keychainStore != nil {
+		secretStore = &config.FallbackSecretStore{
+			Primary:   keychainStore,
+			Secondary: &config.FileSecretStore{Path: fallbackSecretsPath},
+		}
+	}
+	mode := strings.TrimSpace(opts.BackendMode)
+	if mode == "" {
+		mode = appserver.BackendModeAuto
+	}
+	providerMgr, err := config.NewProviderManager(config.ProviderManagerOptions{
+		ProvidersPath:          providersPath,
+		LegacyConfigPath:       cfgPath,
+		Secrets:                secretStore,
+		DefaultCloudManagerURL: appserver.DefaultCloudManagerURL,
+		DefaultCloudWSURL:      appserver.DefaultCloudWSURL,
+		InitialMode:            mode,
+	})
+	if err != nil {
+		log.Printf("amadeus-nsgo: provider manager init warning: %v", err)
+	}
 
 	token, err := host.NewToken()
 	if err != nil {
@@ -98,13 +145,15 @@ func bootEmbeddedRuntime(ctx context.Context, opts appOptions, dataRoot string, 
 		return host.CapabilitiesSnapshot{Version: host.FormatVersion, Platform: host.CurrentPlatform()}
 	})
 	scopeHost.SetNativeBridge(nativeBridge)
+	scopeHost.SetStageHub(stageHub)
 
 	var onRemChanged func([]system.Reminder)
 	var onRemFailed func(string)
 
+	reminderHost := host.NewReminderHost(scopeHost)
 	boot := prepareReminders(ctx, reminderBootOptions{
 		provider:           provider,
-		host:               host.NewReminderHost(scopeHost),
+		host:               reminderBubbleHost{Host: reminderHost, hub: stageHub},
 		defaultPersistPath: defaultRemindersPath,
 		onChange: func(list []system.Reminder) {
 			log.Printf("amadeus-nsgo: reminders updated (total=%d)", len(list))
@@ -212,20 +261,25 @@ func bootEmbeddedRuntime(ctx context.Context, opts appOptions, dataRoot string, 
 	if listen == "" {
 		listen = defaultListenAddr
 	}
-	mode := strings.TrimSpace(opts.BackendMode)
-	if mode == "" {
-		mode = appserver.BackendModeAuto
-	}
 
 	srv, resolvedListen, err := startAppServer(ctx, listen, appserver.Options{
-		ConfigProvider: provider,
-		WebFS:          webFS,
-		SystemHost:     sysHost,
-		SystemToken:    token,
-		PickedStore:    pickedStore,
-		BackendMode:    mode,
-		SessionOptions: session.Options{MCP: mcpClient},
-		Platform:       host.CurrentPlatform(),
+		ConfigProvider:  provider,
+		ProviderManager: providerMgr,
+		WebFS:           webFS,
+		SystemHost:      sysHost,
+		SystemToken:     token,
+		PickedStore:     pickedStore,
+		BackendMode:     mode,
+		SessionOptions:  session.Options{MCP: mcpClient},
+		Platform:        host.CurrentPlatform(),
+		OnBackendChanged: func(ev appserver.BackendChangedEvent) {
+			if stageHub != nil {
+				stageHub.SetBackendName(ev.ProfileName)
+			}
+			if onBackendChanged != nil {
+				onBackendChanged(ev)
+			}
+		},
 	})
 	if err != nil {
 		_ = mcpClient.Close()
@@ -233,8 +287,12 @@ func bootEmbeddedRuntime(ctx context.Context, opts appOptions, dataRoot string, 
 		return nil, err
 	}
 
-	activeMode := srv.ActiveBackendMode()
-	log.Printf("amadeus-nsgo: serving UI at %s (platform=%s, backend=%s)", srv.URL, host.CurrentPlatform(), activeMode)
+	activeEv := srv.ActiveBackendEvent()
+	activeMode := activeEv.Mode
+	if stageHub != nil && activeEv.ProfileName != "" {
+		stageHub.SetBackendName(activeEv.ProfileName)
+	}
+	log.Printf("amadeus-nsgo: serving UI at %s (platform=%s, backend=%s, profile=%s)", srv.URL, host.CurrentPlatform(), activeMode, activeEv.ProfileName)
 	warnIfExposed(resolvedListen)
 
 	// Wait briefly (up to 150ms) for android-host ping probe so __AMADEUS_NATIVE__.capabilities.androidHost is accurate on first load.
@@ -244,15 +302,22 @@ func bootEmbeddedRuntime(ctx context.Context, opts appOptions, dataRoot string, 
 	}
 
 	bridgeJS := NativeBridgeScript(BridgeScriptOptions{
-		Version:     host.FormatVersion,
-		Platform:    host.CurrentPlatform(),
-		Token:       token,
-		OS:          runtime.GOOS,
-		AppVersion:  appVersion,
-		AppBuild:    appBuild,
-		DeviceID:    "amadeus-nsgo",
-		BackendMode: activeMode,
-		AndroidHost: androidHost,
+		Version:            host.FormatVersion,
+		Platform:           host.CurrentPlatform(),
+		Token:              token,
+		OS:                 runtime.GOOS,
+		AppVersion:         appVersion,
+		AppBuild:           appBuild,
+		DeviceID:           "amadeus-nsgo",
+		BackendMode:        activeMode,
+		ProfileID:          activeEv.ProfileID,
+		ProfileName:        activeEv.ProfileName,
+		ProviderKind:       string(activeEv.Kind),
+		SupportsVoiceInput: activeEv.SupportsVoiceInput,
+		SupportsTTS:        activeEv.SupportsTTS,
+		TTSMode:            string(activeEv.TTSMode),
+		AndroidHost:        androidHost,
+		PetSupported:       petSupported,
 	})
 	initJS := bridgeJS
 	if activeMode == appserver.BackendModeLocal {
@@ -268,7 +333,21 @@ func bootEmbeddedRuntime(ctx context.Context, opts appOptions, dataRoot string, 
 		reminderSvc: reminderSvc,
 		reminders:   boot.starter,
 		mcpClient:   mcpClient,
+		providers:   providerMgr,
+		webFS:       webFS,
 	}, nil
+}
+
+type reminderBubbleHost struct {
+	system.Host
+	hub *StageStateHub
+}
+
+func (r reminderBubbleHost) Notify(n system.Notification) error {
+	if r.hub != nil {
+		r.hub.SetReminderBubble(n.Title, n.Body)
+	}
+	return r.Host.Notify(n)
 }
 
 // makeApp builds the five-platform NSGo App callback mounting the embedded Vue
@@ -277,6 +356,8 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 	return func(cx *core.Scope) {
 		ref := &core.Ref{}
 		nav := newNavDispatcher()
+		stageHub := newStageStateHub(cx)
+		recovery := newWebProcessRecovery()
 		var trayOK atomic.Bool
 		trayVisible := func() bool { return trayOK.Load() }
 
@@ -372,6 +453,7 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 		mountWebView := func(pageURL, initJS string, scopeHost *ScopeHost, sysHost *shellSystemHost, reminders reminderStarter) core.Node {
 			if scopeHost != nil {
 				scopeHost.SetNativeBridge(nativeBridge)
+				scopeHost.SetStageHub(stageHub)
 				scopeHost.Attach(opsFromScope(cx, trayVisible))
 			}
 
@@ -385,9 +467,10 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			}
 
 			b := host.NewBridge(host.BridgeOptions{
-				Host:           scopeHost,
-				Capabilities:   capsFn,
-				AllowedOrigins: allowedOrigins,
+				Host:               scopeHost,
+				Capabilities:       capsFn,
+				AllowedOrigins:     allowedOrigins,
+				EnableReplayBuffer: true,
 				Send: func(msg []byte) {
 					payload := string(msg)
 					cx.Post(func() {
@@ -405,9 +488,7 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 				go reminders.Start()
 			}
 
-			return newRoot(
-				pageURL,
-				initJS,
+			wvOpts := []webviewOpt{
 				withWebViewRef(ref),
 				withWebViewMessageOrigins(allowedOrigins),
 				withWebViewMessageFrom(func(msg core.WebMessage) {
@@ -419,12 +500,45 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 				withWebViewOnLoad(func(_ core.WebNavigation) {
 					nav.send(ref)
 				}),
+				withWebViewOnError(func(err error) {
+					if !errors.Is(err, core.ErrWebProcessGone) {
+						return
+					}
+					delay, ok := recovery.nextDelay()
+					if !ok {
+						log.Printf("amadeus-nsgo: webview recovery exhausted (3 crashes in 60s)")
+						return
+					}
+					log.Printf("amadeus-nsgo: scheduling webview auto-reload in %v", delay)
+					b.ResetReady()
+					cx.AfterFunc(delay, func() {
+						if !cx.Disposed() {
+							ref.Reload()
+						}
+					})
+				}),
 				withWebViewOpenWindow(func(req core.WebWindowRequest) {
 					if req.UserInitiated && host.AllowedURL(req.URL) {
 						cx.OpenURL(req.URL, nil)
 					}
 				}),
-			)(cx)
+			}
+			if !isMobileOS() && scopeHost != nil {
+				wvOpts = append(wvOpts, withWebViewFileDrop(
+					func(uris []string) {
+						emitEvent("file.dragState", map[string]any{"active": false})
+						go handleDroppedFiles(scopeHost, uris, emitEvent)
+					},
+					func() {
+						emitEvent("file.dragState", map[string]any{"active": true})
+					},
+					func() {
+						emitEvent("file.dragState", map[string]any{"active": false})
+					},
+				))
+			}
+
+			return newRoot(pageURL, initJS, wvOpts...)(cx)
 		}
 
 		// Pre-wired mode (unit tests): mount WebView synchronously.
@@ -443,6 +557,8 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 		readySig := core.NewSignal[*readyPayload](cx, nil)
 		dataRoot := defaultDataRoot(cx)
 		appCtx := cx.Context()
+		keychainStore := cx.Secrets()
+		petSupported := platformPetSupported(cx)
 
 		var ownedRT atomic.Pointer[bootedRuntime]
 		cx.Cleanup(func() {
@@ -452,7 +568,18 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 		})
 
 		go func() {
-			rt, err := bootEmbeddedRuntime(appCtx, opts, dataRoot, nativeBridge)
+			rt, err := bootEmbeddedRuntime(
+				appCtx,
+				opts,
+				dataRoot,
+				nativeBridge,
+				keychainStore,
+				stageHub,
+				petSupported,
+				func(ev appserver.BackendChangedEvent) {
+					emitEvent("backend.changed", ev)
+				},
+			)
 			if err != nil {
 				log.Printf("amadeus-nsgo: startup failed: %v", err)
 				cx.Post(func() {
@@ -466,6 +593,7 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			}
 			ownedRT.Store(rt)
 			cx.Post(func() {
+				attachDesktopServices(cx, rt, stageHub, showWindow, navigateTo, emitEvent)
 				readySig.Set(&readyPayload{rt: rt})
 			})
 		}()

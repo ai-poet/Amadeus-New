@@ -21,6 +21,27 @@ type CapabilitiesMap struct {
 	Notification  NotificationCap  `json:"notification"`
 	MCP           MCPCap           `json:"mcp"`
 	Bridge        BridgeCap        `json:"bridge"`
+	Pet           *PetCap          `json:"pet,omitempty"`
+	HotKeys       []HotKeyCap      `json:"hotkeys,omitempty"`
+}
+
+// PetCap describes desktop transparent pet support and state.
+type PetCap struct {
+	Supported          bool    `json:"supported"`
+	Visible            bool    `json:"visible"`
+	AlwaysOnTop        bool    `json:"alwaysOnTop"`
+	AllWorkspaces      bool    `json:"allWorkspaces"`
+	ClickThroughLocked bool    `json:"clickThroughLocked"`
+	Reason             string  `json:"reason,omitempty"`
+}
+
+// HotKeyCap reports a registered desktop global shortcut and its OS state.
+type HotKeyCap struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Combination string `json:"combination"`
+	Enabled     bool   `json:"enabled"`
+	State       string `json:"state"` // "registered" | "taken" | "pending" | "unsupported" | "disabled"
 }
 
 type ScreenCaptureCap struct {
@@ -123,6 +144,7 @@ func SupportedBridgeOps() []string {
 		"audioBg.startBackground",
 		"audioBg.stopBackground",
 		"audioBg.wasServiceKilled",
+		"bridge.ready",
 		"call.consumePending",
 		"camera.takePhoto",
 		"clipboard.read",
@@ -131,6 +153,7 @@ func SupportedBridgeOps() []string {
 		"file.pickFiles",
 		"file.pickImages",
 		"haptics",
+		"hotkeys.update",
 		"keepAwake",
 		"keyboard.hide",
 		"location.current",
@@ -141,6 +164,8 @@ func SupportedBridgeOps() []string {
 		"permission.openSettings",
 		"permission.request",
 		"permission.status",
+		"pet.control",
+		"stage.syncState",
 		"statusBar.set",
 		"system.capabilities",
 	}

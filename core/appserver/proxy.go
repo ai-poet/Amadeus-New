@@ -32,12 +32,18 @@ const (
 
 // BackendInfo describes the active backend routing mode exposed at /api/system/backend.
 type BackendInfo struct {
-	Mode             string `json:"mode"`
-	ConfiguredMode   string `json:"configuredMode"`
-	CloudManagerURL  string `json:"cloudManagerURL"`
-	CloudWSURL       string `json:"cloudWSURL"`
-	LocalConfigReady bool   `json:"localConfigReady"`
-	LocalConfigError string `json:"localConfigError,omitempty"`
+	Mode               string              `json:"mode"`
+	ConfiguredMode     string              `json:"configuredMode"`
+	CloudManagerURL    string              `json:"cloudManagerURL"`
+	CloudWSURL         string              `json:"cloudWSURL"`
+	LocalConfigReady   bool                `json:"localConfigReady"`
+	LocalConfigError   string              `json:"localConfigError,omitempty"`
+	ActiveProfileID    string              `json:"activeProfileId,omitempty"`
+	ActiveProfileName  string              `json:"activeProfileName,omitempty"`
+	ActiveProviderKind config.ProviderKind `json:"activeProviderKind,omitempty"`
+	SupportsVoiceInput bool                `json:"supportsVoiceInput"`
+	SupportsTTS        bool                `json:"supportsTts"`
+	TTSMode            config.TTSMode      `json:"ttsMode,omitempty"`
 }
 
 func normalizeBackendMode(raw string) (string, bool) {
@@ -58,6 +64,18 @@ func normalizeBackendMode(raw string) (string, bool) {
 func (h *Handler) resolveActiveModeLocked() (active string, localReady bool, localErr string) {
 	if h.opts.SessionStarter != nil {
 		localReady = true
+	} else if h.providers != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, err := h.providers.GetUserConfigWithContext(ctx, config.UserConfigRequest{
+			DeviceID: localDeviceID,
+			AgentID:  localAgentID,
+		})
+		cancel()
+		if err == nil {
+			localReady = true
+		} else {
+			localErr = err.Error()
+		}
 	} else if h.opts.ConfigProvider != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_, err := h.opts.ConfigProvider.GetUserConfigWithContext(ctx, config.UserConfigRequest{
@@ -108,12 +126,18 @@ func (h *Handler) BackendInfo() BackendInfo {
 	active, ready, errStr := h.resolveActiveModeLocked()
 	h.activeMode = active
 	info := BackendInfo{
-		Mode:             active,
-		ConfiguredMode:   h.configuredMode,
-		CloudManagerURL:  h.cloudManagerURL,
-		CloudWSURL:       h.cloudWSURL,
-		LocalConfigReady: ready,
-		LocalConfigError: errStr,
+		Mode:               active,
+		ConfiguredMode:     h.configuredMode,
+		CloudManagerURL:    h.cloudManagerURL,
+		CloudWSURL:         h.cloudWSURL,
+		LocalConfigReady:   ready,
+		LocalConfigError:   errStr,
+		ActiveProfileID:    h.activeProfileID,
+		ActiveProfileName:  h.activeProfileName,
+		ActiveProviderKind: h.activeProfileKind,
+		SupportsVoiceInput: h.supportsVoiceInput,
+		SupportsTTS:        h.supportsTTS,
+		TTSMode:            h.activeTTSMode,
 	}
 	h.mu.Unlock()
 	return info

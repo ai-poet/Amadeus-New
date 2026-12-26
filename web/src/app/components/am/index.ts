@@ -4,6 +4,7 @@ export { default as AmBadge } from './AmBadge.vue';
 export { default as AmBootLogo } from './AmBootLogo.vue';
 export { default as AmButton } from './AmButton.vue';
 export { default as AmCard } from './AmCard.vue';
+export { default as AmDesktopRail } from './AmDesktopRail.vue';
 export { default as AmDialog } from './AmDialog.vue';
 export { default as AmDivider } from './AmDivider.vue';
 export { default as AmEmpty } from './AmEmpty.vue';

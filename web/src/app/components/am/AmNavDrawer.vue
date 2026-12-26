@@ -146,7 +146,8 @@ watch(open, (visible, _, onCleanup) => {
 </template>
 
 <style scoped>
-/* 可见把手只伸入屏幕 26px，按钮本身保留 44px 触达宽度。 */
+/* 可见把手只伸入屏幕 26px，按钮本身保留 44px 触达宽度。
+   桌面宽屏（>=860px）显示左侧常驻导航栏 AmDesktopRail 时隐藏抽屉把手，缩窄后自动回退。 */
 .drawer-trigger {
   position: fixed;
   z-index: calc(var(--z-drawer) - 1);
@@ -156,6 +157,11 @@ watch(open, (visible, _, onCleanup) => {
   width: 44px;
   height: 54px;
   cursor: pointer;
+}
+@media (min-width: 860px) {
+  :global(.am-shell--rail) .drawer-trigger {
+    display: none;
+  }
 }
 
 .drawer-trigger span {

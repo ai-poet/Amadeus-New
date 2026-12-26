@@ -308,6 +308,9 @@ type ScopeHost struct {
 	picked       *appserver.PickedStore
 	nativeBridge *platform.NativeBridge
 	capsFn       func() host.CapabilitiesSnapshot
+	stageHub     *StageStateHub
+	petControlFn func(host.PetControlRequest) (host.PetStatus, error)
+	hotKeyFn     func(host.HotKeyUpdateRequest) ([]host.HotKeyCap, error)
 }
 
 var (
@@ -316,6 +319,9 @@ var (
 	_ host.MediaPickerBackend = (*ScopeHost)(nil)
 	_ host.AppUpdateBackend   = (*ScopeHost)(nil)
 	_ host.AndroidHostBackend = (*ScopeHost)(nil)
+	_ host.StageSyncBackend   = (*ScopeHost)(nil)
+	_ host.PetControlBackend  = (*ScopeHost)(nil)
+	_ host.HotKeyBackend      = (*ScopeHost)(nil)
 )
 
 func newScopeHost(capsFn func() host.CapabilitiesSnapshot) *ScopeHost {
@@ -347,6 +353,54 @@ func (h *ScopeHost) SetNativeBridge(nb *platform.NativeBridge) {
 	h.mu.Lock()
 	h.nativeBridge = nb
 	h.mu.Unlock()
+}
+
+func (h *ScopeHost) SetStageHub(hub *StageStateHub) {
+	h.mu.Lock()
+	h.stageHub = hub
+	h.mu.Unlock()
+}
+
+func (h *ScopeHost) SetPetController(fn func(host.PetControlRequest) (host.PetStatus, error)) {
+	h.mu.Lock()
+	h.petControlFn = fn
+	h.mu.Unlock()
+}
+
+func (h *ScopeHost) SetHotKeyController(fn func(host.HotKeyUpdateRequest) ([]host.HotKeyCap, error)) {
+	h.mu.Lock()
+	h.hotKeyFn = fn
+	h.mu.Unlock()
+}
+
+func (h *ScopeHost) UpdateHotKey(req host.HotKeyUpdateRequest) ([]host.HotKeyCap, error) {
+	h.mu.RLock()
+	fn := h.hotKeyFn
+	h.mu.RUnlock()
+	if fn == nil {
+		return nil, errors.New("global hotkeys unavailable")
+	}
+	return fn(req)
+}
+
+func (h *ScopeHost) SyncStageState(payload host.StageStatePayload) error {
+	h.mu.RLock()
+	hub := h.stageHub
+	h.mu.RUnlock()
+	if hub != nil {
+		hub.ApplyPatch(payload)
+	}
+	return nil
+}
+
+func (h *ScopeHost) ControlPet(req host.PetControlRequest) (host.PetStatus, error) {
+	h.mu.RLock()
+	fn := h.petControlFn
+	h.mu.RUnlock()
+	if fn == nil {
+		return host.PetStatus{Supported: false, Reason: "当前平台不支持透明桌宠"}, nil
+	}
+	return fn(req)
 }
 
 func (h *ScopeHost) getOps() (*scopeOps, error) {
@@ -1566,6 +1620,9 @@ type shellSystemHost struct {
 	configInvalid bool
 	configProblem string
 
+	petStatusFn func() *host.PetCap
+	hotkeysFn   func() []host.HotKeyCap
+
 	mcpState atomic.Pointer[mcpProbeState]
 
 	mu     sync.Mutex
@@ -1619,7 +1676,7 @@ func (s *shellSystemHost) Capabilities() host.CapabilitiesSnapshot {
 		trayVis = s.scopeHost.TrayVisible()
 	}
 	mcpInit, mcpErr := s.MCPState()
-	return buildCapabilitiesSnapshot(
+	snap := buildCapabilitiesSnapshot(
 		s.platform,
 		sc,
 		len(list),
@@ -1630,6 +1687,13 @@ func (s *shellSystemHost) Capabilities() host.CapabilitiesSnapshot {
 		perms,
 		trayVis,
 	)
+	if s.petStatusFn != nil {
+		snap.Capabilities.Pet = s.petStatusFn()
+	}
+	if s.hotkeysFn != nil {
+		snap.Capabilities.HotKeys = s.hotkeysFn()
+	}
+	return snap
 }
 
 func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.CapabilitiesSnapshot, error) {

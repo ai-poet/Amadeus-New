@@ -133,6 +133,17 @@ type wsInbound struct {
 	SuppressTTS bool   `json:"suppress_tts"`
 	Reason      string `json:"reason"`
 	Image       string `json:"image"`
+	ImageData   string `json:"image_data"`
+	ImageURL    string `json:"image_url"`
+	ImageFormat string `json:"image_format"`
+}
+
+type imageSenderSession interface {
+	SendImage(ctx context.Context, dataURL, prompt string, textOnly bool) error
+}
+
+type audioCommitSession interface {
+	CommitAudio(ctx context.Context) error
 }
 
 func (h *Handler) handleWS(w http.ResponseWriter, r *http.Request) {
@@ -443,6 +454,8 @@ func (c *wsClient) handleText(raw []byte) bool {
 		c.handleListen(msg)
 	case "text":
 		c.handleClientText(msg)
+	case "image":
+		c.handleClientImage(msg)
 	case "abort":
 		c.handleAbort()
 	case "video_control":
@@ -530,7 +543,15 @@ func (c *wsClient) handleListen(msg wsInbound) {
 			}
 		}
 	case "stop":
-		// Qwen Omni uses server_vad; no explicit commit/stop needed here.
+		// Qwen Omni uses server_vad; for non-realtime providers with Whisper
+		// STT configured, commit the buffered audio segment.
+		if sess := c.currentSession(); sess != nil {
+			if committer, ok := sess.(audioCommitSession); ok {
+				go func() {
+					_ = committer.CommitAudio(c.ctx)
+				}()
+			}
+		}
 	}
 }
 
@@ -565,6 +586,63 @@ func (c *wsClient) handleClientText(msg wsInbound) {
 			"session_id": c.currentSessionID(),
 		})
 	}
+}
+
+func (c *wsClient) handleClientImage(msg wsInbound) {
+	dataURL := strings.TrimSpace(msg.ImageURL)
+	if data := strings.TrimSpace(msg.ImageData); data != "" {
+		if strings.HasPrefix(strings.ToLower(data), "data:") {
+			dataURL = data
+		} else {
+			format := strings.TrimSpace(strings.ToLower(msg.ImageFormat))
+			if format == "" || format == "jpg" {
+				format = "jpeg"
+			}
+			dataURL = "data:image/" + format + ";base64," + data
+		}
+	}
+	if dataURL == "" {
+		_ = c.sendJSON(map[string]any{
+			"type":       "error",
+			"message":    "没有接收到图像数据",
+			"session_id": c.currentSessionID(),
+		})
+		return
+	}
+	sess := c.currentSession()
+	if sess == nil || isClosed(sess.Done()) {
+		if err := c.startFreshSession(); err != nil {
+			_ = c.sendJSON(map[string]any{
+				"type":       "error",
+				"code":       "session_start_failed",
+				"message":    err.Error(),
+				"session_id": c.currentSessionID(),
+			})
+			return
+		}
+		sess = c.currentSession()
+	}
+	if sess == nil {
+		return
+	}
+	prompt := strings.TrimSpace(msg.Text)
+	if sender, ok := sess.(imageSenderSession); ok {
+		if err := sender.SendImage(c.ctx, dataURL, prompt, msg.SuppressTTS); err != nil {
+			_ = c.sendJSON(map[string]any{
+				"type":       "error",
+				"message":    err.Error(),
+				"session_id": c.currentSessionID(),
+			})
+		}
+		return
+	}
+	if raw, err := decodeBase64Image(dataURL); err == nil && len(raw) > 0 {
+		_ = sess.AppendImage(raw)
+	}
+	if prompt == "" {
+		prompt = "请描述这张图片"
+	}
+	_ = sess.SendText(c.ctx, prompt, msg.SuppressTTS)
 }
 
 func (c *wsClient) handleAbort() {

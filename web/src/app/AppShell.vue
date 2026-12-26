@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
-import { AmBootLogo, AmDialog, AmToast } from '@/app/components/am';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import { AmBootLogo, AmDesktopRail, AmDialog, AmToast } from '@/app/components/am';
 import { activeToolConfirm, settleToolConfirm } from '@/app/services/mcp/toolConfirm';
 import { syncStandbyService } from '@/app/platform/audioBackground';
 import { consumePendingCall, onIncomingCall, type IncomingCall } from '@/app/platform/fullScreenCall';
@@ -12,43 +12,48 @@ import { getPrefs } from '@/app/platform/prefs';
 import { stageBus } from '@/app/stage/bus';
 import { toast } from '@/app/platform/feedback';
 import { navigateToPath, onNativeNavigate } from '@/app/platform/nsgoNavigate';
-import { isNsgoHost, onNsgoEvent } from '@/app/platform/nsgo';
+import { isNsgoHost, onNsgoEvent, signalBridgeReady } from '@/app/platform/nsgo';
+import {
+  attachNsgoFileDropBridge,
+  fileDragActive,
+  type PetQuickActionPayload,
+} from '@/app/platform/nsgoDesktopBridge';
+import {
+  activeBackendState,
+  onBackendChanged,
+  reconcileAuthForBackendSwitch,
+} from '@/app/platform/nsgoProviders';
 import { initBarStyle } from '@/app/platform/themeColor';
 import { migrateLegacyChat } from '@/app/services/chat/legacyChatMigration';
 import { useAmAuthStore } from '@/app/stores/auth';
+import { useAmChatStore } from '@/app/stores/chat';
 import { useAmDeviceStore } from '@/app/stores/device';
 import { useAmSkinStore } from '@/app/stores/skin';
+import type { SkinId } from '@/app/stage';
 
-/**
- * 路由外壳。这里自己不加 padding；安全区由 tokens.css 里 body 上的
- * env(safe-area-inset-*) 全局兜底 —— 各屏并没有自理，别在 view 里再叠一层。
- *
- * 这里还负责三件只该做一次的事：状态栏配色、来电接管、更新检查。
- * 放在 App 而不是 main.ts，是因为它们都要用 router。
- */
+const route = useRoute();
 const router = useRouter();
 const cleanups: Array<() => void> = [];
 const auth = useAmAuthStore();
+const chat = useAmChatStore();
 const device = useAmDeviceStore();
 const skin = useAmSkinStore();
 
-// 等正常登录和角色加载完成，不为迁移发起网络请求或阻塞启动。
+const isWideViewport = ref(typeof window !== 'undefined' ? window.innerWidth >= 860 : false);
+const HIDE_RAIL_ROUTES = new Set(['login', 'register', 'retrieve-password', 'call', 'voice', 'vision', 'lock']);
+const showDesktopRail = computed(
+  () => isWideViewport.value && !HIDE_RAIL_ROUTES.has(String(route.name ?? '')),
+);
+
 watch([() => auth.isLoggedIn && auth.userId, () => device.activeAgentId], ([userId, agentId]) => {
   if (userId && agentId) void migrateLegacyChat(userId, agentId);
 }, { immediate: true });
 
-// 登录后拉取一次皮肤配置；登出后恢复默认皮肤
 watch(() => auth.isLoggedIn, (loggedIn) => {
   if (loggedIn) void skin.load();
   else skin.resetToDefault();
 });
 
-/**
- * 开机动画只在冷启动放一次。
- *
- * 用 sessionStorage 而不是 ref 常量：重载 WebView 后不重复展示开机画面，
- * 那不是新的一次启动，不该再播一遍。
- */
 const BOOT_KEY = 'amadeus.bootPlayed';
 const showBoot = ref(!sessionStorage.getItem(BOOT_KEY));
 if (showBoot.value) sessionStorage.setItem(BOOT_KEY, '1');
@@ -63,23 +68,42 @@ function goToCall(call: IncomingCall) {
 onMounted(() => {
   void initBarStyle();
 
-  // 冷启动被来电拉起：原生把 Intent 暂存着，这里主动取
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    const mq = window.matchMedia('(min-width: 860px)');
+    isWideViewport.value = mq.matches;
+    const onMq = (e: MediaQueryListEvent) => { isWideViewport.value = e.matches; };
+    mq.addEventListener('change', onMq);
+    cleanups.push(() => mq.removeEventListener('change', onMq));
+  }
+
+  // Desktop keyboard shortcuts (Mod+, -> settings, Mod+Shift+M -> providers)
+  if (typeof window !== 'undefined') {
+    const onKeydown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      if (e.key === ',' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        void router.push({ name: 'settings' });
+      } else if (e.shiftKey && e.key.toLowerCase() === 'm' && isNsgoHost()) {
+        e.preventDefault();
+        void router.push({ name: 'providers' });
+      }
+    };
+    window.addEventListener('keydown', onKeydown);
+    cleanups.push(() => window.removeEventListener('keydown', onKeydown));
+  }
+
   void consumePendingCall().then((call) => {
     if (call) goToCall(call);
   });
-  // 已在前台时又来一通，走事件
   cleanups.push(onIncomingCall(goToCall));
 
-  // 原生导航（通知点击 / 托盘「提醒」）：壳在 WebView 里派发 amadeus:navigate。
-  // 页面可能还没 mounted（启动期点通知），nsgoNavigate 会暂存并在 router ready 后重放。
   cleanups.push(
     onNativeNavigate((path) => {
       void navigateToPath(router, path);
     }),
   );
 
-  // 提醒通知未能送达（系统拒绝 / 通知服务不可用 / 补发窗口过期）：壳只推一个不含内容的失效信号，
-  // 这里给用户一次性提示（§5.1 兜底），并节流去重避免连续失败时刷屏。
   if (isNsgoHost()) {
     let lastFailedToastAt = 0;
     cleanups.push(
@@ -90,14 +114,78 @@ onMounted(() => {
         toast('有一条提醒的通知没能弹出，请检查系统通知设置', 'error', 5000);
       }),
     );
+
+    // File drag-and-drop bridge for desktop
+    cleanups.push(attachNsgoFileDropBridge());
+
+    // Zero-restart Provider hot-switch sync (for changes triggered externally or replayed on startup)
+    cleanups.push(
+      onBackendChanged((ev) => {
+        const modeChanged = ev.mode === 'local'
+          ? auth.token !== 'local'
+          : auth.token === 'local';
+        if (modeChanged) {
+          void (async () => {
+            await chat.disconnect().catch(() => {});
+            const { needsCloudLogin } = reconcileAuthForBackendSwitch(ev.mode, auth);
+            device.$reset();
+            if (needsCloudLogin && route.name !== 'providers') {
+              await router.replace({ name: 'login' });
+            } else if (!needsCloudLogin && auth.isLoggedIn) {
+              void chat.ensureSession().catch(() => {});
+            }
+          })();
+        }
+      }),
+    );
+
+    // Desktop transparent pet quick actions (mini capsule text/voice/skin)
+    cleanups.push(
+      onNsgoEvent<PetQuickActionPayload>('pet.quickAction', (ev) => {
+        if (!ev || typeof ev !== 'object') return;
+        if (ev.action === 'sendText' && typeof ev.text === 'string' && ev.text.trim()) {
+          const text = ev.text.trim();
+          void (async () => {
+            if (!auth.isLoggedIn) {
+              toast('请先登录后再与红莉栖对话', 'info');
+              return;
+            }
+            if (!chat.isConnected) {
+              await chat.ensureSession().catch(() => {});
+            }
+            if (!chat.isConnected) {
+              toast('会话尚未连接，请检查网络或模型配置', 'error');
+              return;
+            }
+            if (chat.speaking || chat.awaitingReply) chat.abort();
+            chat.sendText(text);
+          })();
+        } else if (ev.action === 'toggleListen') {
+          void (async () => {
+            if (!auth.isLoggedIn) return;
+            if (!activeBackendState.supportsVoiceInput) {
+              toast('当前为纯文本模型，请用快捷输入框打字或切换实时语音模型', 'info', 4000);
+              return;
+            }
+            if (!chat.isConnected) await chat.ensureSession().catch(() => {});
+            if (chat.recording) await chat.stopRecording();
+            else await chat.startRecording();
+          })();
+        } else if (ev.action === 'setSkin' && (ev.skin === 'default' || ev.skin === 'christmas')) {
+          if (auth.isLoggedIn) {
+            void skin.select(ev.skin as SkinId).catch(() => {});
+          }
+        }
+      }),
+    );
+
+    // All listeners are registered: signal Go shell to replay buffered startup events.
+    void signalBridgeReady();
   }
 
-  // 跟随时间的场景推进。放在这里而不是舞台屏：切到别的 Tab 再回来时
-  // 时段也该是对的，而不是停在离开那一刻
   stageBus.startAutoTick();
   cleanups.push(() => stageBus.stopAutoTick());
 
-  // 启动拉一次皮肤配置；切后台回到前台再拉一次（不轮询）
   if (auth.isLoggedIn) void skin.load();
   const onVisibilityChange = () => {
     if (document.visibilityState === 'visible' && auth.isLoggedIn) {
@@ -107,28 +195,21 @@ onMounted(() => {
   document.addEventListener('visibilitychange', onVisibilityChange);
   cleanups.push(() => document.removeEventListener('visibilitychange', onVisibilityChange));
 
-  // 进后台时会话会被系统掐断，回前台要让 store 有机会自愈
   cleanups.push(
     onAppStateChange((active) => {
-      // 后台里跑定时器没意义，回前台时立刻对齐一次时段
       if (active) stageBus.startAutoTick();
       else stageBus.stopAutoTick();
       if (active && stageBus.scene.mode === 'auto') stageBus.useAutoTime();
       if (active && auth.isLoggedIn) void skin.load();
-      // standby 前台服务只能在可见状态启动（Android 15），所以对齐动作
-      // 放在每次回前台，被系统杀掉后也能自愈
       if (active && getPrefs().persistentNotification) void syncStandbyService(true);
       window.dispatchEvent(new CustomEvent('amadeus:appstate', { detail: { active } }));
     }),
   );
 
-  // 冷启动时同样对齐一次
   if (getPrefs().persistentNotification) void syncStandbyService(true);
 
-  // 首屏已经可看，可以收起启动图了
   void hideSplash();
 
-  // 更新检查不阻塞任何东西，失败也只记录不打扰
   void (async () => {
     try {
       const { identifier } = await deviceProfile();
@@ -138,7 +219,6 @@ onMounted(() => {
       }
       if (nativeUpdate) {
         toast(`有新版本 ${nativeUpdate.versionName}，可在「我的 - 设置」里更新`, 'info', 4000);
-        // 标记已提示，否则每次冷启动都弹同一条
         markNativeVersionNotified(nativeUpdate.versionCode);
       }
     } catch (e) {
@@ -153,24 +233,29 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <RouterView v-slot="{ Component }">
-    <!--
-      out-in 页面转场：懒加载页首次进入时 chunk 还在路上，会闪一帧白，
-      让旧页先淡出正好把这段空窗遮住一半 —— 观感立刻不一样。
-      120ms 贴着 --t-fast，慢了会让切 Tab 显得迟钝。
-    -->
-    <Transition name="page" mode="out-in">
-      <component :is="Component" />
-    </Transition>
-  </RouterView>
-  <!--
-    盖在最上层而不是挡住渲染：下面的路由照常加载，
-    动画播完就撤 —— 开场动画不该让启动变慢，只该让它好看
-  -->
+  <div class="am-shell" :class="{ 'am-shell--rail': showDesktopRail }">
+    <AmDesktopRail v-if="showDesktopRail" />
+    <main class="am-shell__main">
+      <RouterView v-slot="{ Component }">
+        <Transition name="page" mode="out-in">
+          <component :is="Component" />
+        </Transition>
+      </RouterView>
+    </main>
+  </div>
+
+  <!-- 桌面文件拖入暗金遮罩提示 -->
+  <Transition name="drop-veil">
+    <div v-if="fileDragActive" class="drop-overlay" aria-live="polite">
+      <div class="drop-overlay__card">
+        <div class="drop-overlay__title">松开鼠标发送文件</div>
+        <div class="drop-overlay__sub">支持拖入图片识图，或在歌单页拖入音频导入</div>
+      </div>
+    </div>
+  </Transition>
+
   <AmBootLogo v-if="showBoot" @done="showBoot = false" />
   <AmToast />
-  <!-- confirm:true 工具（拨号/剪贴板/定位/删闹钟）的逐次确认弹窗：
-       挂在 App 级，无论用户此刻在哪一屏都拦得住 -->
   <AmDialog
     :open="!!activeToolConfirm"
     :title="activeToolConfirm?.title ?? ''"
@@ -184,9 +269,62 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-/* 进场轻微右移入、出场原地淡出：位移只给进场，双向都动会显得晃。
-   时长不用 var(--t-fast)（0.15s）而是压到 0.12s：转场叠加在路由切换上，
-   任何多余的等待都会被感知成「卡」。reduced-motion 由 tokens.css 全局兜底 */
+.am-shell {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: row;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.am-shell__main {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  position: relative;
+}
+
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-dialog) + 10);
+  display: grid;
+  place-items: center;
+  background: rgba(1, 0, 4, 0.78);
+  backdrop-filter: blur(4px);
+  pointer-events: none;
+}
+.drop-overlay__card {
+  padding: 28px 36px;
+  border: 1.5px dashed var(--gold);
+  border-radius: 12px;
+  background: rgba(18, 15, 22, 0.92);
+  box-shadow: var(--glow-card);
+  text-align: center;
+}
+.drop-overlay__title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--gold);
+  margin-bottom: 6px;
+}
+.drop-overlay__sub {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.drop-veil-enter-active,
+.drop-veil-leave-active {
+  transition: opacity 0.14s ease;
+}
+.drop-veil-enter-from,
+.drop-veil-leave-to {
+  opacity: 0;
+}
+
 .page-enter-active,
 .page-leave-active {
   transition: opacity 0.12s ease, transform 0.12s ease;

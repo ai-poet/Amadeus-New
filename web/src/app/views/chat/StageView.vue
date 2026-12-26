@@ -1,10 +1,27 @@
 <script setup lang="ts">
-import { Check, CircleStop, Gift, ImageIcon, MessageSquare, Mic, Phone, SendHorizontal, Shirt, Sparkles, Square, X } from 'lucide-vue-next';
+import {
+  Check,
+  CircleStop,
+  Cpu,
+  Gift,
+  ImageIcon,
+  MessageSquare,
+  Mic,
+  MicOff,
+  PanelRightOpen,
+  Phone,
+  SendHorizontal,
+  Shirt,
+  Sparkles,
+  Square,
+  X,
+} from 'lucide-vue-next';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { AmBackdrop, AmDialog, AmNavDrawer, AmStatusBar, AmStatusDot } from '@/app/components/am';
 import ChatMarkdown from '@/app/components/chat/ChatMarkdown.vue';
 import ImageLightbox from '@/app/components/chat/ImageLightbox.vue';
+import RineChatPanel from '@/app/components/chat/RineChatPanel.vue';
 import SingingOverlay from '@/app/components/stage/SingingOverlay.vue';
 import StageCanvas from '@/app/components/stage/StageCanvas.vue';
 import { useChatImage } from '@/app/composables/useChatImage';
@@ -13,9 +30,19 @@ import { useTypewriter } from '@/app/composables/useTypewriter';
 import { isSingingEmotion, prefersReducedMotion, type SkinId, type StageEngine } from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
 import { tapFeedback, toast } from '@/app/platform/feedback';
+import { prepareChatImage } from '@/app/platform/image';
 import { MEDIA_UNAVAILABLE, mediaEntryDisabled, mediaInputsAvailable } from '@/app/platform/media';
 import { onBackButton } from '@/app/platform/navigation';
+import { isNsgoHost } from '@/app/platform/nsgo';
+import {
+  createStageSyncBridge,
+  isImagePickedFile,
+  onDroppedFiles,
+  readDroppedFile,
+} from '@/app/platform/nsgoDesktopBridge';
+import { activeBackendState } from '@/app/platform/nsgoProviders';
 import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
+import { getStorage, setStorage } from '@/app/platform/storage';
 import { useAmAuthStore } from '@/app/stores/auth';
 import { useAmChatStore } from '@/app/stores/chat';
 import { useAmDeviceStore } from '@/app/stores/device';
@@ -38,6 +65,51 @@ const device = useAmDeviceStore();
 const skin = useAmSkinStore();
 
 const isGuest = computed(() => !auth.isLoggedIn);
+const inNsgo = isNsgoHost();
+const voiceInputSupported = computed(() => activeBackendState.supportsVoiceInput !== false);
+
+// Widescreen dual-pane workbench (>= 920px): Stage left + collapsible RINE right.
+const RINE_PANE_KEY = 'desktop.stageRineOpen.v1';
+const isWideStage = ref(typeof window !== 'undefined' ? window.innerWidth >= 920 : false);
+const rineOpen = ref(getStorage(RINE_PANE_KEY) !== '0');
+const showDualRine = computed(() => isWideStage.value && rineOpen.value && !isGuest.value);
+const rinePanelRef = ref<InstanceType<typeof RineChatPanel> | null>(null);
+
+function setRineOpen(open: boolean) {
+  rineOpen.value = open;
+  void setStorage(RINE_PANE_KEY, open ? '1' : '0');
+}
+
+const stageSync = createStageSyncBridge(70);
+watch(
+  [
+    () => skin.effectiveSkin,
+    () => chat.emotion,
+    () => chat.speaking,
+    () => chat.recording,
+    () => chat.connection,
+    () => chat.lastAssistant?.text ?? '',
+    () => activeBackendState.profileName,
+  ],
+  ([effSkin, emotion, speaking, recording, connection, sub, backendName]) => {
+    stageSync.pushImmediate({
+      skin: effSkin,
+      expression: emotion || 'neutral',
+      speaking,
+      recording,
+      connection,
+      subtitle: sub,
+      backendName,
+    });
+  },
+  { immediate: true },
+);
+watch(
+  () => chat.level,
+  (lvl) => {
+    stageSync.pushMouthLevel(chat.speaking ? lvl : 0, chat.speaking);
+  },
+);
 
 const SKIN_OPTIONS: ReadonlyArray<{ id: SkinId; label: string }> = [
   { id: 'default', label: '默认' },
@@ -263,18 +335,27 @@ const waitingCaret = computed(() => showSubtitles.value && chat.awaitingReply);
  * 对齐 webview 的发送↔停止互斥 —— 这期间输入区给的是「停止」而不是发送。
  */
 const busy = computed(() => chat.awaitingReply || chat.speaking);
-const mediaDisabled = computed(() => mediaEntryDisabled(chat.isConnected));
+const mediaDisabled = computed(() => mediaEntryDisabled(chat.isConnected) || !voiceInputSupported.value);
 
 function mediaTitle(label: string): string {
+  if (!voiceInputSupported.value) {
+    return `${label}：当前为纯文本模型，可直接打字或在连接设置中切换实时语音模型`;
+  }
   return mediaInputsAvailable() ? label : `${label}：${MEDIA_UNAVAILABLE}`;
 }
 
 const { fileInput, processing, selectImage, openImagePicker, onPaste } = useChatImage(async (dataUrl) => {
   // 选图、压缩期间连接状态可能改变，不能把未发送的图片当作成功。
   if (!chat.isConnected) throw new Error('连接已断开，请重新连接后发图');
+  if (showDualRine.value && rinePanelRef.value) {
+    rinePanelRef.value.setPendingImage(dataUrl);
+    return;
+  }
   if (chat.speaking || chat.awaitingReply) chat.abort();
   chat.sendImage(dataUrl, '');
-  await router.push({ name: 'history' });
+  if (!showDualRine.value) {
+    await router.push({ name: 'history' });
+  }
 });
 
 function onStagePaste(event: ClipboardEvent) {
@@ -292,7 +373,51 @@ const guestRunner = createGuestGreetingRunner({
   onEmotion: (emotion) => { chat.emotion = emotion; },
 });
 
+let offWideMedia: (() => void) | null = null;
+let offDropped: (() => void) | null = null;
+
 onMounted(async () => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    const mq = window.matchMedia('(min-width: 920px)');
+    isWideStage.value = mq.matches;
+    const onMq = (e: MediaQueryListEvent) => { isWideStage.value = e.matches; };
+    mq.addEventListener('change', onMq);
+    offWideMedia = () => mq.removeEventListener('change', onMq);
+  }
+
+  offDropped = onDroppedFiles((files) => {
+    const firstImg = files.find(isImagePickedFile);
+    if (!firstImg) return;
+    if (isGuest.value) {
+      promptLogin();
+      return;
+    }
+    void (async () => {
+      try {
+        const f = await readDroppedFile(firstImg);
+        const { dataUrl } = await prepareChatImage(f);
+        if (isWideStage.value) {
+          if (!rineOpen.value) setRineOpen(true);
+          await nextTick();
+          if (rinePanelRef.value) {
+            rinePanelRef.value.setPendingImage(dataUrl);
+            toast('图片已加入右侧对话预览，可直接送信', 'info');
+            return;
+          }
+        }
+        if (!chat.isConnected) {
+          toast('连接已断开，请重新连接后发图', 'error');
+          return;
+        }
+        if (chat.speaking || chat.awaitingReply) chat.abort();
+        chat.sendImage(dataUrl, '');
+        if (!showDualRine.value) await router.push({ name: 'history' });
+      } catch (err) {
+        toast(err instanceof Error ? err.message : '读取拖入图片失败', 'error');
+      }
+    })();
+  });
+
   offDisplay = stageBus.onDisplayChange((p) => {
     display.value = { ...p };
   });
@@ -329,6 +454,8 @@ onBeforeUnmount(() => {
   skinPickerOpen.value = false;
   offDisplay?.();
   offPrefs?.();
+  offWideMedia?.();
+  offDropped?.();
 });
 
 function send() {
@@ -398,6 +525,10 @@ async function toggleListen() {
     promptLogin();
     return;
   }
+  if (!voiceInputSupported.value) {
+    toast('当前为纯文本模型，可直接打字或在「连接与模型」中配置语音转写', 'info', 4000);
+    return;
+  }
   if (listenToggling) return;
   listenToggling = true;
   try {
@@ -411,6 +542,7 @@ async function toggleListen() {
 
 const listenLabel = computed(() => {
   if (isGuest.value) return '点我开始聆听';
+  if (!voiceInputSupported.value) return '纯文本模型（点击切换）';
   if (chat.recording) return '正在聆听… 再点结束';
   if (!chat.isConnected) return '连接后点聆听说话';
   if (!mediaInputsAvailable()) return '点聆听说话（需 HTTPS）';
@@ -447,6 +579,7 @@ function cancelLonerPress(e?: PointerEvent) {
 </script>
 
 <template>
+  <div class="stage-workbench" :class="{ 'stage-workbench--dual': showDualRine }">
   <div class="stage" @paste="onStagePaste">
     <!-- 立绘层：PixiJS 分层 rig。level 是 TTS 音量包络，emotion 由服务端 llm 消息下发 -->
     <div class="stage__scene">
@@ -479,10 +612,34 @@ function cancelLonerPress(e?: PointerEvent) {
         <span class="stage__connection"><AmStatusDot :tone="stateTone" />{{ stateLabel }}</span>
         <span v-if="activityLabel" class="stage__activity">{{ activityLabel }}</span>
         <span v-if="chat.loner" class="stage__loner">独处中</span>
-        <span v-if="deviceLabel" class="stage__mac">{{ deviceLabel }}</span>
+        <button
+          v-if="inNsgo"
+          type="button"
+          class="stage__provider-pill"
+          title="切换模型与连接方案"
+          @click="router.push({ name: 'providers' })"
+        >
+          <Cpu :size="11" aria-hidden="true" />
+          <span>{{ activeBackendState.profileName }}</span>
+        </button>
+        <span v-else-if="deviceLabel" class="stage__mac">{{ deviceLabel }}</span>
       </span>
       <span class="stage__hud-right">
         <button
+          v-if="isWideStage && !isGuest && !rineOpen"
+          type="button"
+          class="stage__rine-expand"
+          title="展开右侧 RINE 对话面板"
+          aria-label="展开对话面板"
+          @click="setRineOpen(true)"
+        >
+          <span class="stage__history-pill">
+            <PanelRightOpen :size="14" aria-hidden="true" />
+            展开对话
+          </span>
+        </button>
+        <button
+          v-else-if="!showDualRine"
           type="button"
           class="stage__history-trigger"
           title="文本消息（RINE）"
@@ -517,7 +674,7 @@ function cancelLonerPress(e?: PointerEvent) {
             </span>
           </button>
           <span v-if="mediaDisabled" id="stage-call-tip" class="stage__call-tip" role="tooltip">
-            {{ mediaInputsAvailable() ? '连接后可用' : '需要 HTTPS 或 localhost' }}
+            {{ !voiceInputSupported ? '纯文本模型不支持实时通话' : (mediaInputsAvailable() ? '连接后可用' : '需要 HTTPS 或 localhost') }}
           </span>
         </span>
       </span>
@@ -572,7 +729,7 @@ function cancelLonerPress(e?: PointerEvent) {
           :style="chat.recording ? { '--listen-level': Math.min(1, chat.level) } : undefined"
         >
           <span v-if="chat.recording" class="stage__listen-dot" aria-hidden="true" />
-          <component :is="chat.recording ? Square : Mic" :size="chat.recording ? 12 : 14" aria-hidden="true" />
+          <component :is="!voiceInputSupported ? MicOff : (chat.recording ? Square : Mic)" :size="chat.recording ? 12 : 14" aria-hidden="true" />
           <span>{{ listenLabel }}</span>
         </span>
       </button>
@@ -590,16 +747,16 @@ function cancelLonerPress(e?: PointerEvent) {
       </button>
     </div>
 
-    <!-- 字幕条：贴底通栏 + 顶部一道金线，无圆角 -->
-    <div v-if="subtitle || waitingCaret" class="stage__subtitle">
+    <!-- 字幕条：宽屏双栏展开 RINE 时保留精简字幕或隐藏重复输入框 -->
+    <div v-if="!showDualRine && (subtitle || waitingCaret)" class="stage__subtitle">
       <div class="stage__who">{{ device.agentName }}</div>
       <!-- 等回复时只闪光标，不留上一轮的旧答案在屏上 -->
       <p v-if="waitingCaret" class="stage__say"><i class="stage__caret" aria-hidden="true" /></p>
       <ChatMarkdown v-else class="stage__say" :text="subtitle" @preview="previewSrc = $event" />
     </div>
 
-    <!-- 输入区 -->
-    <div class="stage__input" :class="{ 'stage__input--guest': isGuest }">
+    <!-- 输入区：宽屏展开右侧 RINE 面板时避免出现双输入框，收起右栏或窄屏时完整显示 -->
+    <div class="stage__input" v-if="!showDualRine" :class="{ 'stage__input--guest': isGuest }">
       <textarea
         ref="fieldEl"
         aria-label="消息内容"
@@ -745,16 +902,58 @@ function cancelLonerPress(e?: PointerEvent) {
       </Transition>
     </Teleport>
   </div>
+  <aside v-if="showDualRine" class="stage-workbench__rine" aria-label="RINE 对话面板">
+    <RineChatPanel ref="rinePanelRef" embedded @collapse="setRineOpen(false)" />
+  </aside>
+  </div>
 </template>
 
 <style scoped>
+.stage-workbench {
+  height: 100%;
+  width: 100%;
+  display: flex;
+  flex-direction: row;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+.stage-workbench__rine {
+  flex: 0 0 380px;
+  width: 380px;
+  min-width: 320px;
+  height: 100%;
+  overflow: hidden;
+}
+
 .stage {
   position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
   height: 100%;
   display: flex;
   flex-direction: column;
   background: var(--bg);
   overflow: hidden;
+}
+
+.stage__provider-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--line-gold);
+  border-radius: var(--r-pill);
+  background: rgba(255, 215, 0, 0.06);
+  color: var(--gold);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  cursor: pointer;
+}
+.stage__provider-pill:hover {
+  background: rgba(255, 215, 0, 0.14);
 }
 
 .stage__scene { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
@@ -817,6 +1016,14 @@ function cancelLonerPress(e?: PointerEvent) {
 .stage__hud-right { display: flex; flex: none; align-items: center; gap: 8px; }
 /* 文本消息为次级静态胶囊：保留 44px 触达高度，视觉层级弱于实时通话主 CTA */
 .stage__history-trigger {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  border-radius: var(--r-pill);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.stage__rine-expand {
   display: flex;
   align-items: center;
   min-height: 44px;

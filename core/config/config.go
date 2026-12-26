@@ -295,6 +295,63 @@ func (p LocalConfigProvider) writeConfigDoc(mutate func(doc map[string]any)) err
 	return nil
 }
 
+// DefaultRole returns the fallback Kurisu persona when a custom provider
+// profile leaves role settings blank.
+func DefaultRole() Role {
+	return Role{
+		Name:         "牧濑红莉栖",
+		SystemPrompt: "你是牧濑红莉栖，聪明理性，偶尔会傲娇或开个玩笑。用中文简短自然地回应。",
+		UserName:     "",
+	}
+}
+
+// ValidateProviderURL validates a user-configured HTTP(S) or WS(S) provider
+// endpoint. Public hosts require TLS (https/wss), while loopback and RFC1918 /
+// local network hosts also permit plaintext (http/ws) for Ollama, LM Studio,
+// or self-hosted gateways. Userinfo and fragments are always rejected.
+func ValidateProviderURL(raw, expectedScheme string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fmt.Errorf("endpoint URL is required")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Hostname() == "" || u.Opaque != "" {
+		return fmt.Errorf("invalid endpoint URL")
+	}
+	if u.User != nil {
+		return fmt.Errorf("endpoint URL must not include credentials")
+	}
+	if u.Fragment != "" {
+		return fmt.Errorf("endpoint URL must not include a fragment")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	want := strings.ToLower(strings.TrimSpace(expectedScheme))
+	plain := strings.TrimSuffix(want, "s")
+	if scheme != want && scheme != plain {
+		return fmt.Errorf("endpoint URL must use %s:// or %s://", want, plain)
+	}
+	host := strings.ToLower(u.Hostname())
+	if strings.HasPrefix(host, ".") || strings.Contains(host, "..") {
+		return fmt.Errorf("invalid endpoint host")
+	}
+	if scheme == plain && !isLocalOrPrivateHost(host) {
+		return fmt.Errorf("public endpoint must use %s://", want)
+	}
+	return nil
+}
+
+func isLocalOrPrivateHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+}
+
 // The same key is sent to all three providers. Keep the local profile from
 // redirecting it to a third-party host, even over TLS.
 func validEndpoint(raw, endpoint string) bool {

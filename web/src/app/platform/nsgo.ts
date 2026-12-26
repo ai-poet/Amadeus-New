@@ -5,6 +5,12 @@ export interface NsgoHostInfo {
   build?: string;
   deviceId?: string;
   backendMode?: 'cloud' | 'local' | string;
+  profileId?: string;
+  profileName?: string;
+  providerKind?: string;
+  supportsVoiceInput?: boolean;
+  supportsTts?: boolean;
+  ttsMode?: string;
 }
 
 export interface NsgoCaps {
@@ -12,6 +18,8 @@ export interface NsgoCaps {
   clipboard?: boolean;
   camera?: boolean;
   filePicker?: string;
+  fileDrop?: boolean;
+  desktopPet?: boolean;
   screenCapture?: boolean;
   inputControl?: boolean;
   reminders?: boolean;
@@ -22,6 +30,47 @@ export interface NsgoCaps {
   keyboard?: boolean;
   apkUpdate?: boolean;
   androidHost?: boolean;
+}
+
+export interface NsgoStageSyncPayload {
+  skin?: string;
+  expression?: string;
+  pose?: string;
+  speaking?: boolean;
+  recording?: boolean;
+  mouthLevel?: number;
+  subtitle?: string;
+  connection?: string;
+  backendName?: string;
+}
+
+export interface NsgoPetStatus {
+  supported: boolean;
+  visible: boolean;
+  enabled: boolean;
+  alwaysOnTop: boolean;
+  allWorkspaces: boolean;
+  clickThroughLocked: boolean;
+  skin: string;
+  scale: number;
+  reason?: string;
+}
+
+export interface NsgoPetControlRequest {
+  action: 'status' | 'show' | 'hide' | 'toggle' | 'update';
+  alwaysOnTop?: boolean;
+  allWorkspaces?: boolean;
+  clickThroughLocked?: boolean;
+  skin?: string;
+  scale?: number;
+}
+
+export interface NsgoHotKeyCap {
+  id: string;
+  label: string;
+  combination: string;
+  enabled: boolean;
+  state: 'registered' | 'taken' | 'pending' | 'unsupported' | 'disabled' | string;
 }
 
 export interface NsgoPickedFile {
@@ -131,6 +180,15 @@ export interface SystemCapabilitiesSnapshot {
       ops: string[];
       trayVisible?: boolean;
     };
+    pet?: {
+      supported: boolean;
+      visible: boolean;
+      alwaysOnTop: boolean;
+      allWorkspaces: boolean;
+      clickThroughLocked: boolean;
+      reason?: string;
+    };
+    hotkeys?: NsgoHotKeyCap[];
   };
   permissions?: Record<string, string>;
 }
@@ -420,4 +478,38 @@ export async function requestSystemPermission(name: string): Promise<string> {
     { name },
   );
   return res.status;
+}
+
+/** Notifies the NSGo shell that Vue has mounted all event listeners so buffered startup events can replay. */
+export async function signalBridgeReady(): Promise<{ ok: boolean; replayed?: number }> {
+  if (!isNsgoHost()) return { ok: false };
+  try {
+    return await nsgoCall<{ ok: boolean; replayed?: number }>('bridge.ready', {});
+  } catch {
+    return { ok: false };
+  }
+}
+
+/** Pushes live stage animation/subtitle state to the host's StageStateHub (for the desktop pet). */
+export function syncStageState(payload: NsgoStageSyncPayload): void {
+  if (!isNsgoHost()) return;
+  void nsgoCall('stage.syncState', payload as Record<string, unknown>).catch(() => {});
+}
+
+/** Queries or controls the native desktop transparent pet window. */
+export async function controlDesktopPet(req: NsgoPetControlRequest): Promise<NsgoPetStatus> {
+  if (!isNsgoHost()) {
+    return {
+      supported: false,
+      visible: false,
+      enabled: false,
+      alwaysOnTop: true,
+      allWorkspaces: true,
+      clickThroughLocked: false,
+      skin: 'default',
+      scale: 1,
+      reason: '仅桌面端支持透明桌宠',
+    };
+  }
+  return nsgoCall<NsgoPetStatus>('pet.control', req as unknown as Record<string, unknown>);
 }

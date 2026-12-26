@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { AmBackdrop, AmButton, AmInput, AmLogo, AmStatusBar } from '@/app/components/am';
 import { useImageCaptcha } from '@/app/composables/useImageCaptcha';
 import { ApiError } from '@/app/platform/http';
+import { isNsgoHost } from '@/app/platform/nsgo';
 import { postAuthTarget } from '@/app/platform/onboarding';
 import { resolvePostLoginRedirect } from '@/app/router/authGuard';
 import { useAmAuthStore } from '@/app/stores/auth';
@@ -11,6 +12,7 @@ import { useAmAuthStore } from '@/app/stores/auth';
 const router = useRouter();
 const route = useRoute();
 const auth = useAmAuthStore();
+const canConfigureProviders = isNsgoHost();
 
 // 改密成功会失效所有 token，跳回登录时带上账号省一次手输
 const username = ref(typeof route.query.account === 'string' ? route.query.account : '');
@@ -117,6 +119,15 @@ async function submit() {
         >
           忘记密码？
         </button>
+
+        <button
+          v-if="canConfigureProviders"
+          type="button"
+          class="login__provider-link"
+          @click="router.push({ name: 'providers' })"
+        >
+          使用自己的 API Key 或自建服务 →
+        </button>
       </form>
     </div>
   </div>
@@ -173,6 +184,18 @@ async function submit() {
   color: var(--text-3);
 }
 .login__forgot:active { color: var(--gold-dim); }
+
+.login__provider-link {
+  align-self: center;
+  margin-top: 6px;
+  padding: 8px 14px;
+  border: 1px solid var(--line-gold);
+  border-radius: var(--r-pill);
+  background: rgba(255, 215, 0, 0.05);
+  font-size: 11px;
+  color: var(--gold);
+}
+.login__provider-link:hover { background: rgba(255, 215, 0, 0.1); }
 
 .login__title { margin: 0 0 6px; font-size: 22px; font-weight: 500; }
 .login__sub { margin: 0 0 24px; font-size: 12px; line-height: 1.8; color: var(--text-2); }
