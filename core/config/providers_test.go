@@ -234,3 +234,146 @@ func TestPresetsAndRejectCustomCloud(t *testing.T) {
 		t.Fatal("expected error upserting obsolete cloud_custom")
 	}
 }
+
+func TestQwenOnlyAPIKeyFillsDefaults(t *testing.T) {
+	dir := t.TempDir()
+	provPath := filepath.Join(dir, "providers.json")
+	secrets := NewMemorySecretStore()
+	mgr, err := NewProviderManager(ProviderManagerOptions{
+		ProvidersPath:    provPath,
+		LegacyConfigPath: filepath.Join(dir, "missing.json"),
+		Secrets:          secrets,
+	})
+	if err != nil {
+		t.Fatalf("NewProviderManager: %v", err)
+	}
+
+	view, err := mgr.Upsert(ProviderProfile{
+		Kind:   ProviderRealtimeQwen,
+		APIKey: "sk-qwen-test-key-1234",
+	}, UpsertOptions{})
+	if err != nil {
+		t.Fatalf("Upsert qwen with only apiKey: %v", err)
+	}
+	if strings.TrimSpace(view.Name) == "" {
+		t.Fatalf("expected non-empty default Name, got %q", view.Name)
+	}
+	if view.EndpointURL != RealtimeURL {
+		t.Fatalf("EndpointURL = %q, want %q", view.EndpointURL, RealtimeURL)
+	}
+	if view.Model != RealtimeModel {
+		t.Fatalf("Model = %q, want %q", view.Model, RealtimeModel)
+	}
+	if view.Dialect != "qwen" {
+		t.Fatalf("Dialect = %q, want qwen", view.Dialect)
+	}
+	if view.TTSMode != TTSModeQwen {
+		t.Fatalf("TTSMode = %q, want %q", view.TTSMode, TTSModeQwen)
+	}
+	if view.TTSEndpointURL != TTSInferenceURL {
+		t.Fatalf("TTSEndpointURL = %q, want %q", view.TTSEndpointURL, TTSInferenceURL)
+	}
+	if view.TTSModel != TTSModel {
+		t.Fatalf("TTSModel = %q, want %q", view.TTSModel, TTSModel)
+	}
+	if view.TTSVoice != TTSVoice {
+		t.Fatalf("TTSVoice = %q, want %q", view.TTSVoice, TTSVoice)
+	}
+	if !view.HasAPIKey {
+		t.Fatalf("expected HasAPIKey=true, got %+v", view)
+	}
+	if !view.SupportsTTS {
+		t.Fatalf("expected SupportsTTS=true, got %+v", view)
+	}
+	if !view.SupportsVoiceInput {
+		t.Fatalf("expected SupportsVoiceInput=true, got %+v", view)
+	}
+
+	resolved, ok := mgr.GetResolved(view.ID)
+	if !ok {
+		t.Fatalf("GetResolved(%q) not found", view.ID)
+	}
+	u, err := resolved.ToUserConfig()
+	if err != nil {
+		t.Fatalf("ToUserConfig: %v", err)
+	}
+	if u.Llm.Provider != "omni" || u.Llm.Config["url"] != RealtimeURL || u.Llm.Config["model"] != RealtimeModel {
+		t.Fatalf("unexpected Qwen UConfig LLM: %+v", u.Llm)
+	}
+	if u.Tts.Provider != "qwen_audio_tts" || u.Tts.Config["ws_url"] != TTSInferenceURL {
+		t.Fatalf("unexpected Qwen UConfig TTS: %+v", u.Tts)
+	}
+
+	rawDisk, err := os.ReadFile(provPath)
+	if err != nil {
+		t.Fatalf("read providers.json: %v", err)
+	}
+	if strings.Contains(string(rawDisk), "sk-qwen-test-key-1234") {
+		t.Fatalf("providers.json leaked plaintext API key: %s", string(rawDisk))
+	}
+}
+
+func TestQwenExplicitValuesNotOverwritten(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := NewProviderManager(ProviderManagerOptions{
+		ProvidersPath:    filepath.Join(dir, "providers.json"),
+		LegacyConfigPath: filepath.Join(dir, "missing.json"),
+		Secrets:          NewMemorySecretStore(),
+	})
+	if err != nil {
+		t.Fatalf("NewProviderManager: %v", err)
+	}
+
+	customEndpoint := "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
+	customModel := "qwen-omni-turbo-realtime-custom"
+	customVoice := "longxiaochun"
+	customTTSModel := "cosyvoice-v2"
+	customTTSURL := "wss://dashscope.aliyuncs.com/api-ws/v1/inference"
+
+	view, err := mgr.Upsert(ProviderProfile{
+		Name:           "我的千问",
+		Kind:           ProviderRealtimeQwen,
+		EndpointURL:    customEndpoint,
+		Model:          customModel,
+		Dialect:        "qwen",
+		APIKey:         "sk-qwen-custom-5678",
+		TTSMode:        TTSModeQwen,
+		TTSEndpointURL: customTTSURL,
+		TTSModel:       customTTSModel,
+		TTSVoice:       customVoice,
+	}, UpsertOptions{})
+	if err != nil {
+		t.Fatalf("Upsert custom qwen: %v", err)
+	}
+	if view.Name != "我的千问" {
+		t.Fatalf("Name = %q, want 我的千问", view.Name)
+	}
+	if view.EndpointURL != customEndpoint {
+		t.Fatalf("EndpointURL = %q, want %q", view.EndpointURL, customEndpoint)
+	}
+	if view.Model != customModel {
+		t.Fatalf("Model = %q, want %q", view.Model, customModel)
+	}
+	if view.TTSVoice != customVoice {
+		t.Fatalf("TTSVoice = %q, want %q", view.TTSVoice, customVoice)
+	}
+	if view.TTSModel != customTTSModel {
+		t.Fatalf("TTSModel = %q, want %q", view.TTSModel, customTTSModel)
+	}
+	if view.TTSEndpointURL != customTTSURL {
+		t.Fatalf("TTSEndpointURL = %q, want %q", view.TTSEndpointURL, customTTSURL)
+	}
+
+	// Ensure switching TTSMode to openai_tts does not inject wss:// TTSInferenceURL.
+	oaiView, err := mgr.Upsert(ProviderProfile{
+		Kind:    ProviderRealtimeQwen,
+		APIKey:  "sk-qwen-oai-tts-9999",
+		TTSMode: TTSModeOpenAI,
+	}, UpsertOptions{})
+	if err != nil {
+		t.Fatalf("Upsert qwen with openai_tts: %v", err)
+	}
+	if oaiView.TTSEndpointURL != "" {
+		t.Fatalf("TTSEndpointURL should stay blank for openai_tts, got %q", oaiView.TTSEndpointURL)
+	}
+}

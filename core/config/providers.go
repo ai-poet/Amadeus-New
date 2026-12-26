@@ -39,12 +39,13 @@ const (
 	BuiltinCloudOfficialID = "cloud-official"
 	LegacyLocalProfileID   = "legacy-local"
 
-	OpenAIRealtimeURL = "wss://api.openai.com/v1/realtime"
-	OpenAIRealtimeMod = "gpt-realtime"
-	OpenAIChatBaseURL = "https://api.openai.com/v1"
-	OpenAITTSModel    = "gpt-4o-mini-tts"
-	OpenAITTSVoice    = "alloy"
-	ProvidersVersion  = 1
+	OpenAIRealtimeURL      = "wss://api.openai.com/v1/realtime"
+	OpenAIRealtimeMod      = "gpt-realtime"
+	OpenAIChatBaseURL      = "https://api.openai.com/v1"
+	OpenAITTSModel         = "gpt-4o-mini-tts"
+	OpenAITTSVoice         = "alloy"
+	QwenDefaultProfileName = "千问（Qwen）"
+	ProvidersVersion       = 1
 )
 
 // SecretStore abstracts platform credential storage (NSGo cx.Secrets() in
@@ -290,19 +291,20 @@ type ProviderProfileView struct {
 
 // ProviderPreset describes a quick-start template shown in the UI.
 type ProviderPreset struct {
-	ID          string       `json:"id"`
-	Name        string       `json:"name"`
-	Description string       `json:"description"`
-	Kind        ProviderKind `json:"kind"`
-	ManagerURL  string       `json:"managerURL,omitempty"`
-	WSURL       string       `json:"wsURL,omitempty"`
-	EndpointURL string       `json:"endpointURL,omitempty"`
-	Model       string       `json:"model,omitempty"`
-	Dialect     string       `json:"dialect,omitempty"`
-	TTSMode     TTSMode      `json:"ttsMode,omitempty"`
-	TTSModel    string       `json:"ttsModel,omitempty"`
-	TTSVoice    string       `json:"ttsVoice,omitempty"`
-	NeedsAPIKey bool         `json:"needsApiKey"`
+	ID             string       `json:"id"`
+	Name           string       `json:"name"`
+	Description    string       `json:"description"`
+	Kind           ProviderKind `json:"kind"`
+	ManagerURL     string       `json:"managerURL,omitempty"`
+	WSURL          string       `json:"wsURL,omitempty"`
+	EndpointURL    string       `json:"endpointURL,omitempty"`
+	Model          string       `json:"model,omitempty"`
+	Dialect        string       `json:"dialect,omitempty"`
+	TTSMode        TTSMode      `json:"ttsMode,omitempty"`
+	TTSEndpointURL string       `json:"ttsEndpointURL,omitempty"`
+	TTSModel       string       `json:"ttsModel,omitempty"`
+	TTSVoice       string       `json:"ttsVoice,omitempty"`
+	NeedsAPIKey    bool         `json:"needsApiKey"`
 }
 
 // ProfilesFile is persisted to providers.json (without plaintext keys).
@@ -312,27 +314,89 @@ type ProfilesFile struct {
 	Profiles []ProviderProfile `json:"profiles"`
 }
 
+// ApplyProviderDefaults populates blank protocol-specific fields with sensible
+// defaults without ever overwriting non-empty values provided by the user.
+// For realtime_qwen, supplying only Kind and APIKey yields a complete, valid
+// profile (name, Realtime WebSocket URL, model, dialect, and CosyVoice TTS).
+func ApplyProviderDefaults(p ProviderProfile) ProviderProfile {
+	p.Kind = ProviderKind(strings.ToLower(strings.TrimSpace(string(p.Kind))))
+	switch p.Kind {
+	case ProviderRealtimeQwen:
+		if strings.TrimSpace(p.Name) == "" {
+			p.Name = QwenDefaultProfileName
+		}
+		if strings.TrimSpace(p.EndpointURL) == "" {
+			p.EndpointURL = RealtimeURL
+		}
+		if strings.TrimSpace(p.Model) == "" {
+			p.Model = RealtimeModel
+		}
+		if strings.TrimSpace(p.Dialect) == "" {
+			p.Dialect = "qwen"
+		}
+		if strings.TrimSpace(string(p.TTSMode)) == "" {
+			p.TTSMode = TTSModeQwen
+		}
+		if p.EffectiveTTSMode() == TTSModeQwen {
+			if strings.TrimSpace(p.TTSModel) == "" {
+				p.TTSModel = TTSModel
+			}
+			if strings.TrimSpace(p.TTSVoice) == "" {
+				p.TTSVoice = TTSVoice
+			}
+			if strings.TrimSpace(p.TTSEndpointURL) == "" {
+				p.TTSEndpointURL = TTSInferenceURL
+			}
+		}
+	case ProviderRealtimeOpenAI:
+		if strings.TrimSpace(p.Name) == "" {
+			p.Name = "OpenAI 实时语音"
+		}
+		if strings.TrimSpace(p.EndpointURL) == "" {
+			p.EndpointURL = OpenAIRealtimeURL
+		}
+		if strings.TrimSpace(p.Model) == "" {
+			p.Model = OpenAIRealtimeMod
+		}
+		if strings.TrimSpace(p.Dialect) == "" {
+			p.Dialect = "openai"
+		}
+		if strings.TrimSpace(string(p.TTSMode)) == "" {
+			p.TTSMode = TTSModeNative
+		}
+	case ProviderChatOpenAI:
+		if strings.TrimSpace(p.Name) == "" {
+			p.Name = "通用文本模型"
+		}
+		if strings.TrimSpace(string(p.TTSMode)) == "" {
+			p.TTSMode = TTSModeOff
+		}
+	}
+	return p
+}
+
 // ProviderPresets returns the local-service model templates shown when
 // creating a new local profile (赛灵云端 is always built-in and pinned in profiles).
 func ProviderPresets() []ProviderPreset {
 	return []ProviderPreset{
 		{
-			ID:          "preset-realtime-qwen",
-			Name:        "通义千问实时语音",
-			Description: "DashScope Qwen-Omni-Realtime，支持实时语音、视觉与 CosyVoice/原生语音",
-			Kind:        ProviderRealtimeQwen,
-			EndpointURL: RealtimeURL,
-			Model:       RealtimeModel,
-			Dialect:     "qwen",
-			TTSMode:     TTSModeQwen,
-			TTSModel:    TTSModel,
-			TTSVoice:    TTSVoice,
-			NeedsAPIKey: true,
+			ID:             "preset-realtime-qwen",
+			Name:           QwenDefaultProfileName,
+			Description:    "填入通义千问 API Key 即可使用实时语音 + CosyVoice 语音合成，其余参数已按默认填好",
+			Kind:           ProviderRealtimeQwen,
+			EndpointURL:    RealtimeURL,
+			Model:          RealtimeModel,
+			Dialect:        "qwen",
+			TTSMode:        TTSModeQwen,
+			TTSEndpointURL: TTSInferenceURL,
+			TTSModel:       TTSModel,
+			TTSVoice:       TTSVoice,
+			NeedsAPIKey:    true,
 		},
 		{
 			ID:          "preset-realtime-openai",
 			Name:        "OpenAI 实时语音",
-			Description: "OpenAI Realtime API 或兼容中转，原生低延迟端到端语音对话",
+			Description: "更多协议 · OpenAI Realtime API 或兼容中转，原生低延迟端到端语音对话",
 			Kind:        ProviderRealtimeOpenAI,
 			EndpointURL: OpenAIRealtimeURL,
 			Model:       OpenAIRealtimeMod,
@@ -344,7 +408,7 @@ func ProviderPresets() []ProviderPreset {
 		{
 			ID:          "preset-chat-openai",
 			Name:        "通用文本模型",
-			Description: "DeepSeek / Claude 中转 / OpenRouter / 本地 Ollama，支持识图、提醒工具与可选语音",
+			Description: "更多协议 · DeepSeek / Claude 中转 / OpenRouter / 本地 Ollama，支持识图、提醒工具与可选语音",
 			Kind:        ProviderChatOpenAI,
 			EndpointURL: "https://api.deepseek.com/v1",
 			Model:       "deepseek-chat",
@@ -834,6 +898,7 @@ func (m *ProviderManager) load(initialMode string) error {
 		}
 		p.Builtin = false
 		p.ReadOnly = false
+		p = ApplyProviderDefaults(p)
 		custom = append(custom, p)
 	}
 	m.profiles = custom
@@ -1060,6 +1125,7 @@ func (m *ProviderManager) Upsert(in ProviderProfile, opts UpsertOptions) (Provid
 	if id == BuiltinCloudOfficialID || id == LegacyLocalProfileID {
 		return ProviderProfileView{}, errors.New("内置或旧版 config.json 方案不可直接编辑，请复制新建")
 	}
+	in.Kind = ProviderKind(strings.ToLower(strings.TrimSpace(string(in.Kind))))
 	if in.Kind == ProviderCloudOfficial {
 		return ProviderProfileView{}, errors.New("赛灵云端为内置方案，无需重复创建")
 	}
@@ -1076,6 +1142,7 @@ func (m *ProviderManager) Upsert(in ProviderProfile, opts UpsertOptions) (Provid
 	in.EndpointURL = strings.TrimSpace(in.EndpointURL)
 	in.Model = strings.TrimSpace(in.Model)
 	in.Dialect = strings.TrimSpace(in.Dialect)
+	in.TTSMode = TTSMode(strings.ToLower(strings.TrimSpace(string(in.TTSMode))))
 	in.TTSEndpointURL = strings.TrimSpace(in.TTSEndpointURL)
 	in.TTSModel = strings.TrimSpace(in.TTSModel)
 	in.TTSVoice = strings.TrimSpace(in.TTSVoice)
@@ -1084,6 +1151,7 @@ func (m *ProviderManager) Upsert(in ProviderProfile, opts UpsertOptions) (Provid
 	in.TranslateTo = strings.TrimSpace(in.TranslateTo)
 	in.Builtin = false
 	in.ReadOnly = false
+	in = ApplyProviderDefaults(in)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()

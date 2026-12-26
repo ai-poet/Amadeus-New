@@ -324,12 +324,25 @@ func (h *Handler) testProviderConnectivity(parentCtx context.Context, draft conf
 				if strings.TrimSpace(draft.WSURL) == "" {
 					draft.WSURL = stored.WSURL
 				}
+				if strings.TrimSpace(draft.EndpointURL) == "" {
+					draft.EndpointURL = stored.EndpointURL
+				}
+				if strings.TrimSpace(draft.Model) == "" {
+					draft.Model = stored.Model
+				}
+				if strings.TrimSpace(draft.Dialect) == "" {
+					draft.Dialect = stored.Dialect
+				}
+				if len(draft.ExtraHeaders) == 0 && len(stored.ExtraHeaders) > 0 {
+					draft.ExtraHeaders = stored.ExtraHeaders
+				}
 			}
 		}
 	}
 	if strings.TrimSpace(draft.Name) == "" {
 		draft.Name = "test-draft"
 	}
+	draft = config.ApplyProviderDefaults(draft)
 	if draft.Kind == config.ProviderCloudOfficial {
 		if strings.TrimSpace(draft.ManagerURL) == "" {
 			h.mu.RLock()

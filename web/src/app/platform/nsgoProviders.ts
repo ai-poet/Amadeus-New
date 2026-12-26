@@ -73,6 +73,7 @@ export interface ProviderPreset {
   model?: string;
   dialect?: string;
   ttsMode?: TTSMode;
+  ttsEndpointURL?: string;
   ttsModel?: string;
   ttsVoice?: string;
   needsApiKey: boolean;
@@ -192,7 +193,7 @@ export function providerKindLabel(kind: ProviderKind | string): string {
     case 'cloud_official':
       return '官方云端';
     case 'realtime_qwen':
-      return '千问实时语音';
+      return '千问（Qwen）';
     case 'realtime_openai':
       return 'OpenAI 实时语音';
     case 'chat_openai':

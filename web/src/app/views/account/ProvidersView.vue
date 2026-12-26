@@ -68,9 +68,22 @@ const presets = ref<ProviderPreset[]>([]);
 const activatingId = ref('');
 
 // Editor state
+const QWEN_DEFAULTS = {
+  name: '千问（Qwen）',
+  description: '填入通义千问 API Key 即可使用实时语音 + CosyVoice 语音合成，其余参数已按默认填好',
+  endpointURL: 'wss://maas.qianwenaiapi.com/api-ws/v1/realtime',
+  model: 'qwen3.8-omni-flash-realtime',
+  dialect: 'qwen',
+  ttsMode: 'qwen_tts' as TTSMode,
+  ttsEndpointURL: 'wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/inference',
+  ttsModel: 'cosyvoice-v3-flash',
+  ttsVoice: 'longanyang',
+};
+
 const editing = ref(false);
 const editingExisting = ref(false);
 const showAdvanced = ref(false);
+const showOtherProtocols = ref(false);
 const saving = ref(false);
 const testing = ref(false);
 const testResult = ref<ProviderTestResult | null>(null);
@@ -80,11 +93,15 @@ const showTtsApiKey = ref(false);
 const extraHeadersText = ref('');
 
 const draft = ref<ProviderDraft>({
-  name: '',
-  kind: 'chat_openai',
-  endpointURL: 'https://api.deepseek.com/v1',
-  model: 'deepseek-chat',
-  ttsMode: 'off',
+  name: QWEN_DEFAULTS.name,
+  kind: 'realtime_qwen',
+  endpointURL: QWEN_DEFAULTS.endpointURL,
+  model: QWEN_DEFAULTS.model,
+  dialect: QWEN_DEFAULTS.dialect,
+  ttsMode: QWEN_DEFAULTS.ttsMode,
+  ttsEndpointURL: QWEN_DEFAULTS.ttsEndpointURL,
+  ttsModel: QWEN_DEFAULTS.ttsModel,
+  ttsVoice: QWEN_DEFAULTS.ttsVoice,
 });
 
 const editingMaskHint = ref('');
@@ -99,6 +116,13 @@ const activeProfile = computed(
 const localPresets = computed(() =>
   presets.value.filter((p) => p.kind !== 'cloud_official'),
 );
+const qwenPreset = computed(
+  () => localPresets.value.find((p) => p.kind === 'realtime_qwen') ?? null,
+);
+const otherPresets = computed(() =>
+  localPresets.value.filter((p) => p.kind !== 'realtime_qwen'),
+);
+const isQwenDraft = computed(() => draft.value.kind === 'realtime_qwen');
 const isRealtimeDraft = computed(
   () => draft.value.kind === 'realtime_qwen' || draft.value.kind === 'realtime_openai',
 );
@@ -140,6 +164,25 @@ onMounted(() => {
   void load();
 });
 
+function buildQwenDraft(preset?: ProviderPreset | null): ProviderDraft {
+  return {
+    name: preset?.name || QWEN_DEFAULTS.name,
+    kind: 'realtime_qwen',
+    endpointURL: preset?.endpointURL || QWEN_DEFAULTS.endpointURL,
+    model: preset?.model || QWEN_DEFAULTS.model,
+    dialect: preset?.dialect || QWEN_DEFAULTS.dialect,
+    apiKey: '',
+    ttsMode: preset?.ttsMode || QWEN_DEFAULTS.ttsMode,
+    ttsEndpointURL: preset?.ttsEndpointURL || QWEN_DEFAULTS.ttsEndpointURL,
+    ttsModel: preset?.ttsModel || QWEN_DEFAULTS.ttsModel,
+    ttsVoice: preset?.ttsVoice || QWEN_DEFAULTS.ttsVoice,
+    ttsApiKey: '',
+    sttEndpointURL: '',
+    sttModel: '',
+    role: { name: '', userName: '', systemPrompt: '' },
+  };
+}
+
 function startNew(preset?: ProviderPreset) {
   editingExisting.value = false;
   editingMaskHint.value = '';
@@ -151,11 +194,12 @@ function startNew(preset?: ProviderPreset) {
   showTtsApiKey.value = false;
   extraHeadersText.value = '';
 
-  const p =
-    preset ??
-    localPresets.value.find((x) => x.kind === 'chat_openai') ??
-    localPresets.value[0];
-  if (p) {
+  const p = preset ?? qwenPreset.value;
+  if (!p || p.kind === 'realtime_qwen') {
+    showOtherProtocols.value = false;
+    draft.value = buildQwenDraft(p);
+  } else {
+    showOtherProtocols.value = true;
     draft.value = {
       name: p.name,
       kind: p.kind,
@@ -164,7 +208,7 @@ function startNew(preset?: ProviderPreset) {
       dialect: p.dialect || '',
       apiKey: '',
       ttsMode: p.ttsMode || (p.kind === 'chat_openai' ? 'off' : 'native'),
-      ttsEndpointURL: '',
+      ttsEndpointURL: p.ttsEndpointURL || '',
       ttsModel: p.ttsModel || '',
       ttsVoice: p.ttsVoice || '',
       ttsApiKey: '',
@@ -172,20 +216,34 @@ function startNew(preset?: ProviderPreset) {
       sttModel: '',
       role: { name: '', userName: '', systemPrompt: '' },
     };
-  } else {
-    draft.value = {
-      name: '自定义文本模型',
-      kind: 'chat_openai',
-      endpointURL: 'https://api.deepseek.com/v1',
-      model: 'deepseek-chat',
-      ttsMode: 'off',
-      role: { name: '', userName: '', systemPrompt: '' },
-    };
   }
   editing.value = true;
 }
 
+function selectQwenPreset() {
+  const p = qwenPreset.value;
+  testResult.value = null;
+  fetchedModels.value = [];
+  const base = buildQwenDraft(p);
+  draft.value = {
+    ...draft.value,
+    name: editingExisting.value ? draft.value.name : base.name,
+    kind: 'realtime_qwen',
+    endpointURL: base.endpointURL,
+    model: base.model,
+    dialect: base.dialect,
+    ttsMode: base.ttsMode,
+    ttsEndpointURL: base.ttsEndpointURL,
+    ttsModel: base.ttsModel,
+    ttsVoice: base.ttsVoice,
+  };
+}
+
 function applyPresetToDraft(preset: ProviderPreset) {
+  if (preset.kind === 'realtime_qwen') {
+    selectQwenPreset();
+    return;
+  }
   testResult.value = null;
   fetchedModels.value = [];
   draft.value = {
@@ -196,6 +254,7 @@ function applyPresetToDraft(preset: ProviderPreset) {
     model: preset.model || '',
     dialect: preset.dialect || '',
     ttsMode: preset.ttsMode || (preset.kind === 'chat_openai' ? 'off' : 'native'),
+    ttsEndpointURL: preset.ttsEndpointURL || '',
     ttsModel: preset.ttsModel || '',
     ttsVoice: preset.ttsVoice || '',
   };
@@ -209,24 +268,33 @@ function editProfile(p: ProviderProfileView, duplicate = false) {
   testResult.value = null;
   fetchedModels.value = [];
   showAdvanced.value = false;
+  showOtherProtocols.value = false;
   showApiKey.value = false;
   showTtsApiKey.value = false;
   extraHeadersText.value = p.extraHeaders
     ? Object.entries(p.extraHeaders).map(([k, v]) => `${k}: ${v}`).join('\n')
     : '';
 
+  const isQwen = p.kind === 'realtime_qwen';
+  const effectiveTtsMode: TTSMode =
+    p.ttsMode || (isQwen ? QWEN_DEFAULTS.ttsMode : p.kind === 'chat_openai' ? 'off' : 'native');
+
   draft.value = {
     id: duplicate ? undefined : p.id,
     name: duplicate ? `${p.name} 副本` : p.name,
     kind: p.kind,
-    endpointURL: p.endpointURL || '',
-    model: p.model || '',
-    dialect: p.dialect || '',
+    endpointURL: p.endpointURL || (isQwen ? QWEN_DEFAULTS.endpointURL : ''),
+    model: p.model || (isQwen ? QWEN_DEFAULTS.model : ''),
+    dialect: p.dialect || (isQwen ? QWEN_DEFAULTS.dialect : ''),
     apiKey: '',
-    ttsMode: p.ttsMode || (p.kind === 'chat_openai' ? 'off' : 'native'),
-    ttsEndpointURL: p.ttsEndpointURL || '',
-    ttsModel: p.ttsModel || '',
-    ttsVoice: p.ttsVoice || '',
+    ttsMode: effectiveTtsMode,
+    ttsEndpointURL:
+      p.ttsEndpointURL ||
+      (isQwen && effectiveTtsMode === 'qwen_tts' ? QWEN_DEFAULTS.ttsEndpointURL : ''),
+    ttsModel:
+      p.ttsModel || (isQwen && effectiveTtsMode === 'qwen_tts' ? QWEN_DEFAULTS.ttsModel : ''),
+    ttsVoice:
+      p.ttsVoice || (isQwen && effectiveTtsMode === 'qwen_tts' ? QWEN_DEFAULTS.ttsVoice : ''),
     ttsApiKey: '',
     sttEndpointURL: p.sttEndpointURL || '',
     sttModel: p.sttModel || '',
@@ -441,7 +509,7 @@ function kindIcon(kind: ProviderKind) {
             </AmButton>
             <AmButton size="sm" variant="primary" @click="startNew()">
               <Plus :size="12" />
-              添加本地模型
+              添加模型
             </AmButton>
           </div>
 
@@ -456,104 +524,171 @@ function kindIcon(kind: ProviderKind) {
           </div>
         </AmCard>
 
-        <!-- 编辑 / 新建本地模型抽屉区 -->
+        <!-- 编辑 / 新建模型抽屉区 -->
         <AmCard v-if="editing" class="editor-card">
           <div class="editor__head">
             <div>
-              <h2 class="editor__title">{{ editingExisting ? '编辑本地模型方案' : '新建本地模型方案' }}</h2>
+              <h2 class="editor__title">{{ editingExisting ? '编辑模型方案' : '添加模型方案' }}</h2>
               <p v-if="!editingExisting" class="editor__sub">
-                使用赛灵云端请在下方直接切换；此处配置本地直连的三种模型协议。
+                直接选择千问并填入 API Key 即可使用；如需切换赛灵云端请在下方列表启用。
               </p>
             </div>
             <button type="button" class="editor__close" @click="editing = false">收起</button>
           </div>
 
-          <!-- 3 预设均排（本地服务的 3 种模型协议） -->
-          <div v-if="!editingExisting" class="preset-grid" role="group" aria-label="选择本地模型协议">
+          <!-- 新建协议选择：千问主选卡 + 收起的「更多协议」 -->
+          <div v-if="!editingExisting" class="protocol-picker" role="group" aria-label="选择模型协议">
             <button
-              v-for="pr in localPresets"
-              :key="pr.id"
               type="button"
-              class="preset-tile"
-              :class="{ 'preset-tile--on': draft.kind === pr.kind }"
-              :aria-pressed="draft.kind === pr.kind"
-              @click="applyPresetToDraft(pr)"
+              class="preset-primary"
+              :class="{ 'preset-primary--on': isQwenDraft }"
+              :aria-pressed="isQwenDraft"
+              @click="selectQwenPreset()"
             >
-              <span class="preset-tile__head">
-                <component :is="kindIcon(pr.kind)" :size="14" class="preset-tile__icon" aria-hidden="true" />
-                <span class="preset-tile__name">{{ pr.name }}</span>
+              <span class="preset-primary__top">
+                <span class="preset-primary__title">
+                  <Mic :size="15" class="preset-tile__icon" aria-hidden="true" />
+                  <span class="preset-primary__name">{{ qwenPreset?.name || QWEN_DEFAULTS.name }}</span>
+                </span>
+                <AmBadge tone="gold">推荐</AmBadge>
               </span>
-              <span class="preset-tile__desc">{{ pr.description }}</span>
+              <span class="preset-primary__desc">
+                {{ qwenPreset?.description || QWEN_DEFAULTS.description }}
+              </span>
             </button>
-          </div>
 
-          <div class="editor__fields">
-            <!-- Realtime / OpenAI Chat：桌面双列排布，表单一屏完整可见 -->
-            <div class="two-col">
-              <AmInput v-model="draft.name" label="方案名称" placeholder="如：DeepSeek / Ollama" />
-              <AmInput
-                v-model="draft.endpointURL"
-                :label="isRealtimeDraft ? 'Realtime WebSocket 地址' : 'OpenAI 兼容接口 Base URL'"
-                :placeholder="isRealtimeDraft ? 'wss://api.openai.com/v1/realtime' : 'https://api.deepseek.com/v1'"
-              />
-            </div>
-
-            <div class="two-col two-col--align-end">
-              <AmInput
-                v-model="draft.apiKey"
-                label="API Key（系统钥匙串保存）"
-                :type="showApiKey ? 'text' : 'password'"
-                :placeholder="editingMaskHint ? `已保存（${editingMaskHint}），留空保持不变` : 'sk-...（本地 Ollama 可留空）'"
+            <div v-if="otherPresets.length" class="other-protocols">
+              <button
+                type="button"
+                class="other-protocols__toggle"
+                :aria-expanded="showOtherProtocols"
+                aria-controls="provider-more-protocols"
+                @click="showOtherProtocols = !showOtherProtocols"
               >
-                <template #suffix>
-                  <button
-                    type="button"
-                    class="inline-btn"
-                    :aria-label="showApiKey ? '隐藏 API Key' : '显示 API Key'"
-                    @click="showApiKey = !showApiKey"
-                  >
-                    {{ showApiKey ? 'HIDE' : 'SHOW' }}
-                  </button>
-                </template>
-              </AmInput>
+                <span>
+                  使用其它协议（{{ otherPresets.map((p) => p.name).join(' / ') }}）
+                </span>
+                <component :is="showOtherProtocols ? ChevronUp : ChevronDown" :size="14" aria-hidden="true" />
+              </button>
 
-              <div class="model-row">
-                <AmInput
-                  v-model="draft.model"
-                  class="model-row__input"
-                  label="模型名称（Model）"
-                  :placeholder="isChatDraft ? 'deepseek-chat / qwen2.5:7b' : 'qwen3.8-omni-flash-realtime'"
-                />
-                <AmButton
-                  v-if="isChatDraft"
-                  size="md"
-                  variant="dim"
-                  class="model-row__btn"
-                  :loading="testing"
-                  @click="runTest()"
-                >
-                  <RefreshCw :size="12" aria-hidden="true" />
-                  拉取模型
-                </AmButton>
-              </div>
-            </div>
-
-            <div v-if="fetchedModels.length" class="model-picks">
-              <span class="model-picks__label">已发现模型（点击填入）：</span>
-              <div class="model-picks__list">
+              <div v-if="showOtherProtocols" id="provider-more-protocols" class="other-presets">
                 <button
-                  v-for="m in fetchedModels.slice(0, 24)"
-                  :key="m"
+                  v-for="pr in otherPresets"
+                  :key="pr.id"
                   type="button"
-                  class="model-chip num"
-                  :class="{ 'model-chip--on': draft.model === m }"
-                  :aria-pressed="draft.model === m"
-                  @click="draft.model = m"
+                  class="preset-tile"
+                  :class="{ 'preset-tile--on': draft.kind === pr.kind }"
+                  :aria-pressed="draft.kind === pr.kind"
+                  @click="applyPresetToDraft(pr)"
                 >
-                  {{ m }}
+                  <span class="preset-tile__head">
+                    <component :is="kindIcon(pr.kind)" :size="14" class="preset-tile__icon" aria-hidden="true" />
+                    <span class="preset-tile__name">{{ pr.name }}</span>
+                  </span>
+                  <span class="preset-tile__desc">{{ pr.description }}</span>
                 </button>
               </div>
             </div>
+          </div>
+
+          <div class="editor__fields">
+            <!-- 千问简单模式：仅显示 API Key + 方案名称，其余参数已默认填好并收在高级选项 -->
+            <template v-if="isQwenDraft">
+              <div class="qwen-main-row">
+                <AmInput
+                  v-model="draft.apiKey"
+                  label="千问 API Key（保存在系统钥匙串）"
+                  :type="showApiKey ? 'text' : 'password'"
+                  :placeholder="editingMaskHint ? `已保存（${editingMaskHint}），留空保持不变` : 'sk-...'"
+                >
+                  <template #suffix>
+                    <button
+                      type="button"
+                      class="inline-btn"
+                      :aria-label="showApiKey ? '隐藏 API Key' : '显示 API Key'"
+                      @click="showApiKey = !showApiKey"
+                    >
+                      {{ showApiKey ? 'HIDE' : 'SHOW' }}
+                    </button>
+                  </template>
+                </AmInput>
+
+                <AmInput v-model="draft.name" label="方案名称" placeholder="千问（Qwen）" />
+              </div>
+
+              <p class="adv-note">
+                只需填写千问 API Key；接口地址、模型、CosyVoice 语音合成等已按千问默认填好，可在「高级选项」中调整。
+              </p>
+            </template>
+
+            <!-- 其它协议（OpenAI 实时语音 / 通用文本模型）：保持完整平铺布局 -->
+            <template v-else>
+              <div class="two-col">
+                <AmInput v-model="draft.name" label="方案名称" placeholder="如：DeepSeek / Ollama" />
+                <AmInput
+                  v-model="draft.endpointURL"
+                  :label="isRealtimeDraft ? 'Realtime WebSocket 地址' : 'OpenAI 兼容接口 Base URL'"
+                  :placeholder="isRealtimeDraft ? 'wss://api.openai.com/v1/realtime' : 'https://api.deepseek.com/v1'"
+                />
+              </div>
+
+              <div class="two-col two-col--align-end">
+                <AmInput
+                  v-model="draft.apiKey"
+                  label="API Key（系统钥匙串保存）"
+                  :type="showApiKey ? 'text' : 'password'"
+                  :placeholder="editingMaskHint ? `已保存（${editingMaskHint}），留空保持不变` : 'sk-...（本地 Ollama 可留空）'"
+                >
+                  <template #suffix>
+                    <button
+                      type="button"
+                      class="inline-btn"
+                      :aria-label="showApiKey ? '隐藏 API Key' : '显示 API Key'"
+                      @click="showApiKey = !showApiKey"
+                    >
+                      {{ showApiKey ? 'HIDE' : 'SHOW' }}
+                    </button>
+                  </template>
+                </AmInput>
+
+                <div class="model-row">
+                  <AmInput
+                    v-model="draft.model"
+                    class="model-row__input"
+                    label="模型名称（Model）"
+                    :placeholder="isChatDraft ? 'deepseek-chat / qwen2.5:7b' : 'gpt-realtime'"
+                  />
+                  <AmButton
+                    v-if="isChatDraft"
+                    size="md"
+                    variant="dim"
+                    class="model-row__btn"
+                    :loading="testing"
+                    @click="runTest()"
+                  >
+                    <RefreshCw :size="12" aria-hidden="true" />
+                    拉取模型
+                  </AmButton>
+                </div>
+              </div>
+
+              <div v-if="fetchedModels.length" class="model-picks">
+                <span class="model-picks__label">已发现模型（点击填入）：</span>
+                <div class="model-picks__list">
+                  <button
+                    v-for="m in fetchedModels.slice(0, 24)"
+                    :key="m"
+                    type="button"
+                    class="model-chip num"
+                    :class="{ 'model-chip--on': draft.model === m }"
+                    :aria-pressed="draft.model === m"
+                    @click="draft.model = m"
+                  >
+                    {{ m }}
+                  </button>
+                </div>
+              </div>
+            </template>
 
             <!-- 折叠高级选项 -->
             <button
@@ -563,11 +698,30 @@ function kindIcon(kind: ProviderKind) {
               aria-controls="provider-adv-box"
               @click="showAdvanced = !showAdvanced"
             >
-              <span>高级选项（语音 TTS / 语音转写 / 人设 / 自定义 Header）</span>
+              <span>
+                {{
+                  isQwenDraft
+                    ? '高级选项（接口地址 / 模型 / 语音 TTS / 人设）'
+                    : '高级选项（语音 TTS / 语音转写 / 人设 / 自定义 Header）'
+                }}
+              </span>
               <component :is="showAdvanced ? ChevronUp : ChevronDown" :size="15" aria-hidden="true" />
             </button>
 
             <div v-if="showAdvanced" id="provider-adv-box" class="adv-box">
+              <div v-if="isQwenDraft" class="two-col">
+                <AmInput
+                  v-model="draft.endpointURL"
+                  label="Realtime WebSocket 地址"
+                  :placeholder="QWEN_DEFAULTS.endpointURL"
+                />
+                <AmInput
+                  v-model="draft.model"
+                  label="模型名称（Model）"
+                  :placeholder="QWEN_DEFAULTS.model"
+                />
+              </div>
+
               <label class="select-field">
                 <span class="select-field__label">语音输出模式（TTS）</span>
                 <select v-model="draft.ttsMode" class="select-field__control">
@@ -840,15 +994,113 @@ function kindIcon(kind: ProviderKind) {
   .editor__close:hover { color: var(--text-hi); background: rgba(255, 255, 255, 0.06); }
 }
 
-.preset-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+.protocol-picker {
+  display: flex;
+  flex-direction: column;
   gap: 10px;
   margin-bottom: 16px;
 }
+
+.preset-primary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 13px 14px;
+  text-align: left;
+  border: 1px solid var(--line-gold);
+  border-radius: var(--r-card);
+  background: rgba(255, 215, 0, 0.04);
+  cursor: pointer;
+  transition:
+    border-color var(--t-fast) ease-out,
+    background-color var(--t-fast) ease-out,
+    transform var(--t-fast) ease-out;
+}
+@media (hover: hover) {
+  .preset-primary:hover {
+    border-color: var(--gold);
+    background: rgba(255, 215, 0, 0.08);
+  }
+}
+.preset-primary:active { transform: scale(0.99); }
+.preset-primary--on {
+  border-color: var(--gold);
+  background: rgba(255, 215, 0, 0.11);
+  box-shadow: inset 0 0 0 1px rgba(255, 215, 0, 0.22);
+}
+.preset-primary__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.preset-primary__title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.preset-primary__name {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text-hi);
+}
+.preset-primary__desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+  text-wrap: pretty;
+}
+
+.other-protocols {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.other-protocols__toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: transparent;
+  font-size: 11.5px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition:
+    border-color var(--t-fast) ease-out,
+    color var(--t-fast) ease-out,
+    background-color var(--t-fast) ease-out;
+}
+@media (hover: hover) {
+  .other-protocols__toggle:hover {
+    border-color: var(--gold-dim);
+    color: var(--text-hi);
+    background: rgba(255, 255, 255, 0.03);
+  }
+}
+.other-presets {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
 @media (min-width: 640px) {
-  .preset-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  .other-presets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.qwen-main-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+@media (min-width: 640px) {
+  .qwen-main-row {
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
   }
 }
 .preset-tile {

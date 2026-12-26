@@ -114,9 +114,9 @@ type Server struct {
 
 // Handler implements http.Handler for both API/WS endpoints and SPA assets.
 type Handler struct {
-	opts        Options
-	starter     SessionStarter
-	skinSaver   func(string) error
+	opts             Options
+	starter          SessionStarter
+	skinSaver        func(string) error
 	systemHost       SystemHost
 	systemToken      string
 	platform         string
@@ -135,16 +135,16 @@ type Handler struct {
 	activeTTSMode      config.TTSMode
 	cloudManagerURL    string
 	cloudWSURL         string
-	user            userInfoDTO
-	agentName       string
-	sysPrompt       string
-	llmModel        string
-	ttsModel        string
-	ttsVoice        string
-	skin            string
-	skinVersion     int
-	devices         []deviceDTO
-	pendingMACs     map[string]string // activationCode -> macAddress
+	user               userInfoDTO
+	agentName          string
+	sysPrompt          string
+	llmModel           string
+	ttsModel           string
+	ttsVoice           string
+	skin               string
+	skinVersion        int
+	devices            []deviceDTO
+	pendingMACs        map[string]string // activationCode -> macAddress
 
 	connMu     sync.Mutex
 	conns      map[*wsClient]struct{}
