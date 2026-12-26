@@ -1,0 +1,2 @@
+-keep class dev.oneo.nsgo.** { *; }
+-keep class dev.amadeus.host.** { *; }

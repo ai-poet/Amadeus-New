@@ -1,0 +1,40 @@
+name: Amadeus
+id: io.cyberspirit.amadeus
+version: 2.0.0
+
+url_schemes:
+  - amadeus
+
+dev:
+  target: native
+
+build:
+  output: dist
+  targets:
+    - macos_arm64
+    - windows_x64
+    - ios
+    - android_arm64
+
+apple:
+  info:
+    NSMicrophoneUsageDescription: Amadeus uses the microphone for realtime voice conversations.
+    NSCameraUsageDescription: Amadeus uses the camera for video calls and visual recognition.
+    NSLocationWhenInUseUsageDescription: Amadeus uses your approximate location for weather context.
+    NSPhotoLibraryAddUsageDescription: Amadeus saves photos when requested by the user.
+    NSLocalNetworkUsageDescription: Amadeus connects to local services on your network.
+    UIBackgroundModes:
+      - audio
+
+android:
+  recording: true
+  loopback_cleartext: true
+  media_playback: true
+  permissions:
+    - android.permission.INTERNET
+    - android.permission.RECORD_AUDIO
+    - android.permission.CAMERA
+    - android.permission.POST_NOTIFICATIONS
+    - android.permission.VIBRATE
+    - android.permission.ACCESS_COARSE_LOCATION
+    - android.permission.WAKE_LOCK

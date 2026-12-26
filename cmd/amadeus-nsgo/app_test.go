@@ -1,111 +1,27 @@
+//go:build (darwin && !ios) || windows || (linux && !android)
+
 package main
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"image/png"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 
-	"github.com/ai-poet/amadeus-system-new/core/appserver"
 	"github.com/ai-poet/amadeus-system-new/core/config"
 	"github.com/ai-poet/amadeus-system-new/core/host"
 	"github.com/ai-poet/amadeus-system-new/core/host/system"
 	"github.com/ai-poet/amadeus-system-new/core/mcp"
-	"github.com/ai-poet/amadeus-system-new/core/transport"
 )
-
-func TestNativeBridgeScriptContent(t *testing.T) {
-	autoLogin := `(function(){window.localStorage.setItem("CapacitorStorage.token","local");})();`
-	bridge := NativeBridgeScript(BridgeScriptOptions{
-		Version:    1,
-		Platform:   "linux",
-		Token:      "tok-123456",
-		OS:         "linux",
-		AppVersion: "1.0.0",
-		DeviceID:   "amadeus-nsgo",
-	})
-	combined := autoLogin + "\n" + bridge
-	if strings.Index(combined, "CapacitorStorage.token") > strings.Index(combined, "__AMADEUS_NATIVE__") {
-		t.Fatal("AutoLoginScript must precede NativeBridgeScript")
-	}
-	for _, want := range []string{
-		`window.__AMADEUS_NATIVE__`,
-		`"host":"nsgo"`,
-		`"platform":"linux"`,
-		`"token":"tok-123456"`,
-		`"notify":true`,
-		`"clipboard":true`,
-		`"reminders":true`,
-		`"screenCapture":false`,
-		`"inputControl":false`,
-		`window.nsgo.postMessage`,
-	} {
-		if !strings.Contains(bridge, want) {
-			t.Errorf("NativeBridgeScript missing %s", want)
-		}
-	}
-}
-
-func TestFallbackListenAddrPolicy(t *testing.T) {
-	// Only an address-in-use error on a fixed port falls back to an ephemeral port.
-	fallback, note, ok := fallbackListenAddr("127.0.0.1:39200", errors.New("listen tcp 127.0.0.1:39200: bind: address already in use"))
-	if !ok || fallback != "127.0.0.1:0" || !strings.Contains(note, "占用") || !strings.Contains(note, "39200") {
-		t.Fatalf("busy port: ok=%v fallback=%q note=%q", ok, fallback, note)
-	}
-	if !isAddrInUse(syscall.EADDRINUSE) {
-		t.Fatal("syscall.EADDRINUSE must be recognized")
-	}
-	// Other listen errors (invalid address, permission) are reported as-is.
-	for _, addr := range []string{"127.0.0.1:39200"} {
-		if _, _, ok := fallbackListenAddr(addr, errors.New("listen tcp: lookup bad: no such host")); ok {
-			t.Fatalf("non-EADDRINUSE error must not fall back (%s)", addr)
-		}
-		if _, _, ok := fallbackListenAddr(addr, syscall.EACCES); ok {
-			t.Fatal("permission error must not fall back")
-		}
-	}
-	if _, _, ok := fallbackListenAddr("127.0.0.1:0", syscall.EADDRINUSE); ok {
-		t.Fatal("ephemeral port must not fall back")
-	}
-	// Real bind: startAppServer binds the requested port once; a second server
-	// on the same port sees EADDRINUSE and falls back to an ephemeral port.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	busy := ln.Addr().String()
-	defer ln.Close()
-	unusedStarter := func(context.Context, appserver.SessionRequest, transport.ServerTransport) (appserver.Session, error) {
-		return nil, errors.New("unused")
-	}
-	srv, resolved, err := startAppServer(t.Context(), busy, appserver.Options{SessionStarter: unusedStarter})
-	if err != nil {
-		t.Fatalf("startAppServer on busy port: %v", err)
-	}
-	defer srv.Close()
-	if resolved == busy {
-		t.Fatalf("busy port must fall back, got resolved=%q busy=%q", resolved, busy)
-	}
-	if !strings.HasPrefix(resolved, "127.0.0.1:") || strings.HasSuffix(resolved, ":0") {
-		t.Fatalf("fallback should be an ephemeral loopback port, got %q", resolved)
-	}
-	// A non-EADDRINUSE failure is returned, not swallowed.
-	if _, _, err := startAppServer(t.Context(), "bad-addr", appserver.Options{SessionStarter: unusedStarter}); err == nil {
-		t.Fatal("invalid listen address must error")
-	}
-}
 
 func TestScopeHostPureLogicAndMappings(t *testing.T) {
 	if mapNotificationPermission(core.NotificationsGranted) != "granted" ||
@@ -143,11 +59,9 @@ func TestScopeHostPureLogicAndMappings(t *testing.T) {
 		openPermissionSettings:        func(_ core.Permission, done func(bool)) { done(true) },
 		openURL:                       func(_ string, done func(bool)) { done(true) },
 		readClipboard:                 func(done func(string)) { done(copied) },
-		setClipboard: func(text string, done func(core.ClipboardWrite)) {
+		setClipboard: func(text string) error {
 			copied = text
-			if done != nil {
-				done(core.ClipboardWritten)
-			}
+			return nil
 		},
 		keepAwake: func(_ string, _ core.KeepAwakeOptions) func() {
 			return func() { keepAwakeReleased = true }
@@ -299,26 +213,6 @@ func TestMCPReminderFlow(t *testing.T) {
 	}
 	if _, err := host.NewToken(); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// TestNativeBridgeScriptHashNavigationAndSingleEventChannel covers B5/S17:
-// the injected script navigates via location.hash (the frontend uses
-// createWebHashHistory) and does not re-dispatch events on a second channel.
-func TestNativeBridgeScriptHashNavigationAndSingleEventChannel(t *testing.T) {
-	script := NativeBridgeScript(BridgeScriptOptions{Token: "tok"})
-	if strings.Contains(script, "pushState") {
-		t.Fatal("injected script must not use history.pushState (hash router)")
-	}
-	if !strings.Contains(script, `window.location.hash=target`) {
-		t.Fatal("injected script must navigate via location.hash")
-	}
-	if strings.Contains(script, `CustomEvent("amadeus:native"`) {
-		t.Fatal("injected script must not re-dispatch native events on a second channel")
-	}
-	// Errors keep the bridge error code.
-	if !strings.Contains(script, "err.code=msg.error.code") {
-		t.Fatal("bridge errors should carry error.code")
 	}
 }
 

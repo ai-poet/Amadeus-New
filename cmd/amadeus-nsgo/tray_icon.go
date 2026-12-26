@@ -1,3 +1,5 @@
+//go:build (darwin && !ios) || windows || (linux && !android)
+
 package main
 
 import (

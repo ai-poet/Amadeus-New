@@ -1,3 +1,5 @@
+//go:build (darwin && !ios) || windows || (linux && !android)
+
 package main
 
 import (
@@ -112,7 +114,7 @@ type scopeOps struct {
 	openPermissionSettings        func(p core.Permission, done func(bool))
 	openURL                       func(u string, done func(bool))
 	readClipboard                 func(done func(string))
-	setClipboard                  func(text string, done func(core.ClipboardWrite))
+	setClipboard                  func(text string) error
 	keepAwake                     func(reason string, opts core.KeepAwakeOptions) func()
 	trayVisible                   func() bool
 }
@@ -148,8 +150,9 @@ func opsFromScope(cx *core.Scope, trayVisible func() bool) scopeOps {
 		readClipboard: func(done func(string)) {
 			cx.ReadClipboard(done)
 		},
-		setClipboard: func(text string, done func(core.ClipboardWrite)) {
-			cx.SetClipboard(text, core.ClipboardOptions{Done: done})
+		setClipboard: func(text string) error {
+			cx.SetClipboard(text)
+			return nil
 		},
 		keepAwake: func(reason string, opts core.KeepAwakeOptions) func() {
 			return cx.KeepAwake(reason, opts)
@@ -507,33 +510,26 @@ func (h *ScopeHost) ClipboardRead() (string, error) {
 	}
 }
 
-// ClipboardWrite writes text and waits for NSGo's write result. ClipboardFailed
-// is reported as an error; ClipboardWritten/ClipboardRequested mean the write
-// was accepted (Requested: the platform does not report completion).
+// ClipboardWrite writes text via NSGo's clipboard service.
 func (h *ScopeHost) ClipboardWrite(text string) error {
 	ops, err := h.getOps()
 	if err != nil {
 		return err
 	}
-	ch := make(chan core.ClipboardWrite, 1)
+	ch := make(chan error, 1)
 	posted := ops.post(func() {
 		if ops.setClipboard == nil {
-			ch <- core.ClipboardFailed
+			ch <- errors.New("clipboard write unavailable")
 			return
 		}
-		ops.setClipboard(text, func(w core.ClipboardWrite) {
-			ch <- w
-		})
+		ch <- ops.setClipboard(text)
 	})
 	if !posted {
 		return errors.New("desktop scope disposed")
 	}
 	select {
-	case w := <-ch:
-		if w == core.ClipboardFailed {
-			return errors.New("clipboard write failed")
-		}
-		return nil
+	case err := <-ch:
+		return err
 	case <-time.After(h.timeout):
 		return errors.New("clipboard write timed out")
 	}

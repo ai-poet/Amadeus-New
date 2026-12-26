@@ -1,0 +1,15 @@
+app_name: Amadeus
+tab_stage: 舞台
+tab_memory: 记忆
+tab_tools: 工具
+tab_me: 我
+status_online: 在线
+status_connecting: 连接中
+status_offline: 未连接
+status_guest: 访客模式
+btn_send: 发送
+btn_cancel: 取消
+btn_confirm: 确定
+btn_retry: 重试
+btn_login: 登录
+btn_logout: 退出登录

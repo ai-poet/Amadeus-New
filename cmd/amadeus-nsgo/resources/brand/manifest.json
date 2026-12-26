@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "source": "old-amadeus-app/drawable-xxxhdpi",
+  "assets": {
+    "wordmark": {
+      "file": "wordmark.webp",
+      "width": 438,
+      "height": 306,
+      "bytes": 38094,
+      "note": "金色字标，带扫描线质感"
+    },
+    "backdrop": {
+      "file": "backdrop.webp",
+      "width": 1080,
+      "height": 1887,
+      "bytes": 31266,
+      "note": "网格 + 二进制流 + 划痕颗粒"
+    },
+    "subtitleFrame": {
+      "file": "subtitle-frame.webp",
+      "width": 720,
+      "height": 121,
+      "bytes": 47648,
+      "note": "字幕框：顶部金色发丝线 + 两端锈蚀"
+    },
+    "connect": {
+      "file": "connect.webp",
+      "width": 440,
+      "height": 100,
+      "bytes": 19374,
+      "note": "接听键常态"
+    },
+    "connectActive": {
+      "file": "connect-active.webp",
+      "width": 440,
+      "height": 100,
+      "bytes": 10572,
+      "note": "接听键按下"
+    },
+    "cancel": {
+      "file": "cancel.webp",
+      "width": 440,
+      "height": 100,
+      "bytes": 17556,
+      "note": "挂断键常态"
+    },
+    "cancelActive": {
+      "file": "cancel-active.webp",
+      "width": 440,
+      "height": 100,
+      "bytes": 9690,
+      "note": "挂断键按下"
+    },
+    "bootLogo": {
+      "file": "boot-logo.webp",
+      "width": 1920,
+      "height": 1946,
+      "bytes": 160514,
+      "frames": 39,
+      "cols": 6,
+      "rows": 7,
+      "frameWidth": 320,
+      "frameHeight": 278,
+      "frameDuration": 40,
+      "note": "开机 logo 逐帧动画，6×7 网格贴图"
+    }
+  }
+}

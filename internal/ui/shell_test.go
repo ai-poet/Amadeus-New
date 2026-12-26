@@ -1,0 +1,288 @@
+package ui_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	_ "github.com/nsgo-dev/nsgo"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/ai-poet/amadeus-system-new/core/config"
+	"github.com/ai-poet/amadeus-system-new/core/host/system"
+	"github.com/ai-poet/amadeus-system-new/internal/appstate"
+	"github.com/ai-poet/amadeus-system-new/internal/platform"
+	"github.com/ai-poet/amadeus-system-new/internal/ui"
+)
+
+func TestMain(m *testing.M) {
+	nsgotest.Main(m)
+}
+
+type testMemKV struct {
+	mu sync.RWMutex
+	m  map[string]string
+}
+
+func (k *testMemKV) GetString(key string) (string, bool) {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	v, ok := k.m[key]
+	return v, ok
+}
+
+func (k *testMemKV) SetString(key, val string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.m == nil {
+		k.m = map[string]string{}
+	}
+	k.m[key] = val
+}
+
+func newTestController(t *testing.T) (*appstate.AppController, *[]system.Reminder) {
+	t.Helper()
+	kv := &testMemKV{m: map[string]string{}}
+	var mu sync.Mutex
+	reminders := []system.Reminder{}
+	caps := config.DefaultSystemCapabilities()
+
+	ctrl := appstate.NewAppController(appstate.ControllerOptions{
+		KV:      kv,
+		DataDir: t.TempDir(),
+		Desktop: &appstate.DesktopHostHooks{
+			PlatformName: "macos",
+			ListReminders: func() []system.Reminder {
+				mu.Lock()
+				defer mu.Unlock()
+				return append([]system.Reminder(nil), reminders...)
+			},
+			CreateReminder: func(r system.Reminder) (system.Reminder, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.ID == "" {
+					r.ID = "rem-" + time.Now().Format("150405.000")
+				}
+				reminders = append(reminders, r)
+				return r, nil
+			},
+			DeleteReminder: func(id string) error {
+				mu.Lock()
+				defer mu.Unlock()
+				out := reminders[:0]
+				for _, r := range reminders {
+					if r.ID != id {
+						out = append(out, r)
+					}
+				}
+				reminders = out
+				return nil
+			},
+			GetCapabilities: func() (config.SystemCapabilities, bool, string) {
+				mu.Lock()
+				defer mu.Unlock()
+				return caps, false, ""
+			},
+			SetCapabilities: func(next config.SystemCapabilities) error {
+				mu.Lock()
+				defer mu.Unlock()
+				caps = next
+				return nil
+			},
+		},
+	})
+	t.Cleanup(func() { ctrl.Close() })
+	return ctrl, &reminders
+}
+
+func resourceAssetReader() nsgotest.Option {
+	resRoot := filepath.Join("..", "..", "cmd", "amadeus-nsgo", "resources")
+	return nsgotest.AssetReader(func(_ context.Context, path string, _ func(loaded, total int64)) ([]byte, error) {
+		clean := strings.TrimPrefix(path, "asset:")
+		return os.ReadFile(filepath.Join(resRoot, filepath.FromSlash(clean)))
+	})
+}
+
+func TestRouteFromPathAllProductionRoutes(t *testing.T) {
+	cases := map[string]ui.Route{
+		"/":                  {Name: ui.RouteStage},
+		"/chat":              {Name: ui.RouteStage},
+		"#/memory":           {Name: ui.RouteMemory},
+		"/tools":             {Name: ui.RouteTools},
+		"/me":                {Name: ui.RouteProfile},
+		"/login":             {Name: ui.RouteLogin},
+		"/register":          {Name: ui.RouteRegister},
+		"/retrieve-password": {Name: ui.RouteRetrievePassword},
+		"/permissions":       {Name: ui.RoutePermissions},
+		"/voice":             {Name: ui.RouteVoice},
+		"/call?source=alarm": {Name: ui.RouteIncomingCall},
+		"/vision":            {Name: ui.RouteVision},
+		"/history":           {Name: ui.RouteHistory},
+		"/history/sessions":  {Name: ui.RouteSessionArchive},
+		"/history/sess-42":   {Name: ui.RouteTranscript, Param: "sess-42"},
+		"/credits":           {Name: ui.RouteCredits},
+		"/subscription":      {Name: ui.RouteSubscription},
+		"/orders":            {Name: ui.RouteOrders},
+		"/orders/ORD-99":     {Name: ui.RouteOrderDetail, Param: "ORD-99"},
+		"/usage":             {Name: ui.RouteUsage},
+		"/model-pricing":     {Name: ui.RouteModelPricing},
+		"/profile/edit":      {Name: ui.RouteProfileEdit},
+		"/settings":          {Name: ui.RouteSettings},
+		"/stage-settings":    {Name: ui.RouteStageSettings},
+		"/devices":           {Name: ui.RouteDevices},
+		"/alarms":            {Name: ui.RouteAlarms},
+		"/alarms/new":        {Name: ui.RouteAlarmEdit, Param: ""},
+		"/alarms/7":          {Name: ui.RouteAlarmEdit, Param: "7"},
+		"/music":             {Name: ui.RouteMusic},
+		"/reminders":         {Name: ui.RouteReminders},
+		"/system":            {Name: ui.RouteSystem},
+	}
+	for path, want := range cases {
+		if got := ui.RouteFromPath(path); got != want {
+			t.Errorf("RouteFromPath(%q) = %+v, want %+v", path, got, want)
+		}
+	}
+}
+
+func TestStageNullpoEasterEggAndSubtitle(t *testing.T) {
+	ctrl, _ := newTestController(t)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return ui.AppShell(cx, ui.ShellOptions{
+			Ctrl:            ctrl,
+			SkipBoot:        true,
+			SkipAutoConnect: true,
+		})
+	}, nsgotest.Size(430, 900), resourceAssetReader())
+
+	app.WaitFor("id:am-screen-stage", 2*time.Second)
+	app.WaitFor("id:am-stage-canvas", 2*time.Second)
+
+	app.Type("id:am-stage-input", "ぬるぽ")
+	app.Press("id:am-stage-send")
+
+	app.WaitFor("id:am-stage-subtitle", 2*time.Second)
+	app.WaitUntil(2*time.Second, func() bool {
+		msgs := ctrl.Snapshot().Messages
+		for _, m := range msgs {
+			if m.Role == "assistant" && strings.TrimSpace(m.Text) != "" {
+				return true
+			}
+		}
+		return false
+	})
+	app.WaitFor("id:am-stage-subtitle >> text:咔", 2*time.Second)
+}
+
+func TestNavDrawerAndMemoryCRUD(t *testing.T) {
+	ctrl, _ := newTestController(t)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return ui.AppShell(cx, ui.ShellOptions{
+			Ctrl:            ctrl,
+			SkipBoot:        true,
+			SkipAutoConnect: true,
+		})
+	}, nsgotest.Size(430, 900), resourceAssetReader())
+
+	app.Press("id:am-stage-menu")
+	app.WaitFor("id:am-nav-drawer", 2*time.Second)
+	app.Press("id:am-nav-memory")
+
+	app.WaitFor("id:am-mem-add-input", 2*time.Second)
+	app.Type("id:am-mem-add-input", "最喜欢喝 Dr Pepper")
+	app.Press("id:am-mem-add-btn")
+
+	app.WaitFor("text:最喜欢喝 Dr Pepper", 2*time.Second)
+	entries := ctrl.Memory.Entries(appstate.MemoryTargetUser)
+	if len(entries) != 1 || !strings.Contains(entries[0], "Dr Pepper") {
+		t.Fatalf("expected persisted memory entry, got %v", entries)
+	}
+	app.Press("id:am-header-back")
+	app.WaitFor("id:am-screen-stage", 2*time.Second)
+}
+
+func TestDesktopRemindersAndSystemNavigation(t *testing.T) {
+	ctrl, _ := newTestController(t)
+	var handle *ui.ShellHandle
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return ui.AppShell(cx, ui.ShellOptions{
+			Ctrl:            ctrl,
+			SkipBoot:        true,
+			SkipAutoConnect: true,
+			OnReady:         func(h *ui.ShellHandle) { handle = h },
+		})
+	}, nsgotest.Size(430, 900), resourceAssetReader())
+
+	if handle == nil {
+		t.Fatal("OnReady handle not delivered")
+	}
+	handle.NavigateTo("/reminders")
+	app.WaitFor("id:am-reminder-title", 2*time.Second)
+
+	app.Type("id:am-reminder-title", "检查 NSGo 构建结果")
+	app.Press("id:am-reminder-create")
+	app.WaitFor("text:检查 NSGo 构建结果", 2*time.Second)
+
+	handle.NavigateTo("/system")
+	app.WaitFor("text:运行宿主平台：macos", 2*time.Second)
+	app.WaitFor("text:内置 MCP 服务", 2*time.Second)
+}
+
+func TestSensitiveToolConfirmDialogDeny(t *testing.T) {
+	ctrl, _ := newTestController(t)
+	ctrl.Prefs.SetPermission("phone", true)
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return ui.AppShell(cx, ui.ShellOptions{
+			Ctrl:            ctrl,
+			SkipBoot:        true,
+			SkipAutoConnect: true,
+		})
+	}, nsgotest.Size(430, 900), resourceAssetReader())
+
+	resCh := make(chan appstate.CallToolResult, 1)
+	go func() {
+		resCh <- ctrl.Tools.Call(context.Background(), "self.phone.dial", map[string]any{
+			"number": "+8613800138000",
+		})
+	}()
+
+	app.WaitFor("id:am-tool-confirm-dialog", 2*time.Second)
+	app.Press("id:am-confirm-deny")
+	app.WaitForGone("id:am-tool-confirm-dialog", 2*time.Second)
+
+	select {
+	case res := <-resCh:
+		if !res.IsError || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "拒绝") {
+			t.Fatalf("expected denied tool call result, got %+v", res)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for denied tool call result")
+	}
+}
+
+func TestIncomingCallAutoNavigationAndDecline(t *testing.T) {
+	ctrl, _ := newTestController(t)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return ui.AppShell(cx, ui.ShellOptions{
+			Ctrl:            ctrl,
+			SkipBoot:        true,
+			SkipAutoConnect: true,
+		})
+	}, nsgotest.Size(430, 900), resourceAssetReader())
+
+	ctrl.TriggerIncomingCall(platform.IncomingCall{
+		Source:  "alarm",
+		AlarmID: "7",
+		Message: "起床做实验啦！",
+	})
+
+	app.WaitFor("id:am-screen-call", 2*time.Second)
+	app.WaitFor("text:起床做实验啦！", 2*time.Second)
+	app.Press("id:am-call-cancel")
+	app.WaitFor("id:am-screen-stage", 2*time.Second)
+}

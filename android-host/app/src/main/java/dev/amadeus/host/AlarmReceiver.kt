@@ -1,0 +1,313 @@
+package dev.amadeus.host
+
+import android.app.AlarmManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Calendar
+
+data class AlarmRecord(
+    val id: String,
+    val hour: Int,
+    val minute: Int,
+    val repeatDays: String,
+    val message: String,
+    val enabled: Boolean,
+)
+
+/**
+ * Exact alarm scheduler with honest API 31+ exact-alarm & API 34+ FullScreenIntent
+ * capability reporting, SharedPreferences persistence across reboots, and automatic
+ * fallback to setAndAllowWhileIdle when exact-alarm permission is withheld.
+ */
+object AlarmScheduler {
+    private const val PREFS = "amadeus_alarms_v1"
+    private const val KEY_JSON = "alarms_json"
+    const val CHANNEL_CALL = "amadeus_incoming_call"
+
+    fun capabilitiesMap(context: Context): Map<String, Boolean> {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val exact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            am.canScheduleExactAlarms()
+        } else {
+            true
+        }
+        val fullScreen = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            nm.canUseFullScreenIntent()
+        } else {
+            true
+        }
+        return mapOf("exactAlarm" to exact, "fullScreenIntent" to fullScreen)
+    }
+
+    fun sync(context: Context, alarms: List<AlarmRecord>) {
+        val prev = loadAll(context)
+        for (old in prev) {
+            cancelOne(context, old.id)
+        }
+        saveAll(context, alarms)
+        for (alarm in alarms) {
+            if (alarm.enabled) {
+                scheduleOne(context, alarm)
+            }
+        }
+    }
+
+    fun rescheduleAll(context: Context) {
+        for (alarm in loadAll(context)) {
+            if (alarm.enabled) {
+                scheduleOne(context, alarm)
+            }
+        }
+    }
+
+    fun scheduleOne(context: Context, alarm: AlarmRecord) {
+        val triggerAt = computeNextTriggerMillis(alarm) ?: return
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val pi = buildBroadcastPendingIntent(context, alarm)
+        val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            am.canScheduleExactAlarms()
+        } else {
+            true
+        }
+
+        if (canExact) {
+            val showIntent = PendingIntent.getActivity(
+                context,
+                requestCode(alarm.id),
+                Intent(context, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, showIntent), pi)
+        } else {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        }
+    }
+
+    fun cancelOne(context: Context, alarmId: String) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val pi = PendingIntent.getBroadcast(
+            context,
+            requestCode(alarmId),
+            Intent(context, AlarmReceiver::class.java),
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+        )
+        if (pi != null) {
+            am.cancel(pi)
+            pi.cancel()
+        }
+    }
+
+    fun openExactAlarmSettings(context: Context) {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                data = Uri.parse("package:${context.packageName}")
+            }
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:${context.packageName}")
+            }
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun openFullScreenIntentSettings(context: Context) {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                data = Uri.parse("package:${context.packageName}")
+            }
+        } else {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            }
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun ensureCallChannel(context: Context) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val ch = NotificationChannel(
+            CHANNEL_CALL,
+            "Amadeus 来电与闹钟",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "锁屏全屏来电与定时提醒"
+            enableVibration(true)
+            setBypassDnd(true)
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+        }
+        nm.createNotificationChannel(ch)
+    }
+
+    private fun buildBroadcastPendingIntent(context: Context, alarm: AlarmRecord): PendingIntent {
+        val intent = Intent(context, AlarmReceiver::class.java).apply {
+            putExtra(IncomingCallActivity.EXTRA_ALARM_ID, alarm.id)
+            putExtra(IncomingCallActivity.EXTRA_MESSAGE, alarm.message)
+            putExtra(IncomingCallActivity.EXTRA_SOURCE, "alarm")
+            putExtra("repeatDays", alarm.repeatDays)
+            putExtra("hour", alarm.hour)
+            putExtra("minute", alarm.minute)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode(alarm.id),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun computeNextTriggerMillis(alarm: AlarmRecord): Long? {
+        val now = Calendar.getInstance()
+        val days = alarm.repeatDays
+            .split(",")
+            .mapNotNull { it.trim().toIntOrNull() }
+            .filter { it in 1..7 }
+            .toSet()
+
+        if (days.isEmpty()) {
+            val c = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, alarm.hour)
+                set(Calendar.MINUTE, alarm.minute)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            if (!c.after(now)) c.add(Calendar.DAY_OF_YEAR, 1)
+            return c.timeInMillis
+        }
+
+        for (offset in 0..7) {
+            val c = Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, offset)
+                set(Calendar.HOUR_OF_DAY, alarm.hour)
+                set(Calendar.MINUTE, alarm.minute)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            if (!c.after(now)) continue
+            // Calendar: SUNDAY=1, MONDAY=2..SATURDAY=7 -> ISO 1=Mon..7=Sun
+            val calDow = c.get(Calendar.DAY_OF_WEEK)
+            val isoDow = if (calDow == Calendar.SUNDAY) 7 else calDow - 1
+            if (isoDow in days) {
+                return c.timeInMillis
+            }
+        }
+        return null
+    }
+
+    private fun requestCode(id: String): Int = id.hashCode() and 0x7fffffff
+
+    fun loadAll(context: Context): List<AlarmRecord> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_JSON, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(
+                        AlarmRecord(
+                            id = o.optString("id"),
+                            hour = o.optInt("hour", 7),
+                            minute = o.optInt("minute", 0),
+                            repeatDays = o.optString("repeatDays"),
+                            message = o.optString("message", "到点了。"),
+                            enabled = o.optBoolean("enabled", true),
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveAll(context: Context, list: List<AlarmRecord>) {
+        val arr = JSONArray()
+        for (a in list) {
+            arr.put(
+                JSONObject().apply {
+                    put("id", a.id)
+                    put("hour", a.hour)
+                    put("minute", a.minute)
+                    put("repeatDays", a.repeatDays)
+                    put("message", a.message)
+                    put("enabled", a.enabled)
+                },
+            )
+        }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_JSON, arr.toString())
+            .apply()
+    }
+}
+
+class AlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val alarmId = intent.getStringExtra(IncomingCallActivity.EXTRA_ALARM_ID).orEmpty()
+        val message = intent.getStringExtra(IncomingCallActivity.EXTRA_MESSAGE).orEmpty().ifBlank { "到点了。" }
+        val source = intent.getStringExtra(IncomingCallActivity.EXTRA_SOURCE).orEmpty().ifBlank { "alarm" }
+        val repeatDays = intent.getStringExtra("repeatDays").orEmpty()
+
+        // Reschedule repeating alarms immediately.
+        if (repeatDays.isNotBlank() && alarmId.isNotBlank()) {
+            AlarmScheduler.scheduleOne(
+                context,
+                AlarmRecord(
+                    id = alarmId,
+                    hour = intent.getIntExtra("hour", 7),
+                    minute = intent.getIntExtra("minute", 0),
+                    repeatDays = repeatDays,
+                    message = message,
+                    enabled = true,
+                ),
+            )
+        }
+
+        AlarmScheduler.ensureCallChannel(context)
+        val fullScreenIntent = Intent(context, IncomingCallActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(IncomingCallActivity.EXTRA_ALARM_ID, alarmId)
+            putExtra(IncomingCallActivity.EXTRA_MESSAGE, message)
+            putExtra(IncomingCallActivity.EXTRA_SOURCE, source)
+        }
+        val fullScreenPi = PendingIntent.getActivity(
+            context,
+            (alarmId.hashCode() and 0x7fffffff) + 1000,
+            fullScreenIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val notif = NotificationCompat.Builder(context, AlarmScheduler.CHANNEL_CALL)
+            .setSmallIcon(android.R.drawable.sym_action_call)
+            .setContentTitle("Amadeus · 牧瀬红莉栖")
+            .setContentText(message)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setOngoing(true)
+            .setFullScreenIntent(fullScreenPi, true)
+            .setContentIntent(fullScreenPi)
+            .build()
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(IncomingCallActivity.NOTIFICATION_ID, notif)
+    }
+}
+
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        AlarmScheduler.rescheduleAll(context)
+    }
+}

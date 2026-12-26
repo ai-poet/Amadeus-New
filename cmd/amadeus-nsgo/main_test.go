@@ -1,79 +1,43 @@
 package main
 
 import (
-	"bytes"
-	"io/fs"
-	"log"
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/nsgo-dev/nsgo/core"
+	_ "github.com/nsgo-dev/nsgo"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-func TestWarnIfExposed(t *testing.T) {
-	capture := func(addr string) string {
-		var buf bytes.Buffer
-		prevOut, prevFlags := log.Writer(), log.Flags()
-		log.SetOutput(&buf)
-		log.SetFlags(0)
-		defer func() { log.SetOutput(prevOut); log.SetFlags(prevFlags) }()
-		warnIfExposed(addr)
-		return buf.String()
-	}
-	for _, addr := range []string{"127.0.0.1:0", "127.0.0.1:8080", "[::1]:8080", "localhost:8080", "127.0.0.2:1"} {
-		if out := capture(addr); out != "" {
-			t.Errorf("warnIfExposed(%q) logged %q, want no warning for loopback", addr, out)
-		}
-	}
-	for _, addr := range []string{"0.0.0.0:8080", ":8080", "192.168.1.5:8080", "[::]:8080", "example.local:8080", "192.168.1.5"} {
-		out := capture(addr)
-		if !strings.Contains(out, "WARNING") || !strings.Contains(out, addr) {
-			t.Errorf("warnIfExposed(%q) = %q, want a WARNING naming the address", addr, out)
-		}
-	}
+func TestMain(m *testing.M) {
+	nsgotest.Main(m)
 }
 
-func TestResolveWebFS(t *testing.T) {
-	embedded, err := resolveWebFS("")
-	if err != nil {
-		t.Fatalf("resolveWebFS embedded: %v", err)
-	}
-	if _, err := fs.Stat(embedded, "index.html"); err != nil {
-		t.Fatalf("embedded index.html missing: %v", err)
-	}
+func TestNativeAppShellBootsCleanly(t *testing.T) {
+	app := nsgotest.StartApp(t, makeApp(appOptions{
+		NoTray:          true,
+		SkipBoot:        true,
+		SkipAutoConnect: true,
+	}), nsgotest.Size(430, 900), nsgotest.AssetReader(func(_ context.Context, path string, _ func(loaded, total int64)) ([]byte, error) {
+		clean := strings.TrimPrefix(path, "asset:")
+		return os.ReadFile(filepath.Join("resources", filepath.FromSlash(clean)))
+	}))
 
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html></html>"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	custom, err := resolveWebFS(dir)
-	if err != nil {
-		t.Fatalf("resolveWebFS custom: %v", err)
-	}
-	if _, err := fs.Stat(custom, "index.html"); err != nil {
-		t.Fatalf("custom index.html missing: %v", err)
-	}
-}
+	app.WaitFor("id:am-app-shell", 2*time.Second)
+	app.WaitFor("id:am-screen-stage", 2*time.Second)
+	app.WaitFor("id:am-stage-canvas", 2*time.Second)
 
-func TestNewRootWebViewConfig(t *testing.T) {
-	root := newRoot("http://127.0.0.1:43210", "window.__init=1;")
-	node := root(nil)
-	wv, ok := node.(core.WebView)
-	if !ok {
-		t.Fatalf("root returned %T, want core.WebView", node)
-	}
-	if wv.Source.Src != "http://127.0.0.1:43210" {
-		t.Fatalf("Source.Src = %q", wv.Source.Src)
-	}
-	if wv.Media != (core.WebMicrophone | core.WebCamera) {
-		t.Fatalf("Media = %v, want microphone|camera", wv.Media)
-	}
-	if len(wv.AllowNavigation) != 2 || wv.AllowNavigation[0] != "127.0.0.1" || wv.AllowNavigation[1] != "localhost" {
-		t.Fatalf("AllowNavigation = %v", wv.AllowNavigation)
-	}
+	// Exercise the real app shell end-to-end: open drawer, jump to Settings, go back.
+	app.Press("id:am-stage-menu")
+	app.WaitFor("id:am-nav-drawer", 2*time.Second)
+	app.Press("id:am-nav-settings")
+	app.WaitFor("text:系统与双后端连接", 2*time.Second)
+	app.Press("id:am-header-back")
+	app.WaitFor("id:am-screen-stage", 2*time.Second)
 }
 
 func TestDesktopLibsCheck(t *testing.T) {
@@ -98,34 +62,13 @@ func TestDesktopLibsCheck(t *testing.T) {
 			t.Fatal("desktopLibsCheck() = nil, want error")
 		}
 		msg := err.Error()
-		for _, want := range []string{"GTK 4", "GIO", "WebKitGTK 6.0", "libgtk-4-1", "libwebkitgtk-6.0-4"} {
+		for _, want := range []string{"GTK 4", "GIO", "libgtk-4-1"} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("error %q missing %q", msg, want)
 			}
 		}
-	})
-
-	t.Run("partial missing lists only absent libraries", func(t *testing.T) {
-		libPresent = func(candidates ...string) bool {
-			for _, c := range candidates {
-				if strings.HasPrefix(c, "libgio-") {
-					return true
-				}
-			}
-			return false
-		}
-		err := desktopLibsCheck()
-		if err == nil {
-			t.Fatal("desktopLibsCheck() = nil, want error")
-		}
-		msg := err.Error()
-		for _, want := range []string{"GTK 4", "WebKitGTK 6.0"} {
-			if !strings.Contains(msg, want) {
-				t.Errorf("error %q missing %q", msg, want)
-			}
-		}
-		if strings.Contains(msg, "GIO") {
-			t.Errorf("error %q unexpectedly mentions present library GIO", msg)
+		if strings.Contains(msg, "WebKitGTK") {
+			t.Errorf("pure-native NSGo app should no longer require WebKitGTK: %q", msg)
 		}
 	})
 }

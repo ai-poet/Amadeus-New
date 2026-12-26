@@ -1,47 +1,38 @@
-// Package opus provides minimal cgo bindings to system libopus for mono PCM16
-// encoding and decoding (used by the local WebSocket bridge for 16 kHz / 60 ms
-// Opus frames).
+// Package opus provides pure-Go mono PCM16 Opus encoding and decoding backed by
+// github.com/tphakala/go-opus/opus (CGO_ENABLED=0 across macOS, Windows, iOS,
+// Android, and Linux).
 package opus
-
-/*
-#cgo pkg-config: opus
-#include <opus.h>
-*/
-import "C"
 
 import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"runtime"
 	"sync"
-	"unsafe"
+
+	goopus "github.com/tphakala/go-opus/opus"
 )
 
-// Application selects the Opus encoder coding mode.
+// Application selects the Opus encoder coding mode (kept for API compatibility).
 type Application int
 
 const (
-	ApplicationVOIP               Application = C.OPUS_APPLICATION_VOIP
-	ApplicationAudio              Application = C.OPUS_APPLICATION_AUDIO
-	ApplicationRestrictedLowDelay Application = C.OPUS_APPLICATION_RESTRICTED_LOWDELAY
+	ApplicationVOIP               Application = 2048
+	ApplicationAudio              Application = 2049
+	ApplicationRestrictedLowDelay Application = 2051
 )
 
 const (
-	channels       = 1
-	maxPacketBytes = 4000
-	maxFrameMS     = 120
+	channels        = 1
+	maxPacketBytes  = 4000
+	maxFrameMS      = 120
+	defaultBitrate  = 32000
+	defaultComplex  = 5
 )
 
 var (
 	ErrClosed     = errors.New("opus: codec is closed")
 	ErrEmptyFrame = errors.New("opus: empty frame")
 )
-
-func opusError(op string, code C.int) error {
-	msg := C.GoString(C.opus_strerror(code))
-	return fmt.Errorf("opus: %s: %s (%d)", op, msg, int(code))
-}
 
 func validSampleRate(rate int) bool {
 	switch rate {
@@ -56,7 +47,7 @@ func validFrameSize(sampleRate, samples int) bool {
 	if samples <= 0 {
 		return false
 	}
-	// Opus allows 2.5, 5, 10, 20, 40, or 60 ms per frame (sampleRate * 2.5ms = sampleRate/400).
+	// Opus allows 2.5, 5, 10, 20, 40, or 60 ms per frame.
 	switch samples * 1000 {
 	case sampleRate * 5 / 2,
 		sampleRate * 5,
@@ -73,7 +64,7 @@ func validFrameSize(sampleRate, samples int) bool {
 // Decoder decodes raw mono Opus packets into 16-bit signed PCM samples.
 type Decoder struct {
 	mu         sync.Mutex
-	dec        *C.OpusDecoder
+	dec        *goopus.Decoder
 	sampleRate int
 	maxSamples int
 }
@@ -84,18 +75,15 @@ func NewDecoder(sampleRate int) (*Decoder, error) {
 	if !validSampleRate(sampleRate) {
 		return nil, fmt.Errorf("opus: unsupported sample rate %d", sampleRate)
 	}
-	var errCode C.int
-	dec := C.opus_decoder_create(C.opus_int32(sampleRate), channels, &errCode)
-	if errCode != C.OPUS_OK || dec == nil {
-		return nil, opusError("decoder_create", errCode)
+	dec, err := goopus.NewDecoder(sampleRate, channels)
+	if err != nil {
+		return nil, fmt.Errorf("opus: decoder_create: %w", err)
 	}
-	d := &Decoder{
+	return &Decoder{
 		dec:        dec,
 		sampleRate: sampleRate,
 		maxSamples: sampleRate * maxFrameMS / 1000,
-	}
-	runtime.SetFinalizer(d, (*Decoder).Close)
-	return d, nil
+	}, nil
 }
 
 // SampleRate returns the configured output sample rate in Hz.
@@ -112,59 +100,58 @@ func (d *Decoder) Decode(frame []byte) ([]int16, error) {
 		return nil, ErrClosed
 	}
 	pcm := make([]int16, d.maxSamples)
-	n := C.opus_decode(
-		d.dec,
-		(*C.uchar)(unsafe.Pointer(&frame[0])),
-		C.opus_int32(len(frame)),
-		(*C.opus_int16)(unsafe.Pointer(&pcm[0])),
-		C.int(len(pcm)),
-		0,
-	)
-	if n < 0 {
-		return nil, opusError("decode", n)
+	n, err := d.dec.Decode(frame, pcm)
+	if err != nil {
+		return nil, fmt.Errorf("opus: decode: %w", err)
 	}
-	return pcm[:int(n)], nil
+	return pcm[:n], nil
 }
 
-// Close frees the underlying libopus decoder.
-func (d *Decoder) Close() error {
+// Reset clears decoder state (used on TTS abort / stream discontinuity).
+func (d *Decoder) Reset() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.dec != nil {
-		C.opus_decoder_destroy(d.dec)
-		d.dec = nil
-		runtime.SetFinalizer(d, nil)
+		d.dec.Reset()
 	}
+}
+
+// Close releases the decoder.
+func (d *Decoder) Close() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.dec = nil
 	return nil
 }
 
 // Encoder encodes mono 16-bit signed PCM frames into raw Opus packets.
 type Encoder struct {
 	mu         sync.Mutex
-	enc        *C.OpusEncoder
+	enc        *goopus.Encoder
 	sampleRate int
 }
 
 // NewEncoder creates a mono Opus encoder for sampleRate and application.
-// A zero application defaults to ApplicationVOIP.
+// A zero application defaults to ApplicationAudio.
 func NewEncoder(sampleRate int, application Application) (*Encoder, error) {
 	if !validSampleRate(sampleRate) {
 		return nil, fmt.Errorf("opus: unsupported sample rate %d", sampleRate)
 	}
-	if application == 0 {
-		application = ApplicationVOIP
+	_ = application
+	enc, err := goopus.NewEncoder(goopus.EncoderConfig{
+		SampleRate:     sampleRate,
+		Channels:       channels,
+		Bitrate:        defaultBitrate,
+		ConstrainedVBR: true,
+		Complexity:     defaultComplex,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("opus: encoder_create: %w", err)
 	}
-	var errCode C.int
-	enc := C.opus_encoder_create(C.opus_int32(sampleRate), channels, C.int(application), &errCode)
-	if errCode != C.OPUS_OK || enc == nil {
-		return nil, opusError("encoder_create", errCode)
-	}
-	e := &Encoder{
+	return &Encoder{
 		enc:        enc,
 		sampleRate: sampleRate,
-	}
-	runtime.SetFinalizer(e, (*Encoder).Close)
-	return e, nil
+	}, nil
 }
 
 // SampleRate returns the configured input sample rate in Hz.
@@ -182,30 +169,29 @@ func (e *Encoder) Encode(pcm []int16) ([]byte, error) {
 		return nil, ErrClosed
 	}
 	out := make([]byte, maxPacketBytes)
-	n := C.opus_encode(
-		e.enc,
-		(*C.opus_int16)(unsafe.Pointer(&pcm[0])),
-		C.int(len(pcm)),
-		(*C.uchar)(unsafe.Pointer(&out[0])),
-		C.opus_int32(len(out)),
-	)
-	if n < 0 {
-		return nil, opusError("encode", n)
+	n, err := e.enc.Encode(pcm, out)
+	if err != nil {
+		return nil, fmt.Errorf("opus: encode: %w", err)
 	}
-	res := make([]byte, int(n))
-	copy(res, out[:int(n)])
+	res := make([]byte, n)
+	copy(res, out[:n])
 	return res, nil
 }
 
-// Close frees the underlying libopus encoder.
-func (e *Encoder) Close() error {
+// Reset clears encoder state between capture sessions.
+func (e *Encoder) Reset() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.enc != nil {
-		C.opus_encoder_destroy(e.enc)
-		e.enc = nil
-		runtime.SetFinalizer(e, nil)
+		e.enc.Reset()
 	}
+}
+
+// Close releases the encoder.
+func (e *Encoder) Close() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.enc = nil
 	return nil
 }
 

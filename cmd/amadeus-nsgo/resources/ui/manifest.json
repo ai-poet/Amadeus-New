@@ -1,0 +1,132 @@
+{
+  "version": 1,
+  "source": "character-asset-skills/assets/ui/amadeus",
+  "assets": {
+    "emptyGeneric": {
+      "file": "empty-generic.webp",
+      "width": 360,
+      "height": 360,
+      "bytes": 14950,
+      "note": "空态：熄灭的终端"
+    },
+    "emptyError": {
+      "file": "empty-error.webp",
+      "width": 360,
+      "height": 360,
+      "bytes": 12178,
+      "note": "空态：故障屏"
+    },
+    "emptyAlarm": {
+      "file": "empty-alarm.webp",
+      "width": 360,
+      "height": 360,
+      "bytes": 26334,
+      "note": "空态：静止怀表"
+    },
+    "loginBanner": {
+      "file": "login-banner.webp",
+      "width": 1080,
+      "height": 520,
+      "bytes": 38130,
+      "note": "登录页实验室夜景"
+    },
+    "avatarRing": {
+      "file": "avatar-ring.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 21926,
+      "note": "头像刻度环"
+    },
+    "avatarKurisu": {
+      "file": "avatar-kurisu.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 12724,
+      "note": "聊天 AI 头像：Amadeus 红莉栖立绘（用户提供的 3.png 裁方转 webp）"
+    },
+    "callGlow": {
+      "file": "call-glow.webp",
+      "width": 810,
+      "height": 1215,
+      "bytes": 11234,
+      "note": "来电屏暖金辉光"
+    },
+    "tabChat": {
+      "file": "tab-chat.webp",
+      "width": 243,
+      "height": 215,
+      "bytes": 5784,
+      "note": "Tab 对话"
+    },
+    "tabMemory": {
+      "file": "tab-memory.webp",
+      "width": 236,
+      "height": 241,
+      "bytes": 10988,
+      "note": "Tab 记忆"
+    },
+    "tabTools": {
+      "file": "tab-tools.webp",
+      "width": 244,
+      "height": 248,
+      "bytes": 8026,
+      "note": "Tab 能力"
+    },
+    "tabMe": {
+      "file": "tab-me.webp",
+      "width": 215,
+      "height": 244,
+      "bytes": 6304,
+      "note": "Tab 我的"
+    },
+    "btnNormal": {
+      "file": "btn-normal.webp",
+      "width": 1270,
+      "height": 278,
+      "bytes": 15318,
+      "note": "主按钮常态"
+    },
+    "btnPressed": {
+      "file": "btn-pressed.webp",
+      "width": 1256,
+      "height": 264,
+      "bytes": 12600,
+      "note": "主按钮按下"
+    },
+    "btnDisabled": {
+      "file": "btn-disabled.webp",
+      "width": 1257,
+      "height": 264,
+      "bytes": 8162,
+      "note": "主按钮禁用"
+    },
+    "cardEmphasis": {
+      "file": "card-emphasis.webp",
+      "width": 1283,
+      "height": 830,
+      "bytes": 33128,
+      "note": "emphasis 面板"
+    },
+    "cardHint": {
+      "file": "card-hint.webp",
+      "width": 1329,
+      "height": 826,
+      "bytes": 16688,
+      "note": "hint 虚线面板"
+    },
+    "dialogPanel": {
+      "file": "dialog-panel.webp",
+      "width": 1279,
+      "height": 767,
+      "bytes": 11016,
+      "note": "弹窗面板"
+    },
+    "cardDeco": {
+      "file": "card-deco.webp",
+      "width": 947,
+      "height": 887,
+      "bytes": 34348,
+      "note": "电路纹样装饰"
+    }
+  }
+}

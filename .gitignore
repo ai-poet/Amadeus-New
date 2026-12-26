@@ -29,3 +29,16 @@ service/build
 
 # P2: the built frontend is embedded via //go:embed all:dist (web/embed.go); keep it tracked
 !web/dist
+
+# Read-only reference repositories (excluded from Git and Go module builds)
+amadeus-system/
+cyber-spirit-server/
+
+# NSGo & Android host build artifacts
+.nsgo/
+cmd/amadeus-nsgo/dist/
+android-host/.gradle/
+android-host/build/
+android-host/app/build/
+android-host/app/libs/*.aar
+android-host/local.properties

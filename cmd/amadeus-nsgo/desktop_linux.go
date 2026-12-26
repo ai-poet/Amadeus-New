@@ -31,11 +31,6 @@ var requiredDesktopLibs = []desktopLibSpec{
 		candidates: []string{"libgio-2.0.so.0", "libgio-2.0.so"},
 		symbols:    []string{"g_main_context_iteration"},
 	},
-	{
-		name:       "WebKitGTK 6.0",
-		candidates: []string{"libwebkitgtk-6.0.so.4"},
-		symbols:    []string{"webkit_web_view_new", "webkit_web_view_get_type"},
-	},
 }
 
 // libPresent probes whether any candidate shared library filename is available
@@ -43,7 +38,7 @@ var requiredDesktopLibs = []desktopLibSpec{
 var libPresent = defaultLibPresent
 
 // desktopLibsCheck verifies that the shared libraries required by the Linux
-// NSGo GTK4/WebKitGTK backend are installed before invoking nsgo.Run.
+// NSGo GTK4 backend are installed before invoking nsgo.Run.
 func desktopLibsCheck() error {
 	var missing []string
 	for _, spec := range requiredDesktopLibs {
@@ -59,7 +54,7 @@ func desktopLibsCheck() error {
 		return nil
 	}
 	return fmt.Errorf(
-		"缺少 GTK 4 / WebKitGTK 6.0 运行库（缺: %s）；请安装 libgtk-4-1 与 libwebkitgtk-6.0-4（Debian/Ubuntu: sudo apt install libgtk-4-1 libwebkitgtk-6.0-4）",
+		"缺少 GTK 4 运行库（缺: %s）；请安装 libgtk-4-1（Debian/Ubuntu: sudo apt install libgtk-4-1）",
 		strings.Join(missing, ", "),
 	)
 }
