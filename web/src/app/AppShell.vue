@@ -233,9 +233,10 @@ onUnmounted(() => {
 </script>
 
 <template>
+  <a v-if="showDesktopRail" href="#am-main-content" class="skip-link">跳到主内容</a>
   <div class="am-shell" :class="{ 'am-shell--rail': showDesktopRail }">
     <AmDesktopRail v-if="showDesktopRail" />
-    <main class="am-shell__main">
+    <main id="am-main-content" class="am-shell__main" tabindex="-1">
       <RouterView v-slot="{ Component }">
         <Transition name="page" mode="out-in">
           <component :is="Component" />
@@ -325,9 +326,29 @@ onUnmounted(() => {
   opacity: 0;
 }
 
-.page-enter-active,
+.skip-link {
+  position: fixed;
+  top: -64px;
+  left: 12px;
+  z-index: calc(var(--z-toast) + 1);
+  padding: 8px 14px;
+  border: 1px solid var(--gold);
+  border-radius: var(--r-card);
+  background: var(--bg-bar);
+  color: var(--gold);
+  font-size: 12px;
+  text-decoration: none;
+  transition: top var(--t-fast) ease-out;
+}
+.skip-link:focus {
+  top: 12px;
+}
+
+.page-enter-active {
+  transition: opacity 0.16s var(--ease-out), transform 0.16s var(--ease-out);
+}
 .page-leave-active {
-  transition: opacity 0.12s ease, transform 0.12s ease;
+  transition: opacity 0.11s ease-out;
 }
 .page-enter-from {
   opacity: 0;
@@ -335,5 +356,12 @@ onUnmounted(() => {
 }
 .page-leave-to {
   opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .page-enter-active,
+  .page-leave-active {
+    transition: opacity 0.12s ease-out;
+    transform: none;
+  }
 }
 </style>

@@ -97,10 +97,10 @@ const emit = defineEmits<{ preview: [src: string]; regenerate: [] }>();
 .rb__meta {
   display: flex;
   gap: 8px;
-  margin-bottom: 3px;
+  margin-bottom: 4px;
   font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: var(--ls-hud);
+  font-size: 10px;
+  letter-spacing: 0.12em;
 }
 .rb__from { color: var(--gold-dim); }
 .rb__time { color: var(--text-3); }

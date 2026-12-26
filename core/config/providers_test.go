@@ -184,3 +184,53 @@ func TestLocalOllamaAllowsEmptyAPIKey(t *testing.T) {
 		t.Fatalf("unexpected Ollama UConfig: llm=%+v tts=%+v", u.Llm, u.Tts)
 	}
 }
+
+func TestPresetsAndRejectCustomCloud(t *testing.T) {
+	presets := ProviderPresets()
+	if len(presets) != 3 {
+		t.Fatalf("len(ProviderPresets()) = %d, want 3 local protocols", len(presets))
+	}
+	wantKinds := []ProviderKind{ProviderRealtimeQwen, ProviderRealtimeOpenAI, ProviderChatOpenAI}
+	for i, want := range wantKinds {
+		if presets[i].Kind != want {
+			t.Fatalf("presets[%d].Kind = %q, want %q", i, presets[i].Kind, want)
+		}
+	}
+
+	dir := t.TempDir()
+	provPath := filepath.Join(dir, "providers.json")
+	// Simulate an obsolete providers.json containing a removed cloud_custom profile.
+	if err := os.WriteFile(provPath, []byte(`{
+		"version": 1,
+		"activeId": "p-old-cloud",
+		"profiles": [
+			{"id":"p-old-cloud","name":"旧自建云端","kind":"cloud_custom","managerURL":"https://example.com/xiaozhi","wsURL":"wss://example.com/xiaozhi/v1"}
+		]
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr, err := NewProviderManager(ProviderManagerOptions{
+		ProvidersPath:    provPath,
+		LegacyConfigPath: filepath.Join(dir, "missing.json"),
+		Secrets:          NewMemorySecretStore(),
+	})
+	if err != nil {
+		t.Fatalf("NewProviderManager: %v", err)
+	}
+	if got := mgr.ActiveID(); got != BuiltinCloudOfficialID {
+		t.Fatalf("obsolete cloud_custom activeId should fall back to %q, got %q", BuiltinCloudOfficialID, got)
+	}
+	_, views := mgr.ListViews()
+	if len(views) != 1 || views[0].ID != BuiltinCloudOfficialID {
+		t.Fatalf("expected only builtin cloud_official view, got %+v", views)
+	}
+
+	// Upsert must reject both cloud_official and obsolete cloud_custom.
+	if _, err := mgr.Upsert(ProviderProfile{Name: "云端副本", Kind: ProviderCloudOfficial}, UpsertOptions{}); err == nil {
+		t.Fatal("expected error upserting cloud_official")
+	}
+	if _, err := mgr.Upsert(ProviderProfile{Name: "自建云端", Kind: ProviderKind("cloud_custom")}, UpsertOptions{}); err == nil {
+		t.Fatal("expected error upserting obsolete cloud_custom")
+	}
+}

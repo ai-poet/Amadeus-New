@@ -110,23 +110,25 @@ onMounted(async () => {
       <button
         type="button"
         class="rail__brand"
+        aria-label="Amadeus 首页"
         :title="expanded ? 'Amadeus' : 'Amadeus（点击回到对话）'"
         @click="goPrimary('chat')"
       >
-        <img class="rail__logo" :src="amadeusLogo" alt="Amadeus" />
+        <img class="rail__logo" :src="amadeusLogo" alt="" aria-hidden="true" />
         <span v-if="expanded" class="rail__brand-text">
           <strong>Amadeus</strong>
           <small>WORKBENCH</small>
         </span>
       </button>
 
-      <nav class="rail__nav">
+      <nav class="rail__nav" aria-label="主导航">
         <button
           v-for="tab in PRIMARY_TABS"
           :key="tab.name"
           type="button"
           class="rail__item"
           :class="{ 'rail__item--active': route.name === tab.name }"
+          :aria-label="tab.label"
           :aria-current="route.name === tab.name ? 'page' : undefined"
           :title="expanded ? undefined : `${tab.label} · ${tab.caption}`"
           @click="goPrimary(tab.name)"
@@ -146,6 +148,7 @@ onMounted(async () => {
         type="button"
         class="rail__provider"
         :class="{ 'rail__item--active': route.name === 'providers' }"
+        :aria-label="`连接与模型：${activeBackendState.profileName}`"
         :title="`当前连接：${activeBackendState.profileName}（点击切换）`"
         @click="goSecondary('providers')"
       >
@@ -165,6 +168,8 @@ onMounted(async () => {
         class="rail__item"
         :class="{ 'rail__item--pet-on': petVisible }"
         :disabled="petBusy"
+        :aria-pressed="petVisible"
+        :aria-label="petVisible ? '隐藏透明桌宠' : '开启透明桌宠'"
         :title="petVisible ? '隐藏透明桌宠' : '开启透明桌宠'"
         @click="togglePet"
       >
@@ -180,6 +185,7 @@ onMounted(async () => {
         type="button"
         class="rail__item"
         :class="{ 'rail__item--active': route.name === 'reminders' }"
+        aria-label="定时提醒"
         title="定时提醒"
         @click="goSecondary('reminders')"
       >
@@ -195,6 +201,7 @@ onMounted(async () => {
         type="button"
         class="rail__item"
         :class="{ 'rail__item--active': route.name === 'system' }"
+        aria-label="系统能力与热键"
         title="系统能力与热键"
         @click="goSecondary('system')"
       >
@@ -209,6 +216,7 @@ onMounted(async () => {
         type="button"
         class="rail__item"
         :class="{ 'rail__item--active': route.name === 'settings' }"
+        aria-label="设置"
         title="设置"
         @click="goSecondary('settings')"
       >
@@ -244,13 +252,13 @@ onMounted(async () => {
   padding: 14px 8px 12px;
   border-right: 1px solid var(--line-gold);
   background: linear-gradient(180deg, rgba(16, 14, 18, 0.98) 0%, rgba(8, 7, 10, 0.99) 100%);
-  transition: width var(--t-fast) ease, flex-basis var(--t-fast) ease;
+  transition: width var(--t-med) var(--ease-out), flex-basis var(--t-med) var(--ease-out);
   user-select: none;
   z-index: 5;
 }
 .rail--expanded {
-  flex: 0 0 188px;
-  width: 188px;
+  flex: 0 0 192px;
+  width: 192px;
   padding: 14px 10px 12px;
 }
 
@@ -266,17 +274,23 @@ onMounted(async () => {
   justify-content: center;
   gap: 10px;
   height: 44px;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
   padding: 0 6px;
   border-radius: var(--r-card);
   color: var(--gold);
+  cursor: pointer;
+  transition: background-color var(--t-fast) ease-out, transform var(--t-fast) ease-out;
 }
 .rail--expanded .rail__brand { justify-content: flex-start; }
-.rail__brand:hover { background: rgba(255, 215, 0, 0.08); }
+@media (hover: hover) {
+  .rail__brand:hover { background: rgba(255, 215, 0, 0.08); }
+}
+.rail__brand:active { transform: scale(0.96); }
 .rail__logo {
   width: 30px;
   height: 30px;
   flex: 0 0 auto;
+  border-radius: 5px;
   object-fit: contain;
   filter: drop-shadow(0 0 6px rgba(255, 215, 0, 0.25));
 }
@@ -284,11 +298,11 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  line-height: 1.15;
+  line-height: 1.2;
   min-width: 0;
 }
 .rail__brand-text strong { font-size: 14px; letter-spacing: 0.04em; color: var(--gold); }
-.rail__brand-text small { font-family: var(--font-mono); font-size: 8px; letter-spacing: 0.22em; color: var(--text-3); }
+.rail__brand-text small { font-family: var(--font-mono); font-size: 9px; letter-spacing: 0.18em; color: var(--text-3); }
 
 .rail__nav { display: flex; flex-direction: column; gap: 4px; }
 
@@ -304,32 +318,53 @@ onMounted(async () => {
   border-radius: var(--r-card);
   border: 1px solid transparent;
   color: var(--text-2);
-  transition: background var(--t-fast) ease, color var(--t-fast) ease, border-color var(--t-fast) ease;
+  cursor: pointer;
+  transition:
+    background-color var(--t-fast) ease-out,
+    color var(--t-fast) ease-out,
+    border-color var(--t-fast) ease-out,
+    transform var(--t-fast) ease-out;
 }
 .rail--expanded .rail__item,
 .rail--expanded .rail__provider {
   justify-content: flex-start;
 }
-.rail__item:hover, .rail__provider:hover {
-  background: rgba(255, 215, 0, 0.08);
-  color: var(--text);
+@media (hover: hover) {
+  .rail__item:hover, .rail__provider:hover {
+    background: rgba(255, 215, 0, 0.08);
+    color: var(--text-hi);
+  }
+}
+.rail__item:not(:disabled):active,
+.rail__provider:not(:disabled):active {
+  transform: scale(0.96);
 }
 .rail__item--active {
   color: var(--gold);
-  border-color: rgba(255, 215, 0, 0.32);
-  background: rgba(255, 215, 0, 0.1);
+  border-color: rgba(255, 215, 0, 0.34);
+  background: rgba(255, 215, 0, 0.11);
+}
+.rail__item--active::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--gold);
 }
 .rail__item--pet-on {
   color: var(--teal);
-  border-color: rgba(3, 213, 183, 0.35);
-  background: rgba(3, 213, 183, 0.08);
+  border-color: rgba(3, 213, 183, 0.38);
+  background: rgba(3, 213, 183, 0.09);
 }
 
 .rail__icon { flex: 0 0 auto; }
 
 .rail__provider {
   border-color: var(--line);
-  background: rgba(255, 255, 255, 0.02);
+  background: rgba(255, 255, 255, 0.025);
   margin-bottom: 2px;
 }
 .rail__provider-dot {
@@ -350,18 +385,19 @@ onMounted(async () => {
   flex-direction: column;
   align-items: flex-start;
   min-width: 0;
-  line-height: 1.2;
-  font-size: 12px;
+  line-height: 1.25;
+  font-size: 12.5px;
+  font-weight: 500;
   text-align: left;
 }
 .rail__label small {
   font-family: var(--font-mono);
-  font-size: 8px;
-  letter-spacing: 0.14em;
+  font-size: 9px;
+  letter-spacing: 0.12em;
   color: var(--text-3);
 }
 .rail__ellipsis {
-  max-width: 122px;
+  max-width: 124px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -372,12 +408,16 @@ onMounted(async () => {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 30px;
+  height: 32px;
   margin-top: 4px;
   border-top: 1px solid var(--line);
   padding-top: 6px;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-3);
+  cursor: pointer;
+  transition: color var(--t-fast) ease-out;
 }
-.rail__collapse:hover { color: var(--gold); }
+@media (hover: hover) {
+  .rail__collapse:hover { color: var(--gold); }
+}
 </style>

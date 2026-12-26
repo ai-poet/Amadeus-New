@@ -19,11 +19,10 @@ import (
 type ProviderKind string
 
 const (
-	ProviderCloudOfficial  ProviderKind = "cloud_official"  // 赛灵默认云端
-	ProviderCloudCustom    ProviderKind = "cloud_custom"    // 自建 Xiaozhi 兼容云端
-	ProviderRealtimeQwen   ProviderKind = "realtime_qwen"   // 通义千问 Qwen-Omni-Realtime
-	ProviderRealtimeOpenAI ProviderKind = "realtime_openai" // OpenAI Realtime 或兼容中转
-	ProviderChatOpenAI     ProviderKind = "chat_openai"     // OpenAI Chat Completions (DeepSeek/Claude/Ollama...)
+	ProviderCloudOfficial  ProviderKind = "cloud_official"  // 赛灵默认云端（内置）
+	ProviderRealtimeQwen   ProviderKind = "realtime_qwen"   // 本地服务：通义千问 Qwen-Omni-Realtime
+	ProviderRealtimeOpenAI ProviderKind = "realtime_openai" // 本地服务：OpenAI Realtime 或兼容中转
+	ProviderChatOpenAI     ProviderKind = "chat_openai"     // 本地服务：OpenAI Chat Completions (DeepSeek/Claude/Ollama...)
 )
 
 // TTSMode selects how assistant speech is synthesized for local provider profiles.
@@ -223,7 +222,7 @@ type ProviderProfile struct {
 	Name string       `json:"name"`
 	Kind ProviderKind `json:"kind"`
 
-	// Cloud endpoints (cloud_official / cloud_custom)
+	// Cloud endpoints (cloud_official)
 	ManagerURL string `json:"managerURL,omitempty"`
 	WSURL      string `json:"wsURL,omitempty"`
 
@@ -313,18 +312,10 @@ type ProfilesFile struct {
 	Profiles []ProviderProfile `json:"profiles"`
 }
 
-// ProviderPresets returns built-in templates for the configuration UI.
-func ProviderPresets(defaultCloudManagerURL, defaultCloudWSURL string) []ProviderPreset {
+// ProviderPresets returns the local-service model templates shown when
+// creating a new local profile (赛灵云端 is always built-in and pinned in profiles).
+func ProviderPresets() []ProviderPreset {
 	return []ProviderPreset{
-		{
-			ID:          "preset-cloud-official",
-			Name:        "赛灵云端",
-			Description: "官方托管云端，支持账号同步、云端记忆与完整语音通话",
-			Kind:        ProviderCloudOfficial,
-			ManagerURL:  defaultCloudManagerURL,
-			WSURL:       defaultCloudWSURL,
-			NeedsAPIKey: false,
-		},
 		{
 			ID:          "preset-realtime-qwen",
 			Name:        "通义千问实时语音",
@@ -360,15 +351,6 @@ func ProviderPresets(defaultCloudManagerURL, defaultCloudWSURL string) []Provide
 			TTSMode:     TTSModeOff,
 			NeedsAPIKey: true,
 		},
-		{
-			ID:          "preset-cloud-custom",
-			Name:        "自建 Xiaozhi 云端",
-			Description: "连接你自己部署的 Xiaozhi / CyberSpirit 兼容服务端",
-			Kind:        ProviderCloudCustom,
-			ManagerURL:  "https://example.com/xiaozhi",
-			WSURL:       "wss://example.com/xiaozhi/v1",
-			NeedsAPIKey: false,
-		},
 	}
 }
 
@@ -395,13 +377,23 @@ func MaskAPIKey(raw string) string {
 
 // IsCloudKind reports whether kind routes through cloud HTTP/WS proxying.
 func (k ProviderKind) IsCloudKind() bool {
-	return k == ProviderCloudOfficial || k == ProviderCloudCustom
+	return k == ProviderCloudOfficial
+}
+
+// IsLocalKind reports whether kind is a user-configurable local model protocol.
+func (k ProviderKind) IsLocalKind() bool {
+	switch k {
+	case ProviderRealtimeQwen, ProviderRealtimeOpenAI, ProviderChatOpenAI:
+		return true
+	default:
+		return false
+	}
 }
 
 // SupportsVoiceInput reports whether this profile supports streaming microphone input.
 func (p ProviderProfile) SupportsVoiceInput() bool {
 	switch p.Kind {
-	case ProviderCloudOfficial, ProviderCloudCustom, ProviderRealtimeQwen, ProviderRealtimeOpenAI:
+	case ProviderCloudOfficial, ProviderRealtimeQwen, ProviderRealtimeOpenAI:
 		return true
 	case ProviderChatOpenAI:
 		return strings.TrimSpace(p.STTEndpointURL) != "" || strings.TrimSpace(p.STTModel) != ""
@@ -413,7 +405,7 @@ func (p ProviderProfile) SupportsVoiceInput() bool {
 // SupportsTTS reports whether this profile synthesizes voice output.
 func (p ProviderProfile) SupportsTTS() bool {
 	switch p.Kind {
-	case ProviderCloudOfficial, ProviderCloudCustom:
+	case ProviderCloudOfficial:
 		return true
 	case ProviderRealtimeQwen, ProviderRealtimeOpenAI:
 		return p.EffectiveTTSMode() != TTSModeOff
@@ -441,7 +433,7 @@ func (p ProviderProfile) EffectiveTTSMode() TTSMode {
 		return TTSModeOff
 	default:
 		switch p.Kind {
-		case ProviderCloudOfficial, ProviderCloudCustom:
+		case ProviderCloudOfficial:
 			return TTSModeNative
 		case ProviderRealtimeQwen:
 			return TTSModeQwen
@@ -461,14 +453,6 @@ func (p ProviderProfile) Validate(requireKey bool) error {
 	}
 	switch p.Kind {
 	case ProviderCloudOfficial:
-		return nil
-	case ProviderCloudCustom:
-		if err := ValidateProviderURL(p.ManagerURL, "https"); err != nil {
-			return fmt.Errorf("云端接口地址无效: %w", err)
-		}
-		if err := ValidateProviderURL(p.WSURL, "wss"); err != nil {
-			return fmt.Errorf("云端 WebSocket 地址无效: %w", err)
-		}
 		return nil
 	case ProviderRealtimeQwen, ProviderRealtimeOpenAI:
 		if err := ValidateProviderURL(p.EndpointURL, "wss"); err != nil {
@@ -845,6 +829,9 @@ func (m *ProviderManager) load(initialMode string) error {
 		if p.ID == "" || p.ID == BuiltinCloudOfficialID || p.ID == LegacyLocalProfileID {
 			continue
 		}
+		if !p.Kind.IsLocalKind() {
+			continue
+		}
 		p.Builtin = false
 		p.ReadOnly = false
 		custom = append(custom, p)
@@ -1054,9 +1041,9 @@ func (m *ProviderManager) ListViews() (activeID string, views []ProviderProfileV
 	return activeID, views
 }
 
-// Presets returns the built-in UI templates.
+// Presets returns the built-in local model UI templates.
 func (m *ProviderManager) Presets() []ProviderPreset {
-	return ProviderPresets(m.cloudMgrURL, m.cloudWSURL)
+	return ProviderPresets()
 }
 
 // UpsertOptions controls optional key clearing when updating an existing profile.
@@ -1066,12 +1053,18 @@ type UpsertOptions struct {
 	ClearSTTAPIKey bool
 }
 
-// Upsert creates or updates a custom ProviderProfile. Plaintext API keys are
-// saved into SecretStore and stripped before writing providers.json.
+// Upsert creates or updates a custom local ProviderProfile. Plaintext API keys
+// are saved into SecretStore and stripped before writing providers.json.
 func (m *ProviderManager) Upsert(in ProviderProfile, opts UpsertOptions) (ProviderProfileView, error) {
 	id := strings.TrimSpace(in.ID)
 	if id == BuiltinCloudOfficialID || id == LegacyLocalProfileID {
 		return ProviderProfileView{}, errors.New("内置或旧版 config.json 方案不可直接编辑，请复制新建")
+	}
+	if in.Kind == ProviderCloudOfficial {
+		return ProviderProfileView{}, errors.New("赛灵云端为内置方案，无需重复创建")
+	}
+	if !in.Kind.IsLocalKind() {
+		return ProviderProfileView{}, fmt.Errorf("不支持的本地模型协议类型: %s", in.Kind)
 	}
 	if id == "" {
 		id = newProfileID()

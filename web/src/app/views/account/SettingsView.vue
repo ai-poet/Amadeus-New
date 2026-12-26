@@ -261,81 +261,106 @@ function logout() {
         <template #action><button class="page__back" @click="router.back()">返回</button></template>
       </AmPageHeader>
 
-      <AmSectionTitle>对话</AmSectionTitle>
-      <AmCard class="group">
-        <AmListRow title="空闲时主动搭话" desc="超过 2 小时无互动">
-          <!-- label 会映射成 aria-label：开关本体无文字，缺了读屏只能念「开关」 -->
-          <AmSwitch :model-value="prefs.idleGreeting" label="空闲时主动搭话" @update:model-value="(v) => save({ idleGreeting: v })" />
-        </AmListRow>
-        <AmListRow title="自我整理记忆" desc="聊得久时她安静地记下值得记的（消耗少量积分）">
-          <AmSwitch :model-value="prefs.selfReview" label="自我整理记忆" @update:model-value="(v) => save({ selfReview: v })" />
-        </AmListRow>
-        <AmListRow title="独处陪伴" desc="长按立绘后她隔一阵自己说一句（每句消耗积分，最多十句）">
-          <AmSwitch :model-value="prefs.selfTalk" label="独处陪伴" @update:model-value="(v) => save({ selfTalk: v })" />
-        </AmListRow>
-        <AmListRow
-          title="免打扰时段"
-          desc="时段内不主动搭话"
-          :value="`${prefs.dndStart} – ${prefs.dndEnd}`"
-          chevron
-          @click="openDnd"
-        />
-      </AmCard>
+      <div class="settings-grid">
+        <div class="settings-col">
+          <section v-if="inNsgo" class="settings-sec">
+            <AmSectionTitle>连接与系统</AmSectionTitle>
+            <AmCard class="group">
+              <AmListRow
+                title="连接与模型（Provider）"
+                desc="切换赛灵云端、通义千问 / OpenAI 实时语音或 DeepSeek / Ollama"
+                :value="activeBackendState.profileName"
+                chevron
+                @click="router.push({ name: 'providers' })"
+              />
+              <AmListRow v-if="showAndroidKeepAlive" title="后台保活" desc="锁屏后继续听（录音走前台服务）">
+                <AmSwitch :model-value="prefs.keepAlive" label="后台保活" @update:model-value="(v) => save({ keepAlive: v })" />
+              </AmListRow>
+              <AmListRow v-if="showAndroidKeepAlive" title="常驻通知" desc="状态栏显示 Amadeus 图标">
+                <AmSwitch :model-value="prefs.persistentNotification" label="常驻通知" @update:model-value="togglePersistent" />
+              </AmListRow>
+              <!-- 首启引导只出现一次，这里是回访入口——来电/闹钟不响先来这排查 -->
+              <AmListRow title="权限与保活" desc="来电、闹钟、锁屏收听所需的系统开关" chevron @click="router.push({ name: 'permissions' })" />
+              <AmListRow title="立绘素材" :desc="cacheSize" />
+            </AmCard>
+          </section>
 
-      <AmSectionTitle>界面</AmSectionTitle>
-      <AmCard class="group">
-        <AmListRow title="舞台字幕" desc="显示她说的话">
-          <AmSwitch :model-value="prefs.showSubtitles" label="舞台字幕" @update:model-value="(v) => save({ showSubtitles: v })" />
-        </AmListRow>
-        <AmListRow title="12 小时制" desc="闹钟时间以上午/下午显示" @click="updateHour12()">
-          <AmSwitch :model-value="prefs.hour12" label="12 小时制" @click.stop @update:model-value="updateHour12" />
-        </AmListRow>
-        <AmListRow title="震动反馈" desc="按键触觉与来电震动">
-          <AmSwitch :model-value="prefs.vibration" label="震动反馈" @update:model-value="(v) => save({ vibration: v })" />
-        </AmListRow>
-        <AmListRow title="闹钟铃声" :value="ringtoneLabel" chevron @click="openRingtones" />
-      </AmCard>
+          <section class="settings-sec">
+            <AmSectionTitle>对话</AmSectionTitle>
+            <AmCard class="group">
+              <AmListRow title="空闲时主动搭话" desc="超过 2 小时无互动">
+                <!-- label 会映射成 aria-label：开关本体无文字，缺了读屏只能念「开关」 -->
+                <AmSwitch :model-value="prefs.idleGreeting" label="空闲时主动搭话" @update:model-value="(v) => save({ idleGreeting: v })" />
+              </AmListRow>
+              <AmListRow title="自我整理记忆" desc="聊得久时她安静地记下值得记的（消耗少量积分）">
+                <AmSwitch :model-value="prefs.selfReview" label="自我整理记忆" @update:model-value="(v) => save({ selfReview: v })" />
+              </AmListRow>
+              <AmListRow title="独处陪伴" desc="长按立绘后她隔一阵自己说一句（每句消耗积分，最多十句）">
+                <AmSwitch :model-value="prefs.selfTalk" label="独处陪伴" @update:model-value="(v) => save({ selfTalk: v })" />
+              </AmListRow>
+              <AmListRow
+                title="免打扰时段"
+                desc="时段内不主动搭话"
+                :value="`${prefs.dndStart} – ${prefs.dndEnd}`"
+                chevron
+                @click="openDnd"
+              />
+            </AmCard>
+          </section>
+        </div>
 
-      <AmSectionTitle>账户</AmSectionTitle>
-      <AmCard class="group">
-        <AmListRow title="修改密码" desc="需要验证当前密码，改密后本机保持登录" chevron @click="openPassword" />
-      </AmCard>
+        <div class="settings-col">
+          <section class="settings-sec">
+            <AmSectionTitle>界面</AmSectionTitle>
+            <AmCard class="group">
+              <AmListRow title="舞台字幕" desc="显示她说的话">
+                <AmSwitch :model-value="prefs.showSubtitles" label="舞台字幕" @update:model-value="(v) => save({ showSubtitles: v })" />
+              </AmListRow>
+              <AmListRow title="12 小时制" desc="闹钟时间以上午/下午显示" @click="updateHour12()">
+                <AmSwitch :model-value="prefs.hour12" label="12 小时制" @click.stop @update:model-value="updateHour12" />
+              </AmListRow>
+              <AmListRow title="震动反馈" desc="按键触觉与来电震动">
+                <AmSwitch :model-value="prefs.vibration" label="震动反馈" @update:model-value="(v) => save({ vibration: v })" />
+              </AmListRow>
+              <AmListRow title="闹钟铃声" :value="ringtoneLabel" chevron @click="openRingtones" />
+            </AmCard>
+          </section>
 
-      <AmSectionTitle>系统</AmSectionTitle>
-      <AmCard class="group">
-        <AmListRow
-          v-if="inNsgo"
-          title="连接与模型（Provider）"
-          desc="切换赛灵云端、通义千问 / OpenAI 实时语音或 DeepSeek / Ollama"
-          :value="activeBackendState.profileName"
-          chevron
-          @click="router.push({ name: 'providers' })"
-        />
-        <AmListRow v-if="showAndroidKeepAlive" title="后台保活" desc="锁屏后继续听（录音走前台服务）">
-          <AmSwitch :model-value="prefs.keepAlive" label="后台保活" @update:model-value="(v) => save({ keepAlive: v })" />
-        </AmListRow>
-        <AmListRow v-if="showAndroidKeepAlive" title="常驻通知" desc="状态栏显示 Amadeus 图标">
-          <AmSwitch :model-value="prefs.persistentNotification" label="常驻通知" @update:model-value="togglePersistent" />
-        </AmListRow>
-        <!-- 首启引导只出现一次，这里是回访入口——来电/闹钟不响先来这排查 -->
-        <AmListRow title="权限与保活" desc="来电、闹钟、锁屏收听所需的系统开关" chevron @click="router.push({ name: 'permissions' })" />
-        <AmListRow title="立绘素材" :desc="cacheSize" />
-      </AmCard>
+          <section v-if="!inNsgo" class="settings-sec">
+            <AmSectionTitle>系统</AmSectionTitle>
+            <AmCard class="group">
+              <AmListRow v-if="showAndroidKeepAlive" title="后台保活" desc="锁屏后继续听（录音走前台服务）">
+                <AmSwitch :model-value="prefs.keepAlive" label="后台保活" @update:model-value="(v) => save({ keepAlive: v })" />
+              </AmListRow>
+              <AmListRow v-if="showAndroidKeepAlive" title="常驻通知" desc="状态栏显示 Amadeus 图标">
+                <AmSwitch :model-value="prefs.persistentNotification" label="常驻通知" @update:model-value="togglePersistent" />
+              </AmListRow>
+              <AmListRow title="权限与保活" desc="来电、闹钟、锁屏收听所需的系统开关" chevron @click="router.push({ name: 'permissions' })" />
+              <AmListRow title="立绘素材" :desc="cacheSize" />
+            </AmCard>
+          </section>
 
-      <AmSectionTitle>关于</AmSectionTitle>
-      <AmCard class="group">
-        <AmListRow
-          title="应用版本"
-          :desc="showApkUpdate ? '点击检查 APK 更新' : '点击检查新版本'"
-          :value="updateStatus || appVersion"
-          chevron
-          @click="checkUpdate"
-        />
-        <AmListRow title="热更新版本" :value="bundleVersion" />
-        <AmListRow title="服务器" :value="getBaseUrl().replace(/^https?:\/\//, '')" />
-      </AmCard>
+          <section class="settings-sec">
+            <AmSectionTitle>账户与关于</AmSectionTitle>
+            <AmCard class="group">
+              <AmListRow title="修改密码" desc="需要验证当前密码，改密后本机保持登录" chevron @click="openPassword" />
+              <AmListRow
+                title="应用版本"
+                :desc="showApkUpdate ? '点击检查 APK 更新' : '点击检查新版本'"
+                :value="updateStatus || appVersion"
+                chevron
+                @click="checkUpdate"
+              />
+              <AmListRow title="热更新版本" :value="bundleVersion" />
+              <AmListRow title="服务器" :value="getBaseUrl().replace(/^https?:\/\//, '')" />
+            </AmCard>
+          </section>
+        </div>
+      </div>
 
-      <AmButton variant="danger" block class="page__logout" @click="logout">退出登录</AmButton>
+      <div class="settings-footer">
+        <AmButton variant="danger" class="page__logout" @click="logout">退出登录</AmButton>
+      </div>
     </div>
 
     <AmDialog
@@ -409,32 +434,77 @@ function logout() {
 </template>
 
 <style scoped>
-.page__body { padding: 24px 20px 24px; display: flex; flex-direction: column; }
+.page__body { display: flex; flex-direction: column; }
 /* 滚动由全局 .page__body 负责，卡片不能收缩裁掉内部的行。 */
 .page__body > * { flex: 0 0 auto; }
-.group { margin-bottom: 18px; }
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+@media (min-width: 860px) {
+  .settings-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 20px;
+  }
+}
+.settings-col { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.settings-sec { min-width: 0; }
+.group { margin-bottom: 0; }
 .group :deep(.card__body) { padding: 0; }
-.page__logout { margin-top: auto; }
+
+.settings-footer {
+  margin-top: 28px;
+  display: flex;
+  justify-content: flex-end;
+}
+.page__logout { width: 100%; }
+@media (min-width: 640px) {
+  .page__logout { width: auto; min-width: 180px; }
+}
 
 .dnd { display: flex; align-items: flex-end; justify-content: center; gap: 12px; margin-top: 14px; }
 .pwd { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; text-align: left; }
-.pwd__error { margin: 0; font-size: 11px; line-height: 1.6; color: var(--crimson); }
-.dnd__field { display: flex; flex-direction: column; gap: 6px; font-size: 10px; color: var(--text-3); }
-.dnd__dash { padding-bottom: 9px; color: var(--text-3); }
+.pwd__error { margin: 0; font-size: 12px; line-height: 1.5; color: var(--crimson); }
+.dnd__field { display: flex; flex-direction: column; gap: 6px; font-size: 11px; color: var(--text-2); }
+.dnd__dash { padding-bottom: 9px; color: var(--text-2); }
 .dnd__input {
-  height: 36px; padding: 0 10px;
-  border: 1px solid var(--line); border-radius: var(--r-badge);
+  height: 38px; padding: 0 10px;
+  border: 1px solid var(--line); border-radius: var(--r-card);
   background: var(--surface); color: var(--text);
   font-family: var(--font-mono); font-size: 13px;
   color-scheme: dark;
+  transition: border-color var(--t-fast) ease-out, box-shadow var(--t-fast) ease-out;
 }
-.dnd__input:focus { border-color: var(--gold-dim); outline: none; }
+.dnd__input:focus {
+  border-color: var(--gold);
+  box-shadow: 0 0 0 3px rgba(255, 215, 0, 0.14);
+  outline: none;
+}
 
-.tones { display: flex; flex-direction: column; gap: 7px; margin-top: 14px; max-height: 40vh; overflow-y: auto; }
-.tones__item {
-  padding: 9px 12px; text-align: left;
-  border: 1px solid var(--line); border-radius: var(--r-badge);
-  font-size: 12px; color: var(--text-2);
+.tones {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+  max-height: 40vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
-.tones__item--on { border-color: var(--gold); color: var(--gold); background: rgba(255, 215, 0, 0.08); }
+.tones__item {
+  padding: 10px 12px;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  font-size: 13px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: border-color var(--t-fast) ease-out, color var(--t-fast) ease-out, background-color var(--t-fast) ease-out;
+}
+@media (hover: hover) {
+  .tones__item:hover { border-color: var(--gold-dim); color: var(--text); }
+}
+.tones__item--on { border-color: var(--gold); color: var(--gold); background: rgba(255, 215, 0, 0.09); }
 </style>

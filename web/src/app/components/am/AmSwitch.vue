@@ -38,38 +38,54 @@ function toggle() {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  justify-content: flex-start;
   padding: 0 2px;
   border-radius: var(--r-switch);
-  border: 1px solid transparent;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   background: var(--line);
-  transition: background var(--t-fast) ease, border-color var(--t-fast) ease;
+  cursor: pointer;
+  transition:
+    background-color var(--t-med) var(--ease-out),
+    border-color var(--t-med) var(--ease-out);
+}
+@media (hover: hover) {
+  .sw:not(.sw--disabled):hover {
+    border-color: var(--gold-dim);
+  }
 }
 .sw--on {
-  justify-content: flex-end;
-  background: rgba(255, 215, 0, 0.26);
+  background: rgba(255, 215, 0, 0.24);
   border-color: var(--gold);
 }
-.sw--disabled { opacity: 0.4; }
+.sw--disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
 
 .sw__knob {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: var(--text-3);
-  /* width 与 border-radius 也要进过渡，否则下面的按压态是瞬间跳变 */
+  background: var(--text-2);
+  transform: translateX(0);
   transition:
-    background var(--t-fast) ease,
-    width var(--t-fast) ease,
-    border-radius var(--t-fast) ease;
+    transform var(--t-med) var(--ease-out),
+    background-color var(--t-fast) ease-out,
+    width var(--t-fast) ease-out,
+    border-radius var(--t-fast) ease-out;
+}
+
+.sw--on .sw__knob {
+  background: var(--gold);
+  transform: translateX(18px);
 }
 
 /* 按下时旋钮略微拉长，像真的被压住 —— 开关的切换有网络往返，
-   没有即时反馈时用户会怀疑没点上而连点。
-   规则写在 .sw__knob 之后，否则同优先级下会被它覆盖 */
+   没有即时反馈时用户会怀疑没点上而连点。 */
 .sw:not(.sw--disabled):active .sw__knob {
   width: 20px;
   border-radius: 8px;
 }
-.sw--on .sw__knob { background: var(--gold); }
+.sw--on:not(.sw--disabled):active .sw__knob {
+  transform: translateX(14px);
+}
 </style>

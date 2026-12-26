@@ -162,26 +162,36 @@ async function submit() {
 /* 骨架复用全局 .page / .page__body，这里只叠差异：
    relative + 内容层 relative 是给 absolute 的背景层让位 */
 .rp { position: relative; overflow: hidden; }
-.rp__body { position: relative; padding: 28px 20px 24px; }
+.rp__body { position: relative; padding: 28px 20px 24px; overscroll-behavior: contain; }
+@media (min-width: 640px) {
+  .rp__body {
+    max-width: 480px;
+    width: 100%;
+    margin: auto;
+    padding: 32px 32px 28px;
+  }
+}
 
 .rp__brand { display: flex; align-items: center; }
-.rp__title { margin: 20px 0 6px; font-size: 22px; font-weight: 500; color: var(--text); }
-.rp__sub { margin: 0 0 22px; font-size: 12px; line-height: 1.7; color: var(--text-2); text-wrap: pretty; }
+.rp__title { margin: 20px 0 6px; font-size: 22px; font-weight: 600; line-height: 1.25; color: var(--text-hi); text-wrap: balance; }
+.rp__sub { margin: 0 0 22px; font-size: 13px; line-height: 1.65; color: var(--text-2); text-wrap: pretty; }
 
 .rp__form { display: flex; flex-direction: column; gap: 14px; }
 
 .rp__toggle,
 .rp__send {
   font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: 0.12em;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
   color: var(--gold);
-  padding: 4px 6px;
+  padding: 6px;
+  cursor: pointer;
 }
 .rp__send:disabled { color: var(--text-3); cursor: not-allowed; }
 
-.rp__captcha { display: block; line-height: 0; }
-.rp__captcha img { height: 26px; border-radius: 4px; }
+.rp__captcha { display: block; line-height: 0; cursor: pointer; }
+.rp__captcha img { height: 28px; border-radius: var(--r-badge); }
 
-.rp__error { margin: 0; font-size: 11px; line-height: 1.7; color: var(--crimson); text-wrap: pretty; }
+.rp__error { margin: 0; font-size: 12px; line-height: 1.6; color: var(--crimson); text-wrap: pretty; }
 </style>

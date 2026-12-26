@@ -52,9 +52,9 @@ const icons = { info: Info, success: CheckCircle2, error: AlertCircle };
          注释写在根元素内部：放在 <div> 之前会让组件变成 fragment 根，属性透传失效 -->
     <TransitionGroup name="toast">
       <div v-for="t in items" :key="t.id" class="toast" :class="`toast--${t.kind}`">
-        <component :is="icons[t.kind]" class="toast__icon" />
+        <component :is="icons[t.kind]" class="toast__icon" aria-hidden="true" />
         <span class="toast__text">{{ t.text }}</span>
-        <button class="toast__close" type="button" aria-label="关闭" @click="dismiss(t.id)">
+        <button class="toast__close" type="button" aria-label="关闭通知" @click="dismiss(t.id)">
           <X :size="14" aria-hidden="true" />
         </button>
       </div>
@@ -143,29 +143,41 @@ const icons = { info: Info, success: CheckCircle2, error: AlertCircle };
   cursor: pointer;
 }
 
-.toast__close:hover,
 .toast__close:focus-visible {
   opacity: 1;
 }
-
-.toast-enter-active,
-.toast-leave-active {
-  transition:
-    opacity var(--t-med) ease,
-    transform var(--t-med) ease;
+@media (hover: hover) {
+  .toast__close:hover {
+    opacity: 1;
+  }
 }
 
-.toast-enter-from,
+.toast-enter-active {
+  transition:
+    opacity var(--t-med) var(--ease-out),
+    transform var(--t-med) var(--ease-out);
+}
+.toast-leave-active {
+  transition:
+    opacity var(--t-fast) ease-out,
+    transform var(--t-fast) ease-out;
+}
+
+.toast-enter-from {
+  opacity: 0;
+  transform: translateY(-8px) scale(0.97);
+}
 .toast-leave-to {
   opacity: 0;
-  transform: translateY(-8px);
+  transform: translateY(-6px) scale(0.98);
 }
 
 /* 尊重系统的减少动效设置 */
 @media (prefers-reduced-motion: reduce) {
   .toast-enter-active,
   .toast-leave-active {
-    transition: none;
+    transition: opacity var(--t-fast) ease-out;
+    transform: none;
   }
 }
 </style>

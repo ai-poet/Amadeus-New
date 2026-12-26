@@ -40,7 +40,10 @@ describe('nsgoProviders', () => {
 
   it('formats provider kinds and TTS modes in Chinese', () => {
     expect(providerKindLabel('cloud_official')).toBe('官方云端');
+    expect(providerKindLabel('realtime_qwen')).toBe('千问实时语音');
+    expect(providerKindLabel('realtime_openai')).toBe('OpenAI 实时语音');
     expect(providerKindLabel('chat_openai')).toBe('通用文本模型');
+    expect(ttsModeLabel(undefined, 'cloud_official')).toBe('云端语音合成');
     expect(ttsModeLabel('openai_tts')).toBe('OpenAI 兼容 TTS');
     expect(ttsModeLabel('off')).toContain('纯文字');
   });

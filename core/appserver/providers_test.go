@@ -101,7 +101,7 @@ func TestProvidersAPIAndHotSwitch(t *testing.T) {
 		t.Fatalf("expected 401 without token, got %d", rec.Code)
 	}
 
-	// GET /api/system/providers lists builtin + presets.
+	// GET /api/system/providers lists builtin + 3 local model presets.
 	rec, body := doJSON(http.MethodGet, "/api/system/providers", nil, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET providers status=%d body=%s", rec.Code, rec.Body.String())
@@ -109,6 +109,20 @@ func TestProvidersAPIAndHotSwitch(t *testing.T) {
 	data := body["data"].(map[string]any)
 	if data["activeId"] != config.BuiltinCloudOfficialID {
 		t.Fatalf("activeId = %v", data["activeId"])
+	}
+	if presets, ok := data["presets"].([]any); !ok || len(presets) != 3 {
+		t.Fatalf("expected 3 local presets, got %v", data["presets"])
+	}
+
+	// Obsolete cloud_custom kind must be rejected with 400.
+	rec, _ = doJSON(http.MethodPut, "/api/system/providers", map[string]any{
+		"name":       "自建云端",
+		"kind":       "cloud_custom",
+		"managerURL": "https://example.com/xiaozhi",
+		"wsURL":      "wss://example.com/xiaozhi/v1",
+	}, "tok-test")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for obsolete cloud_custom, got %d", rec.Code)
 	}
 
 	// Test connectivity for a draft DeepSeek chat_openai profile.

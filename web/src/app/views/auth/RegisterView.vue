@@ -190,13 +190,22 @@ async function submit() {
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 28px 20px max(24px, env(safe-area-inset-bottom));
+}
+@media (min-width: 640px) {
+  .reg__body {
+    max-width: 480px;
+    width: 100%;
+    margin: auto;
+    padding: 32px 32px 28px;
+  }
 }
 
 .reg__brand { display: flex; align-items: center; }
 
-.reg__title { margin: 22px 0 6px; font-size: 22px; font-weight: 500; color: var(--text); }
-.reg__sub { margin: 0 0 22px; font-size: 12px; line-height: 1.7; color: var(--text-2); text-wrap: pretty; }
+.reg__title { margin: 20px 0 6px; font-size: 22px; font-weight: 600; line-height: 1.25; color: var(--text-hi); text-wrap: balance; }
+.reg__sub { margin: 0 0 22px; font-size: 13px; line-height: 1.65; color: var(--text-2); text-wrap: pretty; }
 
 .reg__form { display: flex; flex-direction: column; gap: 14px; }
 
@@ -211,15 +220,17 @@ async function submit() {
 .reg__toggle,
 .reg__send {
   font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: 0.12em;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
   color: var(--gold);
-  padding: 4px 6px;
+  padding: 6px;
+  cursor: pointer;
 }
 .reg__send:disabled { color: var(--text-3); cursor: not-allowed; }
 
-.reg__captcha { display: block; line-height: 0; }
-.reg__captcha img { height: 26px; border-radius: 4px; }
+.reg__captcha { display: block; line-height: 0; cursor: pointer; }
+.reg__captcha img { height: 28px; border-radius: var(--r-badge); }
 
-.reg__error { margin: 0; font-size: 11px; line-height: 1.7; color: var(--crimson); text-wrap: pretty; }
+.reg__error { margin: 0; font-size: 12px; line-height: 1.6; color: var(--crimson); text-wrap: pretty; }
 </style>

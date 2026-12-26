@@ -348,7 +348,7 @@ func (h *Handler) testProviderConnectivity(parentCtx context.Context, draft conf
 	defer cancel()
 
 	switch draft.Kind {
-	case config.ProviderCloudOfficial, config.ProviderCloudCustom:
+	case config.ProviderCloudOfficial:
 		return h.probeCloud(ctx, draft.ManagerURL)
 	case config.ProviderRealtimeQwen, config.ProviderRealtimeOpenAI:
 		return h.probeRealtime(ctx, draft)

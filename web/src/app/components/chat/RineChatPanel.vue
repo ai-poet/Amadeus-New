@@ -734,58 +734,81 @@ async function clearAll() {
 .rine__face { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
 .rine__ring { position: absolute; inset: -2px; width: calc(100% + 4px); height: calc(100% + 4px); object-fit: contain; }
 .rine__who { min-width: 0; }
-.rine__name { font-size: 13px; color: var(--text); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rine__name { font-size: 13.5px; font-weight: 500; color: var(--text-hi); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .rine__line {
   display: flex;
   align-items: center;
   gap: 5px;
   margin-top: 2px;
   font-family: var(--font-mono);
-  font-size: 8px;
-  letter-spacing: 0.2em;
-  color: var(--text-3);
+  font-size: 9.5px;
+  letter-spacing: 0.16em;
+  color: var(--text-2);
 }
 .rine__brand {
   margin-left: auto;
   font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.3em;
+  font-size: 10.5px;
+  letter-spacing: 0.26em;
   color: var(--gold-dim);
 }
 .rine__icon-act {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   flex: 0 0 auto;
   border: 1px solid var(--line);
   border-radius: var(--r-badge);
   color: var(--text-2);
+  cursor: pointer;
+  transition: border-color var(--t-fast) ease-out, color var(--t-fast) ease-out, background-color var(--t-fast) ease-out, transform var(--t-fast) ease-out;
 }
-.rine__icon-act:hover { border-color: var(--gold-dim); color: var(--gold); }
+@media (hover: hover) {
+  .rine__icon-act:hover {
+    border-color: var(--gold-dim);
+    color: var(--gold);
+    background: rgba(255, 215, 0, 0.06);
+  }
+}
+.rine__icon-act:active { transform: scale(0.95); }
 .rine__act {
   position: relative;
   flex: none;
-  padding: 3px 7px;
+  padding: 4px 8px;
   margin: -3px 0;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 10.5px;
   letter-spacing: var(--ls-hud);
   color: var(--text-2);
   border: 1px solid var(--line);
   border-radius: var(--r-badge);
+  cursor: pointer;
+  transition: border-color var(--t-fast) ease-out, color var(--t-fast) ease-out, background-color var(--t-fast) ease-out, transform var(--t-fast) ease-out;
 }
 .rine__act::before { content: ''; position: absolute; inset: -9px -4px; }
-.rine__act--danger { border-color: rgba(220, 20, 60, 0.45); color: var(--crimson); }
-.rine__act:disabled { opacity: 0.4; }
-.rine__act:active { filter: brightness(0.8); }
+@media (hover: hover) {
+  .rine__act:not(:disabled):hover {
+    border-color: var(--gold-dim);
+    color: var(--gold);
+    background: rgba(255, 215, 0, 0.06);
+  }
+  .rine__act--danger:not(:disabled):hover {
+    border-color: var(--crimson);
+    color: var(--crimson);
+    background: rgba(220, 20, 60, 0.08);
+  }
+}
+.rine__act--danger { border-color: rgba(220, 20, 60, 0.5); color: var(--crimson); }
+.rine__act:disabled { opacity: 0.4; cursor: not-allowed; }
+.rine__act:not(:disabled):active { transform: scale(0.95); }
 @media (max-width: 380px) {
   .rine__bar { gap: 6px; }
   .rine__brand { display: none; }
   .rine__who { flex: 1; }
 }
 
-.rine__empty { margin: 40px 20px; text-align: center; font-size: 12px; color: var(--text-3); line-height: 1.9; }
+.rine__empty { margin: 40px 20px; text-align: center; font-size: 13px; color: var(--text-2); line-height: 1.75; text-wrap: pretty; }
 
 .rine__scroll {
   flex: 1;
@@ -793,10 +816,11 @@ async function clearAll() {
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
+  gap: 12px;
+  padding: 14px;
 }
 .rine__ghost {
   width: 58%;
@@ -849,7 +873,14 @@ async function clearAll() {
   width: 60px;
   height: 60px;
 }
-.rine__pending img { width: 100%; height: 100%; object-fit: cover; border-radius: 2px; }
+.rine__pending img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: var(--r-badge);
+  outline: 1px solid rgba(255, 255, 255, 0.1);
+  outline-offset: -1px;
+}
 .rine__pending button {
   position: absolute;
   top: -8px;
@@ -861,6 +892,7 @@ async function clearAll() {
   background: var(--bg-bar);
   border: 1px solid var(--gold-dim);
   border-radius: 50%;
+  cursor: pointer;
 }
 .rine__attach {
   flex: 0 0 38px;
@@ -869,13 +901,22 @@ async function clearAll() {
   border: 1px solid var(--line);
   border-radius: 50%;
   color: var(--gold-dim);
+  cursor: pointer;
+  transition: border-color var(--t-fast) ease-out, color var(--t-fast) ease-out, transform var(--t-fast) ease-out;
 }
-.rine__attach:disabled { opacity: 0.4; }
+@media (hover: hover) {
+  .rine__attach:not(:disabled):hover {
+    border-color: var(--gold);
+    color: var(--gold);
+  }
+}
+.rine__attach:not(:disabled):active { transform: scale(0.95); }
+.rine__attach:disabled { opacity: 0.4; cursor: not-allowed; }
 .rine__input {
   flex: 0 0 auto;
   display: flex;
   gap: 8px;
-  padding: 9px 12px;
+  padding: 10px 12px;
   border-top: 1px solid var(--line);
   background: var(--bg-bar);
 }
@@ -889,24 +930,37 @@ async function clearAll() {
   background: var(--surface);
   color: var(--text);
   font-family: inherit;
-  font-size: 13px;
+  font-size: 13.5px;
   outline: none;
+  transition: border-color var(--t-fast) ease-out, box-shadow var(--t-fast) ease-out;
+}
+@media (hover: none) and (pointer: coarse) {
+  .rine__field { font-size: 16px; }
 }
 .rine__field::placeholder { color: var(--text-3); }
-.rine__field:focus { border-color: var(--gold-dim); }
+.rine__field:focus {
+  border-color: var(--gold);
+  box-shadow: 0 0 0 3px rgba(255, 215, 0, 0.14);
+}
 .rine__field:disabled { opacity: 0.55; }
 .rine__send {
   flex: 0 0 auto;
   padding: 0 16px;
-  border-radius: var(--r-badge);
+  border-radius: var(--r-card);
   background: var(--gold);
   color: var(--bg-bar);
   font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.18em;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  cursor: pointer;
+  transition: filter var(--t-fast) ease-out, transform var(--t-fast) ease-out;
 }
-.rine__send:disabled { opacity: 0.4; }
-.rine__send:active { filter: brightness(0.85); }
+@media (hover: hover) {
+  .rine__send:not(:disabled):hover { filter: brightness(1.06); }
+}
+.rine__send:disabled { opacity: 0.4; cursor: not-allowed; }
+.rine__send:not(:disabled):active { transform: scale(0.96); filter: brightness(0.88); }
 .rine__send--stop {
   background: transparent;
   border: 1px solid var(--crimson);

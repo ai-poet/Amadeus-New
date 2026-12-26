@@ -268,33 +268,31 @@ function go(route?: string) {
 </template>
 
 <style scoped>
-.page__body { padding: 24px 20px 20px; }
-
 .page__endpoint {
-  margin: -12px 0 20px;
-  font-size: 9px;
+  margin: -14px 0 22px;
+  font-size: 11px;
   letter-spacing: 0.04em;
-  color: var(--text-3);
+  color: var(--text-2);
   word-break: break-all;
 }
 
-.group-list { margin-bottom: 20px; }
+.group-list { margin-bottom: 22px; }
 
-.group__title { margin: 0 0 4px; font-size: 15px; font-weight: 500; color: var(--text); }
+.group__title { margin: 0 0 6px; font-size: 15px; font-weight: 600; color: var(--text-hi); }
 .group__desc {
-  margin: 0 0 10px;
-  font-size: 11px;
-  line-height: 1.7;
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 1.6;
   color: var(--text-2);
   text-wrap: pretty;
 }
 
 .group__chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip {
-  padding: 2px 7px;
+  padding: 3px 8px;
   border: 1px solid var(--line-gold);
   border-radius: var(--r-badge);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--gold-dim);
 }
 
@@ -303,13 +301,13 @@ function go(route?: string) {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 0;
+  padding: 9px 0;
   border-bottom: 1px solid var(--line);
 }
 .srow:last-child { border-bottom: none; }
-.srow__label { font-size: 12px; color: var(--text); flex: 0 0 auto; }
-/* 工具真名的 9px mono 副行：技术向用户扫一眼就能对上 MCP 日志 */
-.srow__name { flex: 1; min-width: 0; font-size: 9px; color: var(--text-3); word-break: break-all; }
+.srow__label { font-size: 12.5px; color: var(--text); flex: 0 0 auto; }
+/* 工具真名的 mono 副行：技术向用户扫一眼就能对上 MCP 日志 */
+.srow__name { flex: 1; min-width: 0; font-size: 10px; color: var(--text-3); word-break: break-all; }
 
-.group__go { margin-top: 4px; }
+.group__go { margin-top: 6px; }
 </style>

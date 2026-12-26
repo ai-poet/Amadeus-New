@@ -96,8 +96,8 @@ const activeProfile = computed(
   () => profiles.value.find((p) => p.id === activeId.value) ?? null,
 );
 
-const isCloudDraft = computed(
-  () => draft.value.kind === 'cloud_official' || draft.value.kind === 'cloud_custom',
+const localPresets = computed(() =>
+  presets.value.filter((p) => p.kind !== 'cloud_official'),
 );
 const isRealtimeDraft = computed(
   () => draft.value.kind === 'realtime_qwen' || draft.value.kind === 'realtime_openai',
@@ -151,13 +151,14 @@ function startNew(preset?: ProviderPreset) {
   showTtsApiKey.value = false;
   extraHeadersText.value = '';
 
-  const p = preset ?? presets.value.find((x) => x.kind === 'chat_openai') ?? presets.value[0];
+  const p =
+    preset ??
+    localPresets.value.find((x) => x.kind === 'chat_openai') ??
+    localPresets.value[0];
   if (p) {
     draft.value = {
-      name: p.kind === 'cloud_official' ? '赛灵云端副本' : p.name,
-      kind: p.kind === 'cloud_official' ? 'cloud_custom' : p.kind,
-      managerURL: p.managerURL || '',
-      wsURL: p.wsURL || '',
+      name: p.name,
+      kind: p.kind,
       endpointURL: p.endpointURL || '',
       model: p.model || '',
       dialect: p.dialect || '',
@@ -185,19 +186,12 @@ function startNew(preset?: ProviderPreset) {
 }
 
 function applyPresetToDraft(preset: ProviderPreset) {
-  if (preset.kind === 'cloud_official') {
-    void onActivate(profiles.value.find((p) => p.kind === 'cloud_official')?.id || 'cloud-official');
-    editing.value = false;
-    return;
-  }
   testResult.value = null;
   fetchedModels.value = [];
   draft.value = {
     ...draft.value,
     name: editingExisting.value ? draft.value.name : preset.name,
     kind: preset.kind,
-    managerURL: preset.managerURL || '',
-    wsURL: preset.wsURL || '',
     endpointURL: preset.endpointURL || '',
     model: preset.model || '',
     dialect: preset.dialect || '',
@@ -208,6 +202,7 @@ function applyPresetToDraft(preset: ProviderPreset) {
 }
 
 function editProfile(p: ProviderProfileView, duplicate = false) {
+  if (p.isCloud) return;
   editingExisting.value = !duplicate;
   editingMaskHint.value = !duplicate && p.hasApiKey ? (p.apiKeyMasked || '已保存在系统钥匙串') : '';
   editingTtsMaskHint.value = !duplicate && p.hasTtsApiKey ? (p.ttsApiKeyMasked || '已保存在系统钥匙串') : '';
@@ -223,9 +218,7 @@ function editProfile(p: ProviderProfileView, duplicate = false) {
   draft.value = {
     id: duplicate ? undefined : p.id,
     name: duplicate ? `${p.name} 副本` : p.name,
-    kind: p.kind === 'cloud_official' ? 'cloud_custom' : p.kind,
-    managerURL: p.managerURL || '',
-    wsURL: p.wsURL || '',
+    kind: p.kind,
     endpointURL: p.endpointURL || '',
     model: p.model || '',
     dialect: p.dialect || '',
@@ -377,7 +370,6 @@ async function confirmDelete() {
 function kindIcon(kind: ProviderKind) {
   switch (kind) {
     case 'cloud_official':
-    case 'cloud_custom':
       return Cloud;
     case 'realtime_qwen':
     case 'realtime_openai':
@@ -392,14 +384,14 @@ function kindIcon(kind: ProviderKind) {
   <div class="page">
     <AmStatusBar />
     <div class="page__body">
-      <AmPageHeader title="连接与模型" eyebrow="Provider · Multi-Protocol">
+      <AmPageHeader title="连接与模型" eyebrow="Cloud · Local Models">
         <template #action>
           <button class="page__back" @click="router.back()">返回</button>
         </template>
       </AmPageHeader>
 
       <AmCard v-if="!supported" variant="hint" class="card">
-        当前运行在普通浏览器模式。在 Amadeus 桌面端与移动端应用中可可视化管理多套云端、实时语音与文本模型方案。
+        当前运行在普通浏览器模式。在 Amadeus 桌面端与移动端应用中可一键切换赛灵云端，或配置本地直连模型。
       </AmCard>
 
       <AmSkeleton v-else-if="loading && !profiles.length" :rows="4" />
@@ -449,63 +441,77 @@ function kindIcon(kind: ProviderKind) {
             </AmButton>
             <AmButton size="sm" variant="primary" @click="startNew()">
               <Plus :size="12" />
-              新建连接方案
+              添加本地模型
             </AmButton>
           </div>
 
-          <div v-if="testResult && !editing" class="probe-banner" :class="testResult.ok ? 'probe-banner--ok' : 'probe-banner--err'">
+          <div
+            v-if="testResult && !editing"
+            class="probe-banner"
+            :class="testResult.ok ? 'probe-banner--ok' : 'probe-banner--err'"
+            :role="testResult.ok ? 'status' : 'alert'"
+          >
             <span>{{ testResult.ok ? '✓' : '✕' }} {{ testResult.message }}</span>
             <span v-if="testResult.latencyMs > 0" class="num">{{ testResult.latencyMs }}ms</span>
           </div>
         </AmCard>
 
-        <!-- 编辑 / 新建抽屉区 -->
+        <!-- 编辑 / 新建本地模型抽屉区 -->
         <AmCard v-if="editing" class="editor-card">
           <div class="editor__head">
-            <h2 class="editor__title">{{ editingExisting ? '编辑连接方案' : '新建连接方案' }}</h2>
+            <div>
+              <h2 class="editor__title">{{ editingExisting ? '编辑本地模型方案' : '新建本地模型方案' }}</h2>
+              <p v-if="!editingExisting" class="editor__sub">
+                使用赛灵云端请在下方直接切换；此处配置本地直连的三种模型协议。
+              </p>
+            </div>
             <button type="button" class="editor__close" @click="editing = false">收起</button>
           </div>
 
-          <!-- 5 预设速选 -->
-          <div v-if="!editingExisting" class="preset-grid">
+          <!-- 3 预设均排（本地服务的 3 种模型协议） -->
+          <div v-if="!editingExisting" class="preset-grid" role="group" aria-label="选择本地模型协议">
             <button
-              v-for="pr in presets"
+              v-for="pr in localPresets"
               :key="pr.id"
               type="button"
               class="preset-tile"
               :class="{ 'preset-tile--on': draft.kind === pr.kind }"
+              :aria-pressed="draft.kind === pr.kind"
               @click="applyPresetToDraft(pr)"
             >
-              <span class="preset-tile__name">{{ pr.name }}</span>
+              <span class="preset-tile__head">
+                <component :is="kindIcon(pr.kind)" :size="14" class="preset-tile__icon" aria-hidden="true" />
+                <span class="preset-tile__name">{{ pr.name }}</span>
+              </span>
               <span class="preset-tile__desc">{{ pr.description }}</span>
             </button>
           </div>
 
           <div class="editor__fields">
-            <AmInput v-model="draft.name" label="方案名称" placeholder="如 DeepSeek / 本地 Ollama / 公司中转" />
-
-            <!-- 自建云端 -->
-            <template v-if="isCloudDraft">
-              <AmInput v-model="draft.managerURL" label="云端 HTTP 接口地址（Manager URL）" placeholder="https://example.com/xiaozhi" />
-              <AmInput v-model="draft.wsURL" label="云端 WebSocket 地址（WS URL）" placeholder="wss://example.com/xiaozhi/v1" />
-            </template>
-
-            <!-- Realtime / OpenAI Chat -->
-            <template v-else>
+            <!-- Realtime / OpenAI Chat：桌面双列排布，表单一屏完整可见 -->
+            <div class="two-col">
+              <AmInput v-model="draft.name" label="方案名称" placeholder="如：DeepSeek / Ollama" />
               <AmInput
                 v-model="draft.endpointURL"
                 :label="isRealtimeDraft ? 'Realtime WebSocket 地址' : 'OpenAI 兼容接口 Base URL'"
-                :placeholder="isRealtimeDraft ? 'wss://api.openai.com/v1/realtime' : 'https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1'"
+                :placeholder="isRealtimeDraft ? 'wss://api.openai.com/v1/realtime' : 'https://api.deepseek.com/v1'"
               />
+            </div>
 
+            <div class="two-col two-col--align-end">
               <AmInput
                 v-model="draft.apiKey"
-                label="API Key（存于系统钥匙串，不落明文文件）"
+                label="API Key（系统钥匙串保存）"
                 :type="showApiKey ? 'text' : 'password'"
                 :placeholder="editingMaskHint ? `已保存（${editingMaskHint}），留空保持不变` : 'sk-...（本地 Ollama 可留空）'"
               >
                 <template #suffix>
-                  <button type="button" class="inline-btn" @click="showApiKey = !showApiKey">
+                  <button
+                    type="button"
+                    class="inline-btn"
+                    :aria-label="showApiKey ? '隐藏 API Key' : '显示 API Key'"
+                    @click="showApiKey = !showApiKey"
+                  >
                     {{ showApiKey ? 'HIDE' : 'SHOW' }}
                   </button>
                 </template>
@@ -516,7 +522,7 @@ function kindIcon(kind: ProviderKind) {
                   v-model="draft.model"
                   class="model-row__input"
                   label="模型名称（Model）"
-                  :placeholder="isChatDraft ? 'deepseek-chat / gpt-4o / qwen2.5:7b' : 'qwen3.8-omni-flash-realtime / gpt-realtime'"
+                  :placeholder="isChatDraft ? 'deepseek-chat / qwen2.5:7b' : 'qwen3.8-omni-flash-realtime'"
                 />
                 <AmButton
                   v-if="isChatDraft"
@@ -526,112 +532,129 @@ function kindIcon(kind: ProviderKind) {
                   :loading="testing"
                   @click="runTest()"
                 >
-                  <RefreshCw :size="12" />
+                  <RefreshCw :size="12" aria-hidden="true" />
                   拉取模型
                 </AmButton>
               </div>
+            </div>
 
-              <div v-if="fetchedModels.length" class="model-picks">
-                <span class="model-picks__label">选择已发现的模型：</span>
-                <div class="model-picks__list">
-                  <button
-                    v-for="m in fetchedModels.slice(0, 24)"
-                    :key="m"
-                    type="button"
-                    class="model-chip num"
-                    :class="{ 'model-chip--on': draft.model === m }"
-                    @click="draft.model = m"
-                  >
-                    {{ m }}
-                  </button>
+            <div v-if="fetchedModels.length" class="model-picks">
+              <span class="model-picks__label">已发现模型（点击填入）：</span>
+              <div class="model-picks__list">
+                <button
+                  v-for="m in fetchedModels.slice(0, 24)"
+                  :key="m"
+                  type="button"
+                  class="model-chip num"
+                  :class="{ 'model-chip--on': draft.model === m }"
+                  :aria-pressed="draft.model === m"
+                  @click="draft.model = m"
+                >
+                  {{ m }}
+                </button>
+              </div>
+            </div>
+
+            <!-- 折叠高级选项 -->
+            <button
+              type="button"
+              class="adv-toggle"
+              :aria-expanded="showAdvanced"
+              aria-controls="provider-adv-box"
+              @click="showAdvanced = !showAdvanced"
+            >
+              <span>高级选项（语音 TTS / 语音转写 / 人设 / 自定义 Header）</span>
+              <component :is="showAdvanced ? ChevronUp : ChevronDown" :size="15" aria-hidden="true" />
+            </button>
+
+            <div v-if="showAdvanced" id="provider-adv-box" class="adv-box">
+              <label class="select-field">
+                <span class="select-field__label">语音输出模式（TTS）</span>
+                <select v-model="draft.ttsMode" class="select-field__control">
+                  <option v-for="opt in ttsOptions" :key="opt.value" :value="opt.value">
+                    {{ opt.label }}
+                  </option>
+                </select>
+              </label>
+
+              <template v-if="draft.ttsMode === 'openai_tts' || draft.ttsMode === 'qwen_tts'">
+                <AmInput
+                  v-model="draft.ttsEndpointURL"
+                  label="TTS 接口地址（留空默认复用主接口或官方默认）"
+                  :placeholder="draft.ttsMode === 'qwen_tts' ? 'wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/inference' : 'https://api.openai.com/v1'"
+                />
+                <div class="two-col">
+                  <AmInput v-model="draft.ttsModel" label="TTS 模型" :placeholder="draft.ttsMode === 'qwen_tts' ? 'cosyvoice-v3-flash' : 'gpt-4o-mini-tts'" />
+                  <AmInput v-model="draft.ttsVoice" label="音色（Voice）" :placeholder="draft.ttsMode === 'qwen_tts' ? 'longanyang' : 'alloy'" />
                 </div>
+                <AmInput
+                  v-model="draft.ttsApiKey"
+                  label="独立 TTS API Key（可选，留空复用主 Key）"
+                  :type="showTtsApiKey ? 'text' : 'password'"
+                  :placeholder="editingTtsMaskHint ? `已保存（${editingTtsMaskHint}）` : '留空复用上方 API Key'"
+                >
+                  <template #suffix>
+                    <button
+                      type="button"
+                      class="inline-btn"
+                      :aria-label="showTtsApiKey ? '隐藏 TTS API Key' : '显示 TTS API Key'"
+                      @click="showTtsApiKey = !showTtsApiKey"
+                    >
+                      {{ showTtsApiKey ? 'HIDE' : 'SHOW' }}
+                    </button>
+                  </template>
+                </AmInput>
+              </template>
+
+              <template v-if="isChatDraft">
+                <div class="adv-note">
+                  通用文本模型默认仅支持文字/图片对话；如需语音输入，可填写 Whisper 兼容转写地址（`/v1/audio/transcriptions`）：
+                </div>
+                <div class="two-col">
+                  <AmInput v-model="draft.sttEndpointURL" label="语音转写地址（可选）" placeholder="https://api.openai.com/v1" />
+                  <AmInput v-model="draft.sttModel" label="转写模型（可选）" placeholder="whisper-1" />
+                </div>
+              </template>
+
+              <div v-if="draft.role" class="two-col">
+                <AmInput v-model="draft.role.name" label="角色名（留空默认红莉栖）" placeholder="牧濑红莉栖" />
+                <AmInput v-model="draft.role.userName" label="你的称呼（可选）" placeholder="冈部" />
               </div>
 
-              <!-- 折叠高级选项 -->
-              <button type="button" class="adv-toggle" @click="showAdvanced = !showAdvanced">
-                <span>高级选项（语音 TTS / 语音转写 / 人设 / 自定义 Header）</span>
-                <component :is="showAdvanced ? ChevronUp : ChevronDown" :size="15" />
-              </button>
+              <label v-if="draft.role" class="textarea-field">
+                <span class="select-field__label">人设系统提示词覆盖（留空使用默认红莉栖人设）</span>
+                <textarea
+                  v-model="draft.role.systemPrompt"
+                  class="textarea-field__control"
+                  rows="3"
+                  placeholder="留空即使用默认牧濑红莉栖人设…"
+                />
+              </label>
 
-              <div v-if="showAdvanced" class="adv-box">
-                <label class="select-field">
-                  <span class="select-field__label">语音输出模式（TTS）</span>
-                  <select v-model="draft.ttsMode" class="select-field__control">
-                    <option v-for="opt in ttsOptions" :key="opt.value" :value="opt.value">
-                      {{ opt.label }}
-                    </option>
-                  </select>
-                </label>
+              <label v-if="isChatDraft" class="textarea-field">
+                <span class="select-field__label">自定义 HTTP Headers（每行 Key: Value，如 OpenRouter）</span>
+                <textarea
+                  v-model="extraHeadersText"
+                  class="textarea-field__control num"
+                  rows="2"
+                  placeholder="HTTP-Referer: https://amadeus.local"
+                />
+              </label>
+            </div>
 
-                <template v-if="draft.ttsMode === 'openai_tts' || draft.ttsMode === 'qwen_tts'">
-                  <AmInput
-                    v-model="draft.ttsEndpointURL"
-                    label="TTS 接口地址（留空默认复用主接口或官方默认）"
-                    :placeholder="draft.ttsMode === 'qwen_tts' ? 'wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/inference' : 'https://api.openai.com/v1'"
-                  />
-                  <div class="two-col">
-                    <AmInput v-model="draft.ttsModel" label="TTS 模型" :placeholder="draft.ttsMode === 'qwen_tts' ? 'cosyvoice-v3-flash' : 'gpt-4o-mini-tts'" />
-                    <AmInput v-model="draft.ttsVoice" label="音色（Voice）" :placeholder="draft.ttsMode === 'qwen_tts' ? 'longanyang' : 'alloy'" />
-                  </div>
-                  <AmInput
-                    v-model="draft.ttsApiKey"
-                    label="独立 TTS API Key（可选，留空复用主 Key）"
-                    :type="showTtsApiKey ? 'text' : 'password'"
-                    :placeholder="editingTtsMaskHint ? `已保存（${editingTtsMaskHint}）` : '留空复用上方 API Key'"
-                  >
-                    <template #suffix>
-                      <button type="button" class="inline-btn" @click="showTtsApiKey = !showTtsApiKey">
-                        {{ showTtsApiKey ? 'HIDE' : 'SHOW' }}
-                      </button>
-                    </template>
-                  </AmInput>
-                </template>
-
-                <template v-if="isChatDraft">
-                  <div class="adv-note">
-                    通用文本模型默认仅支持文字/图片对话；如需语音输入，可填写 Whisper 兼容转写地址（`/v1/audio/transcriptions`）：
-                  </div>
-                  <div class="two-col">
-                    <AmInput v-model="draft.sttEndpointURL" label="语音转写地址（可选）" placeholder="https://api.openai.com/v1" />
-                    <AmInput v-model="draft.sttModel" label="转写模型（可选）" placeholder="whisper-1" />
-                  </div>
-                </template>
-
-                <div v-if="draft.role" class="two-col">
-                  <AmInput v-model="draft.role.name" label="角色名（留空默认红莉栖）" placeholder="牧濑红莉栖" />
-                  <AmInput v-model="draft.role.userName" label="你的称呼（可选）" placeholder="冈部" />
-                </div>
-
-                <label v-if="draft.role" class="textarea-field">
-                  <span class="select-field__label">人设系统提示词覆盖（留空使用默认红莉栖人设）</span>
-                  <textarea
-                    v-model="draft.role.systemPrompt"
-                    class="textarea-field__control"
-                    rows="3"
-                    placeholder="留空即使用默认牧濑红莉栖人设…"
-                  />
-                </label>
-
-                <label v-if="isChatDraft" class="textarea-field">
-                  <span class="select-field__label">自定义 HTTP Headers（每行 Key: Value，如 OpenRouter）</span>
-                  <textarea
-                    v-model="extraHeadersText"
-                    class="textarea-field__control num"
-                    rows="2"
-                    placeholder="HTTP-Referer: https://amadeus.local"
-                  />
-                </label>
-              </div>
-            </template>
-
-            <div v-if="testResult" class="probe-banner" :class="testResult.ok ? 'probe-banner--ok' : 'probe-banner--err'">
+            <div
+              v-if="testResult"
+              class="probe-banner"
+              :class="testResult.ok ? 'probe-banner--ok' : 'probe-banner--err'"
+              :role="testResult.ok ? 'status' : 'alert'"
+            >
               <span>{{ testResult.ok ? '✓' : '✕' }} {{ testResult.message }}</span>
               <span v-if="testResult.latencyMs > 0" class="num">{{ testResult.latencyMs }}ms</span>
             </div>
 
             <div class="editor__footer">
               <AmButton size="md" variant="outline" :loading="testing" @click="runTest()">
-                <Wifi :size="13" />
+                <Wifi :size="13" aria-hidden="true" />
                 测试连接
               </AmButton>
               <AmButton size="md" variant="ghost" :loading="saving" @click="onSave(false)">
@@ -704,6 +727,7 @@ function kindIcon(kind: ProviderKind) {
                   <Pencil :size="13" />
                 </button>
                 <button
+                  v-if="!p.isCloud"
                   type="button"
                   class="icon-act"
                   title="复制为新方案"
@@ -734,9 +758,9 @@ function kindIcon(kind: ProviderKind) {
     <AmDialog
       :open="pendingDelete !== null"
       danger
-      title="删除连接方案？"
+      :title="pendingDelete ? `删除「${pendingDelete.name}」？` : '删除连接方案'"
       :message="`将删除「${pendingDelete?.name ?? ''}」及其保存在钥匙串中的 API Key，无法恢复。`"
-      confirm-text="删除"
+      confirm-text="删除方案"
       :loading="deleting"
       @confirm="confirmDelete"
       @cancel="pendingDelete = null"
@@ -745,7 +769,7 @@ function kindIcon(kind: ProviderKind) {
 </template>
 
 <style scoped>
-.card, .active-card, .editor-card { margin-bottom: 16px; }
+.card, .active-card, .editor-card { margin-bottom: 22px; }
 
 .active-card__top {
   display: flex;
@@ -754,136 +778,210 @@ function kindIcon(kind: ProviderKind) {
   gap: 12px;
   margin-bottom: 12px;
 }
-.active-card__id { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.active-card__id { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .active-card__icon {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 38px;
+  height: 38px;
   flex: 0 0 auto;
   border-radius: 50%;
   border: 1px solid var(--line-gold);
-  background: rgba(255, 215, 0, 0.08);
+  background: rgba(255, 215, 0, 0.09);
   color: var(--gold);
 }
-.active-card__name { font-size: 16px; font-weight: 600; color: var(--text); }
-.active-card__sub { font-size: 10px; color: var(--text-3); word-break: break-all; margin-top: 2px; }
+.active-card__name { font-size: 16px; font-weight: 600; line-height: 1.3; color: var(--text-hi); }
+.active-card__sub { font-size: 11.5px; line-height: 1.4; color: var(--text-2); word-break: break-all; margin-top: 3px; }
 
 .active-card__caps {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 14px;
+  gap: 8px;
+  margin-bottom: 16px;
 }
 .cap-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 8px;
+  padding: 4px 10px;
   border-radius: var(--r-badge);
-  border: 1px solid rgba(3, 213, 183, 0.35);
-  background: rgba(3, 213, 183, 0.07);
-  font-size: 10px;
+  border: 1px solid rgba(3, 213, 183, 0.38);
+  background: rgba(3, 213, 183, 0.08);
+  font-size: 11px;
+  line-height: 1.2;
   color: var(--teal);
 }
 .cap-chip--off {
   border-color: var(--line);
-  background: rgba(255, 255, 255, 0.02);
-  color: var(--text-3);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-2);
 }
-.active-card__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.active-card__actions { display: flex; flex-wrap: wrap; gap: 10px; }
 
 .editor__head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  margin-bottom: 12px;
+  gap: 12px;
+  margin-bottom: 14px;
 }
-.editor__title { margin: 0; font-size: 15px; font-weight: 500; color: var(--gold); }
-.editor__close { font-size: 11px; color: var(--text-3); padding: 4px 8px; }
+.editor__title { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.3; color: var(--gold); }
+.editor__sub { margin: 4px 0 0; font-size: 12px; line-height: 1.45; color: var(--text-2); }
+.editor__close {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--text-2);
+  padding: 6px 10px;
+  border-radius: var(--r-badge);
+  cursor: pointer;
+  transition: color var(--t-fast) ease-out, background-color var(--t-fast) ease-out;
+}
+@media (hover: hover) {
+  .editor__close:hover { color: var(--text-hi); background: rgba(255, 255, 255, 0.06); }
+}
 
 .preset-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
   margin-bottom: 16px;
+}
+@media (min-width: 640px) {
+  .preset-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 .preset-tile {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 10px;
+  gap: 5px;
+  padding: 10px 11px;
   text-align: left;
   border: 1px solid var(--line);
   border-radius: var(--r-card);
-  background: rgba(255, 255, 255, 0.02);
-  transition: border-color var(--t-fast) ease, background var(--t-fast) ease;
+  background: rgba(255, 255, 255, 0.025);
+  cursor: pointer;
+  transition:
+    border-color var(--t-fast) ease-out,
+    background-color var(--t-fast) ease-out,
+    transform var(--t-fast) ease-out;
 }
+@media (hover: hover) {
+  .preset-tile:hover {
+    border-color: var(--gold-dim);
+    background: rgba(255, 215, 0, 0.05);
+  }
+}
+.preset-tile:active { transform: scale(0.97); }
 .preset-tile--on {
   border-color: var(--gold);
-  background: rgba(255, 215, 0, 0.08);
+  background: rgba(255, 215, 0, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(255, 215, 0, 0.2);
 }
-.preset-tile__name { font-size: 12px; font-weight: 600; color: var(--text); }
-.preset-tile__desc { font-size: 10px; line-height: 1.5; color: var(--text-3); }
+.preset-tile__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.preset-tile__icon { color: var(--gold); flex: 0 0 auto; }
+.preset-tile__name { font-size: 12.5px; font-weight: 600; line-height: 1.3; color: var(--text-hi); }
+.preset-tile__desc { font-size: 11px; line-height: 1.45; color: var(--text-2); text-wrap: pretty; }
 
-.editor__fields { display: flex; flex-direction: column; gap: 12px; }
+.editor__fields { display: flex; flex-direction: column; gap: 14px; }
 .inline-btn {
   font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: 0.14em;
-  color: var(--text-2);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: var(--gold-dim);
+  padding: 6px;
+  margin: -6px -4px -6px 0;
+  cursor: pointer;
+  transition: color var(--t-fast) ease-out;
+}
+@media (hover: hover) {
+  .inline-btn:hover { color: var(--gold); }
 }
 
-.model-row { display: flex; align-items: flex-end; gap: 8px; }
+.model-row { display: flex; align-items: flex-end; gap: 8px; min-width: 0; }
 .model-row__input { flex: 1; min-width: 0; }
 .model-row__btn { flex: 0 0 auto; }
 
-.model-picks { display: flex; flex-direction: column; gap: 6px; }
-.model-picks__label { font-size: 10px; color: var(--text-3); }
-.model-picks__list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 120px; overflow-y: auto; }
+.model-picks { display: flex; flex-direction: column; gap: 8px; }
+.model-picks__label { font-size: 11.5px; color: var(--text-2); }
+.model-picks__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 112px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .model-chip {
-  padding: 3px 8px;
+  padding: 5px 10px;
   border: 1px solid var(--line);
   border-radius: var(--r-badge);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-2);
+  cursor: pointer;
+  transition: border-color var(--t-fast) ease-out, color var(--t-fast) ease-out, background-color var(--t-fast) ease-out;
 }
-.model-chip--on { border-color: var(--gold); color: var(--gold); background: rgba(255, 215, 0, 0.08); }
+@media (hover: hover) {
+  .model-chip:hover { border-color: var(--gold-dim); color: var(--text); }
+}
+.model-chip--on { border-color: var(--gold); color: var(--gold); background: rgba(255, 215, 0, 0.1); }
 
 .adv-toggle {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 10px;
-  border: 1px dashed var(--line);
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px dashed var(--line-gold);
   border-radius: var(--r-card);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-2);
+  cursor: pointer;
+  transition: border-color var(--t-fast) ease-out, color var(--t-fast) ease-out, background-color var(--t-fast) ease-out;
+}
+@media (hover: hover) {
+  .adv-toggle:hover {
+    border-color: var(--gold);
+    color: var(--text-hi);
+    background: rgba(255, 215, 0, 0.04);
+  }
 }
 .adv-box {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 12px;
+  gap: 14px;
+  padding: 14px;
   border: 1px solid var(--line);
   border-radius: var(--r-card);
-  background: rgba(255, 255, 255, 0.015);
+  background: rgba(255, 255, 255, 0.02);
 }
-.adv-note { font-size: 11px; line-height: 1.6; color: var(--text-3); }
+.adv-note { font-size: 12px; line-height: 1.6; color: var(--text-2); text-wrap: pretty; }
 
 .two-col {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
 }
+@media (min-width: 640px) {
+  .two-col {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.two-col--align-end { align-items: end; }
 
-.select-field, .textarea-field { display: flex; flex-direction: column; gap: 6px; }
+.select-field, .textarea-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .select-field__label {
   font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: 0.14em;
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--text-3);
+  color: var(--text-2);
 }
 .select-field__control {
   height: var(--h-input);
@@ -892,8 +990,9 @@ function kindIcon(kind: ProviderKind) {
   border-radius: var(--r-card);
   background: var(--surface);
   color: var(--text);
-  font-size: 12px;
+  font-size: 13px;
   color-scheme: dark;
+  transition: border-color var(--t-fast) ease-out, box-shadow var(--t-fast) ease-out;
 }
 .textarea-field__control {
   padding: 10px 12px;
@@ -902,32 +1001,36 @@ function kindIcon(kind: ProviderKind) {
   background: var(--surface);
   color: var(--text);
   font-family: inherit;
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1.5;
   resize: vertical;
+  transition: border-color var(--t-fast) ease-out, box-shadow var(--t-fast) ease-out;
 }
 .textarea-field__control:focus, .select-field__control:focus {
   outline: none;
   border-color: var(--gold);
+  box-shadow: 0 0 0 3px rgba(255, 215, 0, 0.14);
 }
 
 .probe-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   margin-top: 10px;
-  padding: 8px 12px;
+  padding: 10px 12px;
   border-radius: var(--r-card);
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1.45;
 }
 .probe-banner--ok {
-  border: 1px solid rgba(3, 213, 183, 0.45);
-  background: rgba(3, 213, 183, 0.08);
+  border: 1px solid rgba(3, 213, 183, 0.48);
+  background: rgba(3, 213, 183, 0.09);
   color: var(--teal);
 }
 .probe-banner--err {
-  border: 1px solid rgba(220, 20, 60, 0.45);
-  background: rgba(220, 20, 60, 0.08);
+  border: 1px solid rgba(220, 20, 60, 0.5);
+  background: rgba(220, 20, 60, 0.09);
   color: var(--crimson);
 }
 
@@ -935,18 +1038,20 @@ function kindIcon(kind: ProviderKind) {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 8px;
-  padding-top: 6px;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
 }
 
 .profile-grid {
   display: grid;
-  grid-template-columns: 1fr;
-  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
 }
-@media (min-width: 860px) {
+@media (min-width: 780px) {
   .profile-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
   }
 }
 
@@ -954,57 +1059,76 @@ function kindIcon(kind: ProviderKind) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   margin-bottom: 6px;
 }
 .profile-card__title {
   display: flex;
   align-items: center;
-  gap: 7px;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text);
+  gap: 8px;
+  min-width: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text-hi);
 }
-.profile-card__icon { color: var(--gold); }
+.profile-card__icon { color: var(--gold); flex: 0 0 auto; }
 .profile-card__meta {
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 10px;
-  color: var(--text-3);
-  margin-bottom: 8px;
+  font-size: 11.5px;
+  color: var(--text-2);
+  margin-bottom: 10px;
   word-break: break-all;
 }
-.profile-card__tags { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 12px; }
+.profile-card__tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
 .tag {
-  padding: 2px 6px;
+  padding: 3px 8px;
   border: 1px solid var(--line);
   border-radius: var(--r-badge);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-2);
 }
 .profile-card__actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
 }
 .active-indicator {
   font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.12em;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
   color: var(--teal);
 }
-.profile-card__tools { display: flex; align-items: center; gap: 6px; }
+.profile-card__tools { display: flex; align-items: center; gap: 8px; }
 .icon-act {
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 34px;
+  height: 34px;
   border: 1px solid var(--line);
-  border-radius: var(--r-badge);
+  border-radius: var(--r-card);
   color: var(--text-2);
+  cursor: pointer;
+  transition:
+    border-color var(--t-fast) ease-out,
+    color var(--t-fast) ease-out,
+    background-color var(--t-fast) ease-out,
+    transform var(--t-fast) ease-out;
 }
-.icon-act:hover { border-color: var(--gold-dim); color: var(--gold); }
-.icon-act--danger:hover { border-color: var(--crimson); color: var(--crimson); }
+@media (hover: hover) {
+  .icon-act:hover {
+    border-color: var(--gold-dim);
+    color: var(--gold);
+    background: rgba(255, 215, 0, 0.06);
+  }
+  .icon-act--danger:hover {
+    border-color: var(--crimson);
+    color: var(--crimson);
+    background: rgba(220, 20, 60, 0.08);
+  }
+}
+.icon-act:active { transform: scale(0.94); }
 </style>

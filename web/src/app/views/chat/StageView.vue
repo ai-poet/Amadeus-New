@@ -947,14 +947,19 @@ function cancelLonerPress(e?: PointerEvent) {
   background: rgba(255, 215, 0, 0.06);
   color: var(--gold);
   font-family: var(--font-sans);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.02em;
   text-transform: none;
   cursor: pointer;
+  transition: background-color var(--t-fast) ease-out, border-color var(--t-fast) ease-out, transform var(--t-fast) ease-out;
 }
-.stage__provider-pill:hover {
-  background: rgba(255, 215, 0, 0.14);
+@media (hover: hover) {
+  .stage__provider-pill:hover {
+    background: rgba(255, 215, 0, 0.14);
+    border-color: var(--gold);
+  }
 }
+.stage__provider-pill:active { transform: scale(0.96); }
 
 .stage__scene { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
 
@@ -1304,6 +1309,7 @@ function cancelLonerPress(e?: PointerEvent) {
   max-width: 100%;
   max-height: min(30dvh, 16rem);
   overflow-y: auto;
+  overscroll-behavior: contain;
   font-size: 14px;
   line-height: 1.75;
   color: var(--text-hi);
@@ -1520,18 +1526,37 @@ function cancelLonerPress(e?: PointerEvent) {
   flex: none;
   color: var(--gold);
 }
-.skin-pop-enter-active,
+.skin-pop-enter-active {
+  transition: opacity var(--t-med) var(--ease-out);
+}
 .skin-pop-leave-active {
-  transition: opacity var(--t-fast) ease;
+  transition: opacity var(--t-fast) ease-out;
+}
+.skin-pop-enter-active .skin-pop__panel {
+  transform-origin: top right;
+  transition: transform var(--t-med) var(--ease-out), opacity var(--t-med) var(--ease-out);
+}
+.skin-pop-leave-active .skin-pop__panel {
+  transform-origin: top right;
+  transition: transform var(--t-fast) ease-out, opacity var(--t-fast) ease-out;
 }
 .skin-pop-enter-from,
 .skin-pop-leave-to {
   opacity: 0;
 }
+.skin-pop-enter-from .skin-pop__panel {
+  opacity: 0;
+  transform: scale(0.96) translateX(6px);
+}
+.skin-pop-leave-to .skin-pop__panel {
+  opacity: 0;
+  transform: scale(0.98);
+}
 @media (prefers-reduced-motion: reduce) {
-  .skin-pop-enter-active,
-  .skin-pop-leave-active {
-    transition: none;
+  .skin-pop-enter-active .skin-pop__panel,
+  .skin-pop-leave-active .skin-pop__panel {
+    transition: opacity var(--t-fast) ease-out;
+    transform: none;
   }
 }
 </style>

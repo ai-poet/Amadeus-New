@@ -30,8 +30,8 @@ defineProps<{ title: string; desc?: string; value?: string; chevron?: boolean; b
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 14px;
+  gap: 14px;
+  padding: 14px 16px;
   text-align: left;
   border-bottom: 1px solid var(--line);
 }
@@ -39,18 +39,23 @@ defineProps<{ title: string; desc?: string; value?: string; chevron?: boolean; b
 
 /* 插槽可能包含开关按钮，此时由 div 扩大点击范围，键盘操作仍由开关负责。 */
 .row--clickable { cursor: pointer; }
+@media (hover: hover) {
+  .row--clickable:hover {
+    background: rgba(255, 215, 0, 0.045);
+  }
+}
 .row--clickable:active {
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(255, 255, 255, 0.06);
 }
 @media (prefers-reduced-motion: no-preference) {
-  .row--clickable { transition: background var(--t-fast) ease; }
+  .row--clickable { transition: background-color var(--t-fast) ease-out; }
 }
-.row--bare { padding: 13px 0; }
+.row--bare { padding: 12px 0; }
 .row__main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.row__title { font-size: 13px; color: var(--text); }
-.row__desc { font-size: 11px; color: var(--text-2); }
+.row__title { font-size: 13.5px; font-weight: 500; line-height: 1.4; color: var(--text); }
+.row__desc { font-size: 12px; line-height: 1.5; color: var(--text-2); text-wrap: pretty; }
 .row__tail { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
-.row__value { font-family: var(--font-mono); font-size: 11px; color: var(--text-2); }
+.row__value { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 11.5px; color: var(--text-2); }
 /* 尺寸由 :size 决定，这里只管颜色；stroke 跟随 currentColor */
 .row__chev { color: var(--text-3); stroke-width: 1.5; flex: 0 0 auto; }
 </style>

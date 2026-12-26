@@ -166,27 +166,33 @@ onUnmounted(() => {
    纯色底保留为图片加载失败的兜底。圆角随切图收敛到小圆角体系 */
 .dlg__panel {
   width: 100%;
-  max-width: 340px;
-  padding: 20px;
-  border-radius: 4px;
-  background: #121212;
+  max-width: 380px;
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 22px;
+  border-radius: var(--r-card);
+  background: #141312;
   border: 6px solid transparent;
   border-image: url('@/app/assets/ui/dialog-panel.webp') 58 fill / 15px stretch;
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.7);
 }
 
 .dlg__title {
   margin: 0 0 8px;
   font-size: 16px;
   font-weight: 600;
-  color: var(--text);
+  line-height: 1.3;
+  color: var(--text-hi);
+  text-wrap: balance;
 }
 
 .dlg__msg {
   margin: 0 0 18px;
-  font-size: 14px;
-  line-height: 1.55;
+  font-size: 13.5px;
+  line-height: 1.6;
   color: var(--text-2);
+  text-wrap: pretty;
 }
 
 .dlg__actions {
@@ -196,28 +202,51 @@ onUnmounted(() => {
 
 .dlg__btn {
   flex: 1;
-  padding: 10px 12px;
+  min-height: 40px;
+  padding: 9px 14px;
   border-radius: var(--r-card);
   border: 1px solid var(--line);
-  background: transparent;
+  background: rgba(255, 255, 255, 0.02);
   color: var(--text);
-  font-size: 14px;
+  font-size: 13.5px;
+  font-weight: 500;
   cursor: pointer;
-  transition: background var(--t-fast) ease;
+  transition:
+    background-color var(--t-fast) ease-out,
+    border-color var(--t-fast) ease-out,
+    transform var(--t-fast) ease-out;
 }
 
-.dlg__btn:active {
-  background: rgba(255, 255, 255, 0.06);
+@media (hover: hover) {
+  .dlg__btn:not(:disabled):hover {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: var(--gold-dim);
+  }
+  .dlg__btn--primary:not(:disabled):hover {
+    background: rgba(255, 215, 0, 0.12);
+    border-color: var(--gold);
+  }
+  .dlg__btn--danger:not(:disabled):hover {
+    background: rgba(220, 20, 60, 0.14);
+    border-color: var(--crimson);
+  }
+}
+
+.dlg__btn:not(:disabled):active {
+  transform: scale(0.96);
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .dlg__btn--primary {
   border-color: var(--gold);
+  background: rgba(255, 215, 0, 0.06);
   color: var(--gold);
 }
 
 /* 危险确认走绯红语义色：边框压暗一档，避免和确认文字抢注意力 */
 .dlg__btn--danger {
-  border-color: rgba(220, 20, 60, 0.55);
+  border-color: rgba(220, 20, 60, 0.6);
+  background: rgba(220, 20, 60, 0.08);
   color: var(--crimson);
 }
 
@@ -226,20 +255,37 @@ onUnmounted(() => {
   cursor: not-allowed;
 }
 
-.dialog-enter-active,
+.dialog-enter-active {
+  transition: opacity var(--t-med) var(--ease-out);
+}
 .dialog-leave-active {
-  transition: opacity var(--t-fast) ease;
+  transition: opacity var(--t-fast) ease-out;
+}
+.dialog-enter-active .dlg__panel {
+  transition: transform var(--t-med) var(--ease-out), opacity var(--t-med) var(--ease-out);
+}
+.dialog-leave-active .dlg__panel {
+  transition: transform var(--t-fast) ease-out, opacity var(--t-fast) ease-out;
 }
 
 .dialog-enter-from,
 .dialog-leave-to {
   opacity: 0;
 }
+.dialog-enter-from .dlg__panel {
+  opacity: 0;
+  transform: scale(0.98) translateY(6px);
+}
+.dialog-leave-to .dlg__panel {
+  opacity: 0;
+  transform: scale(0.99);
+}
 
 @media (prefers-reduced-motion: reduce) {
-  .dialog-enter-active,
-  .dialog-leave-active {
-    transition: none;
+  .dialog-enter-active .dlg__panel,
+  .dialog-leave-active .dlg__panel {
+    transition: opacity var(--t-fast) ease-out;
+    transform: none;
   }
 }
 </style>

@@ -36,7 +36,7 @@ const px = computed(() => `${props.size}px`);
 </script>
 
 <template>
-  <div class="av" :style="{ width: px, height: px }">
+  <div class="av" :class="{ 'av--fallback': !showImg && !ring }" :style="{ width: px, height: px }">
     <img
       v-if="showImg"
       class="av__img"
@@ -58,6 +58,10 @@ const px = computed(() => `${props.size}px`);
      圆形裁切交给下面各层自己的 border-radius */
   background: radial-gradient(circle, var(--bg-warm) 0%, var(--bg-bar) 70%);
 }
+.av--fallback {
+  border: 1px solid rgba(255, 215, 0, 0.32);
+  background: radial-gradient(circle at 35% 30%, #262015 0%, #110f0c 100%);
+}
 
 .av__img {
   position: absolute;
@@ -66,6 +70,8 @@ const px = computed(() => `${props.size}px`);
   height: 100%;
   border-radius: 50%;
   object-fit: cover;
+  outline: 1px solid rgba(255, 255, 255, 0.1);
+  outline-offset: -1px;
 }
 
 /* 环是透明 PNG，压在最上层、略微外扩（沿用 HistoryView 联系人头像的比例），

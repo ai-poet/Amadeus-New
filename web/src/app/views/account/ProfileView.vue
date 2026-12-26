@@ -83,24 +83,26 @@ const { loading } = useAsyncResource(async () => {
         </div>
       </div>
 
-      <!-- 与她相关：这些屏一度只在路由表里注册、没有任何入口能到 -->
-      <AmCard class="page__group">
-        <AmListRow title="对话记录" chevron @click="router.push({ name: 'history' })" />
-        <AmListRow title="闹钟" chevron @click="router.push({ name: 'alarms' })" />
-        <AmListRow title="她在哪里" chevron @click="router.push({ name: 'devices' })" />
-        <AmListRow title="舞台设置" chevron @click="router.push({ name: 'stage-settings' })" />
-        <AmListRow title="她的歌单" chevron @click="router.push({ name: 'music' })" />
-        <AmListRow title="她能做的事" chevron @click="router.push({ name: 'tools' })" />
-      </AmCard>
+      <!-- 与她相关 / 账户与计费：桌面宽屏自动双列并排 -->
+      <div class="am-grid-2 profile-groups">
+        <AmCard class="page__group">
+          <AmListRow title="对话记录" chevron @click="router.push({ name: 'history' })" />
+          <AmListRow title="闹钟" chevron @click="router.push({ name: 'alarms' })" />
+          <AmListRow title="她在哪里" chevron @click="router.push({ name: 'devices' })" />
+          <AmListRow title="舞台设置" chevron @click="router.push({ name: 'stage-settings' })" />
+          <AmListRow title="她的歌单" chevron @click="router.push({ name: 'music' })" />
+          <AmListRow title="她能做的事" chevron @click="router.push({ name: 'tools' })" />
+        </AmCard>
 
-      <AmCard class="page__group">
-        <AmListRow title="积分中心" :value="credit ? formatBalance(credit.availableCredits) : ''" chevron @click="router.push({ name: 'credits' })" />
-        <AmListRow title="会员订阅" :value="sub?.active ? (sub.planName ?? '生效中') : '未订阅'" chevron @click="router.push({ name: 'subscription' })" />
-        <AmListRow title="订单记录" chevron @click="router.push({ name: 'orders' })" />
-        <AmListRow title="用量明细" chevron @click="router.push({ name: 'usage' })" />
-        <AmListRow title="模型计费" chevron @click="router.push({ name: 'model-pricing' })" />
-        <AmListRow title="设置" chevron @click="router.push({ name: 'settings' })" />
-      </AmCard>
+        <AmCard class="page__group">
+          <AmListRow title="积分中心" :value="credit ? formatBalance(credit.availableCredits) : ''" chevron @click="router.push({ name: 'credits' })" />
+          <AmListRow title="会员订阅" :value="sub?.active ? (sub.planName ?? '生效中') : '未订阅'" chevron @click="router.push({ name: 'subscription' })" />
+          <AmListRow title="订单记录" chevron @click="router.push({ name: 'orders' })" />
+          <AmListRow title="用量明细" chevron @click="router.push({ name: 'usage' })" />
+          <AmListRow title="模型计费" chevron @click="router.push({ name: 'model-pricing' })" />
+          <AmListRow title="设置" chevron @click="router.push({ name: 'settings' })" />
+        </AmCard>
+      </div>
 
       <p v-if="loading" class="page__hint">加载中…</p>
     </div>
@@ -129,7 +131,23 @@ const { loading } = useAsyncResource(async () => {
   z-index: 0;
 }
 
-.me { position: relative; z-index: 1; width: 100%; display: flex; align-items: center; gap: 15px; text-align: left; }
+.me {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 8px 10px;
+  margin: -8px -10px 0;
+  border-radius: var(--r-card);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--t-fast) ease-out;
+}
+@media (hover: hover) {
+  .me:hover { background: rgba(255, 215, 0, 0.05); }
+}
 .me:active { opacity: 0.72; }
 .me__chev { flex: 0 0 auto; margin-left: auto; color: var(--text-3); stroke-width: 1.5; }
 /* 尺寸与刻度环由 AmAvatar 自己管，这里只补一层微弱条纹当没有头像时的底纹 */
@@ -138,32 +156,32 @@ const { loading } = useAsyncResource(async () => {
     repeating-linear-gradient(135deg, rgba(255,215,0,.06) 0 7px, rgba(255,215,0,.02) 7px 14px);
 }
 .me__main { min-width: 0; }
-.me__name { font-size: 14px; color: var(--text); }
-.me__uid { margin-top: 3px; font-size: 10px; color: var(--text-3); }
+.me__name { font-size: 16px; font-weight: 600; color: var(--text-hi); }
+.me__uid { margin-top: 3px; font-size: 11px; color: var(--text-2); }
 .me__tags { display: flex; gap: 6px; margin-top: 6px; }
 
 .stat {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  margin: 18px 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 20px 0;
   border: 1px solid var(--line);
   border-radius: var(--r-card);
   background: var(--surface-card);
   padding: 16px 0;
 }
-.stat__cell { text-align: center; border-right: 1px solid var(--line); }
+.stat__cell { text-align: center; border-right: 1px solid var(--line); min-width: 0; }
 .stat__cell:last-child { border-right: none; }
-.stat__num { font-size: 19px; font-weight: 700; color: var(--text); }
+.stat__num { font-size: 20px; font-weight: 700; color: var(--text-hi); }
 .stat__num--amber { color: var(--amber); }
 .stat__label {
   margin-top: 6px;
   font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: var(--ls-hud);
+  font-size: 10.5px;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--text-3);
+  color: var(--text-2);
 }
 
-.page__group { margin-bottom: 12px; }
+.page__group { margin-bottom: 0; }
 .page__group :deep(.card__body) { padding: 0; }
 </style>

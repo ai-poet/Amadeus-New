@@ -18,7 +18,6 @@ import type { UserInfo } from '@/app/types/domain';
 
 export type ProviderKind =
   | 'cloud_official'
-  | 'cloud_custom'
   | 'realtime_qwen'
   | 'realtime_openai'
   | 'chat_openai';
@@ -192,8 +191,6 @@ export function providerKindLabel(kind: ProviderKind | string): string {
   switch (kind) {
     case 'cloud_official':
       return '官方云端';
-    case 'cloud_custom':
-      return '自建云端';
     case 'realtime_qwen':
       return '千问实时语音';
     case 'realtime_openai':
@@ -206,7 +203,7 @@ export function providerKindLabel(kind: ProviderKind | string): string {
 }
 
 export function ttsModeLabel(mode: TTSMode | string | undefined, kind?: ProviderKind | string): string {
-  if (kind === 'cloud_official' || kind === 'cloud_custom') {
+  if (kind === 'cloud_official') {
     return '云端语音合成';
   }
   switch (mode) {

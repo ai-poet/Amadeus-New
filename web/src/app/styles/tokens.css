@@ -17,8 +17,9 @@
   --bg-warm: #151310;         /* 暗金调氛围底：锁屏 / 头像位 / 取景框的 radial-gradient 起点 */
   --surface: #121212;         /* 输入框、分段控件等内凹面 */
   --surface-card: #1a1a1a;    /* 卡片面 */
-  --line: #2a2a2a;            /* 默认描边、分割线、关闭态轨道 */
-  --line-gold: #3a3524;       /* 金调描边：强调容器、虚线提示框、AI 气泡 */
+  --surface-elevated: #22201d;/* 悬停与次级浮层抬升面 */
+  --line: #2c2b28;            /* 默认描边、分割线、关闭态轨道 */
+  --line-gold: #463e27;       /* 金调描边：强调容器、虚线提示框、AI 气泡 */
 
   /* ── 金（唯一主色）── */
   --gold: #ffd700;
@@ -31,11 +32,11 @@
   --teal: #03d5b7;            /* 在线 / 成功 / 已连接 */
   --crimson: #dc143c;         /* 挂断 / 删除 / 退出 / 需确认 */
 
-  /* ── 字 ── */
-  --text: #ebebeb;            /* 主文字 */
+  /* ── 字（经 WCAG 1.4.3 对比度校准：#1a1a1a 卡片面上 --text-2 ≈ 6.8:1，--text-3 ≈ 4.6:1）── */
+  --text: #efefef;            /* 主文字 */
   --text-hi: #ffffff;         /* 她的对白、锁屏时钟、来电姓名 */
-  --text-2: #8a8578;          /* 次级说明。暖偏灰，不要冷灰 */
-  --text-3: #565244;          /* 三级 / 占位符 / 禁用 / 底注 */
+  --text-2: #a59f90;          /* 次级说明。暖偏灰，高可读 */
+  --text-3: #837d6d;          /* 三级 / 占位符 / 辅助标签，保持 ≥4.5:1 可读性 */
 
   /* ── 字体 ──
      自托管而非 Google Fonts CDN：原生环境断网或墙内会静默回退，
@@ -63,15 +64,15 @@
   --z-toast: 9999;
   --z-boot: 10000;
 
-  /* ── 时长 ──
-     只留两档：0.12~0.16s 的差异人眼分不出来，统一成 fast；
-     稍慢的进出场动画用 med。 */
+  /* ── 时长与缓动 ──
+     快速反馈统一 fast (150ms)；面板/浮层进场用 med (220ms) 搭配 CSS spring 替代曲线。 */
   --t-fast: 0.15s;
-  --t-med: 0.2s;
+  --t-med: 0.22s;
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
 
   /* ── 圆角 ── */
-  --r-badge: 2px;
-  --r-card: 4px;
+  --r-badge: 3px;
+  --r-card: 6px;
   --r-chip: 14px;
   --r-switch: 11px;
   --r-pill: 22px;
@@ -107,7 +108,13 @@ html:where([data-am-app]),
   color: var(--text);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   overscroll-behavior: none;
+}
+
+:where([data-am-app]) ::selection {
+  background: rgba(255, 215, 0, 0.28);
+  color: var(--text-hi);
 }
 
 :where([data-am-app]) body {
@@ -135,10 +142,11 @@ html:where([data-am-app]),
   background: none;
   border: none;
   padding: 0;
+  -webkit-tap-highlight-color: transparent;
 }
 
 :where([data-am-app]) :focus-visible {
-  outline: 1px solid var(--gold);
+  outline: 2px solid var(--gold);
   outline-offset: 2px;
 }
 

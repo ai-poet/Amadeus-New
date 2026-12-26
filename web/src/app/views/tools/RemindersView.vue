@@ -326,6 +326,7 @@ onUnmounted(() => {
         </div>
       </AmCard>
 
+      <div class="rem-layout">
       <AmCard class="form-card">
         <h2 class="section__title">新建提醒</h2>
         <div class="form">
@@ -335,7 +336,7 @@ onUnmounted(() => {
             placeholder="默认：提醒"
             :disabled="!supported || saving"
           />
-          <div class="hint" :class="{ 'hint--over': titleLen > MAX_TITLE_LEN }">
+          <div class="hint num" :class="{ 'hint--over': titleLen > MAX_TITLE_LEN }">
             {{ titleLen }}/{{ MAX_TITLE_LEN }}
           </div>
           <AmInput
@@ -344,7 +345,7 @@ onUnmounted(() => {
             placeholder="例如：喝水、开会、关火"
             :disabled="!supported || saving"
           />
-          <div class="hint" :class="{ 'hint--over': bodyLen > MAX_BODY_LEN }">
+          <div class="hint num" :class="{ 'hint--over': bodyLen > MAX_BODY_LEN }">
             {{ bodyLen }}/{{ MAX_BODY_LEN }}
           </div>
           <label class="field">
@@ -352,7 +353,7 @@ onUnmounted(() => {
             <input
               v-model="atInput"
               type="datetime-local"
-              class="field__control"
+              class="field__control num"
               :disabled="!supported || saving"
             />
           </label>
@@ -390,6 +391,7 @@ onUnmounted(() => {
         </div>
       </AmCard>
 
+      <div class="rem-list-col">
       <AmSkeleton v-if="loading" :rows="3" />
       <AmEmpty
         v-else-if="!reminders.length"
@@ -439,6 +441,8 @@ onUnmounted(() => {
           </div>
         </AmCard>
       </div>
+      </div>
+      </div>
     </div>
     <AmFooterNote>
       本地提醒由桌面端调度并持久化在本机；{{ trayVisible === false ? '当前未检测到系统托盘，关闭窗口会退出应用，退出期间提醒不会按时弹出。' : '关闭窗口后应用仍驻留托盘继续调度，请勿退出托盘。' }}
@@ -448,26 +452,40 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.page__body { padding: 24px 20px 20px; }
-.banner { margin-bottom: 12px; }
+.banner { margin-bottom: 16px; }
 .perm-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  font-size: 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
 }
-.form-card { margin-bottom: 16px; }
-.section__title { margin: 0 0 12px; font-size: 14px; font-weight: 500; color: var(--text); }
+.rem-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+@media (min-width: 860px) {
+  .rem-layout {
+    grid-template-columns: 360px minmax(0, 1fr);
+    gap: 20px;
+  }
+  .form-card { position: sticky; top: 0; }
+}
+.rem-list-col { min-width: 0; }
+.section__title { margin: 0 0 14px; font-size: 15px; font-weight: 600; color: var(--text-hi); }
 .form { display: flex; flex-direction: column; gap: 12px; }
 .field { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
 .field-row { display: flex; gap: 10px; }
 .field__label {
   font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: 0.14em;
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--text-3);
+  color: var(--text-2);
 }
 .field__control {
   height: var(--h-input);
@@ -477,16 +495,23 @@ onUnmounted(() => {
   background: var(--surface);
   color: var(--text);
   font-size: 13px;
+  color-scheme: dark;
+  transition: border-color var(--t-fast) ease-out, box-shadow var(--t-fast) ease-out;
 }
-.list { display: flex; flex-direction: column; gap: 10px; }
-.item { display: flex; justify-content: space-between; gap: 12px; }
+.field__control:focus {
+  outline: none;
+  border-color: var(--gold);
+  box-shadow: 0 0 0 3px rgba(255, 215, 0, 0.14);
+}
+.list { display: flex; flex-direction: column; gap: 12px; }
+.item { display: flex; justify-content: space-between; gap: 14px; }
 .item__main { min-width: 0; flex: 1; }
 .item__head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.item__title { font-size: 14px; font-weight: 500; color: var(--text); }
-.item__body { margin-top: 6px; font-size: 12px; color: var(--text-2); word-break: break-word; }
-.item__time { margin-top: 6px; font-size: 11px; color: var(--text-3); }
-.item__side { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex: 0 0 auto; }
-.item__err { margin-top: 4px; font-size: 11px; color: var(--crimson); word-break: break-word; }
-.hint { align-self: flex-end; margin-top: -8px; font-size: 10px; color: var(--text-3); }
+.item__title { font-size: 14.5px; font-weight: 600; color: var(--text-hi); }
+.item__body { margin-top: 6px; font-size: 13px; line-height: 1.5; color: var(--text-2); word-break: break-word; text-wrap: pretty; }
+.item__time { margin-top: 6px; font-size: 11.5px; color: var(--text-3); }
+.item__side { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; flex: 0 0 auto; }
+.item__err { margin-top: 4px; font-size: 11.5px; color: var(--crimson); word-break: break-word; }
+.hint { align-self: flex-end; margin-top: -8px; font-size: 11px; color: var(--text-3); }
 .hint--over { color: var(--crimson); }
 </style>

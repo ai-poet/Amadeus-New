@@ -320,7 +320,7 @@ onUnmounted(() => {
           <div v-for="hk in snapshot.capabilities.hotkeys" :key="hk.id" class="perm-item">
             <div class="perm-item__info">
               <span class="perm-item__name">{{ hk.label }}</span>
-              <span class="perm-item__status num">{{ hk.combination }}</span>
+              <kbd class="kbd num">{{ hk.combination }}</kbd>
             </div>
             <div class="perm-item__acts">
               <AmBadge :tone="hotkeyStateTone(hk.state)">{{ hotkeyStateLabel(hk.state) }}</AmBadge>
@@ -417,29 +417,38 @@ onUnmounted(() => {
         </div>
       </template>
     </div>
-    <AmFooterNote>仅本机生效，配置保存于 ~/.amadeus/config.json</AmFooterNote>
+    <AmFooterNote>仅本机生效 · 能力与热键保存在本地，API Key 存于系统钥匙串</AmFooterNote>
     <AmNavDrawer />
   </div>
 </template>
 
 <style scoped>
-.page__body { padding: 24px 20px 20px; }
-.card { margin-bottom: 12px; }
-.section__title { margin: 0 0 8px; font-size: 14px; font-weight: 500; color: var(--text); }
-.meta-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.meta__label { font-size: 13px; color: var(--text); }
-.meta-sub { font-size: 10px; color: var(--text-3); margin-bottom: 8px; }
+.card { margin-bottom: 0; }
+.section__title { margin: 0 0 10px; font-size: 14.5px; font-weight: 600; line-height: 1.3; color: var(--text-hi); }
+.meta-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.meta__label { font-size: 13.5px; font-weight: 500; color: var(--text); }
+.meta-sub { font-size: 11.5px; line-height: 1.5; color: var(--text-2); margin: 0 0 10px; word-break: break-word; }
 .perm-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 0;
+  gap: 12px;
+  padding: 11px 0;
   border-bottom: 1px solid var(--line);
 }
-.perm-item:last-child { border-bottom: none; }
-.perm-item__info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.perm-item__name { font-size: 13px; color: var(--text); }
-.perm-item__status { font-size: 11px; color: var(--text-2); }
-.perm-item__acts { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.perm-item:last-child { border-bottom: none; padding-bottom: 2px; }
+.perm-item__info { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
+.perm-item__name { font-size: 13.5px; font-weight: 500; color: var(--text); }
+.perm-item__status { font-size: 11.5px; color: var(--text-2); }
+.perm-item__acts { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.kbd {
+  display: inline-block;
+  padding: 2px 7px;
+  border: 1px solid var(--line-gold);
+  border-radius: var(--r-badge);
+  background: var(--surface);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--gold);
+}
 </style>

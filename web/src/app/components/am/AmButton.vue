@@ -57,15 +57,23 @@ function onClick(e: MouseEvent) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 7px;
   border-radius: var(--r-pill);
   border: 1px solid transparent;
   font-family: var(--font-mono);
   font-weight: 700;
+  line-height: 1;
   letter-spacing: var(--ls-btn);
   text-transform: uppercase;
   white-space: nowrap;
-  transition: filter var(--t-fast) ease, opacity var(--t-fast) ease;
+  cursor: pointer;
+  transition:
+    transform var(--t-fast) ease-out,
+    filter var(--t-fast) ease-out,
+    background-color var(--t-fast) ease-out,
+    border-color var(--t-fast) ease-out,
+    box-shadow var(--t-fast) ease-out,
+    opacity var(--t-fast) ease-out;
 }
 
 .btn--block {
@@ -74,13 +82,13 @@ function onClick(e: MouseEvent) {
 }
 
 /* ── 尺寸 ── */
-.btn--lg { height: var(--h-btn); padding: 0 18px; font-size: 12px; }
-.btn--md { height: var(--h-input); padding: 0 16px; font-size: 11px; }
+.btn--lg { height: var(--h-btn); padding: 0 20px; font-size: 12px; }
+.btn--md { height: var(--h-input); padding: 0 16px; font-size: 12px; }
 .btn--sm {
-  height: 30px;
+  height: 32px;
   padding: 0 14px;
-  font-size: 10px;
-  letter-spacing: 0.14em;
+  font-size: 11px;
+  letter-spacing: 0.1em;
   border-radius: var(--r-chip);
 }
 
@@ -153,15 +161,46 @@ function onClick(e: MouseEvent) {
   box-shadow: 0 0 12px rgba(255, 215, 0, 0.16);
 }
 
-/* ── 交互态（设计稿没画，这里补齐）── */
+/* ── 交互态（hover 仅限支持悬停的指针；按压统一 0.96 触感回弹）── */
+@media (hover: hover) {
+  .btn--primary:not(.btn--inert):hover {
+    filter: brightness(1.06);
+    box-shadow: 0 0 26px rgba(255, 215, 0, 0.36);
+  }
+  .btn--outline:not(.btn--inert):hover,
+  .btn--chip:not(.btn--inert):hover {
+    background: rgba(255, 215, 0, 0.11);
+  }
+  .btn--dim:not(.btn--inert):hover {
+    background: rgba(212, 175, 55, 0.12);
+    border-color: var(--gold);
+    color: var(--gold);
+  }
+  .btn--danger:not(.btn--inert):hover {
+    background: rgba(220, 20, 60, 0.14);
+  }
+  .btn--ghost:not(.btn--inert):hover {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: var(--gold-dim);
+    color: var(--text);
+  }
+  .btn--text:not(.btn--inert):hover {
+    color: var(--gold);
+  }
+}
+
+.btn:not(.btn--inert):active {
+  transform: scale(0.96);
+}
 /* primary 的按下贴图已变暗，不再叠加亮度滤镜。 */
 .btn:not(.btn--inert, .btn--primary):active {
-  filter: brightness(0.86);
+  filter: brightness(0.88);
 }
 
 .btn--inert {
   opacity: 0.45;
   filter: saturate(0.6);
+  cursor: not-allowed;
 }
 
 .btn__spinner {
