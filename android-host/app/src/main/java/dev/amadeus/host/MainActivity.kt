@@ -42,6 +42,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         registerBridgeHandlers(nsgoView)
+        AudioBackgroundService.setListeners(
+            onPcm = { dataB64, samples ->
+                nsgoView.send("audioBg.pcmFrame", mapOf("data" to dataB64, "samples" to samples))
+            },
+            onError = { message ->
+                nsgoView.send("audioBg.captureError", mapOf("message" to message))
+            },
+        )
         setContentView(nsgoView)
 
         handleIncomingIntent(intent)
@@ -60,6 +68,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        AudioBackgroundService.setListeners(null, null)
         nsgoView.stop()
         super.onDestroy()
     }
@@ -145,6 +154,18 @@ class MainActivity : AppCompatActivity() {
         view.handle("audioBg.deactivateCapture") { _, reply ->
             AudioBackgroundService.deactivateCapture(applicationContext)
             reply.resolve(AudioBackgroundService.statusMap(applicationContext))
+        }
+
+        view.handle("audioBg.getStatus") { _, reply ->
+            reply.resolve(AudioBackgroundService.statusMap(applicationContext))
+        }
+
+        view.handle("audioBg.wasServiceKilled") { _, reply ->
+            reply.resolve(mapOf("killed" to AudioBackgroundService.wasServiceKilled(applicationContext)))
+        }
+
+        view.handle("audioBg.isBatteryOptimizationExempt") { _, reply ->
+            reply.resolve(mapOf("exempt" to AudioBackgroundService.isBatteryOptimizationExempt(applicationContext)))
         }
 
         view.handle("audioBg.getOemProfile") { _, reply ->

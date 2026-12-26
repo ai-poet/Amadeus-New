@@ -24,6 +24,8 @@ apple:
     NSLocationWhenInUseUsageDescription: Amadeus uses your approximate location for weather context.
     NSPhotoLibraryAddUsageDescription: Amadeus saves photos when requested by the user.
     NSLocalNetworkUsageDescription: Amadeus connects to local services on your network.
+    NSAppTransportSecurity:
+      NSAllowsLocalNetworking: true
     UIBackgroundModes:
       - audio
 

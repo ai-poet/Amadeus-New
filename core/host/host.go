@@ -35,6 +35,163 @@ type Backend interface {
 	Capabilities() CapabilitiesSnapshot
 }
 
+// DeviceStatus describes live host hardware/OS status for self.get_device_status
+// and frontend device/network helpers.
+type DeviceStatus struct {
+	Platform   string   `json:"platform"`
+	Model      string   `json:"model,omitempty"`
+	DeviceName string   `json:"deviceName,omitempty"`
+	OSVersion  string   `json:"osVersion,omitempty"`
+	Battery    *int     `json:"battery"`
+	Charging   *bool    `json:"charging"`
+	Connected  bool     `json:"connected"`
+	Network    string   `json:"network"`
+	Foreground bool     `json:"foreground"`
+	Metered    bool     `json:"metered,omitempty"`
+	SafeArea   *EdgesPx `json:"safeArea,omitempty"`
+}
+
+// EdgesPx reports safe area inset values in logical points/pixels.
+type EdgesPx struct {
+	Top    float32 `json:"top"`
+	Right  float32 `json:"right"`
+	Bottom float32 `json:"bottom"`
+	Left   float32 `json:"left"`
+}
+
+// LocationResult is a one-shot geographic position from the host OS.
+type LocationResult struct {
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+	Accuracy  float64 `json:"accuracy"`
+}
+
+// DeviceBackend is an optional Backend extension exposing device status,
+// status bar control, haptics, keyboard dismissal, exit, and geolocation.
+type DeviceBackend interface {
+	DeviceStatus() (DeviceStatus, error)
+	SetStatusBar(mode string, immersive *bool) error
+	PlayHaptic(style string) error
+	HideKeyboard() error
+	ExitApp() error
+	Locate() (LocationResult, error)
+}
+
+// PickImagesRequest configures native photo selection.
+type PickImagesRequest struct {
+	Multiple     bool    `json:"multiple"`
+	Limit        int     `json:"limit"`
+	MaxDimension int     `json:"maxDimension"`
+	Quality      float32 `json:"quality"`
+}
+
+// PickFilesRequest configures native file selection.
+type PickFilesRequest struct {
+	Multiple bool     `json:"multiple"`
+	Limit    int      `json:"limit"`
+	Types    []string `json:"types"`
+	Title    string   `json:"title"`
+}
+
+// TakePhotoRequest configures native camera capture.
+type TakePhotoRequest struct {
+	MaxDimension int     `json:"maxDimension"`
+	Quality      float32 `json:"quality"`
+}
+
+// PickedFileInfo describes a host-picked image/file served over the local
+// /api/system/picked/<id> streaming endpoint.
+type PickedFileInfo struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	MIME string `json:"mime"`
+	Size int64  `json:"size"`
+	URL  string `json:"url"`
+}
+
+// MediaPickerBackend is an optional Backend extension providing native file,
+// photo picker, and camera capture (working around WebView <input type="file"> gaps).
+type MediaPickerBackend interface {
+	PickImages(req PickImagesRequest) ([]PickedFileInfo, error)
+	PickFiles(req PickFilesRequest) ([]PickedFileInfo, error)
+	TakePhoto(req TakePhotoRequest) (*PickedFileInfo, error)
+}
+
+// AppUpdateProgress reports native APK download progress to the page.
+type AppUpdateProgress struct {
+	Percent int   `json:"percent"`
+	Bytes   int64 `json:"bytes"`
+	Total   int64 `json:"total"`
+}
+
+// AppUpdateBackend is an optional Backend extension for Android APK installation.
+type AppUpdateBackend interface {
+	CanInstallPackages() (bool, error)
+	OpenInstallSettings() (bool, error)
+	DownloadAndInstallAPK(downloadURL, md5Hex string, onProgress func(AppUpdateProgress)) error
+}
+
+// AlarmRecord mirrors Android AlarmScheduler entries synced from the frontend.
+type AlarmRecord struct {
+	ID         string `json:"id"`
+	Hour       int    `json:"hour"`
+	Minute     int    `json:"minute"`
+	RepeatDays string `json:"repeatDays"`
+	Message    string `json:"message"`
+	Enabled    bool   `json:"enabled"`
+}
+
+// AlarmCapabilities reports Android exact-alarm and full-screen-intent permissions.
+type AlarmCapabilities struct {
+	ExactAlarm       bool `json:"exactAlarm"`
+	FullScreenIntent bool `json:"fullScreenIntent"`
+}
+
+// IncomingCallPayload carries a cold/warm full-screen incoming call event.
+type IncomingCallPayload struct {
+	Pending bool   `json:"pending"`
+	Message string `json:"message"`
+	Source  string `json:"source"`
+	AlarmID string `json:"alarmId"`
+}
+
+// AudioBgStatus mirrors the Android foreground audio service state.
+type AudioBgStatus struct {
+	Running                   bool   `json:"running"`
+	Capturing                 bool   `json:"capturing,omitempty"`
+	BatteryOptimizationExempt bool   `json:"batteryOptimizationExempt"`
+	Manufacturer              string `json:"manufacturer"`
+}
+
+// OemProfile describes Android OEM-specific autostart/popup setting pages.
+type OemProfile struct {
+	Vendor           string `json:"vendor"`
+	HasAutostartPage bool   `json:"hasAutostartPage"`
+	HasPopupPage     bool   `json:"hasPopupPage"`
+}
+
+// AndroidHostBackend is an optional Backend extension wired to android-host's
+// embedded Kotlin host (AlarmReceiver, IncomingCallActivity, AudioBackgroundService, OemSettingsHelper).
+type AndroidHostBackend interface {
+	HasAndroidHost() bool
+	AlarmSync(alarms []AlarmRecord) (AlarmCapabilities, error)
+	AlarmCapabilities() (AlarmCapabilities, error)
+	OpenExactAlarmSettings() error
+	OpenFullScreenIntentSettings() error
+	ConsumePendingCall() (*IncomingCallPayload, error)
+	AudioBgStartBackground() (AudioBgStatus, error)
+	AudioBgStopBackground() (AudioBgStatus, error)
+	AudioBgActivateCapture() (AudioBgStatus, error)
+	AudioBgDeactivateCapture() (AudioBgStatus, error)
+	AudioBgGetStatus() (AudioBgStatus, error)
+	AudioBgWasServiceKilled() (bool, error)
+	AudioBgIsBatteryOptimizationExempt() (bool, error)
+	AudioBgRequestBatteryOptimizationExemption() (AudioBgStatus, error)
+	AudioBgGetOemProfile() (OemProfile, error)
+	AudioBgOpenManufacturerBatterySettings() error
+	AudioBgOpenBackgroundPopupSettings() error
+}
+
 // BridgeOptions configures a WebView message Bridge.
 type BridgeOptions struct {
 	Host           Backend
@@ -350,8 +507,315 @@ func (b *Bridge) dispatch(req Request) Response {
 		}
 		return Response{OK: true, Result: map[string]any{"ok": true}}
 
+	case "device.status":
+		dev, ok := b.host.(DeviceBackend)
+		if !ok {
+			return errResp("unsupported", "device.status unsupported")
+		}
+		st, err := dev.DeviceStatus()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: st}
+
+	case "statusBar.set":
+		dev, ok := b.host.(DeviceBackend)
+		if !ok {
+			return errResp("unsupported", "statusBar.set unsupported")
+		}
+		var args struct {
+			Mode      string `json:"mode"`
+			Immersive *bool  `json:"immersive"`
+		}
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		if err := dev.SetStatusBar(strings.TrimSpace(args.Mode), args.Immersive); err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: map[string]any{"ok": true}}
+
+	case "haptics":
+		dev, ok := b.host.(DeviceBackend)
+		if !ok {
+			return errResp("unsupported", "haptics unsupported")
+		}
+		var args struct {
+			Style string `json:"style"`
+		}
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		if err := dev.PlayHaptic(strings.TrimSpace(args.Style)); err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: map[string]any{"ok": true}}
+
+	case "keyboard.hide":
+		dev, ok := b.host.(DeviceBackend)
+		if !ok {
+			return errResp("unsupported", "keyboard.hide unsupported")
+		}
+		if err := dev.HideKeyboard(); err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: map[string]any{"ok": true}}
+
+	case "app.exit":
+		dev, ok := b.host.(DeviceBackend)
+		if !ok {
+			return errResp("unsupported", "app.exit unsupported")
+		}
+		if err := dev.ExitApp(); err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: map[string]any{"ok": true}}
+
+	case "location.current":
+		dev, ok := b.host.(DeviceBackend)
+		if !ok {
+			return errResp("unsupported", "location.current unsupported")
+		}
+		loc, err := dev.Locate()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: loc}
+
+	case "file.pickImages":
+		picker, ok := b.host.(MediaPickerBackend)
+		if !ok {
+			return errResp("unsupported", "file.pickImages unsupported")
+		}
+		var args PickImagesRequest
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		files, err := picker.PickImages(args)
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		if files == nil {
+			files = []PickedFileInfo{}
+		}
+		return Response{OK: true, Result: map[string]any{"files": files}}
+
+	case "file.pickFiles":
+		picker, ok := b.host.(MediaPickerBackend)
+		if !ok {
+			return errResp("unsupported", "file.pickFiles unsupported")
+		}
+		var args PickFilesRequest
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		files, err := picker.PickFiles(args)
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		if files == nil {
+			files = []PickedFileInfo{}
+		}
+		return Response{OK: true, Result: map[string]any{"files": files}}
+
+	case "camera.takePhoto":
+		picker, ok := b.host.(MediaPickerBackend)
+		if !ok {
+			return errResp("unsupported", "camera.takePhoto unsupported")
+		}
+		var args TakePhotoRequest
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		photo, err := picker.TakePhoto(args)
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: map[string]any{"file": photo}}
+
+	case "appUpdate.canInstall":
+		upd, ok := b.host.(AppUpdateBackend)
+		if !ok {
+			return errResp("unsupported", "appUpdate.canInstall unsupported")
+		}
+		allowed, err := upd.CanInstallPackages()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: map[string]any{"allowed": allowed}}
+
+	case "appUpdate.openInstallSettings":
+		upd, ok := b.host.(AppUpdateBackend)
+		if !ok {
+			return errResp("unsupported", "appUpdate.openInstallSettings unsupported")
+		}
+		opened, err := upd.OpenInstallSettings()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: map[string]any{"opened": opened}}
+
+	case "appUpdate.downloadAndInstall":
+		upd, ok := b.host.(AppUpdateBackend)
+		if !ok {
+			return errResp("unsupported", "appUpdate.downloadAndInstall unsupported")
+		}
+		var args struct {
+			URL string `json:"url"`
+			MD5 string `json:"md5"`
+		}
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		if !allowedDownloadURL(args.URL) {
+			return errResp("denied", "download URL must use https or loopback http")
+		}
+		err := upd.DownloadAndInstallAPK(strings.TrimSpace(args.URL), strings.TrimSpace(args.MD5), func(p AppUpdateProgress) {
+			b.EmitEvent("appUpdate.progress", p)
+		})
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: map[string]any{"ok": true}}
+
+	case "alarm.sync", "alarm.capabilities", "alarm.openExactSettings", "alarm.openFullScreenSettings",
+		"call.consumePending",
+		"audioBg.startBackground", "audioBg.stopBackground", "audioBg.activateCapture", "audioBg.deactivateCapture",
+		"audioBg.getStatus", "audioBg.wasServiceKilled", "audioBg.isBatteryOptimizationExempt",
+		"audioBg.requestBatteryOptimizationExemption", "audioBg.getOemProfile",
+		"audioBg.openManufacturerBatterySettings", "audioBg.openBackgroundPopupSettings":
+		return b.dispatchAndroidHost(req)
+
 	default:
 		return errResp("unsupported", fmt.Sprintf("unsupported op: %s", req.Op))
+	}
+}
+
+func (b *Bridge) dispatchAndroidHost(req Request) Response {
+	ah, ok := b.host.(AndroidHostBackend)
+	if !ok {
+		return errResp("unsupported", fmt.Sprintf("unsupported op: %s", req.Op))
+	}
+	switch req.Op {
+	case "alarm.sync":
+		var args struct {
+			Alarms []AlarmRecord `json:"alarms"`
+		}
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		caps, err := ah.AlarmSync(args.Alarms)
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: caps}
+	case "alarm.capabilities":
+		caps, err := ah.AlarmCapabilities()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: caps}
+	case "alarm.openExactSettings":
+		if err := ah.OpenExactAlarmSettings(); err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: map[string]any{"ok": true}}
+	case "alarm.openFullScreenSettings":
+		if err := ah.OpenFullScreenIntentSettings(); err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: map[string]any{"ok": true}}
+	case "call.consumePending":
+		call, err := ah.ConsumePendingCall()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		if call == nil {
+			return Response{OK: true, Result: IncomingCallPayload{Pending: false}}
+		}
+		return Response{OK: true, Result: call}
+	case "audioBg.startBackground":
+		st, err := ah.AudioBgStartBackground()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: st}
+	case "audioBg.stopBackground":
+		st, err := ah.AudioBgStopBackground()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: st}
+	case "audioBg.activateCapture":
+		st, err := ah.AudioBgActivateCapture()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: st}
+	case "audioBg.deactivateCapture":
+		st, err := ah.AudioBgDeactivateCapture()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: st}
+	case "audioBg.getStatus":
+		st, err := ah.AudioBgGetStatus()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: st}
+	case "audioBg.wasServiceKilled":
+		killed, err := ah.AudioBgWasServiceKilled()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: map[string]any{"killed": killed}}
+	case "audioBg.isBatteryOptimizationExempt":
+		exempt, err := ah.AudioBgIsBatteryOptimizationExempt()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: map[string]any{"exempt": exempt}}
+	case "audioBg.requestBatteryOptimizationExemption":
+		st, err := ah.AudioBgRequestBatteryOptimizationExemption()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: st}
+	case "audioBg.getOemProfile":
+		prof, err := ah.AudioBgGetOemProfile()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: prof}
+	case "audioBg.openManufacturerBatterySettings":
+		if err := ah.AudioBgOpenManufacturerBatterySettings(); err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: map[string]any{"ok": true}}
+	case "audioBg.openBackgroundPopupSettings":
+		if err := ah.AudioBgOpenBackgroundPopupSettings(); err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: map[string]any{"ok": true}}
+	default:
+		return errResp("unsupported", fmt.Sprintf("unsupported op: %s", req.Op))
+	}
+}
+
+func allowedDownloadURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return true
+	case "http":
+		h := strings.ToLower(u.Hostname())
+		return h == "127.0.0.1" || h == "localhost"
+	default:
+		return false
 	}
 }
 

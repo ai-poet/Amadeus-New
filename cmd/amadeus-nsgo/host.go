@@ -1,38 +1,45 @@
-//go:build (darwin && !ios) || windows || (linux && !android)
-
 package main
 
 import (
+	"context"
+	"crypto/md5"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/mobile"
 
 	"github.com/ai-poet/amadeus-system-new/core/appserver"
 	"github.com/ai-poet/amadeus-system-new/core/config"
 	"github.com/ai-poet/amadeus-system-new/core/host"
 	"github.com/ai-poet/amadeus-system-new/core/host/system"
 	"github.com/ai-poet/amadeus-system-new/core/mcp"
+	"github.com/ai-poet/amadeus-system-new/internal/platform"
 )
 
-const uiCallTimeout = 5 * time.Second
+const (
+	uiCallTimeout          = 5 * time.Second
+	interactiveCallTimeout = 5 * time.Minute
+	locationCallTimeout    = 15 * time.Second
+)
 
-// capabilitiesState is the immutable published systemCapabilities snapshot.
-// revision increases with every publish; the value is never mutated after it
-// is stored, so one atomic Pointer Load hands a reader both the revision and
-// the capabilities of the SAME publish.
 type capabilitiesState struct {
 	revision uint64
 	caps     config.SystemCapabilities
 }
 
-// newCapabilitiesState builds the next published snapshot: revision = prev+1
-// (prev is the revision of the snapshot being replaced; the initial snapshot
-// is built with prev=0 and therefore carries revision 1).
 func newCapabilitiesState(caps config.SystemCapabilities, prev uint64) *capabilitiesState {
 	return &capabilitiesState{revision: prev + 1, caps: caps}
 }
@@ -103,7 +110,7 @@ var allPermissionNames = []string{
 }
 
 // scopeOps isolates NSGo *core.Scope calls behind plain function hooks so
-// ScopeHost logic can be unit tested without GTK/GUI.
+// ScopeHost logic can be unit tested headlessly.
 type scopeOps struct {
 	post                          func(fn func()) bool
 	showNotification              func(n core.Notification, done func(bool)) error
@@ -117,6 +124,21 @@ type scopeOps struct {
 	setClipboard                  func(text string) error
 	keepAwake                     func(reason string, opts core.KeepAwakeOptions) func()
 	trayVisible                   func() bool
+
+	// Extended cross-platform & mobile hooks (all optional for headless unit tests).
+	deviceStatus        func() host.DeviceStatus
+	setStatusBar        func(mode string, immersive *bool)
+	playHaptic          func(style string)
+	dismissKeyboard     func()
+	exitApp             func()
+	locate              func(done func(core.LocationFix, error))
+	pickImages          func(opts core.PickOptions, done func([]core.PickedFile))
+	pickFiles           func(opts core.PickFilesOptions, done func([]core.File, error))
+	takePhoto           func(opts core.PhotoOptions, done func(*core.PickedFile, error))
+	canInstallPackages  func(done func(bool))
+	openInstallSettings func(done func(bool))
+	installPackage      func(path string, done func(bool, error))
+	cacheDir            func() string
 }
 
 func opsFromScope(cx *core.Scope, trayVisible func() bool) scopeOps {
@@ -158,20 +180,143 @@ func opsFromScope(cx *core.Scope, trayVisible func() bool) scopeOps {
 			return cx.KeepAwake(reason, opts)
 		},
 		trayVisible: trayVisible,
+
+		deviceStatus: func() host.DeviceStatus {
+			env := cx.Env()
+			bat := env.Battery()
+			var batPct *int
+			if bat.Level >= 0 && bat.Level <= 1 {
+				pct := int(math.Round(float64(bat.Level) * 100))
+				batPct = &pct
+			}
+			var charging *bool
+			if bat.State != core.BatteryUnknown {
+				ch := bat.State == core.BatteryCharging || bat.State == core.BatteryFull
+				charging = &ch
+			}
+			net := env.Network()
+			netType := "offline"
+			if net.Online {
+				if net.Expensive {
+					netType = "cellular"
+				} else {
+					netType = "wifi"
+				}
+			}
+			sa := env.SafeArea()
+			return host.DeviceStatus{
+				Platform:   host.CurrentPlatform(),
+				Model:      env.DeviceModel(),
+				DeviceName: env.DeviceName(),
+				OSVersion:  runtime.GOOS,
+				Battery:    batPct,
+				Charging:   charging,
+				Connected:  net.Online,
+				Network:    netType,
+				Metered:    net.Expensive,
+				Foreground: env.Lifecycle() == core.LifecycleActive,
+				SafeArea: &host.EdgesPx{
+					Top:    float32(sa.Top),
+					Right:  float32(sa.Right),
+					Bottom: float32(sa.Bottom),
+					Left:   float32(sa.Left),
+				},
+			}
+		},
+		setStatusBar: func(mode string, immersive *bool) {
+			patch := core.StatusBarSetting{}
+			switch mode {
+			case "dark-surface":
+				patch.Foreground = core.StatusBarLight
+			case "light-surface":
+				patch.Foreground = core.StatusBarDark
+			}
+			if immersive != nil {
+				mobile.Immersive(cx, *immersive)
+			}
+			if patch.Foreground != core.StatusBarInherit {
+				cx.SetStatusBar(patch)
+			}
+		},
+		playHaptic: func(style string) {
+			var h mobile.Haptic
+			switch strings.ToLower(style) {
+			case "light":
+				h = core.HapticLight
+			case "heavy":
+				h = core.HapticHeavy
+			case "success":
+				h = core.HapticSuccess
+			case "warning":
+				h = core.HapticWarning
+			case "error":
+				h = core.HapticError
+			case "selection":
+				h = core.HapticSelection
+			default:
+				h = core.HapticMedium
+			}
+			mobile.PlayHaptic(cx, h)
+		},
+		dismissKeyboard: func() {
+			cx.DismissKeyboard()
+		},
+		exitApp: func() {
+			mobile.ExitApp(cx)
+		},
+		locate: func(done func(core.LocationFix, error)) {
+			_, err := cx.Locate(core.LocationOptions{
+				Timeout: 10 * time.Second,
+				MaxAge:  5 * time.Minute,
+			}, done)
+			if err != nil {
+				done(core.LocationFix{}, err)
+			}
+		},
+		pickImages: func(opts core.PickOptions, done func([]core.PickedFile)) {
+			cx.PickImages(opts, done)
+		},
+		pickFiles: func(opts core.PickFilesOptions, done func([]core.File, error)) {
+			cx.PickFiles(opts, done)
+		},
+		takePhoto: func(opts core.PhotoOptions, done func(*core.PickedFile, error)) {
+			cx.TakePhoto(opts, done)
+		},
+		canInstallPackages: func(done func(bool)) {
+			mobile.CanInstallPackages(cx, done)
+		},
+		openInstallSettings: func(done func(bool)) {
+			mobile.OpenInstallSettings(cx, done)
+		},
+		installPackage: func(path string, done func(bool, error)) {
+			mobile.InstallPackage(cx, path, done)
+		},
+		cacheDir: func() string {
+			return cx.CacheDir()
+		},
 	}
 }
 
-// ScopeHost bridges host.Backend calls onto the NSGo engine goroutine via Post
-// and caches latest permission states for synchronous capability snapshots.
+// ScopeHost bridges host.Backend (and optional Device/MediaPicker/AppUpdate/AndroidHost
+// extensions) onto the NSGo engine goroutine via Post.
 type ScopeHost struct {
-	mu      sync.RWMutex
-	ops     *scopeOps
-	perms   map[string]string
-	release func()
-	timeout time.Duration
-
-	capsFn func() host.CapabilitiesSnapshot
+	mu           sync.RWMutex
+	ops          *scopeOps
+	perms        map[string]string
+	release      func()
+	timeout      time.Duration
+	picked       *appserver.PickedStore
+	nativeBridge *platform.NativeBridge
+	capsFn       func() host.CapabilitiesSnapshot
 }
+
+var (
+	_ host.Backend            = (*ScopeHost)(nil)
+	_ host.DeviceBackend      = (*ScopeHost)(nil)
+	_ host.MediaPickerBackend = (*ScopeHost)(nil)
+	_ host.AppUpdateBackend   = (*ScopeHost)(nil)
+	_ host.AndroidHostBackend = (*ScopeHost)(nil)
+)
 
 func newScopeHost(capsFn func() host.CapabilitiesSnapshot) *ScopeHost {
 	perms := make(map[string]string, len(allPermissionNames))
@@ -192,14 +337,43 @@ func (h *ScopeHost) Attach(ops scopeOps) {
 	go h.RefreshPermissions()
 }
 
+func (h *ScopeHost) SetPickedStore(store *appserver.PickedStore) {
+	h.mu.Lock()
+	h.picked = store
+	h.mu.Unlock()
+}
+
+func (h *ScopeHost) SetNativeBridge(nb *platform.NativeBridge) {
+	h.mu.Lock()
+	h.nativeBridge = nb
+	h.mu.Unlock()
+}
+
 func (h *ScopeHost) getOps() (*scopeOps, error) {
 	h.mu.RLock()
 	ops := h.ops
 	h.mu.RUnlock()
 	if ops == nil || ops.post == nil {
-		return nil, errors.New("desktop host scope not attached")
+		return nil, errors.New("host scope not attached")
 	}
 	return ops, nil
+}
+
+func (h *ScopeHost) getPickedStore() (*appserver.PickedStore, error) {
+	h.mu.RLock()
+	p := h.picked
+	h.mu.RUnlock()
+	if p == nil {
+		return nil, errors.New("picked file store unavailable")
+	}
+	return p, nil
+}
+
+func (h *ScopeHost) getNativeBridge() *platform.NativeBridge {
+	h.mu.RLock()
+	nb := h.nativeBridge
+	h.mu.RUnlock()
+	return nb
 }
 
 func (h *ScopeHost) setCachedPerm(name, status string) {
@@ -218,9 +392,6 @@ func (h *ScopeHost) CachedPermissions() map[string]string {
 	return out
 }
 
-// TrayVisible returns the last tray-visibility snapshot. The tray Signal is
-// only read on the engine goroutine (see makeApp); callers on HTTP/bridge
-// goroutines must never call Tray.Visible() directly.
 func (h *ScopeHost) TrayVisible() bool {
 	h.mu.RLock()
 	ops := h.ops
@@ -231,7 +402,6 @@ func (h *ScopeHost) TrayVisible() bool {
 	return false
 }
 
-// RefreshPermissions asynchronously queries all tracked permissions and caches them.
 func (h *ScopeHost) RefreshPermissions() {
 	if st, err := h.NotificationPermission(); err == nil {
 		h.setCachedPerm("notifications", st)
@@ -246,10 +416,6 @@ func (h *ScopeHost) RefreshPermissions() {
 	}
 }
 
-// Notify delivers a full notification (title/body/id/silent/sound). A
-// notification the OS did not take (ShowNotification done(false), e.g. no
-// notification daemon, permission denied) is reported as an error so callers
-// do not treat it as shown.
 func (h *ScopeHost) Notify(req host.NotifyRequest) (bool, error) {
 	ops, err := h.getOps()
 	if err != nil {
@@ -286,7 +452,7 @@ func (h *ScopeHost) Notify(req host.NotifyRequest) (bool, error) {
 		}
 	})
 	if !posted {
-		return false, errors.New("desktop scope disposed")
+		return false, errors.New("host scope disposed")
 	}
 	select {
 	case r := <-ch:
@@ -304,13 +470,6 @@ func (h *ScopeHost) Notify(req host.NotifyRequest) (bool, error) {
 
 const defaultNotificationSound = "message-new-instant"
 
-// sanitizeSoundName validates the sound name passed to NSGo (a freedesktop
-// sound-name hint on Linux / a ms-winsoundevent: name on Windows). Only a
-// short lowercase identifier is accepted; anything else falls back to the
-// platform default. The fallback is a Linux sound name only on Linux (where a
-// freedesktop sound-name hint such as "message-new-instant" is valid); on other
-// platforms an empty Sound.Name asks NSGo for the system default sound (a
-// Windows "ms-winsoundevent:<name>" built from a Linux name would be invalid).
 func sanitizeSoundName(raw string) string {
 	name := strings.TrimSpace(raw)
 	if name == "" || len(name) > 64 {
@@ -343,7 +502,7 @@ func (h *ScopeHost) NotificationPermission() (string, error) {
 		})
 	})
 	if !posted {
-		return "unknown", errors.New("desktop scope disposed")
+		return "unknown", errors.New("host scope disposed")
 	}
 	select {
 	case st := <-ch:
@@ -366,7 +525,7 @@ func (h *ScopeHost) RequestNotificationPermission() (string, error) {
 		})
 	})
 	if !posted {
-		return "unknown", errors.New("desktop scope disposed")
+		return "unknown", errors.New("host scope disposed")
 	}
 	select {
 	case st := <-ch:
@@ -396,7 +555,7 @@ func (h *ScopeHost) PermissionStatus(name string) (string, error) {
 		})
 	})
 	if !posted {
-		return "unknown", errors.New("desktop scope disposed")
+		return "unknown", errors.New("host scope disposed")
 	}
 	select {
 	case st := <-ch:
@@ -426,7 +585,7 @@ func (h *ScopeHost) RequestPermission(name string) (string, error) {
 		})
 	})
 	if !posted {
-		return "unknown", errors.New("desktop scope disposed")
+		return "unknown", errors.New("host scope disposed")
 	}
 	select {
 	case st := <-ch:
@@ -453,7 +612,7 @@ func (h *ScopeHost) OpenPermissionSettings(name string) (bool, error) {
 		})
 	})
 	if !posted {
-		return false, errors.New("desktop scope disposed")
+		return false, errors.New("host scope disposed")
 	}
 	select {
 	case opened := <-ch:
@@ -464,8 +623,8 @@ func (h *ScopeHost) OpenPermissionSettings(name string) (bool, error) {
 }
 
 func (h *ScopeHost) OpenURL(u string) (bool, error) {
-	if err := core.CheckURL(u); err != nil {
-		return false, err
+	if !host.AllowedURL(u) {
+		return false, fmt.Errorf("URL scheme not allowed")
 	}
 	ops, err := h.getOps()
 	if err != nil {
@@ -478,7 +637,7 @@ func (h *ScopeHost) OpenURL(u string) (bool, error) {
 		})
 	})
 	if !posted {
-		return false, errors.New("desktop scope disposed")
+		return false, errors.New("host scope disposed")
 	}
 	select {
 	case opened := <-ch:
@@ -500,7 +659,7 @@ func (h *ScopeHost) ClipboardRead() (string, error) {
 		})
 	})
 	if !posted {
-		return "", errors.New("desktop scope disposed")
+		return "", errors.New("host scope disposed")
 	}
 	select {
 	case text := <-ch:
@@ -510,7 +669,6 @@ func (h *ScopeHost) ClipboardRead() (string, error) {
 	}
 }
 
-// ClipboardWrite writes text via NSGo's clipboard service.
 func (h *ScopeHost) ClipboardWrite(text string) error {
 	ops, err := h.getOps()
 	if err != nil {
@@ -525,7 +683,7 @@ func (h *ScopeHost) ClipboardWrite(text string) error {
 		ch <- ops.setClipboard(text)
 	})
 	if !posted {
-		return errors.New("desktop scope disposed")
+		return errors.New("host scope disposed")
 	}
 	select {
 	case err := <-ch:
@@ -558,7 +716,7 @@ func (h *ScopeHost) KeepAwake(on bool) error {
 		done <- struct{}{}
 	})
 	if !posted {
-		return errors.New("desktop scope disposed")
+		return errors.New("host scope disposed")
 	}
 	select {
 	case <-done:
@@ -568,6 +726,691 @@ func (h *ScopeHost) KeepAwake(on bool) error {
 	}
 }
 
+// --- DeviceBackend ---
+
+func (h *ScopeHost) DeviceStatus() (host.DeviceStatus, error) {
+	ops, err := h.getOps()
+	if err != nil {
+		return host.DeviceStatus{}, err
+	}
+	if ops.deviceStatus == nil {
+		return host.DeviceStatus{Platform: host.CurrentPlatform(), Connected: true, Network: "unknown", Foreground: true}, nil
+	}
+	ch := make(chan host.DeviceStatus, 1)
+	if !ops.post(func() { ch <- ops.deviceStatus() }) {
+		return host.DeviceStatus{}, errors.New("host scope disposed")
+	}
+	select {
+	case st := <-ch:
+		return st, nil
+	case <-time.After(h.timeout):
+		return host.DeviceStatus{}, errors.New("deviceStatus timed out")
+	}
+}
+
+func (h *ScopeHost) SetStatusBar(mode string, immersive *bool) error {
+	ops, err := h.getOps()
+	if err != nil {
+		return err
+	}
+	if ops.setStatusBar == nil {
+		return nil
+	}
+	done := make(chan struct{}, 1)
+	if !ops.post(func() {
+		ops.setStatusBar(mode, immersive)
+		done <- struct{}{}
+	}) {
+		return errors.New("host scope disposed")
+	}
+	select {
+	case <-done:
+		return nil
+	case <-time.After(h.timeout):
+		return errors.New("setStatusBar timed out")
+	}
+}
+
+func (h *ScopeHost) PlayHaptic(style string) error {
+	ops, err := h.getOps()
+	if err != nil {
+		return err
+	}
+	if ops.playHaptic == nil {
+		return nil
+	}
+	done := make(chan struct{}, 1)
+	if !ops.post(func() {
+		ops.playHaptic(style)
+		done <- struct{}{}
+	}) {
+		return errors.New("host scope disposed")
+	}
+	select {
+	case <-done:
+		return nil
+	case <-time.After(h.timeout):
+		return errors.New("playHaptic timed out")
+	}
+}
+
+func (h *ScopeHost) HideKeyboard() error {
+	ops, err := h.getOps()
+	if err != nil {
+		return err
+	}
+	if ops.dismissKeyboard == nil {
+		return nil
+	}
+	done := make(chan struct{}, 1)
+	if !ops.post(func() {
+		ops.dismissKeyboard()
+		done <- struct{}{}
+	}) {
+		return errors.New("host scope disposed")
+	}
+	select {
+	case <-done:
+		return nil
+	case <-time.After(h.timeout):
+		return errors.New("hideKeyboard timed out")
+	}
+}
+
+func (h *ScopeHost) ExitApp() error {
+	ops, err := h.getOps()
+	if err != nil {
+		return err
+	}
+	if ops.exitApp == nil {
+		return nil
+	}
+	done := make(chan struct{}, 1)
+	if !ops.post(func() {
+		ops.exitApp()
+		done <- struct{}{}
+	}) {
+		return errors.New("host scope disposed")
+	}
+	select {
+	case <-done:
+		return nil
+	case <-time.After(h.timeout):
+		return errors.New("exitApp timed out")
+	}
+}
+
+func (h *ScopeHost) Locate() (host.LocationResult, error) {
+	ops, err := h.getOps()
+	if err != nil {
+		return host.LocationResult{}, err
+	}
+	if ops.locate == nil {
+		return host.LocationResult{}, errors.New("location unavailable")
+	}
+	// Request location permission first if not yet granted.
+	if st, pErr := h.PermissionStatus("location"); pErr == nil && st == "not-asked" {
+		_, _ = h.RequestPermission("location")
+	}
+	type res struct {
+		fix core.LocationFix
+		err error
+	}
+	ch := make(chan res, 1)
+	if !ops.post(func() {
+		ops.locate(func(fix core.LocationFix, err error) {
+			ch <- res{fix: fix, err: err}
+		})
+	}) {
+		return host.LocationResult{}, errors.New("host scope disposed")
+	}
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			return host.LocationResult{}, r.err
+		}
+		acc := 0.0
+		if r.fix.HorizontalAccuracy.Valid {
+			acc = r.fix.HorizontalAccuracy.Value
+		}
+		return host.LocationResult{
+			Latitude:  r.fix.Latitude,
+			Longitude: r.fix.Longitude,
+			Accuracy:  acc,
+		}, nil
+	case <-time.After(locationCallTimeout):
+		return host.LocationResult{}, errors.New("location timed out")
+	}
+}
+
+// --- MediaPickerBackend ---
+
+func (h *ScopeHost) PickImages(req host.PickImagesRequest) ([]host.PickedFileInfo, error) {
+	ops, err := h.getOps()
+	if err != nil {
+		return nil, err
+	}
+	if ops.pickImages == nil {
+		return nil, errors.New("image picker unavailable")
+	}
+	store, err := h.getPickedStore()
+	if err != nil {
+		return nil, err
+	}
+	ch := make(chan []core.PickedFile, 1)
+	if !ops.post(func() {
+		ops.pickImages(core.PickOptions{
+			Multiple:     req.Multiple,
+			Limit:        req.Limit,
+			MaxDimension: req.MaxDimension,
+			Quality:      req.Quality,
+		}, func(files []core.PickedFile) {
+			ch <- files
+		})
+	}) {
+		return nil, errors.New("host scope disposed")
+	}
+	select {
+	case picked := <-ch:
+		out := make([]host.PickedFileInfo, 0, len(picked))
+		for _, pf := range picked {
+			if pf.TooLarge > 0 && len(pf.Data) == 0 {
+				return nil, fmt.Errorf("image %q exceeds size limit (%d bytes)", pf.Name, pf.TooLarge)
+			}
+			if len(pf.Data) == 0 {
+				continue
+			}
+			info, err := store.Register(appserver.PickedEntry{
+				Name: pf.Name,
+				MIME: pf.MIME,
+				Data: pf.Data,
+			})
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, info)
+		}
+		return out, nil
+	case <-time.After(interactiveCallTimeout):
+		return nil, errors.New("pickImages timed out")
+	}
+}
+
+func (h *ScopeHost) PickFiles(req host.PickFilesRequest) ([]host.PickedFileInfo, error) {
+	ops, err := h.getOps()
+	if err != nil {
+		return nil, err
+	}
+	if ops.pickFiles == nil {
+		return nil, errors.New("file picker unavailable")
+	}
+	store, err := h.getPickedStore()
+	if err != nil {
+		return nil, err
+	}
+	type res struct {
+		files []core.File
+		err   error
+	}
+	ch := make(chan res, 1)
+	if !ops.post(func() {
+		ops.pickFiles(core.PickFilesOptions{
+			Multiple: req.Multiple,
+			Limit:    req.Limit,
+			Types:    req.Types,
+			Title:    req.Title,
+		}, func(files []core.File, err error) {
+			ch <- res{files: files, err: err}
+		})
+	}) {
+		return nil, errors.New("host scope disposed")
+	}
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			return nil, r.err
+		}
+		out := make([]host.PickedFileInfo, 0, len(r.files))
+		for _, f := range r.files {
+			entry := appserver.PickedEntry{
+				Name:      f.Name,
+				MIME:      f.MIME,
+				Path:      f.Path,
+				Temporary: f.Temporary,
+				Size:      f.Size,
+			}
+			if entry.Path == "" && f.Opener != nil {
+				rc, err := f.Open()
+				if err != nil {
+					return nil, err
+				}
+				data, err := io.ReadAll(io.LimitReader(rc, 64<<20))
+				_ = rc.Close()
+				if err != nil {
+					return nil, err
+				}
+				entry.Data = data
+			}
+			info, err := store.Register(entry)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, info)
+		}
+		return out, nil
+	case <-time.After(interactiveCallTimeout):
+		return nil, errors.New("pickFiles timed out")
+	}
+}
+
+func (h *ScopeHost) TakePhoto(req host.TakePhotoRequest) (*host.PickedFileInfo, error) {
+	ops, err := h.getOps()
+	if err != nil {
+		return nil, err
+	}
+	if ops.takePhoto == nil {
+		return nil, errors.New("camera capture unavailable")
+	}
+	store, err := h.getPickedStore()
+	if err != nil {
+		return nil, err
+	}
+	type res struct {
+		photo *core.PickedFile
+		err   error
+	}
+	ch := make(chan res, 1)
+	if !ops.post(func() {
+		ops.takePhoto(core.PhotoOptions{
+			MaxDimension: req.MaxDimension,
+			Quality:      req.Quality,
+		}, func(photo *core.PickedFile, err error) {
+			ch <- res{photo: photo, err: err}
+		})
+	}) {
+		return nil, errors.New("host scope disposed")
+	}
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			return nil, r.err
+		}
+		if r.photo == nil || len(r.photo.Data) == 0 {
+			return nil, nil
+		}
+		info, err := store.Register(appserver.PickedEntry{
+			Name: r.photo.Name,
+			MIME: r.photo.MIME,
+			Data: r.photo.Data,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &info, nil
+	case <-time.After(interactiveCallTimeout):
+		return nil, errors.New("takePhoto timed out")
+	}
+}
+
+// --- AppUpdateBackend ---
+
+func (h *ScopeHost) CanInstallPackages() (bool, error) {
+	ops, err := h.getOps()
+	if err != nil {
+		return false, err
+	}
+	if ops.canInstallPackages == nil {
+		return false, nil
+	}
+	ch := make(chan bool, 1)
+	if !ops.post(func() {
+		ops.canInstallPackages(func(allowed bool) { ch <- allowed })
+	}) {
+		return false, errors.New("host scope disposed")
+	}
+	select {
+	case ok := <-ch:
+		return ok, nil
+	case <-time.After(h.timeout):
+		return false, errors.New("canInstallPackages timed out")
+	}
+}
+
+func (h *ScopeHost) OpenInstallSettings() (bool, error) {
+	ops, err := h.getOps()
+	if err != nil {
+		return false, err
+	}
+	if ops.openInstallSettings == nil {
+		return false, nil
+	}
+	ch := make(chan bool, 1)
+	if !ops.post(func() {
+		ops.openInstallSettings(func(opened bool) { ch <- opened })
+	}) {
+		return false, errors.New("host scope disposed")
+	}
+	select {
+	case ok := <-ch:
+		return ok, nil
+	case <-time.After(h.timeout):
+		return false, errors.New("openInstallSettings timed out")
+	}
+}
+
+func (h *ScopeHost) DownloadAndInstallAPK(downloadURL, md5Hex string, onProgress func(host.AppUpdateProgress)) error {
+	ops, err := h.getOps()
+	if err != nil {
+		return err
+	}
+	if ops.installPackage == nil {
+		return errors.New("APK installation is only supported on Android")
+	}
+	cacheRoot := os.TempDir()
+	if ops.cacheDir != nil {
+		chDir := make(chan string, 1)
+		if ops.post(func() { chDir <- ops.cacheDir() }) {
+			select {
+			case d := <-chDir:
+				if strings.TrimSpace(d) != "" {
+					cacheRoot = d
+				}
+			case <-time.After(h.timeout):
+			}
+		}
+	}
+	if err := os.MkdirAll(cacheRoot, 0o755); err != nil {
+		return err
+	}
+	apkPath := filepath.Join(cacheRoot, "amadeus-update.apk")
+
+	ctx, cancel := context.WithTimeout(context.Background(), interactiveCallTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download APK failed: HTTP %d", resp.StatusCode)
+	}
+
+	tmpPath := apkPath + ".part"
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	hasher := md5.New()
+	total := resp.ContentLength
+	var written int64
+	lastPct := -1
+	buf := make([]byte, 32*1024)
+	for {
+		n, rErr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, wErr := f.Write(buf[:n]); wErr != nil {
+				_ = f.Close()
+				_ = os.Remove(tmpPath)
+				return wErr
+			}
+			_, _ = hasher.Write(buf[:n])
+			written += int64(n)
+			if onProgress != nil {
+				pct := 0
+				if total > 0 {
+					pct = int((written * 100) / total)
+					if pct > 100 {
+						pct = 100
+					}
+				}
+				if pct != lastPct {
+					lastPct = pct
+					onProgress(host.AppUpdateProgress{Percent: pct, Bytes: written, Total: total})
+				}
+			}
+		}
+		if rErr == io.EOF {
+			break
+		}
+		if rErr != nil {
+			_ = f.Close()
+			_ = os.Remove(tmpPath)
+			return rErr
+		}
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if want := strings.ToLower(strings.TrimSpace(md5Hex)); want != "" {
+		got := hex.EncodeToString(hasher.Sum(nil))
+		if got != want {
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("APK MD5 mismatch: got %s want %s", got, want)
+		}
+	}
+	if err := os.Rename(tmpPath, apkPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+
+	type installRes struct {
+		started bool
+		err     error
+	}
+	ch := make(chan installRes, 1)
+	if !ops.post(func() {
+		ops.installPackage(apkPath, func(started bool, iErr error) {
+			ch <- installRes{started: started, err: iErr}
+		})
+	}) {
+		return errors.New("host scope disposed")
+	}
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			return r.err
+		}
+		if !r.started {
+			return errors.New("system package installer did not start")
+		}
+		return nil
+	case <-time.After(h.timeout):
+		return errors.New("installPackage timed out")
+	}
+}
+
+// --- AndroidHostBackend (delegates to internal/platform.NativeBridge) ---
+
+func (h *ScopeHost) HasAndroidHost() bool {
+	nb := h.getNativeBridge()
+	return nb != nil && nb.HasEmbeddedHost()
+}
+
+func (h *ScopeHost) callAndroidHost(method string, payload any, dst any) error {
+	nb := h.getNativeBridge()
+	if nb == nil {
+		return errors.New("android host bridge unavailable")
+	}
+	type res struct {
+		raw []byte
+		err error
+	}
+	ch := make(chan res, 1)
+	nb.CallHostJSON(method, payload, func(raw []byte, err error) {
+		ch <- res{raw: raw, err: err}
+	})
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			return r.err
+		}
+		if dst != nil && len(r.raw) > 0 {
+			return json.Unmarshal(r.raw, dst)
+		}
+		return nil
+	case <-time.After(h.timeout):
+		return fmt.Errorf("%s timed out", method)
+	}
+}
+
+func (h *ScopeHost) AlarmSync(alarms []host.AlarmRecord) (host.AlarmCapabilities, error) {
+	var out host.AlarmCapabilities
+	if !h.HasAndroidHost() {
+		return out, nil
+	}
+	err := h.callAndroidHost("alarm.sync", map[string]any{"alarms": alarms}, &out)
+	return out, err
+}
+
+func (h *ScopeHost) AlarmCapabilities() (host.AlarmCapabilities, error) {
+	var out host.AlarmCapabilities
+	if !h.HasAndroidHost() {
+		return out, nil
+	}
+	err := h.callAndroidHost("alarm.capabilities", nil, &out)
+	return out, err
+}
+
+func (h *ScopeHost) OpenExactAlarmSettings() error {
+	if !h.HasAndroidHost() {
+		return nil
+	}
+	return h.callAndroidHost("alarm.openExactSettings", nil, nil)
+}
+
+func (h *ScopeHost) OpenFullScreenIntentSettings() error {
+	if !h.HasAndroidHost() {
+		return nil
+	}
+	return h.callAndroidHost("alarm.openFullScreenSettings", nil, nil)
+}
+
+func (h *ScopeHost) ConsumePendingCall() (*host.IncomingCallPayload, error) {
+	nb := h.getNativeBridge()
+	if nb == nil {
+		return &host.IncomingCallPayload{Pending: false}, nil
+	}
+	if pending := nb.ConsumePendingCall(); pending != nil {
+		return &host.IncomingCallPayload{
+			Pending: true,
+			Message: pending.Message,
+			Source:  pending.Source,
+			AlarmID: pending.AlarmID,
+		}, nil
+	}
+	return &host.IncomingCallPayload{Pending: false}, nil
+}
+
+func (h *ScopeHost) AudioBgStartBackground() (host.AudioBgStatus, error) {
+	var out host.AudioBgStatus
+	if !h.HasAndroidHost() {
+		return out, nil
+	}
+	err := h.callAndroidHost("audioBg.startBackground", nil, &out)
+	return out, err
+}
+
+func (h *ScopeHost) AudioBgStopBackground() (host.AudioBgStatus, error) {
+	var out host.AudioBgStatus
+	if !h.HasAndroidHost() {
+		return out, nil
+	}
+	err := h.callAndroidHost("audioBg.stopBackground", nil, &out)
+	return out, err
+}
+
+func (h *ScopeHost) AudioBgActivateCapture() (host.AudioBgStatus, error) {
+	var out host.AudioBgStatus
+	if !h.HasAndroidHost() {
+		return out, nil
+	}
+	err := h.callAndroidHost("audioBg.activateCapture", nil, &out)
+	return out, err
+}
+
+func (h *ScopeHost) AudioBgDeactivateCapture() (host.AudioBgStatus, error) {
+	var out host.AudioBgStatus
+	if !h.HasAndroidHost() {
+		return out, nil
+	}
+	err := h.callAndroidHost("audioBg.deactivateCapture", nil, &out)
+	return out, err
+}
+
+func (h *ScopeHost) AudioBgGetStatus() (host.AudioBgStatus, error) {
+	var out host.AudioBgStatus
+	if !h.HasAndroidHost() {
+		return out, nil
+	}
+	err := h.callAndroidHost("audioBg.getStatus", nil, &out)
+	return out, err
+}
+
+func (h *ScopeHost) AudioBgWasServiceKilled() (bool, error) {
+	if !h.HasAndroidHost() {
+		return false, nil
+	}
+	var out struct {
+		Killed bool `json:"killed"`
+	}
+	err := h.callAndroidHost("audioBg.wasServiceKilled", nil, &out)
+	return out.Killed, err
+}
+
+func (h *ScopeHost) AudioBgIsBatteryOptimizationExempt() (bool, error) {
+	if !h.HasAndroidHost() {
+		return false, nil
+	}
+	var out struct {
+		Exempt bool `json:"exempt"`
+	}
+	err := h.callAndroidHost("audioBg.isBatteryOptimizationExempt", nil, &out)
+	return out.Exempt, err
+}
+
+func (h *ScopeHost) AudioBgRequestBatteryOptimizationExemption() (host.AudioBgStatus, error) {
+	var out host.AudioBgStatus
+	if !h.HasAndroidHost() {
+		return out, nil
+	}
+	err := h.callAndroidHost("audioBg.requestBatteryExemption", nil, &out)
+	return out, err
+}
+
+func (h *ScopeHost) AudioBgGetOemProfile() (host.OemProfile, error) {
+	fallback := host.OemProfile{Vendor: "other"}
+	if !h.HasAndroidHost() {
+		return fallback, nil
+	}
+	var out host.OemProfile
+	if err := h.callAndroidHost("audioBg.getOemProfile", nil, &out); err != nil {
+		return fallback, nil
+	}
+	if out.Vendor == "" {
+		out.Vendor = "other"
+	}
+	return out, nil
+}
+
+func (h *ScopeHost) AudioBgOpenManufacturerBatterySettings() error {
+	if !h.HasAndroidHost() {
+		return nil
+	}
+	return h.callAndroidHost("audioBg.openManufacturerBattery", nil, nil)
+}
+
+func (h *ScopeHost) AudioBgOpenBackgroundPopupSettings() error {
+	if !h.HasAndroidHost() {
+		return nil
+	}
+	return h.callAndroidHost("audioBg.openPopupSettings", nil, nil)
+}
+
 func (h *ScopeHost) Capabilities() host.CapabilitiesSnapshot {
 	if h.capsFn != nil {
 		return h.capsFn()
@@ -575,10 +1418,8 @@ func (h *ScopeHost) Capabilities() host.CapabilitiesSnapshot {
 	return host.CapabilitiesSnapshot{Version: host.FormatVersion, Platform: host.CurrentPlatform()}
 }
 
-// buildCapabilitiesSnapshot is a pure helper constructing the full
-// CapabilitiesSnapshot from current config, reminders, MCP state, and cached permissions.
 func buildCapabilitiesSnapshot(
-	platform string,
+	platformName string,
 	sc config.SystemCapabilities,
 	remindersCount int,
 	nextAt string,
@@ -588,8 +1429,8 @@ func buildCapabilitiesSnapshot(
 	perms map[string]string,
 	trayVisible bool,
 ) host.CapabilitiesSnapshot {
-	if platform == "" {
-		platform = host.CurrentPlatform()
+	if platformName == "" {
+		platformName = host.CurrentPlatform()
 	}
 	pCopy := make(map[string]string, len(allPermissionNames))
 	for _, k := range allPermissionNames {
@@ -600,15 +1441,12 @@ func buildCapabilitiesSnapshot(
 		}
 	}
 	notifPerm := pCopy["notifications"]
-	// Permissions not yet queried stay "unknown" rather than being reported as
-	// not-gated/unavailable; NSGo reports not-gated itself on platforms without
-	// the permission.
 	screenPerm := pCopy["screenRecording"]
 	inputPerm := pCopy["accessibility"]
 
 	return host.CapabilitiesSnapshot{
 		Version:  host.FormatVersion,
-		Platform: platform,
+		Platform: platformName,
 		Capabilities: host.CapabilitiesMap{
 			ScreenCapture: host.ScreenCaptureCap{
 				Supported:           false,
@@ -620,7 +1458,7 @@ func buildCapabilitiesSnapshot(
 				JPEGQuality:         sc.ScreenCapture.JPEGQuality,
 				AutoIncludeInVision: sc.ScreenCapture.AutoIncludeInVision,
 				Mode:                sc.ScreenCapture.Mode,
-				Reason:              "P3-P1 未交付",
+				Reason:              "P4-2 未交付",
 			},
 			InputControl: host.InputControlCap{
 				Supported:           false,
@@ -628,7 +1466,7 @@ func buildCapabilitiesSnapshot(
 				Permission:          inputPerm,
 				Hotkey:              sc.InputControl.Hotkey,
 				HotkeyState:         "unsupported",
-				Reason:              "P3-P2 未交付",
+				Reason:              "P4-2 未交付",
 				MaxActionsPerMinute: sc.InputControl.MaxActionsPerMinute,
 				Scope:               sc.InputControl.Scope,
 				ConfirmDangerous:    sc.InputControl.ConfirmDangerous,
@@ -664,7 +1502,6 @@ func buildCapabilitiesSnapshot(
 	}
 }
 
-// reminderMCPAdapter adapts *system.ReminderService to mcp.ReminderBackend.
 type reminderMCPAdapter struct {
 	svc *system.ReminderService
 }
@@ -712,45 +1549,29 @@ func toMCPReminderItem(r system.Reminder) mcp.ReminderItem {
 	}
 }
 
-// mcpProbeState is the immutable snapshot of the built-in MCP server state
-// published by shellSystemHost (written under mu, read from any goroutine).
 type mcpProbeState struct {
 	initialized bool
 	lastErr     string
 }
 
-// shellSystemHost wires appserver.SystemHost to config persistence, reminders,
-// built-in MCP server, and ScopeHost.
 type shellSystemHost struct {
-	provider config.LocalConfigProvider
-	// capsHolder is the single published capabilities snapshot (revision +
-	// capabilities). It is the only capabilities source: the MCP server's
-	// Capture, its mcp.enabled, the per-tool reminder gate and the reminders
-	// master switch all resolve it with one Load per operation.
-	capsHolder  *atomic.Pointer[capabilitiesState]
-	reminders   *system.ReminderService
-	mcpRegistry *mcp.Registry
-	mcpServer   *mcp.Server
-	mcpClient   *mcp.Client
-	scopeHost   *ScopeHost
-	platform    string
-	// configInvalid is set when the local config exists but could not be
-	// parsed/validated at startup: capability and reminder writes are refused
-	// (and reminders are not loaded/started) until the file is fixed; the
-	// fixed config is picked up on the next app restart.
+	provider      config.LocalConfigProvider
+	capsHolder    *atomic.Pointer[capabilitiesState]
+	reminders     *system.ReminderService
+	mcpRegistry   *mcp.Registry
+	mcpServer     *mcp.Server
+	mcpClient     *mcp.Client
+	scopeHost     *ScopeHost
+	platform      string
 	configInvalid bool
 	configProblem string
 
-	// mcpState is the published MCP snapshot (initialized/lastErr); every
-	// reader (Capabilities, bridge, HTTP handlers) loads the pointer and never
-	// touches the mutable fields directly. Written under mu.
 	mcpState atomic.Pointer[mcpProbeState]
 
 	mu     sync.Mutex
 	bridge atomic.Pointer[host.Bridge]
 }
 
-// MCPState returns the last published MCP probe state.
 func (s *shellSystemHost) MCPState() (initialized bool, lastErr string) {
 	if st := s.mcpState.Load(); st != nil {
 		return st.initialized, st.lastErr
@@ -758,23 +1579,11 @@ func (s *shellSystemHost) MCPState() (initialized bool, lastErr string) {
 	return false, ""
 }
 
-// setMCPState publishes a new MCP probe state (caller holds mu or is the only
-// writer during construction).
 func (s *shellSystemHost) setMCPState(initialized bool, lastErr string) {
 	s.mcpState.Store(&mcpProbeState{initialized: initialized, lastErr: lastErr})
 }
 
 var _ appserver.SystemHost = (*shellSystemHost)(nil)
-
-// emitReminderChanged is installed in main once the system host exists; the
-// reminder service's OnChange callback calls it to notify an open page.
-var emitReminderChanged = func([]system.Reminder) {}
-
-// emitReminderDeliveryFailed is installed in main once the system host exists;
-// the reminder service calls it when a reminder's notification could not be
-// shown (§5.1 fallback to a page toast). It carries only a generic signal: the
-// reminder ID is not sent (outbound events have no origin boundary).
-var emitReminderDeliveryFailed = func(id string) {}
 
 func (s *shellSystemHost) currentCaps() config.SystemCapabilities {
 	if p := s.capsHolder.Load(); p != nil {
@@ -783,8 +1592,6 @@ func (s *shellSystemHost) currentCaps() config.SystemCapabilities {
 	return config.DefaultSystemCapabilities()
 }
 
-// publishCaps stores the next capabilities snapshot as ONE atomic publish
-// (caller holds s.mu). Revision and content are never published separately.
 func (s *shellSystemHost) publishCaps(next config.SystemCapabilities) *capabilitiesState {
 	if s.capsHolder == nil {
 		return nil
@@ -838,33 +1645,22 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 		s.mu.Unlock()
 		return host.CapabilitiesSnapshot{}, err
 	}
-	// Persist first: if the config file cannot be written, fail the request so
-	// the UI does not show "saved" while the value would be lost on restart.
-	if err := s.provider.SaveSystemCapabilities(next); err != nil {
-		s.mu.Unlock()
-		return host.CapabilitiesSnapshot{}, fmt.Errorf("save systemCapabilities: %w", err)
+	// Persist only when local config file already exists (in cloud-only mode
+	// without a local config.json, keep capabilities live in memory).
+	if path, pErr := s.provider.ResolvedPath(); pErr == nil {
+		if _, statErr := os.Stat(path); statErr == nil {
+			if err := s.provider.SaveSystemCapabilities(next); err != nil {
+				s.mu.Unlock()
+				return host.CapabilitiesSnapshot{}, fmt.Errorf("save systemCapabilities: %w", err)
+			}
+		}
 	}
-	// One atomic publish: revision and capabilities travel together, so an
-	// MCP request that pinned the previous snapshot keeps seeing the previous
-	// capabilities (and revision) for its whole duration — it can never pair
-	// mcp.enabled from one publish with tool gates from the next.
 	s.publishCaps(next)
 	init, lastErr := s.probeMcp()
 	s.setMCPState(init, lastErr)
-	// The reminders master switch is an input to the scheduler. Reconcile it
-	// while still holding s.mu (the order of concurrent PUTs is the order of
-	// their publishes): the service re-reads the published state itself, so a
-	// stale boolean can never be applied out of order.
 	if s.reminders != nil {
 		s.reminders.ReconcileEnabled()
 	}
-	// Record the visible tool set of THIS published generation while still
-	// holding s.mu (review-r8 B1): the capture (Capture callback + gates, run
-	// outside the Server mutex and without taking any lock this host holds)
-	// and the record happen in one call, so consecutive publishes cannot
-	// interleave and the recorded hash is always the visible state of the
-	// latest publish. The announcement is deferred: listeners run only after
-	// s.mu is released (finish below), never under the shell lock.
 	publish := mcp.PublishCommit{}
 	if s.mcpServer != nil {
 		publish = s.mcpServer.CommitPublish()
@@ -875,16 +1671,10 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 	}
 	publish.Finish()
 	snap := s.Capabilities()
-	// Outbound events carry no data (invalidation only): they go to whatever
-	// document the WebView currently shows and have no origin boundary.
 	s.emit("system.capabilities", map[string]any{"changed": true})
 	return snap, nil
 }
 
-// probeMcp reports the live state of the shared built-in MCP client (the same
-// client sessions use): whether the handshake succeeded, and the last error
-// recorded for it (cleared once the handshake metadata is present). Caller
-// holds mu.
 func (s *shellSystemHost) probeMcp() (initialized bool, lastErr string) {
 	if s.mcpClient == nil {
 		return s.MCPState()
@@ -896,8 +1686,6 @@ func (s *shellSystemHost) probeMcp() (initialized bool, lastErr string) {
 	return true, ""
 }
 
-// setBridge registers the WebView bridge so capability changes can be pushed to
-// an open page as native events.
 func (s *shellSystemHost) setBridge(b *host.Bridge) {
 	s.bridge.Store(b)
 }
@@ -908,22 +1696,14 @@ func (s *shellSystemHost) emit(event string, data any) {
 	}
 }
 
-// emitRemindersChanged pushes an invalidation signal (no reminder content) to
-// the page as a "reminder.changed" event; the page reloads the list over HTTP.
-// The reminder list (titles/bodies/times) is never pushed to the WebView: the
-// outbound event has no origin boundary, so it must stay content-free.
 func (s *shellSystemHost) emitRemindersChanged(list []system.Reminder) {
 	s.emit("reminder.changed", map[string]any{"total": len(list)})
 }
 
-// emitDeliveryFailed pushes a content-free "reminder.deliveryFailed" signal so
-// the page can show a generic failure toast (no reminder title/body/ID is sent).
 func (s *shellSystemHost) emitDeliveryFailed(string) {
 	s.emit("reminder.deliveryFailed", map[string]any{"failed": true})
 }
 
-// remindersDisabledByConfig reports why reminder writes are refused while the
-// local config is invalid (the reminder storage is not touched in that state).
 func (s *shellSystemHost) remindersDisabledByConfig() error {
 	if s.configInvalid {
 		return fmt.Errorf("local config is invalid (%s): fix the file and restart the app before changing reminders", s.configProblem)
@@ -959,7 +1739,6 @@ func (s *shellSystemHost) DeleteReminder(id string) error {
 	return s.reminders.Delete(id)
 }
 
-// RetryReminder re-delivers a failed reminder without changing its schedule.
 func (s *shellSystemHost) RetryReminder(id string) (system.Reminder, error) {
 	if err := s.remindersDisabledByConfig(); err != nil {
 		return system.Reminder{}, err
@@ -969,7 +1748,7 @@ func (s *shellSystemHost) RetryReminder(id string) (system.Reminder, error) {
 
 func (s *shellSystemHost) RequestPermission(name string) (string, error) {
 	if s.scopeHost == nil {
-		return "unavailable", errors.New("desktop host unavailable")
+		return "unavailable", errors.New("host unavailable")
 	}
 	return s.scopeHost.RequestPermission(name)
 }

@@ -1,0 +1,153 @@
+/**
+ * 设计令牌
+ *
+ * 色值不是设计出来的，是从两代 Amadeus 实机里量出来的：
+ *   old-amadeus  res/values/colors.xml → colorPrimary #000 / colorAccent #ffcf40
+ *   new-amadeus  前端全量用色统计     → #FFD700×79  #D4AF37×28  #1A1A1A×20
+ *                                        #03D5B7×8（唯一冷色）#DC143C×4（领带红）
+ *
+ * 规矩：金是唯一主色。需要层次靠明度和金的浓淡，不靠新色相。
+ * 青绿只表示「在线/成功」，绯红只表示「危险操作」，两者都不是配色。
+ */
+
+:root:where([data-am-app]) {
+  /* ── 底与面 ── */
+  --bg: #000000;              /* 屏幕底色，是纯黑不是深灰 */
+  --bg-bar: #0a0a0a;          /* 底部栏 / 实心金按钮上的字色 */
+  --bg-warm: #151310;         /* 暗金调氛围底：锁屏 / 头像位 / 取景框的 radial-gradient 起点 */
+  --surface: #121212;         /* 输入框、分段控件等内凹面 */
+  --surface-card: #1a1a1a;    /* 卡片面 */
+  --line: #2a2a2a;            /* 默认描边、分割线、关闭态轨道 */
+  --line-gold: #3a3524;       /* 金调描边：强调容器、虚线提示框、AI 气泡 */
+
+  /* ── 金（唯一主色）── */
+  --gold: #ffd700;
+  --gold-hi: #ffe455;         /* 渐变顶端 */
+  --gold-lo: #c9a227;         /* 渐变底端 */
+  --gold-dim: #d4af37;        /* 暗金：分组小标题、次级按钮 */
+  --amber: #ffc412;           /* 数值与仪表专用：金额、积分、时间、调用次数 */
+
+  /* ── 语义色（不是配色）── */
+  --teal: #03d5b7;            /* 在线 / 成功 / 已连接 */
+  --crimson: #dc143c;         /* 挂断 / 删除 / 退出 / 需确认 */
+
+  /* ── 字 ── */
+  --text: #ebebeb;            /* 主文字 */
+  --text-hi: #ffffff;         /* 她的对白、锁屏时钟、来电姓名 */
+  --text-2: #8a8578;          /* 次级说明。暖偏灰，不要冷灰 */
+  --text-3: #565244;          /* 三级 / 占位符 / 禁用 / 底注 */
+
+  /* ── 字体 ──
+     自托管而非 Google Fonts CDN：原生环境断网或墙内会静默回退，
+     那会让整个 HUD 的字距和 tabular-nums 全部失效。 */
+  --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace;
+  --font-sans: 'Noto Sans SC', 'PingFang SC', 'HarmonyOS Sans SC', system-ui, -apple-system, sans-serif;
+
+  /* ── 主 CTA 金渐变（设计稿里 8 处完全一致）── */
+  --grad-cta: linear-gradient(180deg, #ffe455 0%, #ffd700 55%, #c9a227 100%);
+
+  /* ── 辉光 ── */
+  --glow-btn: 0 0 22px rgba(255, 215, 0, 0.26);
+  --glow-btn-outline: 0 0 14px rgba(255, 215, 0, 0.14), inset 0 0 10px rgba(255, 215, 0, 0.05);
+  --glow-card: 0 0 16px rgba(255, 215, 0, 0.09);
+  --glow-dot: 0 0 8px rgba(255, 215, 0, 0.8);
+  --glow-dot-teal: 0 0 8px rgba(3, 213, 183, 0.8);
+  --shadow-subtitle: 0 -8px 24px rgba(0, 0, 0, 0.6);
+
+  /* ── 层级 ──
+     浮层的相对关系是硬约束：开机图 > 提示 > 弹窗 > 导航抽屉。
+     Toast 必须能盖住弹窗（弹窗里的操作也要能报错），
+     开机图必须盖住一切（冷启动时下面还在渲染）。 */
+  --z-drawer: 9000;
+  --z-dialog: 9998;
+  --z-toast: 9999;
+  --z-boot: 10000;
+
+  /* ── 时长 ──
+     只留两档：0.12~0.16s 的差异人眼分不出来，统一成 fast；
+     稍慢的进出场动画用 med。 */
+  --t-fast: 0.15s;
+  --t-med: 0.2s;
+
+  /* ── 圆角 ── */
+  --r-badge: 2px;
+  --r-card: 4px;
+  --r-chip: 14px;
+  --r-switch: 11px;
+  --r-pill: 22px;
+
+  /* ── 控件高度 ── */
+  --h-switch: 22px;
+  --h-input: 44px;
+  --h-btn: 46px;
+  --h-footnote: 56px;
+
+  /* ── 字距（等宽体一律带字距，中文正文不加）── */
+  --ls-hud: 0.16em;           /* HUD 标签默认 */
+  --ls-btn: 0.2em;            /* 按钮 */
+  --ls-section: 0.24em;       /* 分组小标题 */
+
+  color-scheme: dark;
+}
+
+/* App 内固定深色——这是产品的世界观，不是疏漏，所以不提供浅色变体。 */
+
+:where([data-am-app]) *,
+:where([data-am-app]) *::before,
+:where([data-am-app]) *::after {
+  box-sizing: border-box;
+}
+
+html:where([data-am-app]),
+:where([data-am-app]) body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
+}
+
+:where([data-am-app]) body {
+  /* WebView 覆盖整屏（StatusBar.overlaysWebView），安全区在这里全局让位。
+     输入区和列表底部依赖这里的 padding 避开手势条；固定浮层自行处理安全区。 */
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+:where([data-am-app]) #app {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 数字对齐：所有金额、时间、计数都要用 */
+:where([data-am-app]) .num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+:where([data-am-app]) button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+}
+
+:where([data-am-app]) :focus-visible {
+  outline: 1px solid var(--gold);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :where([data-am-app]) *,
+  :where([data-am-app]) *::before,
+  :where([data-am-app]) *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

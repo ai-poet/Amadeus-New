@@ -1,0 +1,1330 @@
+<script setup lang="ts">
+import { Check, CircleStop, Gift, ImageIcon, MessageSquare, Mic, Phone, SendHorizontal, Shirt, Sparkles, Square, X } from 'lucide-vue-next';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import { AmBackdrop, AmDialog, AmNavDrawer, AmStatusBar, AmStatusDot } from '@/app/components/am';
+import ChatMarkdown from '@/app/components/chat/ChatMarkdown.vue';
+import ImageLightbox from '@/app/components/chat/ImageLightbox.vue';
+import SingingOverlay from '@/app/components/stage/SingingOverlay.vue';
+import StageCanvas from '@/app/components/stage/StageCanvas.vue';
+import { useChatImage } from '@/app/composables/useChatImage';
+import { useStageScene } from '@/app/composables/useStageScene';
+import { useTypewriter } from '@/app/composables/useTypewriter';
+import { isSingingEmotion, prefersReducedMotion, type SkinId, type StageEngine } from '@/app/stage';
+import { stageBus } from '@/app/stage/bus';
+import { tapFeedback, toast } from '@/app/platform/feedback';
+import { MEDIA_UNAVAILABLE, mediaEntryDisabled, mediaInputsAvailable } from '@/app/platform/media';
+import { onBackButton } from '@/app/platform/navigation';
+import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
+import { useAmAuthStore } from '@/app/stores/auth';
+import { useAmChatStore } from '@/app/stores/chat';
+import { useAmDeviceStore } from '@/app/stores/device';
+import { useAmSkinStore } from '@/app/stores/skin';
+import {
+  bootStageSession,
+  buildLoginRedirectTarget,
+  closeGuestLogin,
+  createGuestGreetingRunner,
+  guestLoginOpen,
+  openGuestLogin,
+  shouldOpenGuestLoginOnKey,
+} from './stageGuest';
+
+const route = useRoute();
+const router = useRouter();
+const auth = useAmAuthStore();
+const chat = useAmChatStore();
+const device = useAmDeviceStore();
+const skin = useAmSkinStore();
+
+const isGuest = computed(() => !auth.isLoggedIn);
+
+const SKIN_OPTIONS: ReadonlyArray<{ id: SkinId; label: string }> = [
+  { id: 'default', label: '默认' },
+  { id: 'christmas', label: '圣诞' },
+];
+const skinPickerOpen = ref(false);
+const skinSaving = ref<SkinId | null>(null);
+const skinTriggerEl = ref<HTMLButtonElement | null>(null);
+const skinPanelEl = ref<HTMLElement | null>(null);
+const skinPanelTop = ref<number | null>(null);
+let offSkinBack: (() => void) | null = null;
+let skinRestoreFocus: HTMLElement | null = null;
+
+function openSkinPicker() {
+  if (isGuest.value) {
+    promptLogin();
+    return;
+  }
+  const rect = skinTriggerEl.value?.getBoundingClientRect();
+  // 按钮贴在屏幕右边中段：弹层开在按钮左侧、与按钮垂直居中对齐（限幅在视口内）
+  if (rect) {
+    const panelH = 168;
+    const top = Math.min(Math.max(12, Math.round(rect.top + rect.height / 2 - panelH / 2)), Math.max(12, window.innerHeight - panelH - 12));
+    skinPanelTop.value = top;
+  } else {
+    skinPanelTop.value = null;
+  }
+  skinPickerOpen.value = true;
+}
+
+function closeSkinPicker() {
+  if (skinSaving.value) return;
+  skinPickerOpen.value = false;
+}
+
+function onSkinPickerKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeSkinPicker();
+  }
+}
+
+watch(skinPickerOpen, async (open) => {
+  if (open) {
+    skinRestoreFocus = document.activeElement as HTMLElement | null;
+    offSkinBack = onBackButton(() => {
+      closeSkinPicker();
+      return true;
+    });
+    await nextTick();
+    skinPanelEl.value?.focus();
+  } else {
+    offSkinBack?.();
+    offSkinBack = null;
+    skinRestoreFocus?.focus?.();
+    skinRestoreFocus = null;
+  }
+});
+
+async function selectSkin(id: SkinId) {
+  if (skinSaving.value) return;
+  if (skin.effectiveSkin === id && skin.selection === id) {
+    skinPickerOpen.value = false;
+    return;
+  }
+  skinSaving.value = id;
+  try {
+    await skin.select(id);
+    void tapFeedback();
+    skinPickerOpen.value = false;
+  } catch (err) {
+    const message = err instanceof Error && err.message ? err.message : '换装失败，请稍后重试';
+    toast(message, 'error');
+  } finally {
+    skinSaving.value = null;
+  }
+}
+
+const draft = ref('');
+const previewSrc = ref('');
+const fieldEl = ref<HTMLTextAreaElement | null>(null);
+
+const singing = computed(() => isSingingEmotion(chat.emotion));
+const reducedMotion = prefersReducedMotion();
+
+/** 立绘引擎实例：StageCanvas ready 时拿到，用于重置闲置姿态计时 */
+let stageEngine: StageEngine | null = null;
+
+function onEngineReady(eng: StageEngine) {
+  stageEngine = eng;
+}
+
+const scene = useStageScene();
+// 显示偏好同样跟 bus：舞台设置页拨的开关要在这一屏生效
+const display = ref({ ...stageBus.display });
+let offDisplay: (() => void) | null = null;
+let offPrefs: (() => void) | null = null;
+const booting = ref(auth.isLoggedIn);
+const bootError = ref('');
+const guestSubtitle = ref('');
+
+function promptLogin() {
+  openGuestLogin();
+}
+
+function confirmGuestLogin() {
+  closeGuestLogin();
+  void router.push(buildLoginRedirectTarget(route.fullPath));
+}
+
+function onGuestGateKeydown(e: KeyboardEvent) {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!shouldOpenGuestLoginOnKey(e.key)) return;
+  e.preventDefault();
+  promptLogin();
+}
+
+const stateLabel = computed(() => {
+  switch (chat.connection) {
+    case 'connected': return '在线';
+    case 'connecting': return '连接中';
+    case 'handshaking': return '握手中';
+    case 'reconnecting': return '重连中';
+    case 'failed': return '已断开';
+    default: return '离线';
+  }
+});
+
+const stateTone = computed(() => {
+  if (chat.isConnected) return 'teal';
+  if (isGuest.value || chat.connection === 'closed' || chat.connection === 'failed') return 'off';
+  return 'gold';
+});
+
+/**
+ * 会话状态。连接态回答「通没通」，这里回答「她此刻在干什么」——
+ * 用户真正关心的是后者。没有进行中的动作时留空，不占位。
+ */
+const activityLabel = computed(() => {
+  if (!chat.isConnected) return '';
+  if (chat.recording) return '在听';
+  if (chat.speaking) return '在说';
+  // 消息已发出、回复还没来：没有这个态，等待期 HUD 一片空白
+  if (chat.awaitingReply) return '在想';
+  return '';
+});
+
+/**
+ * 设备标识。裸 MAC 又长又没意义，优先用别名；
+ * 没别名时只留后两段，够区分多台设备，也保住终端感。
+ */
+const deviceLabel = computed(() => {
+  const alias = device.activeDevice?.alias?.trim();
+  if (alias) return alias;
+  const mac = device.activeMac;
+  if (!mac) return '';
+  const parts = mac.split(':');
+  return parts.length > 2 ? `··${parts.slice(-2).join(':')}` : mac;
+});
+
+/** 字幕条显示她最近一句话；设置页可整体关掉（老版的 show_subtitles 开关） */
+const showSubtitles = ref(getPrefs().showSubtitles);
+
+/**
+ * 立即按当前角色从本地持久化缓存恢复消息，必要时后台补拉云端历史：
+ * 关闭应用/刷新页面/切出再回舞台屏时，首帧就能直接显示最新一条 AI 回复，
+ * 不必等待异步接口或 WebSocket 握手。访客模式不读本地/云端聊天记录。
+ */
+function hydrateAndSyncHistory(agentId?: string) {
+  if (isGuest.value) return;
+  const id = (agentId ?? device.activeAgentId ?? chat.agentId).trim();
+  if (id) {
+    chat.hydrate(id);
+    if (!chat.hasVisibleAssistant || chat.historySyncedAgentId !== id) {
+      void chat.syncCloudHistory(id);
+    }
+  } else if (!chat.hasVisibleAssistant) {
+    void chat.hydrateLocalSessionLog();
+  }
+}
+
+watch(
+  [isGuest, () => device.activeAgentId || chat.agentId],
+  ([guest, id]) => {
+    if (guest || !id) return;
+    hydrateAndSyncHistory(id);
+  },
+  { immediate: true },
+);
+
+watch(showSubtitles, (visible) => {
+  if (!visible) return;
+  hydrateAndSyncHistory();
+});
+
+const fullSubtitle = computed(() => {
+  if (!showSubtitles.value) return '';
+  return isGuest.value ? guestSubtitle.value : (chat.lastAssistant?.text || '');
+});
+
+/** 已连接或已有缓存字幕时不再闪现「正在接通…」占位文案 */
+const showBooting = computed(() => booting.value && !chat.isConnected && !fullSubtitle.value);
+
+/**
+ * 逐字上屏。服务端按句下发，直接绑就是整句往外蹦 ——
+ * 长句会把字幕条猛地撑开，读起来像卡了一下。
+ * 已完成/从缓存或历史恢复的回复直接全量上屏，避免关闭重开或切回页面时闪空重打。
+ */
+const subtitle = useTypewriter(() => fullSubtitle.value, {
+  enabled: () => !reducedMotion,
+  instant: () => !isGuest.value && Boolean(chat.lastAssistant && !chat.lastAssistant.pending),
+});
+
+/**
+ * 等回复期间字幕位只闪一个光标（对齐老版 webview 的 loading 光标）。
+ * 不这么做的话，字幕条会一直挂着她**上一句**回复 ——
+ * 你刚说完话，屏上还是上一轮的答案，看起来像她答非所问。
+ */
+const waitingCaret = computed(() => showSubtitles.value && chat.awaitingReply);
+
+/**
+ * 她占着这一轮：等回复或正在说。
+ * 对齐 webview 的发送↔停止互斥 —— 这期间输入区给的是「停止」而不是发送。
+ */
+const busy = computed(() => chat.awaitingReply || chat.speaking);
+const mediaDisabled = computed(() => mediaEntryDisabled(chat.isConnected));
+
+function mediaTitle(label: string): string {
+  return mediaInputsAvailable() ? label : `${label}：${MEDIA_UNAVAILABLE}`;
+}
+
+const { fileInput, processing, selectImage, openImagePicker, onPaste } = useChatImage(async (dataUrl) => {
+  // 选图、压缩期间连接状态可能改变，不能把未发送的图片当作成功。
+  if (!chat.isConnected) throw new Error('连接已断开，请重新连接后发图');
+  if (chat.speaking || chat.awaitingReply) chat.abort();
+  chat.sendImage(dataUrl, '');
+  await router.push({ name: 'history' });
+});
+
+function onStagePaste(event: ClipboardEvent) {
+  if (isGuest.value) {
+    event.preventDefault();
+    promptLogin();
+    return;
+  }
+  onPaste(event);
+}
+
+const guestRunner = createGuestGreetingRunner({
+  isGuest: () => isGuest.value,
+  onText: (text) => { guestSubtitle.value = text; },
+  onEmotion: (emotion) => { chat.emotion = emotion; },
+});
+
+onMounted(async () => {
+  offDisplay = stageBus.onDisplayChange((p) => {
+    display.value = { ...p };
+  });
+  offPrefs = onPrefsChange((p) => {
+    showSubtitles.value = p.showSubtitles;
+  });
+
+  // 预热 RINE 页 chunk：懒加载页首次进入的黑帧就是这一下的下载时间，
+  // 在舞台闲着的时候先取回来，点「记录」时零等待
+  void import('@/app/views/chat/HistoryView.vue');
+
+  // 会话生命周期在 chat store（App 级）：已登录时确保有会话且离开不断开；
+  // 未登录进入访客模式，不建 WS、不调后端，自动播放本地问候语。
+  const result = await bootStageSession({
+    isLoggedIn: auth.isLoggedIn,
+    ensureSession: () => chat.ensureSession(),
+    startGuestGreeting: () => {
+      void guestRunner.start();
+    },
+  });
+  bootError.value = result.bootError;
+  booting.value = result.booting;
+  if (result.bootError && !isGuest.value && !chat.hasVisibleAssistant) {
+    void chat.hydrateLocalSessionLog();
+  }
+});
+
+onBeforeUnmount(() => {
+  cancelLonerPress();
+  guestRunner.stop();
+  closeGuestLogin();
+  offSkinBack?.();
+  offSkinBack = null;
+  skinPickerOpen.value = false;
+  offDisplay?.();
+  offPrefs?.();
+});
+
+function send() {
+  if (isGuest.value) {
+    promptLogin();
+    return;
+  }
+  const t = draft.value.trim();
+  if (!t || !chat.isConnected) return;
+  if (chat.speaking || chat.awaitingReply) chat.abort();
+  chat.sendText(t);
+  draft.value = '';
+  stageEngine?.resetIdleTimer();
+}
+
+// ---------------------------------------------------------------- 多行输入框
+
+/** 多行输入框单行高（与 .stage__field 的 min-height 一致） */
+const FIELD_MIN_HEIGHT = 40;
+/** 自动增高的封顶：约 4 行，再长就在框内滚动，别把字幕条和立绘挤没 */
+const FIELD_MAX_HEIGHT = 120;
+
+/**
+ * 自动增高。`field-sizing: content` 只在较新 Chromium 上生效，
+ * 老 webview 靠这里量一遍 scrollHeight 再写死高度。
+ */
+function autoGrowField(el: HTMLTextAreaElement) {
+  el.style.height = 'auto';
+  // offsetHeight - clientHeight = 上下边框：box-sizing 可能是 content-box（老 webview 默认），
+  // 不补上的话 min-height 会把边框再叠在外面，40px 封不住
+  const border = el.offsetHeight - el.clientHeight;
+  const content = el.scrollHeight + border;
+  el.style.height = `${Math.min(Math.max(content, FIELD_MIN_HEIGHT), FIELD_MAX_HEIGHT)}px`;
+  el.style.overflowY = content > FIELD_MAX_HEIGHT ? 'auto' : 'hidden';
+}
+
+/**
+ * 由模板上的 @input 同步触发：输入事件先于 v-model 回写，先量高度不闪；
+ * draft 被程序清空（发送后）时由下面的 watch 在 DOM 更新后再收回单行高。
+ */
+function autoGrow(e: Event) {
+  autoGrowField(e.target as HTMLTextAreaElement);
+}
+
+watch(draft, async () => {
+  await nextTick();
+  if (fieldEl.value) autoGrowField(fieldEl.value);
+});
+
+/**
+ * 回车发送、Shift+Enter 换行。输入法组字中的回车是「选字确认」，必须放行给输入法，
+ * 否则打拼音按回车选词就把半截草稿发出去了。
+ */
+function onFieldEnter(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229) return;
+  e.preventDefault();
+  send();
+}
+
+// ---------------------------------------------------------------- 语音手势
+
+/** 「聆听」按钮：只有点这个按钮才会开/关录音。点立绘不再触发聆听。 */
+let listenToggling = false;
+
+async function toggleListen() {
+  if (isGuest.value) {
+    promptLogin();
+    return;
+  }
+  if (listenToggling) return;
+  listenToggling = true;
+  try {
+    stageEngine?.resetIdleTimer();
+    if (chat.recording) await chat.stopRecording();
+    else await chat.startRecording();
+  } finally {
+    listenToggling = false;
+  }
+}
+
+const listenLabel = computed(() => {
+  if (isGuest.value) return '点我开始聆听';
+  if (chat.recording) return '正在聆听… 再点结束';
+  if (!chat.isConnected) return '连接后点聆听说话';
+  if (!mediaInputsAvailable()) return '点聆听说话（需 HTTPS）';
+  return '点我开始聆听';
+});
+
+const listenTitle = computed(() =>
+  chat.recording ? '正在聆听，再次点击结束' : mediaTitle('点我开始聆听'),
+);
+
+const listenAriaLabel = computed(() => {
+  if (chat.recording) return '正在聆听，再次点击结束说话';
+  return mediaTitle('点我开始聆听');
+});
+
+// 立绘仅保留长按 600ms 切换独处模式。
+let lonerTimer: ReturnType<typeof setTimeout> | undefined;
+let lonerPointerId: number | undefined;
+
+function startLonerPress(e: PointerEvent) {
+  if (e.button !== 0 || lonerPointerId !== undefined) return;
+  lonerPointerId = e.pointerId;
+  lonerTimer = setTimeout(() => {
+    if (isGuest.value) promptLogin();
+    else chat.toggleLoner();
+  }, 600);
+}
+
+function cancelLonerPress(e?: PointerEvent) {
+  if (e && e.pointerId !== lonerPointerId) return;
+  clearTimeout(lonerTimer);
+  lonerPointerId = undefined;
+}
+</script>
+
+<template>
+  <div class="stage" @paste="onStagePaste">
+    <!-- 立绘层：PixiJS 分层 rig。level 是 TTS 音量包络，emotion 由服务端 llm 消息下发 -->
+    <div class="stage__scene">
+      <!-- 层序即绘制序：网格是场景背景，必须垫在立绘**下面**——
+           曾经排在画布之后，加上组件自带的黑底，把她整个盖成黑墙 -->
+      <AmBackdrop variant="grid" />
+      <!-- 人物底边贴屏底，bottomInset 只保护脸部：字幕条和输入区约 114px，
+           左侧抽屉不占底部空间 -->
+      <StageCanvas
+        :level="chat.speaking ? chat.level : 0"
+        :emotion="chat.emotion"
+        :emotion-seq="chat.emotionSeq"
+        :place="scene.place"
+        :time="scene.time"
+        :auto-blink="display.autoBlink"
+        :breathing="display.breathing"
+        :lip-sync="display.lipSync"
+        :bottom-inset="114"
+        @ready="onEngineReady"
+      />
+      <SingingOverlay :active="singing" :level="chat.speaking ? chat.level : 0" :reduced-motion="reducedMotion" />
+      <div class="stage__veil" aria-hidden="true" />
+    </div>
+
+    <AmStatusBar />
+
+    <!-- 顶部 HUD -->
+    <div class="stage__hud">
+      <span class="stage__hud-left">
+        <span class="stage__connection"><AmStatusDot :tone="stateTone" />{{ stateLabel }}</span>
+        <span v-if="activityLabel" class="stage__activity">{{ activityLabel }}</span>
+        <span v-if="chat.loner" class="stage__loner">独处中</span>
+        <span v-if="deviceLabel" class="stage__mac">{{ deviceLabel }}</span>
+      </span>
+      <span class="stage__hud-right">
+        <button
+          type="button"
+          class="stage__history-trigger"
+          title="文本消息（RINE）"
+          aria-label="文本消息"
+          @click="isGuest ? promptLogin() : router.push({ name: 'history' })"
+        >
+          <span class="stage__history-pill">
+            <MessageSquare :size="14" aria-hidden="true" />
+            文本消息
+          </span>
+        </button>
+        <span
+          class="stage__hud-call"
+          :class="{ 'stage__hud-call--guest': isGuest }"
+          :tabindex="mediaDisabled ? 0 : undefined"
+          :aria-describedby="mediaDisabled ? 'stage-call-tip' : undefined"
+          @click="isGuest && promptLogin()"
+          @keydown.enter.prevent="isGuest && promptLogin()"
+          @keydown.space.prevent="isGuest && promptLogin()"
+        >
+          <button
+            class="stage__call-trigger"
+            :title="mediaTitle('实时通话')"
+            :aria-label="mediaTitle('实时通话')"
+            :aria-describedby="mediaDisabled ? 'stage-call-tip' : undefined"
+            :disabled="mediaDisabled"
+            @click="router.push({ name: 'voice' })"
+          >
+            <span class="stage__call-pill">
+              <Phone :size="15" aria-hidden="true" />
+              实时通话
+            </span>
+          </button>
+          <span v-if="mediaDisabled" id="stage-call-tip" class="stage__call-tip" role="tooltip">
+            {{ mediaInputsAvailable() ? '连接后可用' : '需要 HTTPS 或 localhost' }}
+          </span>
+        </span>
+      </span>
+    </div>
+
+    <!-- 右侧边换装入口：贴屏幕右边，竖排一个小方形图标按钮（原先在顶部 HUD 里，用户要求挪到右侧） -->
+    <button
+      ref="skinTriggerEl"
+      type="button"
+      class="stage__skin-trigger"
+      title="换装"
+      aria-label="换装"
+      aria-haspopup="dialog"
+      :aria-expanded="skinPickerOpen"
+      @click="isGuest ? promptLogin() : openSkinPicker()"
+    >
+      <span
+        class="stage__skin-btn"
+        :class="{ 'stage__skin-btn--active': skinPickerOpen }"
+      >
+        <Shirt :size="15" aria-hidden="true" />
+      </span>
+    </button>
+
+    <div
+      class="stage__spacer"
+      @pointerdown="startLonerPress"
+      @pointerup="cancelLonerPress"
+      @pointercancel="cancelLonerPress"
+      @pointerleave="cancelLonerPress"
+      @lostpointercapture="cancelLonerPress"
+    >
+      <!-- 「聆听」按钮：点击开始/结束聆听，是唯一触发录音的入口；点立绘不听 -->
+      <button
+        type="button"
+        class="stage__listen-trigger"
+        :title="listenTitle"
+        :aria-label="listenAriaLabel"
+        :aria-pressed="chat.recording"
+        :aria-disabled="(!isGuest && !chat.recording && mediaDisabled) || undefined"
+        @pointerdown.stop
+        @pointerup.stop
+        @pointercancel.stop
+        @click.stop="toggleListen"
+      >
+        <span
+          class="stage__listen-pill"
+          :class="{
+            'stage__listen-pill--recording': chat.recording,
+            'stage__listen-pill--muted': !isGuest && !chat.recording && mediaDisabled,
+          }"
+          :style="chat.recording ? { '--listen-level': Math.min(1, chat.level) } : undefined"
+        >
+          <span v-if="chat.recording" class="stage__listen-dot" aria-hidden="true" />
+          <component :is="chat.recording ? Square : Mic" :size="chat.recording ? 12 : 14" aria-hidden="true" />
+          <span>{{ listenLabel }}</span>
+        </span>
+      </button>
+    </div>
+
+    <p v-if="bootError" class="stage__boot-error">{{ bootError }}</p>
+    <!-- 加载态的主体是拨号音（chat.ensureSession 里播），文字只是无声环境的兜底；已连接或已有字幕时不闪空 -->
+    <p v-else-if="showBooting" class="stage__booting">正在接通…</p>
+
+    <!-- 运行期错误条：连接异常、麦克风被占用、服务端 server:error 都从这里上屏 -->
+    <div v-if="!isGuest && chat.error" class="stage__error">
+      <span class="stage__error-text">{{ chat.error }}</span>
+      <button v-if="chat.connection === 'failed'" class="stage__error-retry" @click="chat.reconnect()">
+        重新连接
+      </button>
+    </div>
+
+    <!-- 字幕条：贴底通栏 + 顶部一道金线，无圆角 -->
+    <div v-if="subtitle || waitingCaret" class="stage__subtitle">
+      <div class="stage__who">{{ device.agentName }}</div>
+      <!-- 等回复时只闪光标，不留上一轮的旧答案在屏上 -->
+      <p v-if="waitingCaret" class="stage__say"><i class="stage__caret" aria-hidden="true" /></p>
+      <ChatMarkdown v-else class="stage__say" :text="subtitle" @preview="previewSrc = $event" />
+    </div>
+
+    <!-- 输入区 -->
+    <div class="stage__input" :class="{ 'stage__input--guest': isGuest }">
+      <textarea
+        ref="fieldEl"
+        aria-label="消息内容"
+        v-model="draft"
+        class="stage__field"
+        rows="1"
+        :placeholder="isGuest ? '登录后开始对话…' : '说点什么…'"
+        :disabled="!chat.isConnected"
+        @input="autoGrow"
+        @keydown.enter.exact.prevent="onFieldEnter"
+      />
+      <input
+        ref="fileInput"
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        hidden
+        aria-label="选择图片"
+        @change="selectImage"
+      />
+      <button
+        type="button"
+        class="stage__icon"
+        title="发图"
+        :aria-label="processing ? '图片处理中' : '发图'"
+        :disabled="!chat.isConnected || processing"
+        @click="isGuest ? promptLogin() : openImagePicker()"
+      >
+        <ImageIcon :size="17" aria-hidden="true" />
+      </button>
+      <!-- 有文字时优先给发送键（发新消息会自动打断当前播报/等待） -->
+      <button
+        v-if="draft.trim()"
+        class="stage__icon stage__icon--send"
+        title="发送"
+        aria-label="发送"
+        :disabled="!chat.isConnected"
+        @click="send"
+      >
+        <SendHorizontal :size="17" aria-hidden="true" />
+      </button>
+      <!-- 无文字且她占着这一轮时给「停止」，让位给打断 -->
+      <button
+        v-else-if="busy"
+        class="stage__icon stage__icon--stop"
+        title="停止"
+        aria-label="停止"
+        @click="chat.abort()"
+      >
+        <CircleStop :size="17" aria-hidden="true" />
+      </button>
+      <!-- 无文字且空闲时保留禁用发送钮，避免输入首字时宽度跳动；语音统一走「聆听」按钮 -->
+      <button
+        v-else
+        class="stage__icon stage__icon--send"
+        title="发送"
+        aria-label="发送"
+        disabled
+      >
+        <SendHorizontal :size="17" aria-hidden="true" />
+      </button>
+      <!-- 访客交互栅栏：点输入框/发图/发送或键盘输入时弹出登录弹窗 -->
+      <button
+        v-if="isGuest"
+        type="button"
+        class="stage__input-gate"
+        aria-label="登录后开始对话"
+        @click="promptLogin()"
+        @keydown="onGuestGateKeydown"
+      />
+    </div>
+
+    <!-- 电平条：录音时是麦克风，播放时是 TTS 包络（M2 拿它驱动口型） -->
+    <div class="stage__level" :style="{ transform: `scaleX(${chat.level})` }" />
+
+    <AmNavDrawer />
+    <ImageLightbox :open="!!previewSrc" :src="previewSrc" @close="previewSrc = ''" />
+    <AmDialog
+      :open="guestLoginOpen"
+      title="登录后开始对话"
+      message="登录账号后即可发送消息、语音交流并保存对话记录。"
+      confirm-text="去登录"
+      cancel-text="取消"
+      @confirm="confirmGuestLogin"
+      @cancel="closeGuestLogin"
+    />
+    <Teleport to="body">
+      <Transition name="skin-pop">
+        <div
+          v-if="skinPickerOpen"
+          class="skin-pop"
+          role="presentation"
+          @click.self="closeSkinPicker"
+          @keydown="onSkinPickerKeydown"
+        >
+          <div
+            ref="skinPanelEl"
+            class="skin-pop__panel"
+            :style="skinPanelTop !== null ? { top: `${skinPanelTop}px` } : undefined"
+            role="dialog"
+            aria-modal="true"
+            aria-label="换装"
+            tabindex="-1"
+          >
+            <div class="skin-pop__head">
+              <span class="skin-pop__title">换装</span>
+              <button
+                type="button"
+                class="skin-pop__close"
+                aria-label="关闭换装"
+                :disabled="!!skinSaving"
+                @click="closeSkinPicker"
+              >
+                <X :size="14" aria-hidden="true" />
+              </button>
+            </div>
+            <div class="skin-pop__list" role="radiogroup" aria-label="服装选项">
+              <button
+                v-for="opt in SKIN_OPTIONS"
+                :key="opt.id"
+                type="button"
+                class="skin-pop__item"
+                :class="{ 'skin-pop__item--active': skin.effectiveSkin === opt.id }"
+                role="radio"
+                :aria-checked="skin.effectiveSkin === opt.id"
+                :disabled="!!skinSaving"
+                @click="selectSkin(opt.id)"
+              >
+                <span class="skin-pop__dot" :class="`skin-pop__dot--${opt.id}`" aria-hidden="true">
+                  <component :is="opt.id === 'christmas' ? Gift : Sparkles" :size="13" />
+                </span>
+                <span class="skin-pop__label">{{ opt.label }}</span>
+                <span v-if="skinSaving === opt.id" class="skin-pop__status">切换中…</span>
+                <Check
+                  v-else-if="skin.effectiveSkin === opt.id"
+                  class="skin-pop__check"
+                  :size="14"
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
+  </div>
+</template>
+
+<style scoped>
+.stage {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.stage__scene { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
+
+/* 两段式纱：顶部给 HUD、底部给字幕/输入让对比度，**中段完全透明**——
+   人物主体不再被半黑纱压暗（旧版 32%-78% 一路 0.14→0.86，她站在纱后面） */
+.stage__veil {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.7) 0%,
+    transparent 26%,
+    transparent 58%,
+    rgba(0, 0, 0, 0.9) 100%
+  );
+}
+
+.stage__hud {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 18px 0;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: var(--ls-hud);
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.stage__hud-left, .stage__connection {
+  display: flex;
+  align-items: center;
+  gap: 2px 5px;
+}
+.stage__hud-left {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+/* 独处模式标签：暖金呼吸，提示「她在自己说话」这个非常态 */
+.stage__loner {
+  color: var(--amber);
+  animation: loner-breath 2.4s ease-in-out infinite;
+}
+@keyframes loner-breath {
+  50% { opacity: 0.45; }
+}
+
+/* 上滑进入取消区：绯红示警，松手即丢弃 */
+.stage__icon--cancel {
+  color: var(--crimson) !important;
+  border-color: var(--crimson) !important;
+}
+.stage__hud-right { display: flex; flex: none; align-items: center; gap: 8px; }
+/* 文本消息为次级静态胶囊：保留 44px 触达高度，视觉层级弱于实时通话主 CTA */
+.stage__history-trigger {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  border-radius: var(--r-pill);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.stage__history-pill {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--gold-dim);
+  border-radius: var(--r-pill);
+  background: rgba(10, 10, 10, 0.8);
+  color: var(--gold);
+  font: 500 12px/1.4 var(--font-sans);
+  letter-spacing: normal;
+  text-transform: none;
+}
+.stage__history-trigger:active { filter: brightness(0.8); }
+
+/* 换装小入口：贴屏幕右侧边的浮动小方形按钮（44px 触达高度、32px 视觉）；
+   顶部 HUD 里有文本消息/实时通话，换装放右边中段不挤 HUD、也不挡立绘脸 */
+.stage__skin-trigger {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-58%);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  min-height: 44px;
+  border-radius: 8px;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.stage__skin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--gold-dim);
+  border-radius: 8px;
+  background: rgba(10, 10, 10, 0.8);
+  color: var(--gold);
+  transition: border-color var(--t-fast) ease, background var(--t-fast) ease;
+}
+.stage__skin-btn--active {
+  border-color: var(--gold);
+  background: rgba(255, 215, 0, 0.14);
+}
+.stage__skin-trigger:active { filter: brightness(0.8); }
+
+/* 胶囊只占 32px，按钮和禁用时接收提示的外层都保留 44px 触达高度。 */
+.stage__hud-call { position: relative; }
+.stage__call-trigger {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  border-radius: var(--r-pill);
+  cursor: pointer;
+}
+.stage__call-pill {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: var(--r-pill);
+  font: 600 12px/1.4 var(--font-sans);
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--bg-bar);
+  background: var(--grad-cta);
+  box-shadow: var(--glow-btn);
+  animation: call-pulse 2s ease-in-out infinite;
+}
+@keyframes call-pulse {
+  50% { box-shadow: 0 0 0 3px rgba(255, 215, 0, 0.3), 0 0 18px rgba(255, 196, 18, 0.8); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stage__call-pill { animation: none; }
+}
+.stage__call-trigger:disabled { pointer-events: none; }
+.stage__call-trigger:disabled .stage__call-pill {
+  animation: none;
+  background: var(--bg-warm);
+  color: var(--gold-dim);
+  box-shadow: inset 0 0 0 1px var(--gold-lo);
+}
+.stage__call-tip {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  width: max-content;
+  max-width: calc(100vw - 36px);
+  padding: 6px 10px;
+  border-radius: var(--r-card);
+  background: var(--surface-card);
+  color: var(--text-hi);
+  font: 13px/1.5 var(--font-sans);
+  letter-spacing: normal;
+  white-space: normal;
+  text-transform: none;
+  text-align: center;
+  visibility: hidden;
+}
+.stage__hud-call:hover .stage__call-tip,
+.stage__hud-call:focus-within .stage__call-tip,
+.stage__hud-call:active .stage__call-tip { visibility: visible; }
+.stage__hud-call--guest { cursor: pointer; }
+.stage__hud-call--guest .stage__call-tip { display: none; }
+
+.stage__mac {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-3);
+  letter-spacing: 0.04em;
+  text-transform: none;
+}
+@media (max-width: 359px) {
+  .stage__hud { padding-inline: 12px; }
+  .stage__hud-right { gap: 6px; }
+  .stage__mac { display: none; }
+}
+/* 中文标签不套 text-transform，否则 HUD 的 uppercase 会作用在标点上 */
+.stage__activity { color: var(--teal); text-transform: none; }
+.stage__emotion { color: var(--amber); text-transform: none; }
+
+.stage__spacer { position: relative; z-index: 1; flex: 1; min-height: 0; }
+
+/* 「聆听」按钮：贴在立绘热区底部居中，点是唯一的录音入口 */
+.stage__listen-trigger {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  max-width: 100%;
+  border-radius: var(--r-pill);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.stage__listen-trigger:active { filter: brightness(0.85); }
+.stage__listen-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--gold);
+  border-radius: var(--r-pill);
+  background: rgba(10, 10, 10, 0.8);
+  color: var(--gold);
+  font: 600 12px/1.4 var(--font-sans);
+  white-space: nowrap;
+  box-shadow: var(--glow-btn-outline);
+  animation: listen-idle 2.8s ease-in-out infinite;
+}
+@keyframes listen-idle {
+  50% { box-shadow: 0 0 0 2px rgba(255, 215, 0, 0.16), 0 0 18px rgba(255, 215, 0, 0.3); }
+}
+.stage__listen-pill--muted {
+  animation: none;
+  border-color: var(--gold-lo);
+  background: rgba(10, 10, 10, 0.72);
+  color: var(--gold-dim);
+  box-shadow: none;
+}
+.stage__listen-pill--recording {
+  border-color: var(--gold-hi);
+  background: var(--grad-cta);
+  color: var(--bg-bar);
+  box-shadow:
+    0 0 0 calc(2px + var(--listen-level, 0) * 6px) rgba(255, 215, 0, 0.34),
+    0 0 22px rgba(255, 196, 18, 0.72);
+  animation: listen-active 1.3s ease-in-out infinite;
+}
+@keyframes listen-active {
+  50% {
+    box-shadow:
+      0 0 0 calc(5px + var(--listen-level, 0) * 6px) rgba(255, 215, 0, 0.45),
+      0 0 26px rgba(255, 196, 18, 0.9);
+  }
+}
+.stage__listen-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--crimson);
+  box-shadow: 0 0 6px rgba(220, 20, 60, 0.85);
+  animation: listen-dot 1s ease-in-out infinite;
+}
+@keyframes listen-dot {
+  50% { opacity: 0.35; transform: scale(0.8); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stage__listen-pill,
+  .stage__listen-pill--recording,
+  .stage__listen-dot {
+    animation: none;
+  }
+}
+
+.stage__booting,
+.stage__boot-error {
+  position: relative;
+  margin: 0 20px 12px;
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--text-3);
+  text-align: center;
+}
+.stage__boot-error { color: var(--crimson); }
+
+.stage__error {
+  position: relative;
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  margin: 0 20px 10px;
+  padding: 8px 12px;
+  border: 1px solid rgba(220, 20, 60, 0.4);
+  border-radius: var(--r-badge);
+  background: rgba(220, 20, 60, 0.08);
+}
+.stage__error-text { font-size: 11px; line-height: 1.6; color: var(--crimson); }
+.stage__error-retry {
+  flex: 0 0 auto;
+  padding: 3px 10px;
+  border: 1px solid var(--crimson);
+  border-radius: var(--r-chip);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--crimson);
+}
+
+/**
+ * 字幕条用原版那张 subtitle_frame：顶部一道金色发丝线、两端锈蚀纹理。
+ * 纯 CSS 只能画出那道线，画不出做旧质感 —— 而正是那点脏东西让它看起来
+ * 像实验室里的设备，而不是一个网页浮层。
+ *
+ * 素材横向拉伸、纵向不拉：中段本来就是纯色，两端的纹理靠 100% 高度保住。
+ */
+.stage__subtitle {
+  position: relative;
+  z-index: 1;
+  flex: none; /* 字幕条不参与压缩：长句在 .stage__say 内滚动，别把输入区往下挤 */
+  min-width: 0;
+  padding: 12px 18px 14px;
+  background-image: url('@/app/assets/brand/subtitle-frame.webp');
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  box-shadow: var(--shadow-subtitle);
+}
+
+.stage__who {
+  margin-bottom: 8px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--gold);
+}
+
+.stage__say {
+  margin: 0;
+  min-height: 24px; /* 光标态与一行字同高，字幕条不会先塌一下再撑开 */
+  max-width: 100%;
+  max-height: min(30dvh, 16rem);
+  overflow-y: auto;
+  font-size: 14px;
+  line-height: 1.75;
+  color: var(--text-hi);
+  text-wrap: pretty;
+}
+.stage__say :deep(:is(h1, h2, h3, h4, h5, h6)) { line-height: 1.4; }
+.stage__say :deep(:is(ul, ol)) { margin-block: 0.4em; }
+
+/* 等回复的光标：老版 webview 那枚 4×20 方块，steps(1) 硬切不渐变 */
+.stage__caret {
+  display: inline-block;
+  width: 4px;
+  height: 17px;
+  vertical-align: -2px;
+  background: var(--text-hi);
+  animation: caret-blink 1.1s steps(1) infinite;
+}
+@keyframes caret-blink {
+  50% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stage__caret { animation: none; }
+}
+
+.stage__input {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  display: flex;
+  /* 输入框变高时图标按钮贴底对齐，单行时与输入框同高照旧 */
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px 15px;
+  /* 输入区整块不透明：不再透出后面的立绘。底色取字幕条底行同色（subtitle-frame.webp
+     底行均值 ≈ rgb(18,13,10)），和上方字幕块连成一片 */
+  background: #120d0a;
+}
+
+/* 多行输入框：单行 40px 圆角胶囊，随内容长高到 4 行封顶，再长在框内滚动 */
+.stage__field {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  max-height: 120px;
+  padding: 9px 15px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: inherit;
+  text-align: left;
+  resize: none;
+  field-sizing: content; /* 新 Chromium 原生自适应高度；老 webview 由 autoGrow 兜底 */
+  overflow-y: hidden;
+  outline: none;
+}
+.stage__field::placeholder { color: var(--text-3); }
+.stage__field:focus { border-color: var(--gold-dim); }
+.stage__field:disabled { opacity: 0.5; }
+
+.stage__icon {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  color: var(--text-2);
+}
+.stage__icon:disabled { opacity: 0.4; }
+.stage__icon--send {
+  border-color: var(--gold);
+  background: var(--gold);
+  color: var(--bg-bar);
+}
+/* 停止是「打断她」，不是破坏性操作：描边绯红、不填充，比发送钮轻一档 */
+.stage__icon--stop { border-color: var(--crimson); color: var(--crimson); }
+
+.stage__input--guest .stage__field:disabled { opacity: 0.85; cursor: pointer; }
+.stage__input--guest .stage__icon:disabled { opacity: 0.72; cursor: pointer; }
+.stage__input-gate {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: transparent;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.stage__level {
+  height: 2px;
+  background: var(--gold);
+  transform-origin: left center;
+  transition: transform 0.06s linear;
+}
+
+.skin-pop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog);
+  background: rgba(0, 0, 0, 0.36);
+}
+.skin-pop__panel {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 64px);
+  right: 58px;
+  width: 196px;
+  max-width: calc(100vw - 36px);
+  padding: 12px;
+  border: 1px solid var(--line-gold);
+  border-radius: 8px;
+  background: rgba(18, 18, 18, 0.96);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65), var(--glow-card);
+  backdrop-filter: blur(8px);
+  outline: none;
+}
+@media (max-width: 359px) {
+  .skin-pop__panel {
+    right: 12px;
+  }
+}
+.skin-pop__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.skin-pop__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.skin-pop__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin: -6px -6px -6px 0;
+  border-radius: var(--r-card);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.skin-pop__close:hover,
+.skin-pop__close:focus-visible {
+  color: var(--text-hi);
+}
+.skin-pop__close:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.skin-pop__list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.skin-pop__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--t-fast) ease, background var(--t-fast) ease;
+}
+.skin-pop__item:active:not(:disabled) {
+  filter: brightness(0.9);
+}
+.skin-pop__item--active {
+  border-color: var(--gold);
+  background: rgba(255, 215, 0, 0.08);
+  color: var(--gold);
+}
+.skin-pop__item:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.skin-pop__dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 6px;
+}
+.skin-pop__dot--default {
+  background: rgba(255, 215, 0, 0.12);
+  color: var(--gold);
+}
+.skin-pop__dot--christmas {
+  background: rgba(220, 20, 60, 0.16);
+  color: var(--crimson);
+}
+.skin-pop__label {
+  flex: 1;
+  font-weight: 500;
+}
+.skin-pop__status {
+  font-size: 11px;
+  color: var(--text-2);
+}
+.skin-pop__check {
+  flex: none;
+  color: var(--gold);
+}
+.skin-pop-enter-active,
+.skin-pop-leave-active {
+  transition: opacity var(--t-fast) ease;
+}
+.skin-pop-enter-from,
+.skin-pop-leave-to {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .skin-pop-enter-active,
+  .skin-pop-leave-active {
+    transition: none;
+  }
+}
+</style>

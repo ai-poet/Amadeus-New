@@ -304,3 +304,191 @@ func TestCheckTokenEmptyTokenFailsClosed(t *testing.T) {
 		t.Fatal("GET must stay readable without a token")
 	}
 }
+
+func TestPlatformNameAndAllowedURL(t *testing.T) {
+	cases := map[string]string{
+		"darwin":  "macos",
+		"windows": "windows",
+		"linux":   "linux",
+		"ios":     "ios",
+		"android": "android",
+		"js":      "web",
+	}
+	for in, want := range cases {
+		if got := PlatformName(in); got != want {
+			t.Errorf("PlatformName(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for _, u := range []string{"https://amadeus-web.top", "tel:+8613800138000", "mailto:hi@example.com", "itms-apps://apps.apple.com/app/id123"} {
+		if !AllowedURL(u) {
+			t.Errorf("AllowedURL(%q) = false, want true", u)
+		}
+	}
+	for _, u := range []string{"javascript:alert(1)", "file:///etc/passwd", "data:text/html,hi"} {
+		if AllowedURL(u) {
+			t.Errorf("AllowedURL(%q) = true, want false", u)
+		}
+	}
+}
+
+type fullFakeBackend struct {
+	fakeBackend
+	lastBarMode  string
+	lastHaptic   string
+	exited       bool
+	hidKeyboard  bool
+	syncedAlarms []AlarmRecord
+	pendingCall  *IncomingCallPayload
+	apkURL       string
+	apkMD5       string
+}
+
+func (f *fullFakeBackend) DeviceStatus() (DeviceStatus, error) {
+	b := 88
+	c := true
+	return DeviceStatus{Platform: "ios", Model: "iPhone", Battery: &b, Charging: &c, Connected: true, Network: "wifi", Foreground: true}, nil
+}
+func (f *fullFakeBackend) SetStatusBar(mode string, _ *bool) error { f.lastBarMode = mode; return nil }
+func (f *fullFakeBackend) PlayHaptic(style string) error           { f.lastHaptic = style; return nil }
+func (f *fullFakeBackend) HideKeyboard() error                     { f.hidKeyboard = true; return nil }
+func (f *fullFakeBackend) ExitApp() error                          { f.exited = true; return nil }
+func (f *fullFakeBackend) Locate() (LocationResult, error) {
+	return LocationResult{Latitude: 35.6995, Longitude: 139.771, Accuracy: 15}, nil
+}
+func (f *fullFakeBackend) PickImages(_ PickImagesRequest) ([]PickedFileInfo, error) {
+	return []PickedFileInfo{{ID: "img1", Name: "pic.jpg", MIME: "image/jpeg", Size: 123, URL: "/api/system/picked/img1"}}, nil
+}
+func (f *fullFakeBackend) PickFiles(_ PickFilesRequest) ([]PickedFileInfo, error) {
+	return []PickedFileInfo{{ID: "aud1", Name: "bgm.mp3", MIME: "audio/mpeg", Size: 456, URL: "/api/system/picked/aud1"}}, nil
+}
+func (f *fullFakeBackend) TakePhoto(_ TakePhotoRequest) (*PickedFileInfo, error) {
+	return &PickedFileInfo{ID: "cam1", Name: "capture.jpg", MIME: "image/jpeg", Size: 789, URL: "/api/system/picked/cam1"}, nil
+}
+func (f *fullFakeBackend) CanInstallPackages() (bool, error)  { return true, nil }
+func (f *fullFakeBackend) OpenInstallSettings() (bool, error) { return true, nil }
+func (f *fullFakeBackend) DownloadAndInstallAPK(u, md5 string, onProgress func(AppUpdateProgress)) error {
+	f.apkURL = u
+	f.apkMD5 = md5
+	if onProgress != nil {
+		onProgress(AppUpdateProgress{Percent: 50, Bytes: 500, Total: 1000})
+		onProgress(AppUpdateProgress{Percent: 100, Bytes: 1000, Total: 1000})
+	}
+	return nil
+}
+func (f *fullFakeBackend) HasAndroidHost() bool { return true }
+func (f *fullFakeBackend) AlarmSync(alarms []AlarmRecord) (AlarmCapabilities, error) {
+	f.syncedAlarms = alarms
+	return AlarmCapabilities{ExactAlarm: true, FullScreenIntent: true}, nil
+}
+func (f *fullFakeBackend) AlarmCapabilities() (AlarmCapabilities, error) {
+	return AlarmCapabilities{ExactAlarm: true, FullScreenIntent: false}, nil
+}
+func (f *fullFakeBackend) OpenExactAlarmSettings() error       { return nil }
+func (f *fullFakeBackend) OpenFullScreenIntentSettings() error { return nil }
+func (f *fullFakeBackend) ConsumePendingCall() (*IncomingCallPayload, error) {
+	c := f.pendingCall
+	f.pendingCall = nil
+	return c, nil
+}
+func (f *fullFakeBackend) AudioBgStartBackground() (AudioBgStatus, error) {
+	return AudioBgStatus{Running: true, Manufacturer: "xiaomi"}, nil
+}
+func (f *fullFakeBackend) AudioBgStopBackground() (AudioBgStatus, error) {
+	return AudioBgStatus{Running: false, Manufacturer: "xiaomi"}, nil
+}
+func (f *fullFakeBackend) AudioBgActivateCapture() (AudioBgStatus, error) {
+	return AudioBgStatus{Running: true, Capturing: true, Manufacturer: "xiaomi"}, nil
+}
+func (f *fullFakeBackend) AudioBgDeactivateCapture() (AudioBgStatus, error) {
+	return AudioBgStatus{Running: true, Capturing: false, Manufacturer: "xiaomi"}, nil
+}
+func (f *fullFakeBackend) AudioBgGetStatus() (AudioBgStatus, error) {
+	return AudioBgStatus{Running: true, BatteryOptimizationExempt: true, Manufacturer: "xiaomi"}, nil
+}
+func (f *fullFakeBackend) AudioBgWasServiceKilled() (bool, error)            { return false, nil }
+func (f *fullFakeBackend) AudioBgIsBatteryOptimizationExempt() (bool, error) { return true, nil }
+func (f *fullFakeBackend) AudioBgRequestBatteryOptimizationExemption() (AudioBgStatus, error) {
+	return AudioBgStatus{Running: true, BatteryOptimizationExempt: true, Manufacturer: "xiaomi"}, nil
+}
+func (f *fullFakeBackend) AudioBgGetOemProfile() (OemProfile, error) {
+	return OemProfile{Vendor: "xiaomi", HasAutostartPage: true, HasPopupPage: true}, nil
+}
+func (f *fullFakeBackend) AudioBgOpenManufacturerBatterySettings() error { return nil }
+func (f *fullFakeBackend) AudioBgOpenBackgroundPopupSettings() error     { return nil }
+
+func TestBridgeExtendedMobileAndMediaOps(t *testing.T) {
+	fb := &fullFakeBackend{
+		pendingCall: &IncomingCallPayload{Pending: true, Message: "起床了", Source: "alarm", AlarmID: "a1"},
+	}
+	var events []Response
+	b := NewBridge(BridgeOptions{
+		Host: fb,
+		Send: func(msg []byte) {
+			var r Response
+			if json.Unmarshal(msg, &r) == nil && r.Event != "" {
+				events = append(events, r)
+			}
+		},
+	})
+	origin := "http://127.0.0.1:39200"
+	call := func(reqJSON string) Response {
+		rep, ok := b.HandleMessage(origin, reqJSON)
+		if !ok {
+			t.Fatalf("expected reply for %s", reqJSON)
+		}
+		var out Response
+		if err := json.Unmarshal(rep, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	if r := call(`{"id":"1","op":"device.status"}`); !r.OK {
+		t.Fatalf("device.status failed: %+v", r)
+	}
+	if r := call(`{"id":"2","op":"statusBar.set","args":{"mode":"dark-surface"}}`); !r.OK || fb.lastBarMode != "dark-surface" {
+		t.Fatalf("statusBar.set failed: %+v", r)
+	}
+	if r := call(`{"id":"3","op":"haptics","args":{"style":"light"}}`); !r.OK || fb.lastHaptic != "light" {
+		t.Fatalf("haptics failed: %+v", r)
+	}
+	if r := call(`{"id":"4","op":"keyboard.hide"}`); !r.OK || !fb.hidKeyboard {
+		t.Fatalf("keyboard.hide failed: %+v", r)
+	}
+	if r := call(`{"id":"5","op":"location.current"}`); !r.OK {
+		t.Fatalf("location.current failed: %+v", r)
+	}
+	if r := call(`{"id":"6","op":"file.pickImages","args":{"multiple":false}}`); !r.OK {
+		t.Fatalf("file.pickImages failed: %+v", r)
+	}
+	if r := call(`{"id":"7","op":"file.pickFiles","args":{"types":["audio/*"]}}`); !r.OK {
+		t.Fatalf("file.pickFiles failed: %+v", r)
+	}
+	if r := call(`{"id":"8","op":"camera.takePhoto","args":{"maxDimension":1280}}`); !r.OK {
+		t.Fatalf("camera.takePhoto failed: %+v", r)
+	}
+	if r := call(`{"id":"9","op":"appUpdate.canInstall"}`); !r.OK {
+		t.Fatalf("appUpdate.canInstall failed: %+v", r)
+	}
+	if r := call(`{"id":"10","op":"appUpdate.downloadAndInstall","args":{"url":"file:///tmp/evil.apk"}}`); r.OK || r.Error.Code != "denied" {
+		t.Fatalf("file:// apk URL must be denied: %+v", r)
+	}
+	if r := call(`{"id":"11","op":"appUpdate.downloadAndInstall","args":{"url":"https://cdn.example.com/a.apk","md5":"abc"}}`); !r.OK || fb.apkURL != "https://cdn.example.com/a.apk" {
+		t.Fatalf("appUpdate.downloadAndInstall failed: %+v", r)
+	}
+	if len(events) != 2 || events[0].Event != "appUpdate.progress" {
+		t.Fatalf("expected 2 progress events, got %+v", events)
+	}
+	if r := call(`{"id":"12","op":"alarm.sync","args":{"alarms":[{"id":"a1","hour":7,"minute":30,"message":"hi","enabled":true}]}}`); !r.OK || len(fb.syncedAlarms) != 1 {
+		t.Fatalf("alarm.sync failed: %+v", r)
+	}
+	if r := call(`{"id":"13","op":"call.consumePending"}`); !r.OK {
+		t.Fatalf("call.consumePending failed: %+v", r)
+	}
+	if r := call(`{"id":"14","op":"audioBg.getOemProfile"}`); !r.OK {
+		t.Fatalf("audioBg.getOemProfile failed: %+v", r)
+	}
+	if r := call(`{"id":"15","op":"app.exit"}`); !r.OK || !fb.exited {
+		t.Fatalf("app.exit failed: %+v", r)
+	}
+}

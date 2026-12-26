@@ -1,0 +1,296 @@
+{
+  "version": 1,
+  "source": "old-amadeus-app/res/raw",
+  "assets": {
+    "callTone": {
+      "file": "call-tone.ogg",
+      "bytes": 15022,
+      "note": "来电拨号音（循环）"
+    },
+    "ringtoneGateOfSteiner": {
+      "file": "ringtone-gate-of-steiner.ogg",
+      "bytes": 422780,
+      "note": "Gate of Steiner"
+    },
+    "ringtoneVillage": {
+      "file": "ringtone-village.ogg",
+      "bytes": 764436,
+      "note": "Village"
+    },
+    "ringtoneBeginningOfFight": {
+      "file": "ringtone-beginning-of-fight.ogg",
+      "bytes": 566472,
+      "note": "Beginning of Fight"
+    },
+    "ringtoneEasygoingness": {
+      "file": "ringtone-easygoingness.ogg",
+      "bytes": 506967,
+      "note": "Easygoingness"
+    },
+    "ringtoneReunion": {
+      "file": "ringtone-reunion.ogg",
+      "bytes": 352510,
+      "note": "Reunion"
+    },
+    "ringtonePrecaution": {
+      "file": "ringtone-precaution.ogg",
+      "bytes": 840684,
+      "note": "Precaution"
+    },
+    "ringtoneOverTheSky": {
+      "file": "ringtone-over-the-sky.ogg",
+      "bytes": 589181,
+      "note": "Over the Sky"
+    },
+    "gah": {
+      "file": "gah.ogg",
+      "bytes": 10575,
+      "note": "咔。"
+    },
+    "gahExtended": {
+      "file": "gah-extended.ogg",
+      "bytes": 37311,
+      "note": "咔、啊、嗯嗯嗯..."
+    },
+    "leskinenAwesome": {
+      "file": "leskinen-awesome.ogg",
+      "bytes": 51534,
+      "note": "太棒了，他真的可以。"
+    },
+    "leskinenNice": {
+      "file": "leskinen-nice.ogg",
+      "bytes": 29489,
+      "note": "太棒了！"
+    },
+    "leskinenOhNo": {
+      "file": "leskinen-oh-no.ogg",
+      "bytes": 40126,
+      "note": "天呐！"
+    },
+    "leskinenShaman": {
+      "file": "leskinen-shaman.ogg",
+      "bytes": 122873,
+      "note": "被称为日本特色的巫女在哪？伦太郎。"
+    },
+    "leskinenHolyCow": {
+      "file": "leskinen-holy-cow.ogg",
+      "bytes": 100218,
+      "note": "天呐，所以我说咱们应该来早点。"
+    },
+    "hello": {
+      "file": "hello.ogg",
+      "bytes": 8357,
+      "note": "你好。"
+    },
+    "dagaKotowaru": {
+      "file": "daga-kotowaru.ogg",
+      "bytes": 10613,
+      "note": "但是我拒绝。"
+    },
+    "devilishPervert": {
+      "file": "devilish-pervert.ogg",
+      "bytes": 31528,
+      "note": "没想到你竟然这么变态，我看错你了。"
+    },
+    "iGuess": {
+      "file": "i-guess.ogg",
+      "bytes": 8925,
+      "note": "也对呢。"
+    },
+    "nice": {
+      "file": "nice.ogg",
+      "bytes": 6980,
+      "note": "干得漂亮。"
+    },
+    "pervertConfirmed": {
+      "file": "pervert-confirmed.ogg",
+      "bytes": 12231,
+      "note": "变 态 确 定。"
+    },
+    "sorry": {
+      "file": "sorry.ogg",
+      "bytes": 7915,
+      "note": "抱歉。"
+    },
+    "soundsTough": {
+      "file": "sounds-tough.ogg",
+      "bytes": 10142,
+      "note": "很幸苦呢。"
+    },
+    "thisGuyHopeless": {
+      "file": "this-guy-hopeless.ogg",
+      "bytes": 23979,
+      "note": "这家伙没救了，必须要做点什么。"
+    },
+    "christina": {
+      "file": "christina.ogg",
+      "bytes": 31414,
+      "note": "克莉斯缇娜？"
+    },
+    "dontAddTina": {
+      "file": "dont-add-tina.ogg",
+      "bytes": 16359,
+      "note": "缇娜 禁止！！"
+    },
+    "whyChristina": {
+      "file": "why-christina.ogg",
+      "bytes": 114550,
+      "note": "我很好奇为什么我叫克莉斯缇娜？"
+    },
+    "whoTheHellChristina": {
+      "file": "who-the-hell-christina.ogg",
+      "bytes": 41033,
+      "note": "谁是克莉斯缇娜啊？我可没说过。"
+    },
+    "askMeWhatever": {
+      "file": "ask-me-whatever.ogg",
+      "bytes": 114976,
+      "note": "尽管问我吧，我会尽力回答你的。"
+    },
+    "couldIHelp": {
+      "file": "could-i-help.ogg",
+      "bytes": 51938,
+      "note": "那个，需要帮助吗？"
+    },
+    "whatDoYouWant": {
+      "file": "what-do-you-want.ogg",
+      "bytes": 25635,
+      "note": "需要帮助吗？"
+    },
+    "whatIsIt": {
+      "file": "what-is-it.ogg",
+      "bytes": 19859,
+      "note": "怎么了？"
+    },
+    "heheh": {
+      "file": "heheh.ogg",
+      "bytes": 19030,
+      "note": "呵呵呵。"
+    },
+    "huhWhySay": {
+      "file": "huh-why-say.ogg",
+      "bytes": 49981,
+      "note": "哎？ 为什么？"
+    },
+    "youSure": {
+      "file": "you-sure.ogg",
+      "bytes": 21441,
+      "note": "是这样啊。"
+    },
+    "niceToMeetOkabe": {
+      "file": "nice-to-meet-okabe.ogg",
+      "bytes": 133201,
+      "note": "冈部伦太郎，初次见面，我是牧瀬红莉栖，请多指教。"
+    },
+    "lookForwardToWorking": {
+      "file": "look-forward-to-working.ogg",
+      "bytes": 20813,
+      "note": "请多指教。"
+    },
+    "senpaiQuestion": {
+      "file": "senpai-question.ogg",
+      "bytes": 77627,
+      "note": "那么前辈，我能再问一个问题吗？"
+    },
+    "senpaiQuestionmark": {
+      "file": "senpai-questionmark.ogg",
+      "bytes": 19625,
+      "note": "前辈？"
+    },
+    "senpaiWhatWeTalkin": {
+      "file": "senpai-what-we-talkin.ogg",
+      "bytes": 95087,
+      "note": "呐，前辈。关于刚才那件事..."
+    },
+    "senpaiWhoIsThis": {
+      "file": "senpai-who-is-this.ogg",
+      "bytes": 97306,
+      "note": "嗯，前辈，那边的那个人是？"
+    },
+    "senpaiPleaseDontTell": {
+      "file": "senpai-please-dont-tell.ogg",
+      "bytes": 113201,
+      "note": "前辈，拜托请不要告诉其他人。"
+    },
+    "stillNotHappy": {
+      "file": "still-not-happy.ogg",
+      "bytes": 45254,
+      "note": "我对这件事不是很满意。"
+    },
+    "dontCallMeLikeThat": {
+      "file": "dont-call-me-like-that.ogg",
+      "bytes": 58502,
+      "note": "别 那 样 叫 我。"
+    },
+    "tmNonsense": {
+      "file": "tm-nonsense.ogg",
+      "bytes": 46069,
+      "note": "毫无意义呢。"
+    },
+    "tmScientistNoEvidence": {
+      "file": "tm-scientist-no-evidence.ogg",
+      "bytes": 119561,
+      "note": "那是因为科学家还没发现问题的关键所在。"
+    },
+    "tmWeDontKnow": {
+      "file": "tm-we-dont-know.ogg",
+      "bytes": 114708,
+      "note": "但是，也并不是说完全不可能，对吧？"
+    },
+    "tmYouSaid": {
+      "file": "tm-you-said.ogg",
+      "bytes": 62765,
+      "note": "你指的是时间机器？"
+    },
+    "humansSoftware": {
+      "file": "humans-software.ogg",
+      "bytes": 136175,
+      "note": "人们不是也会把自己比作成由硬件和软件组合起来的吗？"
+    },
+    "memoryComplex": {
+      "file": "memory-complex.ogg",
+      "bytes": 107849,
+      "note": "但是记忆数据和其他数据不同，是很复杂的。"
+    },
+    "secretDiary": {
+      "file": "secret-diary.ogg",
+      "bytes": 75370,
+      "note": "也就是说，是秘密日记。"
+    },
+    "modifyingMemoriesImpossible": {
+      "file": "modifying-memories-impossible.ogg",
+      "bytes": 91489,
+      "note": "修改我的记忆？ 理论上是可行的。"
+    },
+    "memoriesChristina": {
+      "file": "memories-christina.ogg",
+      "bytes": 171373,
+      "note": "举例来说，可以做到让我认为自己的名字是克莉斯缇娜。"
+    },
+    "shouldChristina": {
+      "file": "should-christina.ogg",
+      "bytes": 128775,
+      "note": "还是说，我称呼自己为克莉斯缇娜更好一点？"
+    },
+    "ok": {
+      "file": "ok.ogg",
+      "bytes": 18384,
+      "note": "什么？"
+    },
+    "tmNotPossible": {
+      "file": "tm-not-possible.ogg",
+      "bytes": 129469,
+      "note": "有点道理，从理论上来讲时间机器也不是不可能的。"
+    },
+    "pleasedToMeetYou": {
+      "file": "pleased-to-meet-you.ogg",
+      "bytes": 90710,
+      "note": "说起来，还没正式自我介绍过。我叫牧瀬红莉栖，初次见面，请多关照。"
+    },
+    "pervertIdotWanttodie": {
+      "file": "pervert-idot-wanttodie.ogg",
+      "bytes": 34256,
+      "note": "你个变态！ 你是笨蛋？ 想死吗?!"
+    }
+  }
+}

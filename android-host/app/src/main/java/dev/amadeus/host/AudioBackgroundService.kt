@@ -1,5 +1,6 @@
 package dev.amadeus.host
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,36 +8,64 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Android 15 compliant two-step background audio keep-alive foreground service:
- *   1. ACTION_START_STANDBY    -> mediaPlayback FGS (persistent standby icon, no microphone)
- *   2. ACTION_ACTIVATE_CAPTURE -> promotes to microphone|mediaPlayback FGS while app is visible
- *   3. ACTION_DEACTIVATE_CAPTURE -> drops microphone FGS back to standby
- *   4. ACTION_STOP             -> stops foreground service cleanly
+ * Android 15 compliant two-step background audio keep-alive foreground service
+ * with 16kHz / 60ms mono PCM16 AudioRecord capture pushed to the NSGo WebView bridge:
+ *   1. ACTION_START_STANDBY      -> mediaPlayback FGS (persistent standby icon, no microphone)
+ *   2. ACTION_ACTIVATE_CAPTURE   -> promotes to microphone|mediaPlayback FGS and streams 16kHz PCM
+ *   3. ACTION_DEACTIVATE_CAPTURE -> stops AudioRecord and drops back to standby
+ *   4. ACTION_STOP               -> stops foreground service cleanly
  */
 class AudioBackgroundService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "amadeus_audio_bg"
         private const val NOTIFICATION_ID = 41002
+        private const val PREFS_NAME = "amadeus_audio_bg_prefs"
+        private const val KEY_EXPECTED_RUNNING = "expected_running"
+
         private const val ACTION_START_STANDBY = "dev.amadeus.host.ACTION_START_STANDBY"
         private const val ACTION_ACTIVATE_CAPTURE = "dev.amadeus.host.ACTION_ACTIVATE_CAPTURE"
         private const val ACTION_DEACTIVATE_CAPTURE = "dev.amadeus.host.ACTION_DEACTIVATE_CAPTURE"
         private const val ACTION_STOP = "dev.amadeus.host.ACTION_STOP"
 
+        private const val SAMPLE_RATE = 16000
+        private const val FRAME_SAMPLES = 960 // 60ms @ 16kHz
+        private const val FRAME_BYTES = FRAME_SAMPLES * 2 // Int16 LE
+
         private val running = AtomicBoolean(false)
         private val capturing = AtomicBoolean(false)
 
+        @Volatile
+        private var pcmListener: ((String, Int) -> Unit)? = null
+
+        @Volatile
+        private var errorListener: ((String) -> Unit)? = null
+
+        fun setListeners(
+            onPcm: ((dataBase64: String, samples: Int) -> Unit)?,
+            onError: ((message: String) -> Unit)?,
+        ) {
+            pcmListener = onPcm
+            errorListener = onError
+        }
+
         fun startStandby(context: Context) {
+            markExpectedRunning(context, true)
             val intent = Intent(context, AudioBackgroundService::class.java).apply {
                 action = ACTION_START_STANDBY
             }
@@ -44,6 +73,7 @@ class AudioBackgroundService : Service() {
         }
 
         fun activateCapture(context: Context) {
+            markExpectedRunning(context, true)
             val intent = Intent(context, AudioBackgroundService::class.java).apply {
                 action = ACTION_ACTIVATE_CAPTURE
             }
@@ -59,6 +89,7 @@ class AudioBackgroundService : Service() {
         }
 
         fun stop(context: Context) {
+            markExpectedRunning(context, false)
             val intent = Intent(context, AudioBackgroundService::class.java).apply {
                 action = ACTION_STOP
             }
@@ -67,17 +98,37 @@ class AudioBackgroundService : Service() {
             capturing.set(false)
         }
 
-        fun statusMap(context: Context): Map<String, Any> {
+        fun wasServiceKilled(context: Context): Boolean {
+            val expected = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_EXPECTED_RUNNING, false)
+            return expected && !running.get()
+        }
+
+        fun isBatteryOptimizationExempt(context: Context): Boolean {
             val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-            val exempt = pm.isIgnoringBatteryOptimizations(context.packageName)
+            return pm.isIgnoringBatteryOptimizations(context.packageName)
+        }
+
+        fun statusMap(context: Context): Map<String, Any> {
             return mapOf(
                 "running" to running.get(),
                 "capturing" to capturing.get(),
-                "batteryOptimizationExempt" to exempt,
+                "batteryOptimizationExempt" to isBatteryOptimizationExempt(context),
                 "manufacturer" to Build.MANUFACTURER,
             )
         }
+
+        private fun markExpectedRunning(context: Context, expected: Boolean) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_EXPECTED_RUNNING, expected)
+                .apply()
+        }
     }
+
+    private var captureThread: Thread? = null
+    @Volatile
+    private var stopCaptureFlag = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -85,8 +136,10 @@ class AudioBackgroundService : Service() {
         ensureChannel()
         when (intent?.action) {
             ACTION_STOP -> {
+                stopCaptureLoop()
                 running.set(false)
                 capturing.set(false)
+                markExpectedRunning(applicationContext, false)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
@@ -95,13 +148,16 @@ class AudioBackgroundService : Service() {
                 running.set(true)
                 capturing.set(true)
                 promoteForeground(withMic = true)
+                startCaptureLoop()
             }
             ACTION_DEACTIVATE_CAPTURE -> {
+                stopCaptureLoop()
                 running.set(true)
                 capturing.set(false)
                 promoteForeground(withMic = false)
             }
             else -> {
+                stopCaptureLoop()
                 running.set(true)
                 capturing.set(false)
                 promoteForeground(withMic = false)
@@ -111,9 +167,92 @@ class AudioBackgroundService : Service() {
     }
 
     override fun onDestroy() {
+        stopCaptureLoop()
         running.set(false)
         capturing.set(false)
         super.onDestroy()
+    }
+
+    private fun startCaptureLoop() {
+        if (captureThread?.isAlive == true) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            capturing.set(false)
+            errorListener?.invoke("缺少麦克风权限，无法启动后台录音")
+            return
+        }
+
+        stopCaptureFlag = false
+        val worker = Thread({
+            val minBuf = AudioRecord.getMinBufferSize(
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            if (minBuf <= 0) {
+                capturing.set(false)
+                errorListener?.invoke("设备不支持 16kHz PCM16 录音")
+                return@Thread
+            }
+            val bufSize = maxOf(minBuf * 2, FRAME_BYTES * 4)
+            val recorder = try {
+                AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufSize,
+                )
+            } catch (e: SecurityException) {
+                capturing.set(false)
+                errorListener?.invoke("麦克风权限受限：${e.message}")
+                return@Thread
+            }
+            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                recorder.release()
+                capturing.set(false)
+                errorListener?.invoke("AudioRecord 初始化失败")
+                return@Thread
+            }
+
+            val frame = ByteArray(FRAME_BYTES)
+            try {
+                recorder.startRecording()
+                while (!stopCaptureFlag && !Thread.currentThread().isInterrupted) {
+                    var offset = 0
+                    while (offset < FRAME_BYTES && !stopCaptureFlag) {
+                        val read = recorder.read(frame, offset, FRAME_BYTES - offset)
+                        if (read < 0) {
+                            errorListener?.invoke("录音读取异常（code=$read）")
+                            return@Thread
+                        }
+                        if (read == 0) break
+                        offset += read
+                    }
+                    if (offset == FRAME_BYTES && !stopCaptureFlag) {
+                        val b64 = Base64.encodeToString(frame, Base64.NO_WRAP)
+                        pcmListener?.invoke(b64, FRAME_SAMPLES)
+                    }
+                }
+            } catch (e: Exception) {
+                if (!stopCaptureFlag) {
+                    errorListener?.invoke("后台录音中断：${e.message}")
+                }
+            } finally {
+                runCatching { recorder.stop() }
+                runCatching { recorder.release() }
+            }
+        }, "amadeus-audio-capture")
+        worker.isDaemon = true
+        captureThread = worker
+        worker.start()
+    }
+
+    private fun stopCaptureLoop() {
+        stopCaptureFlag = true
+        captureThread?.interrupt()
+        captureThread = null
     }
 
     private fun promoteForeground(withMic: Boolean) {

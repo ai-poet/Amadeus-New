@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/mobile"
@@ -36,8 +37,15 @@ type IncomingCall struct {
 // AudioBackgroundStatus mirrors amadeus-system/src/app/platform/audioBackground.ts.
 type AudioBackgroundStatus struct {
 	Running                   bool   `json:"running"`
+	Capturing                 bool   `json:"capturing,omitempty"`
 	BatteryOptimizationExempt bool   `json:"batteryOptimizationExempt"`
 	Manufacturer              string `json:"manufacturer"`
+}
+
+// PcmFramePayload mirrors Android AudioBackgroundService's 16kHz/60ms PCM frames.
+type PcmFramePayload struct {
+	Data    string `json:"data"`
+	Samples int    `json:"samples"`
 }
 
 // OemProfile describes Android vendor-specific battery/autostart guidance pages.
@@ -47,21 +55,25 @@ type OemProfile struct {
 	HasPopupPage     bool   `json:"hasPopupPage"`
 }
 
-// NativeBridge unifies Phase 1-5 standalone NSGo services and Phase 6 Android
-// embedded Gradle host (NsgoView CallHost / OnHostEvent / openLink) capabilities.
+// NativeBridge unifies standalone NSGo services and Android embedded Gradle host
+// (NsgoView CallHost / OnHostEvent / openLink) capabilities.
 type NativeBridge struct {
-	mu           sync.Mutex
-	cx           *core.Scope
-	pendingCall  *IncomingCall
-	callHandlers []func(IncomingCall)
-	keepAwakeRel func()
-	hostPresent  bool
+	mu            sync.Mutex
+	cx            *core.Scope
+	pendingCall   *IncomingCall
+	callHandlers  []func(IncomingCall)
+	pcmHandlers   []func(PcmFramePayload)
+	errHandlers   []func(string)
+	keepAwakeRel  func()
+	hostPresent   bool
+	hostCheckedCh chan struct{}
 }
 
 // NewNativeBridge binds to an NSGo scope (cx may be nil in headless unit tests).
 func NewNativeBridge(cx *core.Scope) *NativeBridge {
-	b := &NativeBridge{cx: cx}
+	b := &NativeBridge{cx: cx, hostCheckedCh: make(chan struct{})}
 	if cx == nil {
+		close(b.hostCheckedCh)
 		return b
 	}
 
@@ -81,7 +93,7 @@ func NewNativeBridge(cx *core.Scope) *NativeBridge {
 		}
 	})
 
-	// 3. Embedded host event (Phase 6 Android Gradle host NsgoView.send("amadeusIncomingCall", ...))
+	// 3. Embedded host events (Android Gradle host NsgoView.send(...))
 	cx.OnHostEvent("amadeusIncomingCall", func(data any) {
 		raw, err := json.Marshal(data)
 		if err != nil {
@@ -92,24 +104,83 @@ func NewNativeBridge(cx *core.Scope) *NativeBridge {
 			b.deliverIncomingCall(call)
 		}
 	})
+	cx.OnHostEvent("audioBg.pcmFrame", func(data any) {
+		raw, err := json.Marshal(data)
+		if err != nil {
+			return
+		}
+		var frame PcmFramePayload
+		if json.Unmarshal(raw, &frame) == nil && frame.Data != "" {
+			b.mu.Lock()
+			handlers := append([]func(PcmFramePayload){}, b.pcmHandlers...)
+			b.mu.Unlock()
+			for _, fn := range handlers {
+				fn(frame)
+			}
+		}
+	})
+	cx.OnHostEvent("audioBg.captureError", func(data any) {
+		msg := ""
+		if m, ok := data.(map[string]any); ok {
+			if s, ok := m["message"].(string); ok {
+				msg = s
+			}
+		}
+		if msg == "" {
+			return
+		}
+		b.mu.Lock()
+		handlers := append([]func(string){}, b.errHandlers...)
+		b.mu.Unlock()
+		for _, fn := range handlers {
+			fn(msg)
+		}
+	})
 
-	// Probe whether an embedded native host (Phase 6 android-host) is attached.
+	// Probe whether an embedded native host (android-host) is attached.
 	cx.CallHost("amadeus.ping", nil, func(_ any, err error) {
 		if err == nil {
 			b.mu.Lock()
 			b.hostPresent = true
 			b.mu.Unlock()
 		}
+		close(b.hostCheckedCh)
 	})
 
 	return b
 }
 
-// HasEmbeddedHost reports whether the Phase 6 native Gradle host is attached.
+// OnAudioBgPCM subscribes to 16kHz PCM frames emitted by Android AudioBackgroundService.
+func (b *NativeBridge) OnAudioBgPCM(fn func(PcmFramePayload)) {
+	b.mu.Lock()
+	b.pcmHandlers = append(b.pcmHandlers, fn)
+	b.mu.Unlock()
+}
+
+// OnAudioBgError subscribes to captureError events emitted by Android AudioBackgroundService.
+func (b *NativeBridge) OnAudioBgError(fn func(string)) {
+	b.mu.Lock()
+	b.errHandlers = append(b.errHandlers, fn)
+	b.mu.Unlock()
+}
+
+// HasEmbeddedHost reports whether the native Gradle host (android-host) is attached.
 func (b *NativeBridge) HasEmbeddedHost() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.hostPresent
+}
+
+// WaitEmbeddedHost waits briefly for the initial amadeus.ping probe to settle
+// before reporting whether an embedded host is attached.
+func (b *NativeBridge) WaitEmbeddedHost(timeout time.Duration) bool {
+	if b.hostCheckedCh != nil {
+		select {
+		case <-b.hostCheckedCh:
+		case <-time.After(timeout):
+		}
+	}
+	return b.HasEmbeddedHost()
 }
 
 // ParseCallLink decodes amadeus://call?source=...&alarmId=...&message=...
@@ -275,6 +346,30 @@ func (b *NativeBridge) OpenManufacturerBatterySettings() {
 
 func (b *NativeBridge) OpenBackgroundPopupSettings() {
 	b.callHostVoid("audioBg.openPopupSettings", nil)
+}
+
+// CallHostJSON invokes a named embedded-host handler and decodes the reply into dst.
+func (b *NativeBridge) CallHostJSON(method string, payload any, done func(raw []byte, err error)) {
+	if b.cx == nil || b.cx.Disposed() {
+		if done != nil {
+			done(nil, nil)
+		}
+		return
+	}
+	b.cx.Post(func() {
+		b.cx.CallHost(method, payload, func(res any, err error) {
+			if err != nil {
+				if done != nil {
+					done(nil, err)
+				}
+				return
+			}
+			raw, mErr := json.Marshal(res)
+			if done != nil {
+				done(raw, mErr)
+			}
+		})
+	})
 }
 
 func (b *NativeBridge) SetKeepAwake(on bool) {

@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/ai-poet/amadeus-system-new/core/config"
 	"github.com/ai-poet/amadeus-system-new/core/host"
 	"github.com/ai-poet/amadeus-system-new/core/session"
@@ -78,6 +80,20 @@ type Options struct {
 	SystemToken string
 	// Platform overrides the default runtime.GOOS platform mapping.
 	Platform string
+	// PickedStore holds short-lived native picker file handles (created automatically when nil).
+	PickedStore *PickedStore
+	// BackendMode controls /xiaozhi/* and /xiaozhi/v1 routing: "local" (default
+	// when empty for backwards compatibility), "cloud", or "auto" (uses "local"
+	// when local ConfigProvider is valid, otherwise "cloud").
+	BackendMode string
+	// CloudManagerURL overrides DefaultCloudManagerURL for cloud HTTP proxying.
+	CloudManagerURL string
+	// CloudWSURL overrides DefaultCloudWSURL for cloud WebSocket proxying.
+	CloudWSURL string
+	// CloudHTTPTransport optionally overrides the HTTP transport for cloud proxying (tests).
+	CloudHTTPTransport http.RoundTripper
+	// CloudWSDialer optionally overrides the WS dialer for cloud proxying (tests).
+	CloudWSDialer *websocket.Dialer
 }
 
 // Server is a running local HTTP/WS instance.
@@ -100,28 +116,51 @@ type Handler struct {
 	systemHost  SystemHost
 	systemToken string
 	platform    string
+	picked      *PickedStore
 
-	mu          sync.RWMutex
-	user        userInfoDTO
-	agentName   string
-	sysPrompt   string
-	llmModel    string
-	ttsModel    string
-	ttsVoice    string
-	skin        string
-	skinVersion int
-	devices     []deviceDTO
-	pendingMACs map[string]string // activationCode -> macAddress
+	mu              sync.RWMutex
+	configuredMode  string
+	activeMode      string
+	cloudManagerURL string
+	cloudWSURL      string
+	user            userInfoDTO
+	agentName       string
+	sysPrompt       string
+	llmModel        string
+	ttsModel        string
+	ttsVoice        string
+	skin            string
+	skinVersion     int
+	devices         []deviceDTO
+	pendingMACs     map[string]string // activationCode -> macAddress
 
-	connMu sync.Mutex
-	conns  map[*wsClient]struct{}
-	closed bool
+	connMu     sync.Mutex
+	conns      map[*wsClient]struct{}
+	proxyConns map[*wsProxyConn]struct{}
+	closed     bool
 }
 
 // NewHandler builds the HTTP/WS handler without binding a TCP port.
 func NewHandler(opts Options) (*Handler, error) {
-	if opts.ConfigProvider == nil && opts.SessionStarter == nil {
-		return nil, errors.New("appserver requires ConfigProvider or SessionStarter")
+	configuredMode, ok := normalizeBackendMode(opts.BackendMode)
+	if !ok {
+		return nil, fmt.Errorf("invalid backend mode %q", opts.BackendMode)
+	}
+	if configuredMode == BackendModeLocal && opts.ConfigProvider == nil && opts.SessionStarter == nil {
+		return nil, errors.New("appserver requires ConfigProvider or SessionStarter in local mode")
+	}
+
+	cloudMgr := strings.TrimRight(strings.TrimSpace(opts.CloudManagerURL), "/")
+	if cloudMgr == "" {
+		cloudMgr = DefaultCloudManagerURL
+	}
+	cloudWS := strings.TrimSpace(opts.CloudWSURL)
+	if cloudWS == "" {
+		cloudWS = DefaultCloudWSURL
+	}
+	picked := opts.PickedStore
+	if picked == nil {
+		picked = NewPickedStore()
 	}
 
 	localEmail := "local@amadeus.local"
@@ -130,13 +169,17 @@ func NewHandler(opts Options) (*Handler, error) {
 		platform = host.CurrentPlatform()
 	}
 	h := &Handler{
-		opts:        opts,
-		systemHost:  opts.SystemHost,
-		systemToken: opts.SystemToken,
-		platform:    platform,
-		agentName:   "牧濑红莉栖",
-		skin:        "default",
-		skinVersion: 1,
+		opts:            opts,
+		systemHost:      opts.SystemHost,
+		systemToken:     opts.SystemToken,
+		platform:        platform,
+		picked:          picked,
+		configuredMode:  configuredMode,
+		cloudManagerURL: cloudMgr,
+		cloudWSURL:      cloudWS,
+		agentName:       "牧濑红莉栖",
+		skin:            "default",
+		skinVersion:     1,
 		user: userInfoDTO{
 			ID:       localUserID,
 			Username: localUserID,
@@ -146,11 +189,12 @@ func NewHandler(opts Options) (*Handler, error) {
 		},
 		pendingMACs: make(map[string]string),
 		conns:       make(map[*wsClient]struct{}),
+		proxyConns:  make(map[*wsProxyConn]struct{}),
 	}
 
 	if opts.SessionStarter != nil {
 		h.starter = opts.SessionStarter
-	} else {
+	} else if opts.ConfigProvider != nil {
 		provider := opts.ConfigProvider
 		sessionOpts := opts.SessionOptions
 		h.starter = func(ctx context.Context, _ SessionRequest, output transport.ServerTransport) (Session, error) {
@@ -171,8 +215,19 @@ func NewHandler(opts Options) (*Handler, error) {
 	h.loadInitialMetadata()
 	h.devices = []deviceDTO{h.defaultDeviceLocked()}
 
+	h.mu.Lock()
+	active, _, _ := h.resolveActiveModeLocked()
+	h.activeMode = active
+	h.mu.Unlock()
+
 	return h, nil
 }
+
+// Picked returns the handler's temporary picked-file registry.
+func (h *Handler) Picked() *PickedStore { return h.picked }
+
+// Picked returns the server's temporary picked-file registry.
+func (s *Server) Picked() *PickedStore { return s.handler.picked }
 
 func (h *Handler) loadInitialMetadata() {
 	if h.opts.ConfigProvider == nil {
@@ -287,7 +342,8 @@ func (s *Server) Close() error {
 	return s.closeErr
 }
 
-// CloseAll tears down every active WebSocket client and its session.
+// CloseAll tears down every active WebSocket client (local and cloud proxy)
+// and clears temporary picked-file handles.
 func (h *Handler) CloseAll() {
 	h.connMu.Lock()
 	h.closed = true
@@ -295,8 +351,37 @@ func (h *Handler) CloseAll() {
 	for c := range h.conns {
 		clients = append(clients, c)
 	}
+	proxies := make([]*wsProxyConn, 0, len(h.proxyConns))
+	for p := range h.proxyConns {
+		proxies = append(proxies, p)
+	}
 	h.connMu.Unlock()
 	for _, c := range clients {
 		c.shutdown()
+	}
+	for _, p := range proxies {
+		p.close()
+	}
+	if h.picked != nil {
+		h.picked.Close()
+	}
+}
+
+func (h *Handler) closeActiveWSConns() {
+	h.connMu.Lock()
+	clients := make([]*wsClient, 0, len(h.conns))
+	for c := range h.conns {
+		clients = append(clients, c)
+	}
+	proxies := make([]*wsProxyConn, 0, len(h.proxyConns))
+	for p := range h.proxyConns {
+		proxies = append(proxies, p)
+	}
+	h.connMu.Unlock()
+	for _, c := range clients {
+		c.shutdown()
+	}
+	for _, p := range proxies {
+		p.close()
 	}
 }

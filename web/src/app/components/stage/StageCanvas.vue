@@ -1,0 +1,100 @@
+<script setup lang="ts">
+import { ref } from 'vue';
+import type { Emotion } from '@/app/services/websocket/types';
+import type { ScenePlace, SceneTime, StageEngine } from '@/app/stage';
+import { useStageEngine } from '@/app/composables/useStageEngine';
+
+/**
+ * 立绘挂载点。背景走普通 <img> 而不是 PixiJS 纹理 ——
+ * 它是全屏静态图，没必要占显存。
+ *
+ * 引擎的整条生命周期（建 canvas / 建销毁引擎 / ResizeObserver / stageBus 接入 /
+ * props → setter 的 watch）都在 useStageEngine 里，这里只做 props 接线。
+ */
+const props = withDefaults(
+  defineProps<{
+    /** TTS 音量包络，0~1。驱动口型 */
+    level?: number;
+    emotion?: Emotion;
+    /** 同值情绪重发序号（如 sing 重申）：递增时重新 applyEmotion */
+    emotionSeq?: number;
+    place?: ScenePlace;
+    time?: SceneTime;
+    autoBlink?: boolean;
+    breathing?: boolean;
+    /** 关掉后口型不再跟 TTS 包络，保持闭嘴 */
+    lipSync?: boolean;
+    /**
+     * 脸部保护线：底部 UI（字幕/输入区）的高度。
+     *
+     * 人物底边贴屏幕底、UI 直接盖在躯干上，这个值只用来保证脸不被盖住 ——
+     * **不再是**「脚底站在余量之上」。沉浸模式传 0。
+     */
+    bottomInset?: number;
+  }>(),
+  { level: 0, emotion: 'neutral', emotionSeq: 0, place: 'lounge', time: 'night', autoBlink: true, breathing: true, lipSync: true, bottomInset: 0 },
+);
+
+const emit = defineEmits<{ ready: [StageEngine]; error: [string] }>();
+
+const stageEl = ref<HTMLDivElement | null>(null);
+const bgEl = ref<HTMLImageElement | null>(null);
+
+const { engine, status, errorText } = useStageEngine({
+  stageEl,
+  bgEl,
+  props,
+  onReady: (eng) => emit('ready', eng),
+  onError: (msg) => emit('error', msg),
+});
+
+defineExpose({ engine });
+</script>
+
+<template>
+  <div ref="stageEl" class="stagec">
+    <img ref="bgEl" class="stagec__bg" alt="" />
+    <p v-if="status === 'error'" class="stagec__err">{{ errorText }}</p>
+    <p v-else-if="status === 'loading'" class="stagec__loading">立绘加载中…</p>
+  </div>
+</template>
+
+<style scoped>
+.stagec {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.stagec__bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.5;
+}
+
+.stagec__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.stagec__err,
+.stagec__loading {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  top: 42%;
+  margin: 0;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  line-height: 1.8;
+  color: var(--text-3);
+}
+.stagec__err { color: var(--crimson); }
+</style>

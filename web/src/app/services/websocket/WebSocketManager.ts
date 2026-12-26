@@ -1,0 +1,482 @@
+import { mcpEndpoint } from '@/app/services/mcp/McpEndpoint';
+import {
+  DEFAULT_AUDIO_PARAMS,
+  type AudioParams,
+  type ClientLocation,
+  type ClientMessage,
+  type ConnectionState,
+  type ListenMode,
+  type ServerHello,
+  type ServerMessage,
+} from './types';
+
+export interface ConnectOptions {
+  /** 冒号 MAC。服务端按 mac_address 查设备，UUID 或下划线形式会卡在激活页 */
+  deviceId: string;
+  clientId: string;
+  agentId?: string;
+  /** 续接已有会话；空串=新会话 */
+  sessionId?: string;
+  token?: string;
+  listenMode?: ListenMode;
+  url?: string;
+  location?: ClientLocation | null;
+}
+
+export interface WebSocketEvents {
+  state: (s: ConnectionState) => void;
+  /** 握手完成，带上服务端最终决定的音频参数 */
+  ready: (info: { sessionId: string; agentId?: string; audioParams: AudioParams }) => void;
+  message: (m: ServerMessage) => void;
+  audio: (frame: ArrayBuffer) => void;
+  error: (e: { message: string; fatal: boolean }) => void;
+}
+
+type Listener<K extends keyof WebSocketEvents> = WebSocketEvents[K];
+
+const MAX_QUEUE = 200;
+/** 排队消息的保鲜期。断线几分钟后重连，把陈年消息灌给服务端只会造成混乱 */
+const QUEUE_TTL_MS = 60_000;
+const HEARTBEAT_MS = 25_000;
+const BACKOFF_BASE_MS = 800;
+const BACKOFF_MAX_MS = 20_000;
+const SHUTDOWN_BACKOFF_BASE_MS = 3000;
+const MAX_CONSECUTIVE_SHUTDOWNS = 3;
+const STABLE_CONNECTION_MS = 30_000;
+/** 连续失败这么多次就放弃自动重连，转 failed 终态等用户手动重试 */
+const MAX_RETRY_ATTEMPTS = 8;
+
+export class WebSocketManager {
+  private ws: WebSocket | null = null;
+  private opts: ConnectOptions | null = null;
+  private state: ConnectionState = 'idle';
+  private queue: Array<{ raw: string; at: number }> = [];
+  private heartbeat: ReturnType<typeof setInterval> | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private attempt = 0;
+  private shutdownCount = 0;
+  private manualClose = false;
+  /** 探活失败后由我们自己发起的断开，onclose 时据此跳过「服务端拒绝」判定 */
+  private selfClosed = false;
+  /** 最后一次收到任何服务端数据的时刻，心跳靠它探活 */
+  private lastAliveAt = 0;
+
+  private sessionId = '';
+  private audioParams: AudioParams = DEFAULT_AUDIO_PARAMS;
+  private listenMode: ListenMode = 'manual';
+  /** 服务端首次握手会连发两次 hello，靠它做幂等 */
+  private helloAt: number | null = null;
+
+  private readonly listeners: { [K in keyof WebSocketEvents]: Set<Listener<K>> } = {
+    state: new Set(),
+    ready: new Set(),
+    message: new Set(),
+    audio: new Set(),
+    error: new Set(),
+  };
+
+  on<K extends keyof WebSocketEvents>(evt: K, fn: Listener<K>): () => void {
+    this.listeners[evt].add(fn as never);
+    return () => this.listeners[evt].delete(fn as never);
+  }
+
+  private emit<K extends keyof WebSocketEvents>(evt: K, ...args: Parameters<Listener<K>>): void {
+    for (const fn of this.listeners[evt]) {
+      (fn as (...a: unknown[]) => void)(...args);
+    }
+  }
+
+  get currentState(): ConnectionState {
+    return this.state;
+  }
+
+  get currentAudioParams(): AudioParams {
+    return this.audioParams;
+  }
+
+  get currentSessionId(): string {
+    return this.sessionId;
+  }
+
+  get currentListenMode(): ListenMode {
+    return this.listenMode;
+  }
+
+  /** 切换拾音模式（进出实时通话时同步，确保断线重连后的 hello 携带当前模式） */
+  setListenMode(mode: ListenMode): void {
+    this.listenMode = mode;
+    if (this.opts) {
+      this.opts = { ...this.opts, listenMode: mode };
+    }
+  }
+
+  private setState(s: ConnectionState): void {
+    if (this.state === s) return;
+    this.state = s;
+    this.emit('state', s);
+  }
+
+  private fail(message: string): void {
+    this.emit('error', { message, fatal: true });
+    this.setState('failed');
+  }
+
+  private buildUrl(o: ConnectOptions): string {
+    const base = (
+      o.url ||
+      (import.meta.env.VITE_REALTIME_WS_URL as string) ||
+      '/xiaozhi/v1'
+    ).trim();
+
+    let u: URL;
+    if (/^wss?:\/\//i.test(base)) {
+      u = new URL(base);
+    } else if (/^https?:\/\//i.test(base)) {
+      u = new URL(base);
+      u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
+    } else {
+      const loc = globalThis.location;
+      const proto = loc?.protocol === 'https:' ? 'wss:' : 'ws:';
+      const host = loc?.host || 'localhost';
+      u = new URL(base.startsWith('/') ? base : `/${base}`, `${proto}//${host}`);
+    }
+
+    // 服务端 device-id / client-id / agent-id / token 既收 header 也收 query。
+    // 浏览器 WebSocket 无法设自定义 header，所以一律走 query。
+    u.searchParams.set('device-id', o.deviceId);
+    u.searchParams.set('client-id', o.clientId);
+    if (o.agentId) u.searchParams.set('agent-id', o.agentId);
+    const token = normalizeAccessToken(o.token);
+    if (token) u.searchParams.set('token', token);
+    u.searchParams.set('protocol-version', '1');
+    return u.toString();
+  }
+
+  /** 只更新下次重连的凭据，不打断当前会话。 */
+  updateToken(token: string): void {
+    if (this.opts) this.opts = { ...this.opts, token };
+  }
+
+  /** 更新定位供尚未发送的 hello 或下次重连 hello 携带；已发过 hello 时不重发也不重连。 */
+  updateLocation(location: ClientLocation | null): void {
+    if (!this.opts || !location) return;
+    this.opts = { ...this.opts, location };
+  }
+
+  connect(opts: ConnectOptions): void {
+    if (opts.listenMode) {
+      this.listenMode = opts.listenMode;
+    }
+    // 同参去重：连接还活着（或正在建）时重复 connect 不许拆了重建 ——
+    // 多屏快切各自 ensureSession 时，任何路径都不允许并存两条连接
+    if (
+      this.opts &&
+      this.opts.deviceId === opts.deviceId &&
+      this.opts.agentId === opts.agentId &&
+      this.opts.sessionId === opts.sessionId &&
+      this.opts.token === opts.token &&
+      ['connecting', 'handshaking', 'reconnecting', 'connected'].includes(this.state)
+    ) {
+      return;
+    }
+    this.disconnect(true);
+    this.opts = { ...opts, listenMode: opts.listenMode ?? this.listenMode };
+    this.manualClose = false;
+    this.attempt = 0;
+    this.shutdownCount = 0;
+    this.open();
+  }
+
+  private open(): void {
+    if (!this.opts) return;
+    // 幂等护栏：无论从哪条路径（重试定时器/reconnectNow/connect）走到这里，
+    // 任一时刻至多存在一条 socket —— 有残留的先摘回调关掉
+    this.closeCurrentSocket();
+    this.helloAt = null;
+    this.selfClosed = false;
+    this.setState(this.attempt === 0 ? 'connecting' : 'reconnecting');
+
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(this.buildUrl(this.opts));
+    } catch {
+      this.scheduleRetry();
+      return;
+    }
+    ws.binaryType = 'arraybuffer';
+    this.ws = ws;
+
+    // 每个回调都先验「我还是当前 socket 吗」。close 事件是异步的：
+    // disconnect 后立刻 connect，旧 socket 的 onclose 会迟到并执行在新连接
+    // 的上下文里 —— detach 掉新连接的 MCP、抹掉新 socket 引用、再触发一次
+    // 幽灵重连。结果是 UI 显示已连接、发什么都石沉大海。
+    ws.onopen = () => {
+      if (this.ws !== ws) return;
+      this.setState('handshaking');
+      this.sendHello();
+    };
+
+    ws.onmessage = (ev: MessageEvent<string | ArrayBuffer>) => {
+      if (this.ws !== ws) return;
+      this.lastAliveAt = Date.now();
+      if (ev.data instanceof ArrayBuffer) {
+        // 裸 Opus 帧，没有任何封装头，一帧一个 binary message
+        this.emit('audio', ev.data);
+        return;
+      }
+      this.handleText(ev.data);
+    };
+
+    ws.onerror = () => {
+      if (this.ws !== ws) return;
+      this.emit('error', { message: '实时连接异常', fatal: false });
+    };
+
+    ws.onclose = (ev: CloseEvent) => {
+      if (this.ws !== ws) return;
+      this.stopHeartbeat();
+      mcpEndpoint.detach();
+      this.ws = null;
+      if (this.manualClose) {
+        this.setState('closed');
+        return;
+      }
+      if (this.selfClosed) return this.scheduleRetry();
+      const reason = (ev.reason ?? '').trim().toLowerCase();
+      if (ev.code === 4409 || reason.includes('replaced')) {
+        return this.fail('当前账号已在其他页面或设备上打开，本页连接已断开。请关闭其他页面后重试。');
+      }
+      // 4xxx 是服务端的业务拒绝（如 4401 设备未激活）：重连一万次也是同一个答案
+      if (ev.code >= 4000 && ev.code < 5000) {
+        return this.fail(ev.reason || `服务端拒绝连接（${ev.code}）`);
+      }
+      this.scheduleRetry(ev.code === 1000 && reason === 'server shutdown');
+    };
+  }
+
+  private sendHello(): void {
+    if (!this.opts) return;
+    this.rawSend({
+      type: 'hello',
+      device_id: this.opts.deviceId,
+      client_type: 'app',
+      transport: 'websocket',
+      version: 1,
+      session_id: this.opts.sessionId ?? '',
+      ...(this.opts.agentId ? { agent_id: this.opts.agentId, agentId: this.opts.agentId } : {}),
+      listen_mode: this.listenMode || this.opts.listenMode || 'manual',
+      // 不带这个服务端不会发起 MCP initialize，工具就全部失效
+      features: { mcp: true },
+      audio_params: DEFAULT_AUDIO_PARAMS,
+      ...(this.opts.location ? { location: this.opts.location } : {}),
+    });
+  }
+
+  private handleText(raw: string): void {
+    let msg: ServerMessage;
+    try {
+      msg = JSON.parse(raw) as ServerMessage;
+    } catch {
+      return;
+    }
+
+    if (msg.type === 'hello') {
+      this.onHello(msg as ServerHello);
+      return;
+    }
+
+    if (msg.type === 'mcp') {
+      const payload = (msg as { payload?: unknown }).payload;
+      if (payload) void mcpEndpoint.handle(payload as never);
+      return;
+    }
+
+    this.emit('message', msg);
+  }
+
+  private onHello(hello: ServerHello): void {
+    // 首次握手服务端刻意连发两次相同 hello，第二次直接忽略
+    if (this.helloAt !== null) return;
+    this.helloAt = Date.now();
+
+    this.sessionId = hello.session_id ?? '';
+    // 只有新建才采用分配的号。服务端可能另发物理会话号，重连仍请求原来的会话。
+    if (this.opts && !this.opts.sessionId) {
+      this.opts = { ...this.opts, sessionId: this.sessionId };
+    }
+    // 下行格式由服务端决定并忽略客户端请求：默认 16k/60ms，
+    // agent 的 TTS provider 是 xiaozhi 时是 24k/20ms。解码器必须照这个初始化。
+    this.audioParams = hello.audio_params ?? DEFAULT_AUDIO_PARAMS;
+
+    this.attempt = 0;
+    this.setState('connected');
+    mcpEndpoint.attach((payload) => this.rawSend({ type: 'mcp', payload }));
+    this.flushQueue();
+    this.startHeartbeat();
+
+    this.emit('ready', {
+      sessionId: this.sessionId,
+      agentId: hello.agent_id ?? hello.agentId,
+      audioParams: this.audioParams,
+    });
+  }
+
+  // ---------------------------------------------------------------- 发送
+
+  send(msg: ClientMessage): void {
+    if (this.state === 'connected') {
+      this.rawSend(msg);
+      return;
+    }
+    // 握手未完成时排队，超上限丢最旧的。入队时先清一遍过期项：
+    // 否则断线久了队列被陈年消息塞满，被 shift 挤掉的反而是新鲜的
+    const cutoff = Date.now() - QUEUE_TTL_MS;
+    this.queue = this.queue.filter((item) => item.at >= cutoff);
+    this.queue.push({ raw: JSON.stringify(msg), at: Date.now() });
+    if (this.queue.length > MAX_QUEUE) this.queue.shift();
+  }
+
+  sendAudio(frame: ArrayBuffer | Uint8Array): void {
+    if (this.ws?.readyState !== WebSocket.OPEN || this.state !== 'connected') return;
+    this.ws.send(frame);
+  }
+
+  private rawSend(msg: ClientMessage | { type: 'mcp'; payload: unknown }): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify(msg));
+  }
+
+  private flushQueue(): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    // 过保鲜期的直接丢：断线五分钟前排队的「嗯」现在发出去只会精神污染
+    const cutoff = Date.now() - QUEUE_TTL_MS;
+    for (const item of this.queue) {
+      if (item.at >= cutoff) this.ws.send(item.raw);
+    }
+    this.queue = [];
+  }
+
+  // ---------------------------------------------------------------- 心跳与重连
+
+  /**
+   * 心跳兼探活。只发 ping 不看回音的心跳是自欺欺人 —— TCP 半开时
+   * send 不报错、界面永远显示在线。这里以「最近收到过任何数据」为生存证据
+   * （pong、TTS、llm 都算），静默超过两个心跳周期就判定半开，主动断开走重连。
+   */
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    this.lastAliveAt = Date.now();
+    this.heartbeat = setInterval(() => {
+      if (Date.now() - this.lastAliveAt > HEARTBEAT_MS * 2) {
+        this.emit('error', { message: '连接无响应，正在重连', fatal: false });
+        // 标记这是我们主动掐的：onclose 里 4xxx 一律按服务端拒绝转 failed，
+        // 自己发起的探活断开不能撞进那条分支
+        this.selfClosed = true;
+        try {
+          this.ws?.close(1000, 'heartbeat timeout');
+        } catch {
+          // close 抛错说明已经断了，onclose 会接手
+        }
+        return;
+      }
+      this.rawSend({ type: 'ping' });
+    }, HEARTBEAT_MS);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    this.heartbeat = null;
+  }
+
+  private scheduleRetry(serverShutdown = false): void {
+    this.selfClosed = false;
+    if (this.manualClose || !this.opts) {
+      this.setState('closed');
+      return;
+    }
+    let delay = BACKOFF_BASE_MS * 2 ** this.attempt;
+    if (serverShutdown) {
+      // 旧服务端也用 server shutdown 踢掉上一页。两页互踢时每次都可能收到 hello，
+      // 因此握手后要稳定在线一段时间，才把这次关闭视为新的一轮。
+      const stable = this.helloAt !== null && Date.now() - this.helloAt >= STABLE_CONNECTION_MS;
+      this.shutdownCount = stable ? 1 : this.shutdownCount + 1;
+      if (this.shutdownCount >= MAX_CONSECUTIVE_SHUTDOWNS) {
+        return this.fail('服务端多次关闭连接，当前账号可能已在其他页面打开。请关闭其他页面或稍后重试。');
+      }
+      delay = Math.max(delay, SHUTDOWN_BACKOFF_BASE_MS * 2 ** (this.shutdownCount - 1));
+    } else {
+      this.shutdownCount = 0;
+    }
+    // 有上限的退避：连续失败 8 次说明短期内不会自己好，
+    // 转 failed 终态把「重试」的决定权交还给用户，别在口袋里默默耗电
+    if (this.attempt >= MAX_RETRY_ATTEMPTS) {
+      return this.fail('多次重连失败，已暂停自动重连');
+    }
+    this.setState('reconnecting');
+    this.attempt += 1;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(() => this.open(), Math.min(delay, BACKOFF_MAX_MS));
+  }
+
+  /** 手动重试或切换通话模式时，沿用会话号和待发队列重新握手 */
+  reconnectNow(): void {
+    if (!this.opts) return;
+    // 从已连接的舞台屏进入通话时，旧连接的心跳和 MCP 仍在运行。
+    this.stopHeartbeat();
+    mcpEndpoint.detach();
+    // 先掐掉可能残存的连接（连点两次「重新连接」不能留下无主 socket）
+    this.closeCurrentSocket();
+    this.manualClose = false;
+    this.attempt = 0;
+    this.shutdownCount = 0;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.open();
+  }
+
+  /** 摘除回调后关闭当前 socket：摘回调是为了让迟到的 close 事件彻底哑火 */
+  private closeCurrentSocket(): void {
+    const ws = this.ws;
+    if (!ws) return;
+    this.ws = null;
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onerror = null;
+    ws.onclose = null;
+    try {
+      ws.close(1000, 'client disconnect');
+    } catch {
+      // 已经断了就无所谓
+    }
+  }
+
+  disconnect(silent = false): void {
+    this.manualClose = true;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.stopHeartbeat();
+    mcpEndpoint.detach();
+    this.closeCurrentSocket();
+    this.queue = [];
+    if (!silent) this.setState('closed');
+  }
+}
+
+export const wsManager = new WebSocketManager();
+
+function normalizeAccessToken(raw?: string): string {
+  if (!raw) return '';
+  let trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { token?: unknown };
+      if (typeof parsed.token === 'string' && parsed.token.trim()) {
+        trimmed = parsed.token.trim();
+      }
+    } catch {
+      // plain token string
+    }
+  }
+  return trimmed.replace(/^bearer\s+/i, '').trim();
+}

@@ -87,6 +87,10 @@ func PlatformName(goos string) string {
 		return "windows"
 	case "linux":
 		return "linux"
+	case "ios":
+		return "ios"
+	case "android":
+		return "android"
 	default:
 		return "web"
 	}
@@ -97,12 +101,39 @@ func CurrentPlatform() string {
 	return PlatformName(runtime.GOOS)
 }
 
-// SupportedBridgeOps returns the P3-P0 bridge operations handled by Bridge.
+// SupportedBridgeOps returns the bridge operations supported by Bridge.
 func SupportedBridgeOps() []string {
 	return []string{
+		"alarm.capabilities",
+		"alarm.openExactSettings",
+		"alarm.openFullScreenSettings",
+		"alarm.sync",
+		"app.exit",
+		"appUpdate.canInstall",
+		"appUpdate.downloadAndInstall",
+		"appUpdate.openInstallSettings",
+		"audioBg.activateCapture",
+		"audioBg.deactivateCapture",
+		"audioBg.getOemProfile",
+		"audioBg.getStatus",
+		"audioBg.isBatteryOptimizationExempt",
+		"audioBg.openBackgroundPopupSettings",
+		"audioBg.openManufacturerBatterySettings",
+		"audioBg.requestBatteryOptimizationExemption",
+		"audioBg.startBackground",
+		"audioBg.stopBackground",
+		"audioBg.wasServiceKilled",
+		"call.consumePending",
+		"camera.takePhoto",
 		"clipboard.read",
 		"clipboard.write",
+		"device.status",
+		"file.pickFiles",
+		"file.pickImages",
+		"haptics",
 		"keepAwake",
+		"keyboard.hide",
+		"location.current",
 		"notification.permission",
 		"notification.request",
 		"notify",
@@ -110,6 +141,7 @@ func SupportedBridgeOps() []string {
 		"permission.openSettings",
 		"permission.request",
 		"permission.status",
+		"statusBar.set",
 		"system.capabilities",
 	}
 }

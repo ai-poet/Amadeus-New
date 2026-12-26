@@ -40,6 +40,21 @@ func writeSystemError(w http.ResponseWriter, status int, msg string) {
 }
 
 func (h *Handler) handleSystem(w http.ResponseWriter, r *http.Request) {
+	sub := "/" + strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/system"), "/")
+
+	if strings.HasPrefix(sub, "/picked/") {
+		h.handlePicked(w, r, strings.TrimPrefix(sub, "/picked/"))
+		return
+	}
+	if sub == "/backend" {
+		if !host.CheckToken(r, h.systemToken) {
+			writeSystemError(w, http.StatusUnauthorized, "invalid or missing X-Amadeus-Token")
+			return
+		}
+		h.handleBackend(w, r)
+		return
+	}
+
 	if h.systemHost == nil {
 		writeSystemError(w, http.StatusServiceUnavailable, "system capabilities unavailable")
 		return
@@ -48,8 +63,6 @@ func (h *Handler) handleSystem(w http.ResponseWriter, r *http.Request) {
 		writeSystemError(w, http.StatusUnauthorized, "invalid or missing X-Amadeus-Token")
 		return
 	}
-
-	sub := "/" + strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/system"), "/")
 
 	switch {
 	case sub == "/screen" || strings.HasPrefix(sub, "/screen/"):

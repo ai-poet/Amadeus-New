@@ -1,0 +1,216 @@
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import type { Ref } from 'vue';
+import type { Emotion } from '@/app/services/websocket/types';
+import { loadSpriteManifest, spritesBase, SPRITES_BASE, StageEngine, type ScenePlace, type SceneTime } from '@/app/stage';
+import { stageBus } from '@/app/stage/bus';
+import { useAmSkinStore } from '@/app/stores/skin';
+
+/**
+ * 舞台引擎的生命周期逻辑（建 canvas、建/销毁引擎、ResizeObserver、stageBus 接入、
+ * 以及所有 props → 引擎 setter 的接线）。
+ *
+ * 从 StageCanvas.vue 抽出来单独放这里：组件只剩模板和 props 接线，改立绘相关逻辑
+ * 不用再碰模板文件，也不会一改就把挂载时序弄坏。
+ *
+ * 下面每一步的顺序和不变量都是踩过坑修出来的，挪动前先看注释。
+ */
+export interface StageEngineProps {
+  /** TTS 音量包络，0~1。驱动口型 */
+  level: number;
+  emotion: Emotion;
+  /** 同值情绪重发序号（如 sing 重申）：递增时重新 applyEmotion */
+  emotionSeq: number;
+  place: ScenePlace;
+  time: SceneTime;
+  autoBlink: boolean;
+  breathing: boolean;
+  /** 关掉后口型不再跟 TTS 包络，保持闭嘴 */
+  lipSync: boolean;
+  /** 脸部保护线：底部 UI（字幕/输入区）的高度，沉浸模式传 0 */
+  bottomInset: number;
+}
+
+export interface UseStageEngineOptions {
+  /** 宿主容器（模板 `<div ref="stageEl">`） */
+  stageEl: Ref<HTMLElement | null>;
+  /** 背景 `<img ref="bgEl">`：canvas 必须插在它之后，场景切换也靠它 */
+  bgEl: Ref<HTMLImageElement | null>;
+  /** 组件的 props（响应式对象，watch / 读 setter 参数都从它取） */
+  props: StageEngineProps;
+  /** 引擎就绪回调（StageCanvas 传给 emit('ready')） */
+  onReady?: (engine: StageEngine) => void;
+  /** 挂载失败回调（StageCanvas 传给 emit('error')） */
+  onError?: (message: string) => void;
+}
+
+export function useStageEngine(opts: UseStageEngineOptions) {
+  const { stageEl, bgEl, props, onReady, onError } = opts;
+
+  const skin = useAmSkinStore();
+  const status = ref<'loading' | 'ready' | 'error'>('loading');
+  const errorText = ref('');
+
+  /** 当前这次 mount 用的 <canvas>：每次 mountEngine 都新建一块（见 makeCanvas） */
+  let canvasEl: HTMLCanvasElement | null = null;
+  let engine: StageEngine | null = null;
+  let ro: ResizeObserver | null = null;
+  /** 挂载流程里每个 await 之后都要看它：快速切路由时组件可能已经卸载 */
+  let unmounted = false;
+  /** 防止并发切皮肤/重载时旧异步流程覆盖新引擎 */
+  let mountSeq = 0;
+
+  // 只依赖 manifest 和 img，不等 Pixi 初始化或立绘纹理加载成功。
+  function updateBackground() {
+    if (bgEl.value) engine?.setScene(props.place, props.time, bgEl.value);
+  }
+
+  /**
+   * 每次 mount 都用一块全新的 <canvas> 元素。
+   *
+   * 不能在同一块 <canvas> 上二次 app.init：pixi8 的 destroy 会把这块 canvas 的 WebGL 上下文
+   * 一并弄丢（context lost），而 pixi 的 WebGL 初始化会调 checkMaxIfStatementsInShader：
+   * 着色器编译在丢失的上下文上永远失败 → maxIfs 一路 /2 减到 0 → `while(true)` 死循环，
+   * 主线程直接卡死（页面白屏无响应）。换成新元素就是全新上下文，不会二次绑定。
+   */
+  function makeCanvas(): HTMLCanvasElement | null {
+    const host = stageEl.value;
+    if (!host) return null;
+    const c = document.createElement('canvas');
+    c.className = 'stagec__canvas';
+    // 新建的元素不在模板里，拿不到 <style scoped> 的 data-v-xxx 属性 → .stagec__canvas 那条
+    // （position:absolute; inset:0）不生效，canvas 会落回 static/inline 的文档流里，
+    // 被 position:absolute 的背景 <img>（opacity 0.5）压在下面 → 立绘整张看起来半透明。
+    // 关键定位样式直接内联写死，不依赖 scoped 属性是否匹配。
+    c.style.position = 'absolute';
+    c.style.inset = '0';
+    c.style.width = '100%';
+    c.style.height = '100%';
+    // 不靠 DOM 顺序赌层级：显式压在背景 <img> 之上（bg 是 opacity 0.5 的整屏图）
+    c.style.zIndex = '1';
+    const prev = canvasEl;
+    if (prev && prev.parentNode === host) host.replaceChild(c, prev);
+    // 必须在背景 <img> 之后、状态文字之前：DOM 顺序决定绘制顺序，插在 <img> 前面
+    // 会让不透明的背景盖住 canvas（立绘看不见）
+    else host.insertBefore(c, bgEl.value?.nextSibling ?? host.firstChild);
+    canvasEl = c;
+    return c;
+  }
+
+  async function mountEngine() {
+    const seq = ++mountSeq;
+    status.value = 'loading';
+    errorText.value = '';
+    try {
+      const activeSkin = skin.effectiveSkin;
+      const version = skin.skinVersion;
+      const defaultManifest = await loadSpriteManifest('default', version);
+      const manifest = activeSkin === 'christmas'
+        ? await loadSpriteManifest('christmas', version)
+        : defaultManifest;
+
+      // await 之后组件可能已经卸了或已有更新的重载：这时再建引擎就没人负责销毁，
+      // 快速切几次路由 WebGL 上下文就耗尽了（WebView 上限 8~16 个）
+      if (unmounted || seq !== mountSeq || !stageEl.value) return;
+
+      const prev = engine;
+      if (prev) {
+        stageBus.detach(prev);
+        engine = null;
+        await prev.destroy();
+      }
+      if (unmounted || seq !== mountSeq) return;
+
+      const canvas = makeCanvas();
+      if (!canvas) return;
+
+      const baseUrl = manifest.baseUrl ?? spritesBase(activeSkin);
+      const eng = new StageEngine({
+        baseUrl,
+        manifest,
+        defaultManifest,
+        defaultBaseUrl: SPRITES_BASE,
+      });
+      engine = eng;
+      updateBackground();
+      await eng.mount(canvas);
+      if (unmounted || seq !== mountSeq) {
+        // mount 途中被卸载或被新一轮皮肤切换取代：这里自己收尾
+        await eng.destroy();
+        if (engine === eng) engine = null;
+        return;
+      }
+      eng.setAutoBlink(props.autoBlink);
+      eng.setBreathing(props.breathing);
+      eng.setBottomInset(props.bottomInset);
+      // 首帧表情：chat.emotion 可能早已是 sad —— 不补这一下，重进舞台会干等
+      // 下一条 llm 消息才纠正。
+      //
+      // 但默认的 neutral 要跳过：它映射到 fallback 表情，会把 mount 挑好的开场形态
+      // 冲回闭眼微笑，于是每次进来又是同一张脸。开场形态本身就是「中性」的一种表达，
+      // 不需要再被中性覆盖一次。服务端之后真的下发 neutral 走下面的 watch，值变了
+      // 才触发，不受这里影响
+      if (props.emotion !== 'neutral') await eng.applyEmotion(props.emotion);
+      if (unmounted || seq !== mountSeq) {
+        await eng.destroy();
+        if (engine === eng) engine = null;
+        return;
+      }
+
+      ro?.disconnect();
+      ro = new ResizeObserver(() => engine?.resize());
+      if (canvas.parentElement) ro.observe(canvas.parentElement);
+
+      // 登记到全局接入点，MCP 工具在组件树之外靠它拿到引擎
+      stageBus.attach(eng);
+      status.value = 'ready';
+      onReady?.(eng);
+    } catch (e) {
+      if (unmounted || seq !== mountSeq) return;
+      status.value = 'error';
+      errorText.value = e instanceof Error ? e.message : String(e);
+      onError?.(errorText.value);
+    }
+  }
+
+  onMounted(async () => {
+    await skin.waitInFlight();
+    if (unmounted) return;
+    await mountEngine();
+  });
+
+  onBeforeUnmount(async () => {
+    unmounted = true;
+    ++mountSeq;
+    // 只摘自己那台：新屏可能已经接上了（切路由时新旧短暂共存）
+    if (engine) stageBus.detach(engine);
+    ro?.disconnect();
+    ro = null;
+    await engine?.destroy();
+    engine = null;
+  });
+
+  // 皮肤开关或 skinVersion 变化时重拉 manifest 并重建引擎
+  watch([() => skin.effectiveSkin, () => skin.skinVersion], () => {
+    if (!unmounted && stageEl.value) void mountEngine();
+  });
+
+  // level 归零 = 播完了/被打断，走无条件收口：driveMouth 的滞回与换帧节流
+  // 会把这最后一次调用吞掉，而它之后不会再有下一次，嘴就一直张着
+  watch(() => props.level, (v) => {
+    if (props.lipSync && v > 0) engine?.driveMouth(v);
+    else engine?.closeMouth();
+  });
+  // 关口型同步的瞬间把嘴收回闭合态，而不是停在最后一帧张着
+  watch(() => props.lipSync, (on) => { if (!on) engine?.closeMouth(); });
+  watch([() => props.emotion, () => props.emotionSeq], ([v]) => { void engine?.applyEmotion(v); });
+  watch([() => props.place, () => props.time], updateBackground);
+  watch(() => props.autoBlink, (v) => engine?.setAutoBlink(v));
+  watch(() => props.breathing, (v) => engine?.setBreathing(v));
+  watch(() => props.bottomInset, (v) => engine?.setBottomInset(v));
+
+  return {
+    engine: () => engine,
+    status,
+    errorText,
+  };
+}

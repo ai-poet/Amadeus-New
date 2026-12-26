@@ -114,10 +114,18 @@ func writeEnvelopeError(w http.ResponseWriter, code int, msg string) {
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	if p == "/xiaozhi/v1" || p == "/xiaozhi/v1/" {
+		if h.ActiveBackendMode() == BackendModeCloud {
+			h.handleCloudWS(w, r)
+			return
+		}
 		h.handleWS(w, r)
 		return
 	}
 	if p == "/xiaozhi" || strings.HasPrefix(p, "/xiaozhi/") {
+		if h.ActiveBackendMode() == BackendModeCloud {
+			h.handleCloudHTTP(w, r, strings.TrimPrefix(p, "/xiaozhi"))
+			return
+		}
 		h.handleAPI(w, r, strings.TrimPrefix(p, "/xiaozhi"))
 		return
 	}
@@ -491,7 +499,7 @@ func (h *Handler) serveIndexHTML(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if !h.opts.DisableAutoLogin {
+	if !h.opts.DisableAutoLogin && h.ActiveBackendMode() == BackendModeLocal {
 		tag := []byte("<script>" + h.AutoLoginScript() + "</script>")
 		if idx := bytes.Index(bytes.ToLower(data), []byte("<head>")); idx >= 0 {
 			insertAt := idx + len("<head>")

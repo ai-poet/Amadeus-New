@@ -1,0 +1,19 @@
+/**
+ * 字体自托管。
+ *
+ * 不用 Google Fonts CDN：原生环境断网或墙内会静默回退到系统字体，
+ * 那会让整套 HUD 的字距与 tabular-nums 全部失效，而且不报任何错。
+ *
+ * JetBrains Mono 只需要 latin 子集（HUD 标签、工具名、数字全是 ASCII）。
+ * Noto Sans SC 由 fontsource 按 unicode-range 切成上百片，浏览器只取命中的那几片；
+ * 打包进 APK 后全是本地文件，运行时零网络。
+ */
+
+/* 等宽：HUD 标签 / 工具名 / 所有数字 */
+@import '@fontsource/jetbrains-mono/latin-400.css';
+@import '@fontsource/jetbrains-mono/latin-500.css';
+@import '@fontsource/jetbrains-mono/latin-700.css';
+
+/* 中文正文与她的对白 */
+@import '@fontsource/noto-sans-sc/400.css';
+@import '@fontsource/noto-sans-sc/500.css';

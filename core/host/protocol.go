@@ -83,7 +83,8 @@ func TokenMiddleware(next http.Handler, token string) http.Handler {
 	})
 }
 
-// AllowedURL checks that raw uses a safe external link scheme (http, https, mailto, tel).
+// AllowedURL checks that raw uses a safe external link scheme (http, https,
+// mailto, tel, or Apple's itms-apps store link).
 func AllowedURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Scheme == "" {
@@ -92,7 +93,7 @@ func AllowedURL(raw string) bool {
 	switch strings.ToLower(u.Scheme) {
 	case "http", "https":
 		return u.Host != ""
-	case "mailto", "tel":
+	case "mailto", "tel", "itms-apps":
 		return u.Opaque != "" || u.Host != "" || u.Path != ""
 	default:
 		return false
