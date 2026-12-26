@@ -20,7 +20,58 @@ func isAndroidHost(d *Deps) bool {
 	return d != nil && d.Ctrl != nil && d.Ctrl.Desktop != nil && strings.EqualFold(d.Ctrl.Desktop.PlatformName, "android")
 }
 
-const permissionProbeTimeout = 1500 * time.Millisecond
+var permissionProbeTimeout = 1500 * time.Millisecond
+
+const (
+	permIdxMic = iota
+	permIdxCam
+	permIdxLoc
+	permIdxNotif
+	permSlotCount
+)
+
+// permGate 为每项系统权限维护独立操作代际：
+// 同一轮探测超时（终态）或用户发起手动授权后都会推进该项代际，防止迟到的探测回调覆盖最新状态。
+type permGate struct {
+	gen [permSlotCount]uint64
+}
+
+func (g *permGate) next(idx int) uint64 {
+	if idx < 0 || idx >= permSlotCount {
+		return 0
+	}
+	g.gen[idx]++
+	return g.gen[idx]
+}
+
+func (g *permGate) nextAll() [permSlotCount]uint64 {
+	var out [permSlotCount]uint64
+	for i := range permSlotCount {
+		g.gen[i]++
+		out[i] = g.gen[i]
+	}
+	return out
+}
+
+func (g *permGate) accept(idx int, gen uint64) bool {
+	if idx < 0 || idx >= permSlotCount {
+		return false
+	}
+	return gen != 0 && g.gen[idx] == gen
+}
+
+func (g *permGate) invalidate(idx int) {
+	if idx < 0 || idx >= permSlotCount {
+		return
+	}
+	g.gen[idx]++
+}
+
+func (g *permGate) invalidateAll() {
+	for i := range permSlotCount {
+		g.gen[i]++
+	}
+}
 
 type sysPermState struct {
 	probed   bool
@@ -89,9 +140,6 @@ func formatNotificationPermissionStatus(n core.NotificationPermission) string {
 // PermissionsScreen implements /permissions (PermissionsView.vue):
 // OS runtime permissions + am-permissions sensitive MCP switches + Android alarm/OEM guidance.
 func PermissionsScreen(cx *core.Scope, d *Deps) core.Node {
-	// Mark first-run onboarding as seen once the user reaches /permissions.
-	d.Ctrl.MarkPermissionsSeen()
-
 	micState := core.NewSignal(cx, sysPermState{})
 	camState := core.NewSignal(cx, sysPermState{})
 	locState := core.NewSignal(cx, sysPermState{})
@@ -101,26 +149,27 @@ func PermissionsScreen(cx *core.Scope, d *Deps) core.Node {
 	permTick := core.NewSignal(cx, 0)
 
 	var probeSeq uint64
+	var gate permGate
 	var stopTimeout func() bool
 
-	postSetPerm := func(seq uint64, sig *core.Signal[sysPermState], st core.PermissionStatus) {
+	postSetPerm := func(idx int, gen uint64, sig *core.Signal[sysPermState], st core.PermissionStatus) {
 		if cx.Disposed() {
 			return
 		}
 		cx.Post(func() {
-			if cx.Disposed() || seq != probeSeq {
+			if cx.Disposed() || !gate.accept(idx, gen) {
 				return
 			}
 			sig.Set(sysPermState{probed: true, status: st})
 		})
 	}
 
-	postSetNotif := func(seq uint64, st core.NotificationPermission) {
+	postSetNotif := func(gen uint64, st core.NotificationPermission) {
 		if cx.Disposed() {
 			return
 		}
 		cx.Post(func() {
-			if cx.Disposed() || seq != probeSeq {
+			if cx.Disposed() || !gate.accept(permIdxNotif, gen) {
 				return
 			}
 			notifState.Set(notifPermState{probed: true, status: st})
@@ -130,6 +179,7 @@ func PermissionsScreen(cx *core.Scope, d *Deps) core.Node {
 	probe := func() {
 		probeSeq++
 		seq := probeSeq
+		gens := gate.nextAll()
 		if stopTimeout != nil {
 			stopTimeout()
 			stopTimeout = nil
@@ -144,30 +194,35 @@ func PermissionsScreen(cx *core.Scope, d *Deps) core.Node {
 				if cx.Disposed() || seq != probeSeq {
 					return
 				}
-				if !micState.GetUntracked().probed {
+				// 超时为本轮探测终态：置 timedOut 并推进该项代际，拒绝同轮迟到的探测回调。
+				if gate.accept(permIdxMic, gens[permIdxMic]) && !micState.GetUntracked().probed {
+					gate.invalidate(permIdxMic)
 					micState.Set(sysPermState{timedOut: true})
 				}
-				if !camState.GetUntracked().probed {
+				if gate.accept(permIdxCam, gens[permIdxCam]) && !camState.GetUntracked().probed {
+					gate.invalidate(permIdxCam)
 					camState.Set(sysPermState{timedOut: true})
 				}
-				if !locState.GetUntracked().probed {
+				if gate.accept(permIdxLoc, gens[permIdxLoc]) && !locState.GetUntracked().probed {
+					gate.invalidate(permIdxLoc)
 					locState.Set(sysPermState{timedOut: true})
 				}
-				if !notifState.GetUntracked().probed {
+				if gate.accept(permIdxNotif, gens[permIdxNotif]) && !notifState.GetUntracked().probed {
+					gate.invalidate(permIdxNotif)
 					notifState.Set(notifPermState{timedOut: true})
 				}
 			})
 			cx.PermissionStatus(core.PermissionMicrophone, func(s core.PermissionStatus) {
-				postSetPerm(seq, micState, s)
+				postSetPerm(permIdxMic, gens[permIdxMic], micState, s)
 			})
 			cx.PermissionStatus(core.PermissionCamera, func(s core.PermissionStatus) {
-				postSetPerm(seq, camState, s)
+				postSetPerm(permIdxCam, gens[permIdxCam], camState, s)
 			})
 			cx.PermissionStatus(core.PermissionLocation, func(s core.PermissionStatus) {
-				postSetPerm(seq, locState, s)
+				postSetPerm(permIdxLoc, gens[permIdxLoc], locState, s)
 			})
 			cx.NotificationPermission(func(n core.NotificationPermission) {
-				postSetNotif(seq, n)
+				postSetNotif(gens[permIdxNotif], n)
 			})
 		})
 		if d.Ctrl.Bridge != nil {
@@ -190,6 +245,7 @@ func PermissionsScreen(cx *core.Scope, d *Deps) core.Node {
 
 	cx.Cleanup(func() {
 		probeSeq++
+		gate.invalidateAll()
 		if stopTimeout != nil {
 			stopTimeout()
 			stopTimeout = nil
@@ -218,7 +274,7 @@ func PermissionsScreen(cx *core.Scope, d *Deps) core.Node {
 		})
 	}
 
-	handlePermPress := func(p core.Permission, sig *core.Signal[sysPermState]) {
+	handlePermPress := func(idx int, p core.Permission, sig *core.Signal[sysPermState]) {
 		cur := sig.GetUntracked()
 		if cur.probed {
 			switch cur.status {
@@ -236,10 +292,11 @@ func PermissionsScreen(cx *core.Scope, d *Deps) core.Node {
 			openSettings(p)
 			return
 		}
-		seq := probeSeq
+		// 手动申请推进该项独立代际，立即使同轮旧探测及超时回调失效。
+		gen := gate.next(idx)
 		cx.Run(func() {
 			cx.RequestPermission(p, func(s core.PermissionStatus) {
-				postSetPerm(seq, sig, s)
+				postSetPerm(idx, gen, sig, s)
 				if s == core.PermissionDenied {
 					cx.Post(func() {
 						if !cx.Disposed() {
@@ -269,10 +326,10 @@ func PermissionsScreen(cx *core.Scope, d *Deps) core.Node {
 			openSettings(core.PermissionNotifications)
 			return
 		}
-		seq := probeSeq
+		gen := gate.next(permIdxNotif)
 		cx.Run(func() {
 			cx.RequestNotificationPermission(func(n core.NotificationPermission) {
-				postSetNotif(seq, n)
+				postSetNotif(gen, n)
 				if n == core.NotificationsDenied {
 					cx.Post(func() {
 						if !cx.Disposed() {
@@ -319,7 +376,12 @@ func PermissionsScreen(cx *core.Scope, d *Deps) core.Node {
 
 	finish := func() {
 		d.Ctrl.MarkPermissionsSeen()
-		d.Pop()
+		if d.Pop != nil {
+			d.Pop()
+		}
+		if d.Redeem != nil && d.Redeem.Pending(d.Ctrl) != nil && d.Push != nil {
+			d.Push("credits")
+		}
 	}
 
 	return core.View{
@@ -331,14 +393,14 @@ func PermissionsScreen(cx *core.Scope, d *Deps) core.Node {
 				components.AmSectionTitle("系统权限"),
 				components.AmCard(
 					components.AmListRowFunc("麦克风", "实时语音对话与通话所需", func() string { return micState.Get().Label() }, func() {
-						handlePermPress(core.PermissionMicrophone, micState)
+						handlePermPress(permIdxMic, core.PermissionMicrophone, micState)
 					}, "am-sysperm-mic"),
 					components.AmListRowFunc("摄像头", "视频通话与视觉识图所需", func() string { return camState.Get().Label() }, func() {
-						handlePermPress(core.PermissionCamera, camState)
+						handlePermPress(permIdxCam, core.PermissionCamera, camState)
 					}, "am-sysperm-cam"),
 					components.AmListRowFunc("系统通知", "闹钟、来电与桌面定时提醒", func() string { return notifState.Get().Label() }, handleNotifPress, "am-sysperm-notif"),
 					components.AmListRowFunc("大致定位", "用于为红莉栖提供当地天气上下文", func() string { return locState.Get().Label() }, func() {
-						handlePermPress(core.PermissionLocation, locState)
+						handlePermPress(permIdxLoc, core.PermissionLocation, locState)
 					}, "am-sysperm-loc"),
 				),
 				components.AmSectionTitle("MCP 工具能力授权"),

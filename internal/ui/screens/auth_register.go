@@ -77,7 +77,7 @@ func RegisterScreen(cx *core.Scope, d *Deps) core.Node {
 			err := d.Ctrl.API.SendEmailCode(context.Background(), em, capCode, cid)
 			cx.Post(func() {
 				if err != nil {
-					errText.Set(err.Error())
+					errText.Set(appstate.UserFacingError(err.Error(), ""))
 					refreshCaptcha()
 					return
 				}
@@ -115,7 +115,7 @@ func RegisterScreen(cx *core.Scope, d *Deps) core.Node {
 			})
 			cx.Post(func() {
 				if err != nil {
-					errText.Set(err.Error())
+					errText.Set(appstate.UserFacingError(err.Error(), ""))
 					refreshCaptcha()
 					return
 				}
@@ -136,61 +136,61 @@ func RegisterScreen(cx *core.Scope, d *Deps) core.Node {
 		Style:  core.Style{Width: core.Pct(100), Height: core.Pct(100)},
 		Children: []core.Node{
 			components.PageShell("注册账号", d.Pop, nil,
-		components.AmEmphasisCard(
-			core.Input{TestID: "am-reg-username", Placeholder: "用户名", Value: func() string { return username.Get() }, OnChange: func(v string) { username.Set(v) }, Style: theme.InputStyle()},
-			core.Input{TestID: "am-reg-email", Placeholder: "邮箱地址", Value: func() string { return email.Get() }, OnChange: func(v string) { email.Set(v) }, Style: theme.InputStyle()},
-			core.Input{TestID: "am-reg-password", Placeholder: "设置密码", Masked: true, Value: func() string { return password.Get() }, OnChange: func(v string) { password.Set(v) }, Style: theme.InputStyle()},
-			core.View{
-				Style: core.Style{Direction: core.Row, Gap: 8, AlignItems: core.AlignCenter},
-				Children: []core.Node{
-					core.Input{Placeholder: "图形验证码", Value: func() string { return captcha.Get() }, OnChange: func(v string) { captcha.Set(v) }, Style: core.Style{FlexGrow: 1, Background: theme.Surface, BorderWidth: 1, BorderColor: theme.Line, CornerRadius: theme.RadiusCard, Color: theme.TextHi, PlaceholderColor: theme.Text3, FontSize: 14, Padding: core.Symmetric(10, 12), MinHeight: core.Pt(theme.HeightInput)}},
+				components.AmEmphasisCard(
+					core.Input{TestID: "am-reg-username", Placeholder: "用户名", Value: func() string { return username.Get() }, OnChange: func(v string) { username.Set(v) }, Style: theme.InputStyle()},
+					core.Input{TestID: "am-reg-email", Placeholder: "邮箱地址", Value: func() string { return email.Get() }, OnChange: func(v string) { email.Set(v) }, Style: theme.InputStyle()},
+					core.Input{TestID: "am-reg-password", Placeholder: "设置密码", Masked: true, Value: func() string { return password.Get() }, OnChange: func(v string) { password.Set(v) }, Style: theme.InputStyle()},
 					core.View{
-						Style:   core.Style{Width: core.Pt(110), Height: core.Pt(44), Background: theme.SurfaceCard, BorderWidth: 1, BorderColor: theme.LineGold, CornerRadius: 4, Overflow: core.Hidden, JustifyContent: core.JustifyCenter, AlignItems: core.AlignCenter},
-						OnPress: func(core.PressEvent) { refreshCaptcha() },
+						Style: core.Style{Direction: core.Row, Gap: 8, AlignItems: core.AlignCenter},
 						Children: []core.Node{
-							core.Show{
-								When: func() bool { return len(captchaBytes.Get()) > 0 },
-								Then: func(cx *core.Scope) core.Node {
-									return core.Image{SourceFunc: func() core.ImageSource { return core.ImageSource{Data: captchaBytes.Get()} }, ResizeMode: core.Contain, Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)}}
-								},
-								Else: func(cx *core.Scope) core.Node {
-									return core.Text{Content: "刷新", Style: core.Style{Color: theme.GoldDim, FontSize: 11}}
+							core.Input{Placeholder: "图形验证码", Value: func() string { return captcha.Get() }, OnChange: func(v string) { captcha.Set(v) }, Style: core.Style{FlexGrow: 1, Background: theme.Surface, BorderWidth: 1, BorderColor: theme.Line, CornerRadius: theme.RadiusCard, Color: theme.TextHi, PlaceholderColor: theme.Text3, FontSize: 14, Padding: core.Symmetric(10, 12), MinHeight: core.Pt(theme.HeightInput)}},
+							core.View{
+								Style:   core.Style{Width: core.Pt(110), Height: core.Pt(44), Background: theme.SurfaceCard, BorderWidth: 1, BorderColor: theme.LineGold, CornerRadius: 4, Overflow: core.Hidden, JustifyContent: core.JustifyCenter, AlignItems: core.AlignCenter},
+								OnPress: func(core.PressEvent) { refreshCaptcha() },
+								Children: []core.Node{
+									core.Show{
+										When: func() bool { return len(captchaBytes.Get()) > 0 },
+										Then: func(cx *core.Scope) core.Node {
+											return core.Image{SourceFunc: func() core.ImageSource { return core.ImageSource{Data: captchaBytes.Get()} }, ResizeMode: core.Contain, Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)}}
+										},
+										Else: func(cx *core.Scope) core.Node {
+											return core.Text{Content: "刷新", Style: core.Style{Color: theme.GoldDim, FontSize: 11}}
+										},
+									},
 								},
 							},
 						},
 					},
-				},
-			},
-			core.View{
-				Style: core.Style{Direction: core.Row, Gap: 8, AlignItems: core.AlignCenter},
-				Children: []core.Node{
-					core.Input{Placeholder: "邮箱验证码", Value: func() string { return emailCode.Get() }, OnChange: func(v string) { emailCode.Set(v) }, Style: core.Style{FlexGrow: 1, Background: theme.Surface, BorderWidth: 1, BorderColor: theme.Line, CornerRadius: theme.RadiusCard, Color: theme.TextHi, PlaceholderColor: theme.Text3, FontSize: 14, Padding: core.Symmetric(10, 12), MinHeight: core.Pt(theme.HeightInput)}},
 					core.View{
-						Role:    core.RoleButton,
-						Style:   core.Style{Background: theme.GoldSoft, BorderWidth: 1, BorderColor: theme.LineGold, CornerRadius: 4, Padding: core.Symmetric(12, 12)},
-						OnPress: func(core.PressEvent) { sendCode() },
+						Style: core.Style{Direction: core.Row, Gap: 8, AlignItems: core.AlignCenter},
 						Children: []core.Node{
-							core.Text{
-								ContentFunc: func() string {
-									if c := countdown.Get(); c > 0 {
-										return fmt.Sprintf("%ds", c)
-									}
-									return "发送验证码"
+							core.Input{Placeholder: "邮箱验证码", Value: func() string { return emailCode.Get() }, OnChange: func(v string) { emailCode.Set(v) }, Style: core.Style{FlexGrow: 1, Background: theme.Surface, BorderWidth: 1, BorderColor: theme.Line, CornerRadius: theme.RadiusCard, Color: theme.TextHi, PlaceholderColor: theme.Text3, FontSize: 14, Padding: core.Symmetric(10, 12), MinHeight: core.Pt(theme.HeightInput)}},
+							core.View{
+								Role:    core.RoleButton,
+								Style:   core.Style{Background: theme.GoldSoft, BorderWidth: 1, BorderColor: theme.LineGold, CornerRadius: 4, Padding: core.Symmetric(12, 12)},
+								OnPress: func(core.PressEvent) { sendCode() },
+								Children: []core.Node{
+									core.Text{
+										ContentFunc: func() string {
+											if c := countdown.Get(); c > 0 {
+												return fmt.Sprintf("%ds", c)
+											}
+											return "发送验证码"
+										},
+										Style: core.Style{Color: theme.Gold, FontFamily: theme.FontMono, FontSize: 12},
+									},
 								},
-								Style: core.Style{Color: theme.Gold, FontFamily: theme.FontMono, FontSize: 12},
 							},
 						},
 					},
-				},
-			},
-			core.Show{
-				When: func() bool { return errText.Get() != "" },
-				Then: func(cx *core.Scope) core.Node {
-					return core.Text{ContentFunc: func() string { return errText.Get() }, Style: core.Style{Color: theme.Crimson, FontSize: 12}}
-				},
-			},
-			components.AmButton("完成注册", components.ButtonPrimary, submit, "am-reg-submit"),
-		),
+					core.Show{
+						When: func() bool { return errText.Get() != "" },
+						Then: func(cx *core.Scope) core.Node {
+							return core.Text{ContentFunc: func() string { return errText.Get() }, Style: core.Style{Color: theme.Crimson, FontSize: 12}}
+						},
+					},
+					components.AmButton("完成注册", components.ButtonPrimary, submit, "am-reg-submit"),
+				),
 			),
 		},
 	}

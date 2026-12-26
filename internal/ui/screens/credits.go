@@ -9,6 +9,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 
+	"github.com/ai-poet/amadeus-system-new/internal/appstate"
 	"github.com/ai-poet/amadeus-system-new/internal/cloudapi"
 	"github.com/ai-poet/amadeus-system-new/internal/ui/components"
 	"github.com/ai-poet/amadeus-system-new/internal/ui/theme"
@@ -44,11 +45,18 @@ func sortProductsByPrice(list []cloudapi.Product) []cloudapi.Product {
 // (POST /xiaozhi/payment/checkout + cx.OpenURL + OrderWatcher polling),
 // redeem code activation, and recent usage breakdown.
 func CreditsScreen(cx *core.Scope, d *Deps) core.Node {
+	redeemCoord := d.Redeem
+	if redeemCoord == nil {
+		redeemCoord = NewRedeemFlowCoordinator()
+	}
+	initialCode := d.Ctrl.PendingRedeemCode()
+	initialPending := redeemCoord.Pending(d.Ctrl) != nil
+
 	credit := core.NewSignal(cx, cloudapi.CreditInfo{})
 	products := newAnySignal[[]cloudapi.Product](cx, nil)
 	txs := newAnySignal[[]cloudapi.CreditTransaction](cx, nil)
-	redeemInput := core.NewSignal(cx, d.Ctrl.PendingRedeemCode())
-	hasPendingRedeem := core.NewSignal(cx, d.Ctrl.PendingRedeemCode() != "")
+	redeemInput := core.NewSignal(cx, initialCode)
+	hasPendingRedeem := core.NewSignal(cx, initialPending)
 	busy := core.NewSignal(cx, false)
 
 	load := func() {
@@ -69,6 +77,24 @@ func CreditsScreen(cx *core.Scope, d *Deps) core.Node {
 	}
 	load()
 
+	// 当兑换事务由 Controller/Coordinator 完成后，若积分页仍存活则刷新余额并仅在成功时清空草稿。
+	unsubRedeemDone := redeemCoord.OnDone(func(_ string, res *cloudapi.RedeemResult, err error) {
+		if cx.Disposed() {
+			return
+		}
+		cx.Post(func() {
+			if cx.Disposed() {
+				return
+			}
+			hasPendingRedeem.Set(false)
+			if err == nil && (res == nil || res.Success) {
+				redeemInput.Set("")
+				load()
+			}
+		})
+	})
+	cx.Cleanup(unsubRedeemDone)
+
 	buyProduct := func(p cloudapi.Product) {
 		if !d.Ctrl.Auth.IsLoggedIn() {
 			d.Ctrl.Toast("请先登录账号", "error")
@@ -88,7 +114,7 @@ func CreditsScreen(cx *core.Scope, d *Deps) core.Node {
 			cx.Post(func() {
 				busy.Set(false)
 				if err != nil {
-					d.Ctrl.Toast("创建支付订单失败: "+err.Error(), "error")
+					d.Ctrl.Toast("创建支付订单失败: "+appstate.UserFacingError(err.Error(), ""), "error")
 					return
 				}
 				d.Ctrl.Toast(fmt.Sprintf("已弹出外部浏览器支付（订单 %s），完成后自动刷新余额", res.OrderID), "info")
@@ -96,60 +122,53 @@ func CreditsScreen(cx *core.Scope, d *Deps) core.Node {
 		}()
 	}
 
-	redeemWithCode := func(code string) {
-		code = strings.TrimSpace(code)
+	redeem := func() {
+		code := strings.TrimSpace(redeemInput.GetUntracked())
 		if code == "" {
 			d.Ctrl.Toast("请输入兑换码", "error")
 			return
 		}
 		if !d.Ctrl.Auth.IsLoggedIn() {
-			d.Ctrl.SetPendingRedeemCode(code)
+			// 开启绑定本次登录的兑换事务，保留草稿并引导去登录。
+			redeemCoord.Begin(d.Ctrl, code)
 			hasPendingRedeem.Set(true)
 			d.Ctrl.Toast("请先登录账号后再兑换，登录后将自动继续", "info")
 			d.Push("login")
 			return
 		}
-		d.Ctrl.SetPendingRedeemCode("")
+		redeemCoord.Cancel(d.Ctrl, "")
 		hasPendingRedeem.Set(false)
+		directFlow := RedeemFlow{Code: code}
 		go func() {
-			res, err := d.Ctrl.API.RedeemCode(context.Background(), code)
-			cx.Post(func() {
-				if err != nil {
-					d.Ctrl.Toast("兑换失败: "+err.Error(), "error")
-					return
-				}
-				if res != nil && !res.Success {
-					msg := res.Message
-					if msg == "" {
-						msg = "兑换码无效或已使用"
-					}
-					d.Ctrl.Toast(msg, "error")
-					return
-				}
-				redeemInput.Set("")
-				d.Ctrl.Toast("兑换成功！余额已更新", "success")
-				load()
-			})
+			_, _ = redeemCoord.Execute(context.Background(), d.Ctrl, directFlow)
 		}()
 	}
 
-	redeem := func() {
-		redeemWithCode(redeemInput.GetUntracked())
-	}
-
-	// Resume queued redemption automatically once the user completes login.
+	// 仅在确为本次登录后产生的新登录态（AuthGeneration 递增且未取消/未过期）时续跑兑换事务；
+	// 实际执行与结果 Toast 交由 shell/controller 生命周期的 RedeemFlowCoordinator 完成，
+	// 避免 PopToRoot 销毁积分页导致成功/失败提示丢失。
 	cx.Effect(func() {
 		if !d.Snap.Get().LoggedIn {
+			hasPendingRedeem.Set(redeemCoord.Pending(d.Ctrl) != nil)
 			return
 		}
-		pending := strings.TrimSpace(d.Ctrl.ConsumePendingRedeemCode())
-		if pending == "" {
+		flow := redeemCoord.ConsumeForCurrentLogin(d.Ctrl)
+		if flow == nil {
 			hasPendingRedeem.Set(false)
 			return
 		}
 		hasPendingRedeem.Set(false)
-		redeemInput.Set(pending)
-		redeemWithCode(pending)
+		redeemInput.Set(flow.Code)
+		go func() {
+			_, _ = redeemCoord.Execute(context.Background(), d.Ctrl, *flow)
+		}()
+	})
+
+	// 回到积分页时同步 pending 状态（例如用户从登录页返回取消后，关闭自动续跑提示但保留输入框草稿）。
+	cx.Effect(func() {
+		if d.TopRoute != nil && d.TopRoute() == "credits" {
+			hasPendingRedeem.Set(redeemCoord.Pending(d.Ctrl) != nil)
+		}
 	})
 
 	return components.PageShell("积分充值与兑换", d.Pop,
@@ -202,8 +221,11 @@ func CreditsScreen(cx *core.Scope, d *Deps) core.Node {
 						OnChange: func(v string) {
 							redeemInput.Set(v)
 							if strings.TrimSpace(v) == "" {
-								d.Ctrl.SetPendingRedeemCode("")
+								redeemCoord.Cancel(d.Ctrl, "")
 								hasPendingRedeem.Set(false)
+							} else if redeemCoord.Pending(d.Ctrl) != nil {
+								// 非空编辑同步更新已存在的待续跑兑换事务中的兑换码，保留原事务 ID 与 AuthGen。
+								redeemCoord.Begin(d.Ctrl, v)
 							}
 						},
 						Style: core.Style{FlexGrow: 1, Background: theme.Surface, BorderWidth: 1, BorderColor: theme.Line, CornerRadius: 4, Color: theme.TextHi, FontSize: 14, Padding: core.Symmetric(10, 12)},
@@ -212,7 +234,9 @@ func CreditsScreen(cx *core.Scope, d *Deps) core.Node {
 				},
 			},
 			core.Show{
-				When: func() bool { return !d.Snap.Get().LoggedIn && hasPendingRedeem.Get() && strings.TrimSpace(redeemInput.Get()) != "" },
+				When: func() bool {
+					return !d.Snap.Get().LoggedIn && hasPendingRedeem.Get() && strings.TrimSpace(redeemInput.Get()) != ""
+				},
 				Then: func(cx *core.Scope) core.Node {
 					return core.Text{
 						TestID:  "am-redeem-pending-hint",

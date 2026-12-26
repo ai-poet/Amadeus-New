@@ -74,8 +74,11 @@ func StageScreen(cx *core.Scope, d *Deps) core.Node {
 		}()
 	}
 
-	// Ensure stage bottomInset = 114 for StageView layout.
+	// Ensure stage bottomInset = 114 whenever StageScreen is the top route.
 	cx.Effect(func() {
+		if d.TopRoute != nil && d.TopRoute() != "stage" {
+			return
+		}
 		if eng := d.StageEngine.Get(); eng != nil {
 			eng.SetBottomInset(114)
 		}
@@ -90,8 +93,16 @@ func StageScreen(cx *core.Scope, d *Deps) core.Node {
 		if text == "" {
 			return
 		}
-		draft.Set("")
-		go func() { _ = d.Ctrl.SendText(text, false) }()
+		// 发送预检或网络失败时保留输入草稿，仅成功后再清空未变更的草稿。
+		go func() {
+			if err := d.Ctrl.SendText(text, false); err == nil {
+				cx.Post(func() {
+					if !cx.Disposed() && strings.TrimSpace(draft.GetUntracked()) == text {
+						draft.Set("")
+					}
+				})
+			}
+		}()
 	}
 
 	submitDraft := func() {
@@ -118,15 +129,20 @@ func StageScreen(cx *core.Scope, d *Deps) core.Node {
 				return
 			}
 			f := files[0]
+			prompt := strings.TrimSpace(draft.GetUntracked())
 			go func() {
 				var data []byte
 				if f.Path != "" {
 					data, _ = os.ReadFile(f.Path)
 				}
 				if len(data) > 0 {
-					prompt := strings.TrimSpace(draft.GetUntracked())
-					_ = d.Ctrl.SendImage(data, prompt, false)
-					cx.Post(func() { draft.Set("") })
+					if sendErr := d.Ctrl.SendImage(data, prompt, false); sendErr == nil {
+						cx.Post(func() {
+							if !cx.Disposed() && strings.TrimSpace(draft.GetUntracked()) == prompt {
+								draft.Set("")
+							}
+						})
+					}
 				}
 			}()
 		})
@@ -498,7 +514,19 @@ func StageScreen(cx *core.Scope, d *Deps) core.Node {
 		},
 	}
 
+	// 底部 dock 高度 = Padding(10/12) + 子项 + 底部安全区；上报告知全局 Toast 避让时减去安全区
+	// （toastStack 自身 PaddingEnv.Bottom=SafeArea 会补回），避免安全区被算两次、有无安全区都保持 10pt 间距。
 	bottomDock := core.View{
+		TestID: "am-stage-dock",
+		OnLayout: func(b core.Bounds) {
+			if d.SetToastInset != nil && b.Size.Height > 0 {
+				inset := core.Points(b.Size.Height) - cx.Env().SafeArea().Bottom
+				if inset < 0 {
+					inset = 0
+				}
+				d.SetToastInset(inset)
+			}
+		},
 		Style: core.Style{
 			Position:   core.Absolute,
 			Left:       core.Pt(0),
@@ -514,11 +542,15 @@ func StageScreen(cx *core.Scope, d *Deps) core.Node {
 	}
 
 	stageNode := stage.CanvasView(cx, stage.CanvasViewProps{
-		TestID: "am-stage-canvas",
-		Engine: func() *stage.Engine { return d.StageEngine.Get() },
-		Cache:  d.StageCache,
-		Background: bgFunc,
+		TestID:       "am-stage-canvas",
+		Engine:       func() *stage.Engine { return d.StageEngine.Get() },
+		Cache:        d.StageCache,
+		Background:   bgFunc,
 		SingingLevel: func() float64 { return d.Snap.Get().Level },
+		// base.Nav.Stack 保留栈底页面不销毁，非栈顶时暂停主舞台 RAF，避免与 TogetherScreen 双时钟推进同一引擎。
+		Active: func() bool {
+			return d.TopRoute == nil || d.TopRoute() == "stage"
+		},
 		OnPress: func(core.PressEvent) {
 			if !d.Snap.Get().LoggedIn && d.Snap.Get().Prefs.BackendMode == "cloud" {
 				d.Ctrl.PlayGuestGreeting()

@@ -31,8 +31,17 @@ func TogetherScreen(cx *core.Scope, d *Deps) core.Node {
 	pipStartX := float32(16)
 	pipStartY := float32(88)
 
-	// Configure StageEngine bottomInset=72 and enter realtime call mode.
+	// isVoiceActive 与 ui.RouteVoice ("voice") 一致；base.Nav.Stack 保留栈内页面不销毁，
+	// 离开通话页（或被其他页覆盖）时需暂停画布 RAF 并主动停止摄像头与录音。
+	isVoiceActive := func() bool {
+		return d.TopRoute == nil || d.TopRoute() == "voice"
+	}
+
+	// Configure StageEngine bottomInset=72 whenever TogetherScreen is the top route.
 	cx.Effect(func() {
+		if !isVoiceActive() {
+			return
+		}
 		if eng := d.StageEngine.Get(); eng != nil {
 			eng.SetBottomInset(72)
 		}
@@ -46,31 +55,46 @@ func TogetherScreen(cx *core.Scope, d *Deps) core.Node {
 		_ = d.Ctrl.StartVoiceRecording(true)
 	}()
 
+	// videoSession 仅在 NSGo 引擎 goroutine 读写；onJPEG 中的 session.SendFrame 内部线程安全。
+	var videoSession *appstate.VideoSession
+
 	stopCamera := func() {
-		wasOn := camOn.GetUntracked()
+		session := videoSession
+		videoSession = nil
 		camOn.Set(false)
 		if d.Ctrl.Camera != nil {
 			d.Ctrl.Camera.Stop()
 		}
-		if wasOn {
-			go func() { _ = d.Ctrl.SendVideoControl("stop") }()
+		if session != nil {
+			session.End()
 		}
 	}
+
+	wasVoiceActive := true
+	cx.Effect(func() {
+		active := isVoiceActive()
+		if wasVoiceActive && !active {
+			stopCamera()
+			d.Ctrl.StopVoiceRecording()
+		}
+		wasVoiceActive = active
+	})
 
 	cx.Cleanup(func() {
 		stopCamera()
 		d.Ctrl.StopVoiceRecording()
 	})
 
-	toggleCamera := func() {
-		if camOn.GetUntracked() {
-			stopCamera()
-			return
-		}
+	startCamera := func(facing camera.Facing) bool {
 		if d.Ctrl.Camera == nil {
 			d.Ctrl.Toast("当前平台不支持实时摄像头", "error")
-			return
+			return false
 		}
+		if videoSession != nil {
+			videoSession.End()
+			videoSession = nil
+		}
+		session := d.Ctrl.BeginVideoSession()
 		d.Ctrl.Camera.SetCallbacks(
 			func(img *image.RGBA, ver uint64, _ bool) {
 				if cx.Disposed() {
@@ -82,22 +106,43 @@ func TogetherScreen(cx *core.Scope, d *Deps) core.Node {
 				})
 			},
 			func(idx int, tsMS int64, jpegData []byte) {
-				// Forward video_frame on live connection (silently dropped when disconnected).
-				_ = d.Ctrl.SendVideoFrame(idx, tsMS, jpegData)
+				session.SendFrame(idx, tsMS, jpegData)
 			},
 			func(err error) {
 				if err != nil {
 					log.Printf("amadeus: camera stream error: %v", err)
 					d.Ctrl.Toast(appstate.UserFacingError(err.Error(), "camera"), "error")
 				}
+				if !cx.Disposed() {
+					cx.Post(func() {
+						if cx.Disposed() {
+							return
+						}
+						// 仅在仍对应当前视频会话时恢复状态并结束会话，避免旧会话迟到错误影响新会话。
+						if videoSession == session {
+							stopCamera()
+						}
+					})
+				}
 			},
 		)
-		if d.Ctrl.Camera.Start(camera.FacingFront) {
+		if d.Ctrl.Camera.Start(facing) {
+			videoSession = session
 			camOn.Set(true)
-			go func() { _ = d.Ctrl.SendVideoControl("start") }()
-		} else {
-			d.Ctrl.Toast("未获得摄像头权限或设备无摄像头", "error")
+			return true
 		}
+		session.End()
+		camOn.Set(false)
+		d.Ctrl.Toast("未获得摄像头权限或设备无摄像头", "error")
+		return false
+	}
+
+	toggleCamera := func() {
+		if camOn.GetUntracked() {
+			stopCamera()
+			return
+		}
+		startCamera(camera.FacingFront)
 	}
 
 	bgFunc := func() string {
@@ -195,9 +240,14 @@ func TogetherScreen(cx *core.Scope, d *Deps) core.Node {
 						},
 						Children: []core.Node{
 							components.AmButtonSmall("切", components.ButtonGhost, func() {
-								if d.Ctrl.Camera != nil {
-									d.Ctrl.Camera.ToggleFacing()
+								if d.Ctrl.Camera == nil {
+									return
 								}
+								next := camera.FacingBack
+								if d.Ctrl.Camera.Facing() == camera.FacingBack {
+									next = camera.FacingFront
+								}
+								startCamera(next)
 							}),
 							components.AmButtonSmall("✕", components.ButtonDanger, stopCamera),
 						},
@@ -245,6 +295,17 @@ func TogetherScreen(cx *core.Scope, d *Deps) core.Node {
 	}
 
 	bottomControls := core.View{
+		TestID: "am-voice-dock",
+		OnLayout: func(b core.Bounds) {
+			if d.SetToastInset != nil && b.Size.Height > 0 {
+				// 减去底部安全区（toastStack 的 PaddingEnv.Bottom 会补回），避免安全区被算两次。
+				inset := core.Points(b.Size.Height) - cx.Env().SafeArea().Bottom
+				if inset < 0 {
+					inset = 0
+				}
+				d.SetToastInset(inset)
+			}
+		},
 		Style: core.Style{
 			Position:   core.Absolute,
 			Left:       core.Pt(0),
@@ -319,6 +380,7 @@ func TogetherScreen(cx *core.Scope, d *Deps) core.Node {
 				Cache:        d.StageCache,
 				Background:   bgFunc,
 				SingingLevel: func() float64 { return d.Snap.Get().Level },
+				Active:       isVoiceActive,
 			}),
 			topHUD,
 			camPIP,

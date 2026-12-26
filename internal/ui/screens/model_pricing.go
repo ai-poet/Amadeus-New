@@ -62,6 +62,18 @@ func formatModelPricingSummary(p cloudapi.ModelPricing) string {
 	return "未配置价格"
 }
 
+// formatModelPricingSubtitle 拼接供应商名与模型描述。
+func formatModelPricingSubtitle(p cloudapi.ModelPricing) string {
+	sub := p.ProviderName
+	if p.Description != "" {
+		if sub != "" {
+			return sub + " · " + p.Description
+		}
+		return p.Description
+	}
+	return sub
+}
+
 // ModelPricingScreen implements /model-pricing (ModelPricingView.vue):
 // 6-category model pricing table showing server-computed credit rates.
 func ModelPricingScreen(cx *core.Scope, d *Deps) core.Node {
@@ -73,10 +85,15 @@ func ModelPricingScreen(cx *core.Scope, d *Deps) core.Node {
 	var reqSeq atomic.Uint64
 
 	loadType := func(mt string) {
+		prevType := activeType.GetUntracked()
 		seq := reqSeq.Add(1)
 		activeType.Set(mt)
 		loading.Set(true)
 		errText.Set("")
+		if prevType != mt {
+			// 切换类别时在新数据返回前清空旧类别行，避免旧数据短暂闪烁。
+			rows.Set(nil)
+		}
 		go func() {
 			list, err := d.Ctrl.API.ModelPricingList(context.Background(), mt)
 			cx.Post(func() {
@@ -165,16 +182,60 @@ func ModelPricingScreen(cx *core.Scope, d *Deps) core.Node {
 				func() []cloudapi.ModelPricing { return rows.Get() },
 				func(p cloudapi.ModelPricing) string { return p.ID.String() + p.ModelName },
 				func(cx *core.Scope, item func() cloudapi.ModelPricing, _ func() int) core.Node {
-					p := item()
-					sub := p.ProviderName
-					if p.Description != "" {
-						if sub != "" {
-							sub = sub + " · " + p.Description
-						} else {
-							sub = p.Description
-						}
+					// NSGo Each 在同 key 复用行时不重调构造器，名称/副标题/价格均通过 item() 响应式读取。
+					return core.View{
+						Style: core.Style{
+							Direction:      core.Row,
+							AlignItems:     core.AlignCenter,
+							JustifyContent: core.JustifySpaceBetween,
+							Padding:        core.Symmetric(10, 4),
+							BorderColor:    theme.Line,
+							Borders:        core.Edges{Bottom: 1},
+							Gap:            10,
+						},
+						Children: []core.Node{
+							core.View{
+								Style: core.Style{Direction: core.Column, Gap: 2, FlexGrow: 1},
+								Children: []core.Node{
+									core.Text{
+										ContentFunc: func() string { return item().ModelName },
+										Style: core.Style{
+											Color:      theme.TextHi,
+											FontFamily: theme.FontSans,
+											FontSize:   14,
+											FontWeight: core.FontWeightMedium,
+										},
+									},
+									core.Show{
+										When: func() bool { return formatModelPricingSubtitle(item()) != "" },
+										Then: func(cx *core.Scope) core.Node {
+											return core.Text{
+												ContentFunc: func() string { return formatModelPricingSubtitle(item()) },
+												Style: core.Style{
+													Color:      theme.Text2,
+													FontFamily: theme.FontSans,
+													FontSize:   12,
+												},
+											}
+										},
+									},
+								},
+							},
+							core.View{
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+								Children: []core.Node{
+									core.Text{
+										ContentFunc: func() string { return formatModelPricingSummary(item()) },
+										Style: core.Style{
+											Color:      theme.Amber,
+											FontFamily: theme.FontMono,
+											FontSize:   12,
+										},
+									},
+								},
+							},
+						},
 					}
-					return components.AmListRow(p.ModelName, sub, formatModelPricingSummary(p), nil)
 				},
 			),
 		),

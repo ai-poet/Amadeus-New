@@ -148,8 +148,13 @@ func AmButtonSmallFunc(label func() string, variant ButtonVariant, onPress func(
 	}
 }
 
-// AmToggleChip renders a compact chip button whose gold highlight reactively tracks active().
+// AmToggleChip 渲染紧凑型切换标签按钮，选中态金色高亮响应式跟随 active()。
 func AmToggleChip(label string, active func() bool, onPress func(), testID ...string) core.Node {
+	return AmToggleChipFunc(func() string { return label }, active, onPress, testID...)
+}
+
+// AmToggleChipFunc 渲染带响应式文本标签的紧凑型切换按钮，文案与选中态高亮均随信号更新。
+func AmToggleChipFunc(label func() string, active func() bool, onPress func(), testID ...string) core.Node {
 	tid := ""
 	if len(testID) > 0 {
 		tid = testID[0]
@@ -181,7 +186,7 @@ func AmToggleChip(label string, active func() bool, onPress func(), testID ...st
 		},
 		Children: []core.Node{
 			core.Text{
-				Content: label,
+				ContentFunc: label,
 				StyleFunc: func() core.Style {
 					fg := theme.Text2
 					if active != nil && active() {
@@ -918,13 +923,59 @@ func AmNavDrawer(open func() bool, onClose func(), items []NavDrawerItem) core.N
 	}
 }
 
+// AmOverlayOption 配置全局浮层的可选行为（如 Toast 底部避让距离）。
+type AmOverlayOption func(*amOverlayConfig)
+
+type amOverlayConfig struct {
+	toastBottomInset func() core.Points
+}
+
+const (
+	// defaultToastBottomOffset 为无底部遮挡页面（或未提供避让高度）时的默认 Toast 底部偏移。
+	defaultToastBottomOffset core.Points = 96
+	// toastDockGap 为 Toast 底边与页面底部 dock（如舞台 PTT 顶边）之间的留白间距。
+	toastDockGap core.Points = 10
+)
+
+// WithToastBottomInset 配置当前页面底部 dock 高度（不含系统安全区）的响应式读取函数。
+// Toast 容器的 Bottom 偏移按 dockHeight + 10pt 计算；若 fn 为 nil 或返回 <= 0，回退默认 96pt。
+func WithToastBottomInset(fn func() core.Points) AmOverlayOption {
+	return func(cfg *amOverlayConfig) {
+		cfg.toastBottomInset = fn
+	}
+}
+
+// toastBottomOffset 计算 Toast 容器的 Bottom 偏移（单位 pt）。
+// toastStack 绝对定位贴底且 PaddingEnv.Bottom=SafeArea，故 toast 底边离屏幕底 = SafeArea + Bottom；
+// 页面底部 dock（如舞台 PTT 所在底栏）贴底，其顶边离屏幕底 = dockHeight + SafeArea，
+// 因此 Bottom = dockHeight(不含安全区) + 10pt 时 toast 底边恰好位于 dock 上方 10pt，有无安全区都成立。
+// 页面上报的 inset 必须不含底部安全区（由 PaddingEnv.Bottom 负责安全区），否则会算两次。
+func toastBottomOffset(inset func() core.Points) core.Points {
+	if inset == nil {
+		return defaultToastBottomOffset
+	}
+	// 注意：必须先读信号（调用 inset）再比较，保证 StyleFunc 在无 SafeArea 等场景下也订阅了该信号。
+	v := inset()
+	if v > 0 {
+		return v + toastDockGap
+	}
+	return defaultToastBottomOffset
+}
+
 // AmGlobalOverlays renders ToolConfirmDialog (z=9998), ImageLightbox (z=9998), and ToastStack (z=9999).
 func AmGlobalOverlays(
 	snap func() appstate.AppSnapshot,
 	onConfirm func(allow bool),
 	onCloseLightbox func(),
 	onDismissToast func(id uint64),
+	opts ...AmOverlayOption,
 ) core.Node {
+	var cfg amOverlayConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
 	confirmDialog := core.Show{
 		When: func() bool { return snap().PendingConfirm != nil },
 		Then: func(cx *core.Scope) core.Node {
@@ -1021,19 +1072,32 @@ func AmGlobalOverlays(
 		},
 	}
 
+	baseToastStyle := core.Style{
+		Position:      core.Absolute,
+		Bottom:        core.Pt(defaultToastBottomOffset),
+		Left:          core.Pt(16),
+		Right:         core.Pt(16),
+		ZIndex:        9999,
+		PaddingEnv:    core.EnvEdges{Bottom: core.EnvSafeArea},
+		Direction:     core.Column,
+		AlignItems:    core.AlignCenter,
+		Gap:           8,
+		PointerEvents: core.PointerEventsBoxNone,
+	}
+
+	// toastStack 通过 StyleFunc 响应页面底部 dock 高度变化（如舞台 PTT 区域）：
+	// 关键几何：toast 底边离屏幕底 = SafeArea + Bottom；dock 绝对定位贴底，其顶边离屏幕底 = dockHeight + SafeArea，
+	// 因此底部安全区相消：只要 Bottom = dockHeight(不含安全区) + 10pt，toast 底边就落在 dock(dock 内 PTT 等控件) 上方 10pt，
+	// 有/无 SafeArea 都成立。若上报值已包含安全区（如 flex 底部条带 b.Size.Height 含 PaddingEnv），
+	// 页面在 OnLayout 中会减去 SafeArea 后上报，安全区统一由 PaddingEnv.Bottom 补齐，避免被算两次。
+	// PointerEventsBoxNone 仅让父容器穿透点击，单条 toast 仍保留 OnPress 点击关闭。
 	toastStack := core.View{
 		TestID: "am-toast-stack",
-		Style: core.Style{
-			Position:      core.Absolute,
-			Bottom:        core.Pt(96),
-			Left:          core.Pt(16),
-			Right:         core.Pt(16),
-			ZIndex:        9999,
-			PaddingEnv:    core.EnvEdges{Bottom: core.EnvSafeArea},
-			Direction:     core.Column,
-			AlignItems:    core.AlignCenter,
-			Gap:           8,
-			PointerEvents: core.PointerEventsBoxNone,
+		Style:  baseToastStyle,
+		StyleFunc: func() core.Style {
+			st := baseToastStyle
+			st.Bottom = core.Pt(toastBottomOffset(cfg.toastBottomInset))
+			return st
 		},
 		Children: []core.Node{
 			core.Each(
@@ -1062,7 +1126,11 @@ func AmGlobalOverlays(
 							CornerRadius: theme.RadiusCard,
 							Padding:      core.Symmetric(10, 14),
 						},
-						OnPress: func(core.PressEvent) { onDismissToast(t.ID) },
+						OnPress: func(core.PressEvent) {
+							if onDismissToast != nil {
+								onDismissToast(t.ID)
+							}
+						},
 						Children: []core.Node{
 							core.Text{
 								ContentFunc: func() string { return item().Text },

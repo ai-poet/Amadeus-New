@@ -45,18 +45,30 @@
    go tool nsgo dev
    ```
 
-2. **打包发布构建**（会将 `resources/` 下的资源自动平铺到产物目录）
+2. **打包发布构建**（会将 `resources/` 下的资源自动复制到对应平台的资源根目录）
    ```bash
    cd cmd/amadeus-nsgo
    # Linux x64（也可换为 macos_arm64 / windows_x64）
    go tool nsgo build -target linux_x64
    ```
 
-3. **直接使用 `go build` 时的资源说明**
-   NSGo 的 `asset:` 路径按**可执行文件所在目录**解析。纯 `go build -o ./amadeus-nsgo ./cmd/amadeus-nsgo` 不会自动嵌入或拷贝资源，直接运行会导致舞台黑屏或立绘/音频资源缺失。如需运行纯 `go build` 产物，请手动将 `cmd/amadeus-nsgo/resources/*`（即 `sprites/`、`brand/`、`ui/`、`audio/`）平铺复制到可执行文件同级目录下。
+3. **各平台资源根目录与构建/运行依赖边界**
+   - **资源根目录**：Linux / Windows 普通可执行文件的 `asset:` 资源根为**可执行文件旁（同级目录）**；macOS `.app` bundle 的资源位于 **`Contents/Resources`**（而非 `Contents/MacOS`）。
+   - **纯 `go build` 限制**：纯 `go build -o ./amadeus-nsgo ./cmd/amadeus-nsgo` 不执行 NSGo 资源打包，直接运行会导致舞台黑屏或立绘/音频资源缺失。如需运行纯 `go build` 产物，请手动将 `cmd/amadeus-nsgo/resources/*`（即 `sprites/`、`brand/`、`ui/`、`audio/`）平铺复制到对应平台的资源根目录（Linux/Windows 为可执行文件同级目录）。
+   - **Linux 构建与运行依赖**：NSGo 的 Linux 基础编译默认设置 `CGO_ENABLED=0`（不依赖 GTK 头文件即可完成基础 Go 编译）；GTK4 为**运行期依赖**，运行界面需安装 `libgtk-4-1`、`libgio` 等 GTK4 运行库。`go tool nsgo build` 的打包附加阶段（如 `.deb` / AppImage / 平台归档）可能额外依赖对应打包工具链，需在目标 CI 环境中验证。
 
-4. **常用启动参数**
-   - `-config <path>`：指定本地 JSON 配置文件路径（默认 `~/.amadeus/config.json`），用于本地直连模式与桌面本地提醒/MCP 服务。
+4. **生产默认服务地址与构建期覆盖**
+   客户端默认连接生产环境地址：
+   - Manager API：`https://cyberspirit.io/xiaozhi`
+   - Realtime WS：`wss://realtime.cyberspirit.io/xiaozhi/v1`
+
+   可通过 Go `-ldflags` 在构建期覆盖默认地址（用于自建或测试环境；已有非空本地偏好设置不会被自动覆盖）：
+   ```bash
+   go build -ldflags "-X github.com/ai-poet/amadeus-system-new/internal/cloudapi.DefaultManagerBaseURL=https://your-api.example.com/xiaozhi -X github.com/ai-poet/amadeus-system-new/internal/cloudapi.DefaultRealtimeWSURL=wss://your-ws.example.com/xiaozhi/v1" ./cmd/amadeus-nsgo
+   ```
+
+5. **常用启动参数**
+   - `-config <path>`：指定本地 JSON 配置文件路径（默认 `~/.amadeus/config.json`），用于本地直连模式与桌面本地提醒/MCP 服务。优先级为「本次显式 CLI 参数 > 已保存的偏好设置 > 默认路径」：命令行传入的路径每次启动都会覆盖已保存的本地配置路径。
    - `-no-tray`：关闭桌面系统托盘与关闭窗口时隐藏到托盘的行为。
 
 ### 前端开发环境搭建

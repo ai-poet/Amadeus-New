@@ -1,6 +1,9 @@
 package screens
 
 import (
+	"sync"
+	"sync/atomic"
+
 	"github.com/nsgo-dev/nsgo/core"
 
 	"github.com/ai-poet/amadeus-system-new/internal/stage"
@@ -19,6 +22,8 @@ func StageSettingsScreen(cx *core.Scope, d *Deps) core.Node {
 	var defaultManifest *stage.SpriteManifest
 	var mountSeq uint64
 	var mountedSkin stage.SkinID
+	var previewSeq atomic.Uint64
+	var previewRunMu sync.Mutex
 
 	mountPreview := func(skin stage.SkinID) {
 		if skin != stage.SkinChristmas {
@@ -27,6 +32,7 @@ func StageSettingsScreen(cx *core.Scope, d *Deps) core.Node {
 		mountSeq++
 		seq := mountSeq
 		mountedSkin = skin
+		previewSeq.Add(1)
 
 		loadEngine := func(skinManifest, defManifest *stage.SpriteManifest) {
 			if seq != mountSeq || cx.Disposed() {
@@ -45,10 +51,14 @@ func StageSettingsScreen(cx *core.Scope, d *Deps) core.Node {
 			dp := d.Ctrl.StageBus.Display()
 			eng.SetAutoBlink(dp.AutoBlink)
 			eng.SetBreathing(dp.Breathing)
-			if sel := selectedEmotion.GetUntracked(); sel != "" && sel != stage.EmotionNeutral {
+			// 重挂预览引擎时无条件重放当前选中的情绪（包括 neutral），确保立绘与高亮 chip 一致。
+			if sel := selectedEmotion.GetUntracked(); sel != "" {
 				_ = eng.PreviewEmotion(sel)
 			}
 			previewEngSig.Set(eng)
+			if d.OnPreviewEngine != nil {
+				d.OnPreviewEngine(eng)
+			}
 			if oldEng != nil {
 				oldEng.Destroy()
 			}
@@ -134,6 +144,10 @@ func StageSettingsScreen(cx *core.Scope, d *Deps) core.Node {
 
 	cx.Cleanup(func() {
 		mountSeq++
+		previewSeq.Add(1)
+		if d.OnPreviewEngine != nil {
+			d.OnPreviewEngine(nil)
+		}
 		if eng := previewEngSig.GetUntracked(); eng != nil {
 			eng.Destroy()
 		}
@@ -180,12 +194,16 @@ func StageSettingsScreen(cx *core.Scope, d *Deps) core.Node {
 					d.Ctrl.Toast("预览立绘尚未就绪，请稍候", "error")
 					return
 				}
+				// 仅驱动独立预览引擎，不触碰主舞台引擎；通过序号+互斥锁串行化快速连点，保证最终状态与最后一次点击一致。
+				seq := previewSeq.Add(1)
 				go func() {
+					previewRunMu.Lock()
+					defer previewRunMu.Unlock()
+					if seq != previewSeq.Load() {
+						return
+					}
 					if err := eng.PreviewEmotion(e); err != nil {
 						d.Ctrl.Toast("切换表情失败："+err.Error(), "error")
-					}
-					if mainEng := d.Ctrl.StageBus.Engine(); mainEng != nil && mainEng != eng {
-						_ = mainEng.PreviewEmotion(e)
 					}
 				}()
 			},
@@ -211,6 +229,9 @@ func StageSettingsScreen(cx *core.Scope, d *Deps) core.Node {
 					Cache:        d.StageCache,
 					Background:   bgFunc,
 					SingingLevel: func() float64 { return d.Snap.Get().Level },
+					Active: func() bool {
+						return d.TopRoute == nil || d.TopRoute() == "stage-settings"
+					},
 				}),
 			},
 		},

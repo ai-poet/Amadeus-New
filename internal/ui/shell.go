@@ -2,23 +2,142 @@ package ui
 
 import (
 	"context"
-	"sync"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync/atomic"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 
 	"github.com/ai-poet/amadeus-system-new/internal/appstate"
+	"github.com/ai-poet/amadeus-system-new/internal/backend"
 	"github.com/ai-poet/amadeus-system-new/internal/stage"
 	"github.com/ai-poet/amadeus-system-new/internal/ui/components"
 	"github.com/ai-poet/amadeus-system-new/internal/ui/screens"
 	"github.com/ai-poet/amadeus-system-new/internal/ui/theme"
 )
 
+const sceneBackupBeforeChristmasKey = "stage.sceneBeforeChristmas"
+
+func normalizeSkin(skin stage.SkinID) stage.SkinID {
+	if skin == stage.SkinChristmas {
+		return stage.SkinChristmas
+	}
+	return stage.SkinDefault
+}
+
+func loadSceneBackup(kv stage.KVStore) (stage.SceneState, bool) {
+	if kv == nil {
+		return stage.SceneState{}, false
+	}
+	raw, ok := kv.GetString(sceneBackupBeforeChristmasKey)
+	if !ok || raw == "" {
+		return stage.SceneState{}, false
+	}
+	var sc stage.SceneState
+	if err := json.Unmarshal([]byte(raw), &sc); err != nil {
+		return stage.SceneState{}, false
+	}
+	if sc.Place != stage.SceneDesk && sc.Place != stage.SceneLounge {
+		return stage.SceneState{}, false
+	}
+	if sc.Time != stage.SceneNoon && sc.Time != stage.SceneNight {
+		return stage.SceneState{}, false
+	}
+	if sc.Mode != stage.SceneModeAuto && sc.Mode != stage.SceneModeManual {
+		sc.Mode = stage.SceneModeAuto
+	}
+	return sc, true
+}
+
+func saveSceneBackup(kv stage.KVStore, sc stage.SceneState) {
+	if kv == nil {
+		return
+	}
+	if raw, err := json.Marshal(sc); err == nil {
+		kv.SetString(sceneBackupBeforeChristmasKey, string(raw))
+	}
+}
+
+func clearSceneBackup(kv stage.KVStore) {
+	if kv == nil {
+		return
+	}
+	kv.SetString(sceneBackupBeforeChristmasKey, "")
+}
+
+// reconcileSkinScene 在启动挂载引擎前对圣诞覆盖场景与持久化基础场景备份做一致性对账：
+//   - 圣诞皮肤且已有备份：保持当前圣诞覆盖场景与备份；
+//   - 圣诞皮肤但无备份（老版本升级）：补存当前场景作为备份，便于后续切回默认恢复；
+//   - 默认皮肤但仍残留备份（异常退出恢复）：恢复基础场景并清除备份。
+func reconcileSkinScene(bus *stage.Bus, kv stage.KVStore, skin stage.SkinID) {
+	if bus == nil {
+		return
+	}
+	skin = normalizeSkin(skin)
+	backup, hasBackup := loadSceneBackup(kv)
+	if skin == stage.SkinChristmas {
+		if !hasBackup {
+			saveSceneBackup(kv, bus.Scene())
+		}
+		return
+	}
+	if hasBackup {
+		clearSceneBackup(kv)
+		bus.SetScene(backup.Place, backup.Time, backup.Mode)
+	}
+}
+
+// pairSceneForSkin 在皮肤生效后联动背景场景：进圣诞前先将用户基础场景持久化到 KV 再覆盖书桌夜景，
+// 切回默认时从 KV 恢复原基础场景并清除备份。
+func pairSceneForSkin(bus *stage.Bus, kv stage.KVStore, skin stage.SkinID) {
+	if bus == nil {
+		return
+	}
+	skin = normalizeSkin(skin)
+	if skin == stage.SkinChristmas {
+		if _, hasBackup := loadSceneBackup(kv); !hasBackup {
+			saveSceneBackup(kv, bus.Scene())
+		}
+		bus.SetScene(stage.SceneDesk, stage.SceneNight, stage.SceneModeManual)
+		return
+	}
+	if backup, hasBackup := loadSceneBackup(kv); hasBackup {
+		clearSceneBackup(kv)
+		bus.SetScene(backup.Place, backup.Time, backup.Mode)
+	}
+}
+
+type skinMountKey struct {
+	Skin    stage.SkinID
+	Version int
+}
+
 // ShellHandle exposes imperative navigation hooks for tray menus, OS notification taps,
 // and deep links (always posted safely to the NSGo engine goroutine).
 type ShellHandle struct {
-	cx  *core.Scope
-	nav *base.Nav[Route]
+	cx         *core.Scope
+	nav        *base.Nav[Route]
+	ctrl       *appstate.AppController
+	redeem     *screens.RedeemFlowCoordinator
+	previewEng atomic.Pointer[stage.Engine]
+}
+
+// PreviewEngine 返回舞台设置页当前挂载的独立预览引擎（未在预览页时为 nil）。
+func (h *ShellHandle) PreviewEngine() *stage.Engine {
+	if h == nil {
+		return nil
+	}
+	return h.previewEng.Load()
+}
+
+// PendingRedeemFlow 返回当前待续跑且未过期的兑换登录事务（无则返回 nil）。
+func (h *ShellHandle) PendingRedeemFlow() *screens.RedeemFlow {
+	if h == nil || h.redeem == nil {
+		return nil
+	}
+	return h.redeem.Pending(h.ctrl)
 }
 
 // NavigateTo pushes or focuses a route from a path such as "/reminders" or "/call".
@@ -51,6 +170,10 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 	theme.Apply(cx)
 
 	ctrl := opts.Ctrl
+	initialSkin := normalizeSkin(ctrl.Skin.Current())
+	// 启动对账：恢复异常残留的圣诞场景备份，或为老版本圣诞用户补建备份。
+	reconcileSkinScene(ctrl.StageBus, ctrl.KV, initialSkin)
+
 	snapSig := core.NewSignalFunc(cx, ctrl.Snapshot(), func(a, b appstate.AppSnapshot) bool {
 		return a.Version == b.Version
 	})
@@ -63,6 +186,14 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 	cx.Cleanup(unsubSnap)
 
 	nav := base.NewNav(cx, Route{Name: RouteStage})
+	topRouteName := func() string {
+		rs := nav.Routes()
+		if len(rs) == 0 {
+			return ""
+		}
+		return string(rs[len(rs)-1].Name)
+	}
+
 	drawerOpen := core.NewSignal(cx, false)
 	skinPicker := core.NewSignal(cx, screens.SkinPickerState{})
 	guestGateOpen := core.NewSignal(cx, false)
@@ -70,55 +201,137 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 	stageCache := stage.NewAssetImageCache(cx)
 	stageEngineSig := core.NewSignal[*stage.Engine](cx, nil)
 
-	// Load default + selected skin manifests from packaged resources/sprites/ via cx.ReadAsset.
-	// mountSeq prevents out-of-order async ReadAsset callbacks from overwriting a newer skin.
+	// 按路由名记录页面底部 dock 高度（pt），供 AmGlobalOverlays 动态计算 Toast 避让偏移。
+	toastInsets := core.NewSignalFunc(cx, map[string]core.Points{}, func(a, b map[string]core.Points) bool {
+		return false
+	})
+	setToastInsetFor := func(routeName string, pt core.Points) {
+		if pt < 0 {
+			pt = 0
+		}
+		cur := toastInsets.GetUntracked()
+		if prev, ok := cur[routeName]; ok && prev == pt {
+			return
+		}
+		next := make(map[string]core.Points, len(cur)+1)
+		for k, v := range cur {
+			next[k] = v
+		}
+		next[routeName] = pt
+		toastInsets.Set(next)
+	}
+	currentToastInset := func() core.Points {
+		top := topRouteName()
+		if pt, ok := toastInsets.Get()[top]; ok && pt > 0 {
+			return pt
+		}
+		return 0
+	}
+
+	// 单一驱动的主舞台引擎挂载状态机（以下状态均仅在 NSGo 引擎 goroutine 读写；
+	// 已核实 NSGo core.Scope.ReadAsset 通过 owner.Post 在引擎 goroutine 回调 done）。
 	var defaultManifest *stage.SpriteManifest
 	var mountSeq uint64
-	mountSkin := func(skin stage.SkinID) {
-		mountSeq++
-		seq := mountSeq
+	var mountedKey skinMountKey
+	var loadingActive bool
+	var loadingKey skinMountKey
+	var mountWaiters []func(error)
+	var lastFailedKey skinMountKey
+	var lastFailedErr error
+	lastPairedSkin := initialSkin
+	var switchSkinInFlight atomic.Int32
 
-		loadEngine := func(skinManifest *stage.SpriteManifest, defManifest *stage.SpriteManifest) {
-			if seq != mountSeq || cx.Disposed() {
-				return
-			}
-			oldEng := stageEngineSig.GetUntracked()
-			eng := stage.NewEngine(stage.EngineOptions{
-				BaseURL:         skinManifest.BaseURL,
-				Manifest:        skinManifest,
-				DefaultManifest: defManifest,
-				DefaultBaseURL:  defManifest.BaseURL,
-				BottomInset:     114,
-				Loader:          stageCache,
-			})
-			_ = eng.Mount(430, 900)
-			dp := ctrl.StageBus.Display()
-			eng.SetAutoBlink(dp.AutoBlink)
-			eng.SetBreathing(dp.Breathing)
-			ctrl.StageBus.Attach(eng)
-			stageEngineSig.Set(eng)
-			if oldEng != nil {
-				ctrl.StageBus.Detach(oldEng)
-				oldEng.Destroy()
+	resolveWaiters := func(err error) {
+		ws := mountWaiters
+		mountWaiters = nil
+		for _, w := range ws {
+			if w != nil {
+				w(err)
 			}
 		}
+	}
 
-		readManifest := func(assetURI, baseAsset string, done func(*stage.SpriteManifest)) {
+	loadEngine := func(skinManifest *stage.SpriteManifest, defManifest *stage.SpriteManifest) {
+		oldEng := stageEngineSig.GetUntracked()
+		eng := stage.NewEngine(stage.EngineOptions{
+			BaseURL:         skinManifest.BaseURL,
+			Manifest:        skinManifest,
+			DefaultManifest: defManifest,
+			DefaultBaseURL:  defManifest.BaseURL,
+			BottomInset:     114,
+			Loader:          stageCache,
+		})
+		_ = eng.Mount(430, 900)
+		dp := ctrl.StageBus.Display()
+		eng.SetAutoBlink(dp.AutoBlink)
+		eng.SetBreathing(dp.Breathing)
+		ctrl.StageBus.Attach(eng)
+		stageEngineSig.Set(eng)
+		if oldEng != nil {
+			ctrl.StageBus.Detach(oldEng)
+			oldEng.Destroy()
+		}
+	}
+
+	requestMount := func(want skinMountKey, done func(error)) {
+		if cx.Disposed() {
+			if done != nil {
+				done(context.Canceled)
+			}
+			return
+		}
+		if loadingActive && loadingKey == want {
+			if done != nil {
+				mountWaiters = append(mountWaiters, done)
+			}
+			return
+		}
+		if !loadingActive && mountedKey == want && stageEngineSig.GetUntracked() != nil {
+			if done != nil {
+				done(nil)
+			}
+			return
+		}
+		if !loadingActive && lastFailedErr != nil && lastFailedKey == want {
+			if done != nil {
+				done(lastFailedErr)
+			}
+			return
+		}
+
+		if len(mountWaiters) > 0 {
+			resolveWaiters(fmt.Errorf("皮肤切换已被新的请求覆盖"))
+		}
+		mountSeq++
+		seq := mountSeq
+		loadingActive = true
+		loadingKey = want
+		lastFailedKey = skinMountKey{}
+		lastFailedErr = nil
+		if done != nil {
+			mountWaiters = append(mountWaiters, done)
+		}
+
+		readManifest := func(assetURI, baseAsset string, cb func(*stage.SpriteManifest, error)) {
 			cx.Run(func() {
 				cx.ReadAsset(assetURI, func(data []byte, err error) {
 					if seq != mountSeq || cx.Disposed() {
 						return
 					}
-					if err != nil || len(data) == 0 {
-						done(nil)
+					if err != nil {
+						cb(nil, err)
+						return
+					}
+					if len(data) == 0 {
+						cb(nil, errors.New("manifest 为空"))
 						return
 					}
 					m, pErr := stage.ParseSpriteManifest(data, baseAsset)
 					if pErr != nil {
-						done(nil)
+						cb(nil, pErr)
 						return
 					}
-					done(m)
+					cb(m, nil)
 				})
 			})
 		}
@@ -128,7 +341,7 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 				next(defaultManifest)
 				return
 			}
-			readManifest("asset:sprites/manifest.json", stage.SpritesBaseAsset, func(m *stage.SpriteManifest) {
+			readManifest("asset:sprites/manifest.json", stage.SpritesBaseAsset, func(m *stage.SpriteManifest, _ error) {
 				if m == nil {
 					m, _ = stage.ParseSpriteManifest([]byte(`{}`), stage.SpritesBaseAsset)
 				}
@@ -141,43 +354,78 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 			if seq != mountSeq || cx.Disposed() {
 				return
 			}
-			if skin == stage.SkinChristmas {
-				readManifest("asset:sprites/christmas/manifest.json", stage.ChristmasSpritesBaseAsset, func(xM *stage.SpriteManifest) {
+			if want.Skin == stage.SkinChristmas {
+				readManifest("asset:sprites/christmas/manifest.json", stage.ChristmasSpritesBaseAsset, func(xM *stage.SpriteManifest, _ error) {
+					if seq != mountSeq || cx.Disposed() {
+						return
+					}
+					loadingActive = false
 					if xM == nil {
-						loadEngine(defM, defM)
+						mountErr := errors.New("圣诞皮肤资源加载失败，已回退默认皮肤")
+						lastFailedKey = want
+						lastFailedErr = mountErr
+						if stageEngineSig.GetUntracked() == nil || mountedKey.Skin != stage.SkinDefault {
+							loadEngine(defM, defM)
+							mountedKey = skinMountKey{Skin: stage.SkinDefault, Version: want.Version}
+						}
+						resolveWaiters(mountErr)
+						// 若非手动 SwitchSkin 触发（例如启动/登录后 Skin.Sync），主动提示并回滚本地 Store。
+						if switchSkinInFlight.Load() == 0 {
+							ctrl.Toast(mountErr.Error(), "error")
+							go func() {
+								_ = ctrl.Skin.Select(context.Background(), stage.SkinDefault, false)
+							}()
+						}
 						return
 					}
 					loadEngine(xM, defM)
+					mountedKey = want
+					if lastPairedSkin != stage.SkinChristmas {
+						pairSceneForSkin(ctrl.StageBus, ctrl.KV, stage.SkinChristmas)
+						lastPairedSkin = stage.SkinChristmas
+					}
+					resolveWaiters(nil)
 				})
 				return
 			}
+			loadingActive = false
 			loadEngine(defM, defM)
+			mountedKey = want
+			if lastPairedSkin != stage.SkinDefault {
+				pairSceneForSkin(ctrl.StageBus, ctrl.KV, stage.SkinDefault)
+				lastPairedSkin = stage.SkinDefault
+			}
+			resolveWaiters(nil)
 		})
 	}
 
-	// Pair Christmas skin with its desk/night Christmas room and restore the previous scene on Default.
-	var sceneMu sync.Mutex
-	var savedSceneBeforeChristmas *stage.SceneState
-	pairSceneForSkin := func(skin stage.SkinID) {
-		sceneMu.Lock()
-		defer sceneMu.Unlock()
-		if skin == stage.SkinChristmas {
-			if savedSceneBeforeChristmas == nil {
-				sc := ctrl.StageBus.Scene()
-				savedSceneBeforeChristmas = &sc
+	// 单一驱动：监听快照版本变化并同步读取 SkinStore 的当前皮肤与版本，
+	// 避免旧快照里的 Skin 与新 SkinStore.Version 撕裂成中间组合，统一触发主引擎挂载与场景配对。
+	skinMemo := core.NewMemo(cx, func() skinMountKey {
+		_ = snapSig.Get()
+		return skinMountKey{
+			Skin:    normalizeSkin(ctrl.Skin.Current()),
+			Version: ctrl.Skin.Version(),
+		}
+	})
+	cx.Effect(func() {
+		want := skinMemo.Get()
+		if lastFailedErr != nil && want != lastFailedKey {
+			lastFailedKey = skinMountKey{}
+			lastFailedErr = nil
+		}
+		if want != mountedKey || stageEngineSig.GetUntracked() == nil {
+			if lastFailedErr != nil && want == lastFailedKey {
+				return
 			}
-			ctrl.StageBus.SetScene(stage.SceneDesk, stage.SceneNight, stage.SceneModeManual)
-			return
+			requestMount(want, nil)
 		}
-		if savedSceneBeforeChristmas != nil {
-			sc := *savedSceneBeforeChristmas
-			savedSceneBeforeChristmas = nil
-			ctrl.StageBus.SetScene(sc.Place, sc.Time, sc.Mode)
-		}
-	}
+	})
 
-	mountSkin(ctrl.Skin.Current())
 	cx.Cleanup(func() {
+		mountSeq++
+		loadingActive = false
+		resolveWaiters(context.Canceled)
 		if eng := stageEngineSig.GetUntracked(); eng != nil {
 			ctrl.StageBus.Detach(eng)
 			eng.Destroy()
@@ -259,41 +507,54 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 		}
 	})
 
-	handle := &ShellHandle{cx: cx, nav: nav}
+	redeemCoord := screens.NewRedeemFlowCoordinator()
+	handle := &ShellHandle{cx: cx, nav: nav, ctrl: ctrl, redeem: redeemCoord}
 	if opts.OnReady != nil {
 		opts.OnReady(handle)
 	}
 
 	// Auto-connect logged-in users or local mode at startup.
 	if !opts.SkipAutoConnect {
+		var bootOnboardingDone bool
 		startupCtx := cx.Context()
 		go func() {
 			if ctrl.Auth.IsLoggedIn() {
-				before := ctrl.Skin.Current()
+				// 皮肤同步后由上方单一驱动 Effect 自动重挂主引擎与联动场景。
 				ctrl.Skin.Sync(startupCtx)
-				if after := ctrl.Skin.Current(); after != before && !cx.Disposed() {
-					pairSceneForSkin(after)
+				// 对持久登录但尚未完成权限引导的升级用户，启动时补做一次性权限页导航。
+				if !ctrl.PermissionsSeen() && !cx.Disposed() {
 					cx.Post(func() {
-						if !cx.Disposed() {
-							mountSkin(after)
+						if cx.Disposed() || bootOnboardingDone {
+							return
+						}
+						if !ctrl.PermissionsSeen() && topRouteName() == string(RouteStage) {
+							bootOnboardingDone = true
+							nav.Push(Route{Name: RoutePermissions})
 						}
 					})
 				}
 			}
-			if ctrl.Auth.IsLoggedIn() || ctrl.Prefs.Get().BackendMode == "local" {
+			if ctrl.Auth.IsLoggedIn() || ctrl.Prefs.Get().BackendMode == backend.ModeLocal {
 				_ = ctrl.EnsureSession(startupCtx, "")
 			}
 		}()
 	}
 
+	shellCtx := cx.Context()
 	deps := &screens.Deps{
-		Ctrl:          ctrl,
-		Snap:          snapSig,
-		StageEngine:   stageEngineSig,
-		StageCache:    stageCache,
-		DrawerOpen:    drawerOpen,
-		SkinPicker:    skinPicker,
-		GuestGateOpen: guestGateOpen,
+		Ctrl:              ctrl,
+		Snap:              snapSig,
+		StageEngine:       stageEngineSig,
+		StageCache:        stageCache,
+		DrawerOpen:        drawerOpen,
+		SkinPicker:        skinPicker,
+		GuestGateOpen:     guestGateOpen,
+		Redeem:            redeemCoord,
+		TopRoute:          topRouteName,
+		SwitchBackendMode: ctrl.SwitchBackendMode,
+		OnPreviewEngine: func(eng *stage.Engine) {
+			handle.previewEng.Store(eng)
+		},
 		Push: func(name string, param ...string) {
 			p := ""
 			if len(param) > 0 {
@@ -315,21 +576,46 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 		},
 		PopToRoot: func() { nav.PopToRoot() },
 		SwitchSkin: func(skin stage.SkinID) error {
-			if skin != stage.SkinChristmas {
-				skin = stage.SkinDefault
-			}
+			skin = normalizeSkin(skin)
+			prev := normalizeSkin(ctrl.Skin.Current())
+			switchSkinInFlight.Add(1)
+			defer switchSkinInFlight.Add(-1)
+
 			if err := ctrl.Skin.Select(context.Background(), skin, ctrl.Auth.IsLoggedIn()); err != nil {
 				ctrl.Toast("切换皮肤失败："+err.Error(), "error")
 				return err
 			}
-			effective := ctrl.Skin.Current()
-			pairSceneForSkin(effective)
-			if !cx.Disposed() {
-				cx.Post(func() {
-					if !cx.Disposed() {
-						mountSkin(effective)
+			effective := normalizeSkin(ctrl.Skin.Current())
+			wantKey := skinMountKey{Skin: effective, Version: ctrl.Skin.Version()}
+			if cx.Disposed() {
+				return context.Canceled
+			}
+			doneCh := make(chan error, 1)
+			cx.Post(func() {
+				requestMount(wantKey, func(err error) {
+					select {
+					case doneCh <- err:
+					default:
 					}
 				})
+			})
+			var mountErr error
+			select {
+			case mountErr = <-doneCh:
+			case <-shellCtx.Done():
+				return shellCtx.Err()
+			}
+			if mountErr != nil {
+				// 引擎挂载失败：本地回滚 SkinStore（不发起网络请求），保持 UI 与回退引擎一致。
+				// 若服务端已记录本次选择（登录态），尽力把服务端选择也改回 prev；
+				// 老服务端可能没有 /selection 接口（返回 404），忽略该回写错误。
+				if ctrl.Auth.IsLoggedIn() {
+					_ = ctrl.Skin.Select(context.Background(), prev, true)
+				} else {
+					_ = ctrl.Skin.Select(context.Background(), prev, false)
+				}
+				ctrl.Toast("切换皮肤失败："+mountErr.Error(), "error")
+				return mountErr
 			}
 			if effective == stage.SkinChristmas {
 				ctrl.Toast("已切换为圣诞皮肤", "success")
@@ -358,10 +644,15 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 	stackNode := nav.Stack(
 		core.Style{Width: core.Pct(100), Height: core.Pct(100), Background: theme.Bg},
 		func(cx *core.Scope, route Route, _ func() int) base.NavPage {
+			pageDeps := *deps
+			rName := string(route.Name)
+			pageDeps.SetToastInset = func(pt core.Points) {
+				setToastInsetFor(rName, pt)
+			}
 			return base.NavPage{
 				HeaderHidden: true,
 				Style:        core.Style{Width: core.Pct(100), Height: core.Pct(100), Background: theme.Bg},
-				Children:     []core.Node{renderRoute(cx, deps, route)},
+				Children:     []core.Node{renderRoute(cx, &pageDeps, route)},
 			}
 		},
 	)
@@ -407,6 +698,7 @@ func AppShell(cx *core.Scope, opts ShellOptions) core.Node {
 				func(allow bool) { ctrl.ResolveToolConfirm(allow) },
 				func() { ctrl.CloseLightbox() },
 				func(id uint64) { ctrl.DismissToast(id) },
+				components.WithToastBottomInset(currentToastInset),
 			),
 			bootOverlay,
 		},

@@ -69,6 +69,34 @@ func reminderFailureReason(raw string) string {
 	return trimmed
 }
 
+// reminderWhen 返回提醒用于展示的时间文案（优先 NextAt，回退到 At）。
+func reminderWhen(r system.Reminder) string {
+	when := r.NextAt
+	if when == "" {
+		when = r.At
+	}
+	return formatReminderWhen(when, time.Local)
+}
+
+// reminderStatus 返回提醒当前送达/触发状态文案。
+func reminderStatus(r system.Reminder) string {
+	if r.DeliveryStatus == "failed" {
+		return "送达失败"
+	}
+	if r.LastFiredAt != "" {
+		return "已触发"
+	}
+	return "待触发"
+}
+
+// reminderStatusColor 返回提醒状态对应的主题色。
+func reminderStatusColor(r system.Reminder) core.Color {
+	if r.DeliveryStatus == "failed" {
+		return theme.Crimson
+	}
+	return theme.Amber
+}
+
 // RemindersScreen implements /reminders (RemindersView.vue):
 // desktop local scheduled reminders wired directly to core/host/system.ReminderService.
 func RemindersScreen(cx *core.Scope, d *Deps) core.Node {
@@ -127,34 +155,21 @@ func RemindersScreen(cx *core.Scope, d *Deps) core.Node {
 	}
 
 	retry := func(r system.Reminder) {
-		if d.Ctrl.Desktop == nil || d.Ctrl.Desktop.CreateReminder == nil {
+		if d.Ctrl.Desktop == nil || d.Ctrl.Desktop.RetryReminder == nil {
 			d.Ctrl.Toast("当前环境不支持重试本地提醒", "error")
 			return
 		}
-		repeat := r.Repeat
-		if repeat == "" {
-			repeat = "once"
-		}
-		body := r.Body
-		if body == "" {
-			body = r.Title
-		}
-		_, err := d.Ctrl.Desktop.CreateReminder(system.Reminder{
-			Title:   r.Title,
-			Body:    body,
-			At:      time.Now().Add(time.Minute).Format(time.RFC3339),
-			Repeat:  repeat,
-			Weekday: r.Weekday,
-			Enabled: true,
-		})
+		desc, err := d.Ctrl.Desktop.RetryReminder(r.ID)
 		if err != nil {
 			d.Ctrl.Toast("重试失败: "+err.Error(), "error")
+			refresh()
 			return
 		}
-		if d.Ctrl.Desktop.DeleteReminder != nil && r.ID != "" {
-			_ = d.Ctrl.Desktop.DeleteReminder(r.ID)
+		msg := strings.TrimSpace(desc)
+		if msg == "" {
+			msg = "已重试发送提醒"
 		}
-		d.Ctrl.Toast("已重新安排该提醒（1 分钟后重试）", "success")
+		d.Ctrl.Toast(msg, "success")
 		refresh()
 	}
 
@@ -197,41 +212,10 @@ func RemindersScreen(cx *core.Scope, d *Deps) core.Node {
 				func() []system.Reminder { return list.Get() },
 				func(r system.Reminder) string { return r.ID },
 				func(cx *core.Scope, item func() system.Reminder, _ func() int) core.Node {
-					r := item()
-					failed := r.DeliveryStatus == "failed"
-					status := "待触发"
-					statusColor := theme.Amber
-					if failed {
-						status = "送达失败"
-						statusColor = theme.Crimson
-					} else if r.LastFiredAt != "" {
-						status = "已触发"
-					}
-					when := r.NextAt
-					if when == "" {
-						when = r.At
-					}
-					when = formatReminderWhen(when, time.Local)
-
-					infoKids := []core.Node{
-						core.Text{Content: r.Title, Style: core.Style{Color: theme.TextHi, FontSize: 14}},
-						core.Text{Content: fmt.Sprintf("%s · %s", when, status), Style: core.Style{Color: statusColor, FontFamily: theme.FontMono, FontSize: 11}},
-					}
-					if failed {
-						infoKids = append(infoKids, core.Text{
-							TestID:  "am-reminder-error-" + r.ID,
-							Content: "原因：" + reminderFailureReason(r.DeliveryError),
-							Style:   core.Style{Color: theme.Crimson, FontSize: 11},
-						})
-					}
-
-					actionKids := []core.Node{}
-					if failed {
-						actionKids = append(actionKids, components.AmButtonSmall("重试", components.ButtonOutline, func() { retry(r) }, "am-reminder-retry-"+r.ID))
-					}
-					actionKids = append(actionKids, components.AmButtonSmall("删除", components.ButtonDanger, func() { remove(r.ID) }, "am-reminder-delete-"+r.ID))
-
+					// 行 key 为稳定的 ID，仅用于 TestID；所有展示字段与回调必须响应式读取 item()。
+					id := item().ID
 					return core.View{
+						TestID: "am-reminder-row-" + id,
 						Style: core.Style{
 							Direction:      core.Row,
 							AlignItems:     core.AlignCenter,
@@ -243,12 +227,50 @@ func RemindersScreen(cx *core.Scope, d *Deps) core.Node {
 						},
 						Children: []core.Node{
 							core.View{
-								Style:    core.Style{Direction: core.Column, Gap: 2, FlexGrow: 1},
-								Children: infoKids,
+								Style: core.Style{Direction: core.Column, Gap: 2, FlexGrow: 1},
+								Children: []core.Node{
+									core.Text{
+										ContentFunc: func() string { return item().Title },
+										Style:       core.Style{Color: theme.TextHi, FontSize: 14},
+									},
+									core.Text{
+										ContentFunc: func() string {
+											r := item()
+											return fmt.Sprintf("%s · %s", reminderWhen(r), reminderStatus(r))
+										},
+										StyleFunc: func() core.Style {
+											return core.Style{
+												Color:      reminderStatusColor(item()),
+												FontFamily: theme.FontMono,
+												FontSize:   11,
+											}
+										},
+									},
+									core.Show{
+										When: func() bool { return item().DeliveryStatus == "failed" },
+										Then: func(cx *core.Scope) core.Node {
+											return core.Text{
+												TestID: "am-reminder-error-" + id,
+												ContentFunc: func() string {
+													return "原因：" + reminderFailureReason(item().DeliveryError)
+												},
+												Style: core.Style{Color: theme.Crimson, FontSize: 11},
+											}
+										},
+									},
+								},
 							},
 							core.View{
-								Style:    core.Style{Direction: core.Row, Gap: 6, AlignItems: core.AlignCenter},
-								Children: actionKids,
+								Style: core.Style{Direction: core.Row, Gap: 6, AlignItems: core.AlignCenter},
+								Children: []core.Node{
+									core.Show{
+										When: func() bool { return item().DeliveryStatus == "failed" },
+										Then: func(cx *core.Scope) core.Node {
+											return components.AmButtonSmall("重试", components.ButtonOutline, func() { retry(item()) }, "am-reminder-retry-"+id)
+										},
+									},
+									components.AmButtonSmall("删除", components.ButtonDanger, func() { remove(item().ID) }, "am-reminder-delete-"+id),
+								},
 							},
 						},
 					}

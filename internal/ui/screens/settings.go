@@ -31,6 +31,42 @@ func SettingsScreen(cx *core.Scope, d *Deps) core.Node {
 	newPw := core.NewSignal(cx, "")
 	confirmPw := core.NewSignal(cx, "")
 	updateInfo := core.NewSignal(cx, "点击检查最新版本")
+	switchingMode := core.NewSignal(cx, false)
+
+	switchBackendMode := func(mode backend.BackendMode) {
+		if switchingMode.GetUntracked() {
+			return
+		}
+		if d.SwitchBackendMode == nil {
+			d.Ctrl.Prefs.Update(func(pr *appstate.AppPrefs) { pr.BackendMode = mode })
+			if mode == backend.ModeLocal {
+				d.Ctrl.Toast("已切换至本地直连模式", "info")
+			} else {
+				d.Ctrl.Toast("已切换至云端 WS 模式", "info")
+			}
+			return
+		}
+		switchingMode.Set(true)
+		go func() {
+			err := d.SwitchBackendMode(context.Background(), mode)
+			cx.Post(func() {
+				switchingMode.Set(false)
+				if err != nil {
+					msg := appstate.UserFacingError(err.Error(), "realtime")
+					if msg == "" {
+						msg = "切换后端模式失败，请检查配置后重试"
+					}
+					d.Ctrl.Toast(msg, "error")
+					return
+				}
+				if mode == backend.ModeLocal {
+					d.Ctrl.Toast("已切换至本地直连模式", "success")
+				} else {
+					d.Ctrl.Toast("已切换至云端 WS 模式", "success")
+				}
+			})
+		}()
+	}
 
 	saveServerConfig := func() {
 		d.Ctrl.Prefs.Update(func(pr *appstate.AppPrefs) {
@@ -64,7 +100,7 @@ func SettingsScreen(cx *core.Scope, d *Deps) core.Node {
 			resp, err := d.Ctrl.API.ChangePassword(context.Background(), o, n)
 			cx.Post(func() {
 				if err != nil {
-					d.Ctrl.Toast("修改密码失败: "+err.Error(), "error")
+					d.Ctrl.Toast("修改密码失败: "+appstate.UserFacingError(err.Error(), ""), "error")
 					return
 				}
 				if resp != nil && resp.Token != "" {
@@ -186,19 +222,13 @@ func SettingsScreen(cx *core.Scope, d *Deps) core.Node {
 					components.AmToggleChip(
 						"云端小智 WS 模式",
 						func() bool { return d.Snap.Get().Prefs.BackendMode == backend.ModeCloud },
-						func() {
-							d.Ctrl.Prefs.Update(func(pr *appstate.AppPrefs) { pr.BackendMode = backend.ModeCloud })
-							d.Ctrl.Toast("已切换至云端 WS 模式", "info")
-						},
+						func() { switchBackendMode(backend.ModeCloud) },
 						"am-settings-mode-cloud",
 					),
 					components.AmToggleChip(
 						"本地直连 core/session",
 						func() bool { return d.Snap.Get().Prefs.BackendMode == backend.ModeLocal },
-						func() {
-							d.Ctrl.Prefs.Update(func(pr *appstate.AppPrefs) { pr.BackendMode = backend.ModeLocal })
-							d.Ctrl.Toast("已切换至本地直连模式", "info")
-						},
+						func() { switchBackendMode(backend.ModeLocal) },
 						"am-settings-mode-local",
 					),
 					components.AmButtonSmallFunc(

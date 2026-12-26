@@ -41,18 +41,30 @@ The pure-Go native client lives in `cmd/amadeus-nsgo` (powered by NSGo) and targ
    go tool nsgo dev
    ```
 
-2. **Build a packaged release** (flattens `resources/` beside the executable automatically)
+2. **Build a packaged release** (copies `resources/` into each target's platform resource root automatically)
    ```bash
    cd cmd/amadeus-nsgo
    # Linux x64 (or macos_arm64 / windows_x64)
    go tool nsgo build -target linux_x64
    ```
 
-3. **Asset layout when using plain `go build`**
-   NSGo resolves `asset:` URIs relative to the **executable's directory**. Plain `go build -o ./amadeus-nsgo ./cmd/amadeus-nsgo` does not bundle assets, which causes a black stage or missing sprites/audio at runtime. When running a plain `go build` binary, flatten the contents of `cmd/amadeus-nsgo/resources/*` (`sprites/`, `brand/`, `ui/`, `audio/`) directly beside the executable.
+3. **Per-platform asset roots & build/runtime dependency boundaries**
+   - **Asset root**: For plain Linux and Windows executables, NSGo resolves `asset:` URIs from the **directory beside the executable**; for a macOS `.app` bundle, resources live under **`Contents/Resources`** (not `Contents/MacOS`).
+   - **Plain `go build`**: Plain `go build -o ./amadeus-nsgo ./cmd/amadeus-nsgo` does not perform NSGo resource bundling, which causes a black stage or missing sprites/audio at runtime. When running a plain `go build` binary, manually copy the contents of `cmd/amadeus-nsgo/resources/*` (`sprites/`, `brand/`, `ui/`, `audio/`) into that platform's resource root (beside the executable on Linux/Windows).
+   - **Linux build vs. runtime dependencies**: NSGo's base Linux build sets `CGO_ENABLED=0` (so base Go compilation does not require GTK headers), while GTK4 is a **runtime dependency** (`libgtk-4-1` / `libgio` are required to run the GUI). Additional packaging steps in `go tool nsgo build` may require platform packaging toolchains and should be verified in CI.
 
-4. **Runtime flags**
-   - `-config <path>`: path to the local JSON configuration file (defaults to `~/.amadeus/config.json`) for local direct mode and desktop reminders/MCP services.
+4. **Default production endpoints & build-time overrides**
+   The client defaults to the production endpoints:
+   - Manager API: `https://cyberspirit.io/xiaozhi`
+   - Realtime WS: `wss://realtime.cyberspirit.io/xiaozhi/v1`
+
+   Override the defaults at build time with `-ldflags` (existing non-empty saved preferences are not automatically overwritten):
+   ```bash
+   go build -ldflags "-X github.com/ai-poet/amadeus-system-new/internal/cloudapi.DefaultManagerBaseURL=https://your-api.example.com/xiaozhi -X github.com/ai-poet/amadeus-system-new/internal/cloudapi.DefaultRealtimeWSURL=wss://your-ws.example.com/xiaozhi/v1" ./cmd/amadeus-nsgo
+   ```
+
+5. **Runtime flags**
+   - `-config <path>`: path to the local JSON configuration file (defaults to `~/.amadeus/config.json`) for local direct mode and desktop reminders/MCP services. Precedence is "explicit CLI flag for this run > saved preference > default path": a path passed on the command line overrides the saved local config path on every launch.
    - `-no-tray`: disable the desktop system tray and hide-on-close behavior.
 
 ### Frontend Development Setup

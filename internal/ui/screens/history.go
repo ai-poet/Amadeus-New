@@ -39,9 +39,17 @@ func HistoryScreen(cx *core.Scope, d *Deps) core.Node {
 		if text == "" {
 			return
 		}
-		draft.Set("")
 		// History screen defaults to text-only (suppressTTS=true), matching HistoryView.vue.
-		go func() { _ = d.Ctrl.SendText(text, true) }()
+		// 预检或发送失败时保留输入草稿，仅成功后再清空未变更的草稿。
+		go func() {
+			if err := d.Ctrl.SendText(text, true); err == nil {
+				cx.Post(func() {
+					if !cx.Disposed() && strings.TrimSpace(draft.GetUntracked()) == text {
+						draft.Set("")
+					}
+				})
+			}
+		}()
 	}
 
 	submitDraft := func() {
@@ -58,11 +66,17 @@ func HistoryScreen(cx *core.Scope, d *Deps) core.Node {
 				return
 			}
 			f := files[0]
+			prompt := strings.TrimSpace(draft.GetUntracked())
 			go func() {
 				if f.Path != "" {
 					if data, rErr := os.ReadFile(f.Path); rErr == nil {
-						_ = d.Ctrl.SendImage(data, strings.TrimSpace(draft.GetUntracked()), true)
-						cx.Post(func() { draft.Set("") })
+						if sendErr := d.Ctrl.SendImage(data, prompt, true); sendErr == nil {
+							cx.Post(func() {
+								if !cx.Disposed() && strings.TrimSpace(draft.GetUntracked()) == prompt {
+									draft.Set("")
+								}
+							})
+						}
 					}
 				}
 			}()
@@ -306,16 +320,22 @@ func HistoryScreen(cx *core.Scope, d *Deps) core.Node {
 
 	// Bottom composer
 	composer := core.View{
+		TestID: "am-history-composer",
+		OnLayout: func(b core.Bounds) {
+			if d.SetToastInset != nil && b.Size.Height > 0 {
+				d.SetToastInset(core.Points(b.Size.Height))
+			}
+		},
 		Style: core.Style{
-			Background: theme.BgBar,
+			Background:  theme.BgBar,
 			BorderColor: theme.Line,
-			Borders:    core.Edges{Top: 1},
-			Padding:    core.Symmetric(10, 12),
-			PaddingEnv: core.EnvEdges{Bottom: core.EnvSafeArea},
-			Direction:  core.Row,
-			AlignItems: core.AlignCenter,
-			Gap:        8,
-			FlexShrink: core.NoShrink,
+			Borders:     core.Edges{Top: 1},
+			Padding:     core.Symmetric(10, 12),
+			PaddingEnv:  core.EnvEdges{Bottom: core.EnvSafeArea},
+			Direction:   core.Row,
+			AlignItems:  core.AlignCenter,
+			Gap:         8,
+			FlexShrink:  core.NoShrink,
 		},
 		Children: []core.Node{
 			components.AmButtonSmall("图", components.ButtonGhost, pickPhoto),

@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nsgo-dev/nsgo/core"
 
+	"github.com/ai-poet/amadeus-system-new/internal/appstate"
 	"github.com/ai-poet/amadeus-system-new/internal/cloudapi"
 	"github.com/ai-poet/amadeus-system-new/internal/ui/components"
 	"github.com/ai-poet/amadeus-system-new/internal/ui/theme"
@@ -46,7 +47,7 @@ func RetrievePasswordScreen(cx *core.Scope, d *Deps) core.Node {
 			err := d.Ctrl.API.SendEmailCode(context.Background(), em, capCode, cid)
 			cx.Post(func() {
 				if err != nil {
-					errText.Set(err.Error())
+					errText.Set(appstate.UserFacingError(err.Error(), ""))
 					refreshCaptcha()
 					return
 				}
@@ -76,7 +77,7 @@ func RetrievePasswordScreen(cx *core.Scope, d *Deps) core.Node {
 			})
 			cx.Post(func() {
 				if err != nil {
-					errText.Set(err.Error())
+					errText.Set(appstate.UserFacingError(err.Error(), ""))
 					refreshCaptcha()
 					return
 				}
