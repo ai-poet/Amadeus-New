@@ -16,15 +16,19 @@ import (
 func TestManagerHandshakeDoubleHelloMCPAndServerError(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 
+	var stateMu sync.Mutex
 	var gotHeaderDevice, gotQueryDevice, gotAuth string
 	var gotHello ClientHello
 	var gotRegen ClientRegenerate
+	regenCh := make(chan struct{}, 1)
 	var mcpReplyCh = make(chan JSONRPCMessage, 4)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stateMu.Lock()
 		gotHeaderDevice = r.Header.Get("Device-Id")
 		gotQueryDevice = r.URL.Query().Get("device-id")
 		gotAuth = r.Header.Get("Authorization")
+		stateMu.Unlock()
 
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
@@ -37,7 +41,11 @@ func TestManagerHandshakeDoubleHelloMCPAndServerError(t *testing.T) {
 		if err != nil {
 			return
 		}
-		_ = json.Unmarshal(data, &gotHello)
+		var hello ClientHello
+		_ = json.Unmarshal(data, &hello)
+		stateMu.Lock()
+		gotHello = hello
+		stateMu.Unlock()
 
 		// 2. Send DOUBLE hello (exact cyber-spirit-server behavior) with 24k/20ms Xiaozhi TTS params
 		helloResp := map[string]any{
@@ -96,7 +104,15 @@ func TestManagerHandshakeDoubleHelloMCPAndServerError(t *testing.T) {
 				case "mcp":
 					mcpReplyCh <- probe.Payload
 				case "regenerate":
-					_ = json.Unmarshal(raw, &gotRegen)
+					var regen ClientRegenerate
+					_ = json.Unmarshal(raw, &regen)
+					stateMu.Lock()
+					gotRegen = regen
+					stateMu.Unlock()
+					select {
+					case regenCh <- struct{}{}:
+					default:
+					}
 					return
 				}
 			}
@@ -171,18 +187,28 @@ func TestManagerHandshakeDoubleHelloMCPAndServerError(t *testing.T) {
 	if readyCount.Load() != 1 {
 		t.Fatalf("double hello fired OnReady %d times, want 1", readyCount.Load())
 	}
-	if gotHeaderDevice != "aa:bb:cc:dd:ee:ff" || gotQueryDevice != "aa:bb:cc:dd:ee:ff" || gotAuth != "Bearer tok-abc" {
-		t.Fatalf("auth headers/query mismatch: hdr=%q query=%q auth=%q", gotHeaderDevice, gotQueryDevice, gotAuth)
+	stateMu.Lock()
+	hdrDev, qryDev, authHdr, helloSnap := gotHeaderDevice, gotQueryDevice, gotAuth, gotHello
+	stateMu.Unlock()
+	if hdrDev != "aa:bb:cc:dd:ee:ff" || qryDev != "aa:bb:cc:dd:ee:ff" || authHdr != "Bearer tok-abc" {
+		t.Fatalf("auth headers/query mismatch: hdr=%q query=%q auth=%q", hdrDev, qryDev, authHdr)
 	}
-	if gotHello.UserPersona == nil || *gotHello.UserPersona != "" {
-		t.Fatalf("expected explicit empty string UserPersona, got %v", gotHello.UserPersona)
+	if helloSnap.UserPersona == nil || *helloSnap.UserPersona != "" {
+		t.Fatalf("expected explicit empty string UserPersona, got %v", helloSnap.UserPersona)
 	}
 
 	// Send native regenerate frame
 	_ = mgr.Send(ClientRegenerate{Type: "regenerate", MessageID: "msg-42", SuppressTTS: true})
-	time.Sleep(80 * time.Millisecond)
-	if gotRegen.MessageID != "msg-42" || !gotRegen.SuppressTTS {
-		t.Fatalf("regenerate frame mismatch: %+v", gotRegen)
+	select {
+	case <-regenCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for regenerate frame")
+	}
+	stateMu.Lock()
+	regenSnap := gotRegen
+	stateMu.Unlock()
+	if regenSnap.MessageID != "msg-42" || !regenSnap.SuppressTTS {
+		t.Fatalf("regenerate frame mismatch: %+v", regenSnap)
 	}
 }
 
@@ -237,5 +263,150 @@ func TestManager4409FatalFailure(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for StateFailed on 4409")
+	}
+}
+
+func TestSendExpiringDropsStaleQueuedMessage(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+
+	handshakingCh := make(chan struct{}, 1)
+	allowHello := make(chan struct{})
+	var mu sync.Mutex
+	var gotTexts []string
+	var gotVideoControls []string
+	gotFreshCh := make(chan struct{}, 2)
+	gotLiveVideoCh := make(chan struct{}, 2)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		// Read client hello, then pause before sending server hello so the manager
+		// stays in StateHandshaking while messages are queued.
+		if _, _, err := conn.ReadMessage(); err != nil {
+			return
+		}
+		select {
+		case handshakingCh <- struct{}{}:
+		default:
+		}
+		<-allowHello
+		_ = conn.WriteJSON(map[string]any{
+			"type":       "hello",
+			"session_id": "sess-exp",
+			"agent_id":   "agent-1",
+			"version":    1,
+			"transport":  "websocket",
+		})
+
+		for {
+			_, raw, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var probe struct {
+				Type   string `json:"type"`
+				Text   string `json:"text"`
+				Action string `json:"action"`
+			}
+			if json.Unmarshal(raw, &probe) != nil {
+				continue
+			}
+			mu.Lock()
+			switch probe.Type {
+			case "text":
+				gotTexts = append(gotTexts, probe.Text)
+				if probe.Text == "fresh-msg" {
+					select {
+					case gotFreshCh <- struct{}{}:
+					default:
+					}
+				}
+			case "video_control":
+				gotVideoControls = append(gotVideoControls, probe.Action)
+				if probe.Action == "live-start" {
+					select {
+					case gotLiveVideoCh <- struct{}{}:
+					default:
+					}
+				}
+			}
+			mu.Unlock()
+		}
+	}))
+	defer srv.Close()
+
+	readyCh := make(chan struct{}, 2)
+	mgr := NewManager(Callbacks{
+		OnReady: func(ReadyInfo) {
+			select {
+			case readyCh <- struct{}{}:
+			default:
+			}
+		},
+	})
+	defer mgr.Disconnect(true)
+
+	mgr.Connect(ConnectOptions{
+		URL:      strings.Replace(srv.URL, "http://", "ws://", 1),
+		DeviceID: "aa:bb:cc:dd:ee:ff",
+		ClientID: "cli-exp",
+	})
+
+	select {
+	case <-handshakingCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for client hello")
+	}
+
+	// Queue messages while handshaking (not yet StateConnected):
+	// 1. Short-TTL expiring message (50ms) -> must expire and NOT replay.
+	// 2. Normal Send (default 60s TTL) -> must replay upon hello completion.
+	// 3. SendImmediate -> must NOT be queued or replayed.
+	if err := mgr.SendExpiring(ClientText{Type: "text", Text: "stale-msg"}, 50*time.Millisecond); err != nil {
+		t.Fatalf("SendExpiring: %v", err)
+	}
+	if err := mgr.Send(ClientText{Type: "text", Text: "fresh-msg"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if err := mgr.SendImmediate(ClientVideoControl{Type: "video_control", Action: "stale-start"}); err != nil {
+		t.Fatalf("SendImmediate while handshaking: %v", err)
+	}
+
+	// Wait past the 50ms TTL, then let the handshake complete.
+	time.Sleep(90 * time.Millisecond)
+	close(allowHello)
+
+	select {
+	case <-readyCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for ready")
+	}
+	select {
+	case <-gotFreshCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for replayed fresh-msg")
+	}
+
+	// Verify SendImmediate works once connected.
+	if err := mgr.SendImmediate(ClientVideoControl{Type: "video_control", Action: "live-start"}); err != nil {
+		t.Fatalf("SendImmediate while connected: %v", err)
+	}
+	select {
+	case <-gotLiveVideoCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for live-start video_control")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gotTexts) != 1 || gotTexts[0] != "fresh-msg" {
+		t.Fatalf("expected only [fresh-msg] replayed, got %v", gotTexts)
+	}
+	if len(gotVideoControls) != 1 || gotVideoControls[0] != "live-start" {
+		t.Fatalf("expected only [live-start] video_control (no queued stale-start), got %v", gotVideoControls)
 	}
 }

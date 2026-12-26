@@ -139,3 +139,74 @@ func TestNormalizeAudioAssetAndResizedJPEG(t *testing.T) {
 		t.Fatalf("unexpected resized dimensions: %v", decoded.Bounds())
 	}
 }
+
+func TestCameraPipelineDropsFrameEncodedAfterStop(t *testing.T) {
+	origEncode := encodeResizedJPEG
+	defer func() { encodeResizedJPEG = origEncode }()
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	encodeResizedJPEG = func(src image.Image, maxEdge, quality int) ([]byte, error) {
+		close(entered)
+		<-release
+		return origEncode(src, maxEdge, quality)
+	}
+
+	cam := NewCameraPipeline(nil)
+	var jpegCount atomic.Int32
+	cam.SetCallbacks(nil, func(idx int, tsMS int64, data []byte) {
+		jpegCount.Add(1)
+	}, nil)
+
+	// Simulate an active camera session at generation 1.
+	cam.mu.Lock()
+	cam.active = true
+	cam.frameGen = 1
+	cam.mu.Unlock()
+
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cam.acceptFrame(img, false)
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for encodeResizedJPEG to begin")
+	}
+
+	// Stop while encoding is still in-flight; frameGen increments and active becomes false.
+	cam.Stop()
+	close(release)
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for acceptFrame to return")
+	}
+
+	if got := jpegCount.Load(); got != 0 {
+		t.Fatalf("expected 0 JPEG callbacks after Stop, got %d", got)
+	}
+
+	// Even if a new session starts later (new frameGen), a late deliverJPEG from gen 1 is ignored,
+	// while a frame from the active session (current gen) IS delivered.
+	encodeResizedJPEG = origEncode
+	cam.mu.Lock()
+	cam.active = true
+	cam.frameGen++
+	curGen := cam.frameGen
+	cam.lastSentAt = time.Time{}
+	cam.mu.Unlock()
+
+	cam.deliverJPEG(1, 1, time.Now().UnixMilli(), []byte{0xff, 0xd8})
+	if got := jpegCount.Load(); got != 0 {
+		t.Fatalf("stale generation JPEG should be dropped, got %d", got)
+	}
+	cam.deliverJPEG(curGen, 2, time.Now().UnixMilli(), []byte{0xff, 0xd8})
+	if got := jpegCount.Load(); got != 1 {
+		t.Fatalf("active generation JPEG should be delivered, got %d", got)
+	}
+}

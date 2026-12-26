@@ -192,6 +192,16 @@ func (r *desktopRuntime) Hooks() *appstate.DesktopHostHooks {
 		DeleteReminder: func(id string) error {
 			return sh.DeleteReminder(id)
 		},
+		RetryReminder: func(id string) (string, error) {
+			r, err := sh.RetryReminder(id)
+			if err != nil {
+				return "", err
+			}
+			if r.Repeat == "once" && r.DeliveryStatus == "" && r.Enabled {
+				return "已重新安排该提醒（1 分钟后重试）", nil
+			}
+			return "已重新发送提醒（原计划不变）", nil
+		},
 		GetCapabilities: func() (config.SystemCapabilities, bool, string) {
 			return sh.currentCaps(), sh.configInvalid, sh.configProblem
 		},

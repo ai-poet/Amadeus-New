@@ -901,23 +901,42 @@ func TestApplyConfigPathPrefs(t *testing.T) {
 	prefs := appstate.NewPrefsStore(kv)
 
 	// Empty -config leaves LocalConfigPath empty (falls back to ~/.amadeus/config.json).
-	applyConfigPathPrefs(prefs, "   ")
+	if changed := applyConfigPathPrefs(prefs, "   "); changed {
+		t.Fatal("empty -config should report changed=false")
+	}
 	if got := prefs.Get().LocalConfigPath; got != "" {
 		t.Fatalf("expected empty LocalConfigPath, got %q", got)
 	}
 
-	// Non-empty -config seeds LocalConfigPath when prefs has none.
-	applyConfigPathPrefs(prefs, "/tmp/custom/real_config.json")
+	// Non-empty -config writes LocalConfigPath when prefs has none.
+	if changed := applyConfigPathPrefs(prefs, "/tmp/custom/real_config.json"); !changed {
+		t.Fatal("new -config path should report changed=true")
+	}
 	if got := prefs.Get().LocalConfigPath; got != "/tmp/custom/real_config.json" {
 		t.Fatalf("LocalConfigPath = %q, want /tmp/custom/real_config.json", got)
 	}
 
-	// Existing user-saved LocalConfigPath is preserved rather than overwritten.
+	// Re-applying identical -config is a no-op (changed=false).
+	if changed := applyConfigPathPrefs(prefs, "/tmp/custom/real_config.json"); changed {
+		t.Fatal("identical -config path should report changed=false")
+	}
+
+	// Explicit -config overrides an existing user-saved LocalConfigPath (CLI > persisted > default).
 	prefs.Update(func(p *appstate.AppPrefs) {
 		p.LocalConfigPath = "/home/user/override.json"
 	})
-	applyConfigPathPrefs(prefs, "/tmp/another.json")
-	if got := prefs.Get().LocalConfigPath; got != "/home/user/override.json" {
-		t.Fatalf("user override should be preserved, got %q", got)
+	if changed := applyConfigPathPrefs(prefs, "/tmp/another.json"); !changed {
+		t.Fatal("explicit -config overriding saved pref should report changed=true")
+	}
+	if got := prefs.Get().LocalConfigPath; got != "/tmp/another.json" {
+		t.Fatalf("explicit -config must override saved LocalConfigPath, got %q", got)
+	}
+
+	// Empty -config preserves existing user-saved LocalConfigPath.
+	if changed := applyConfigPathPrefs(prefs, "  "); changed {
+		t.Fatal("empty -config with saved pref should report changed=false")
+	}
+	if got := prefs.Get().LocalConfigPath; got != "/tmp/another.json" {
+		t.Fatalf("empty -config must preserve saved LocalConfigPath, got %q", got)
 	}
 }

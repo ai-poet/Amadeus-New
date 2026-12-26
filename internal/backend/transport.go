@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/ai-poet/amadeus-system-new/internal/stage"
 	"github.com/ai-poet/amadeus-system-new/internal/wsclient"
@@ -40,6 +41,7 @@ type TextTurn struct {
 	AgentID      string
 	UserPersona  *string
 	DiaryContext json.RawMessage
+	QueueTTL     time.Duration
 }
 
 // RegenerateTurn requests regeneration of a previous assistant turn.
@@ -47,6 +49,7 @@ type RegenerateTurn struct {
 	MessageID   string
 	SuppressTTS bool
 	UserPersona *string
+	QueueTTL    time.Duration
 }
 
 // ImageTurn describes a user multimodal image turn.

@@ -13,27 +13,32 @@ import (
 
 const (
 	// Mirrors videoCall.ts: 3s interval, 500x500 max side, quality 80.
-	VideoFrameInterval   = 3 * time.Second
-	VideoFrameMaxEdge    = 500
-	VideoFrameJPEGQual   = 80
+	VideoFrameInterval = 3 * time.Second
+	VideoFrameMaxEdge  = 500
+	VideoFrameJPEGQual = 80
 )
+
+// encodeResizedJPEG defaults to EncodeResizedJPEG and may be swapped in package tests
+// to synchronize around slow JPEG encoding.
+var encodeResizedJPEG = EncodeResizedJPEG
 
 // CameraPipeline streams live camera frames across macOS, Windows, iOS, and Android,
 // updates a reusable RGBA preview image, and periodically encodes 500x500 JPEGs for
 // cyber-spirit-server's video_frame protocol.
 type CameraPipeline struct {
-	mu           sync.Mutex
-	cx           *core.Scope
-	stopFn       func()
-	facing       camera.Facing
-	active       bool
-	frameIndex   int
-	lastSentAt   time.Time
-	latestRGBA   *image.RGBA
-	previewVer   uint64
-	onPreview    func(img *image.RGBA, version uint64, mirrored bool)
-	onJPEGFrame  func(index int, tsMS int64, jpegData []byte)
-	onError      func(err error)
+	mu          sync.Mutex
+	cx          *core.Scope
+	stopFn      func()
+	facing      camera.Facing
+	active      bool
+	frameGen    uint64
+	frameIndex  int
+	lastSentAt  time.Time
+	latestRGBA  *image.RGBA
+	previewVer  uint64
+	onPreview   func(img *image.RGBA, version uint64, mirrored bool)
+	onJPEGFrame func(index int, tsMS int64, jpegData []byte)
+	onError     func(err error)
 }
 
 func NewCameraPipeline(cx *core.Scope) *CameraPipeline {
@@ -43,6 +48,8 @@ func NewCameraPipeline(cx *core.Scope) *CameraPipeline {
 	}
 }
 
+// SetCallbacks sets preview, JPEG frame, and error callbacks.
+// onJPEG 仅在 JPEG 编码完成后回调，Stop 后不会再触发迟到的帧回调。
 func (c *CameraPipeline) SetCallbacks(
 	onPreview func(img *image.RGBA, version uint64, mirrored bool),
 	onJPEG func(index int, tsMS int64, jpegData []byte),
@@ -79,6 +86,8 @@ func (c *CameraPipeline) Start(facing camera.Facing) bool {
 	c.mu.Lock()
 	c.facing = facing
 	c.active = true
+	c.frameGen++
+	gen := c.frameGen
 	c.frameIndex = 0
 	c.lastSentAt = time.Time{}
 	c.mu.Unlock()
@@ -93,8 +102,13 @@ func (c *CameraPipeline) Start(facing camera.Facing) bool {
 		c.handleFrame(frame)
 	}, func(err error) {
 		c.mu.Lock()
+		if c.frameGen != gen {
+			c.mu.Unlock()
+			return
+		}
 		c.active = false
 		c.stopFn = nil
+		c.frameGen++
 		onErr := c.onError
 		c.mu.Unlock()
 		if err != nil && onErr != nil {
@@ -103,8 +117,15 @@ func (c *CameraPipeline) Start(facing camera.Facing) bool {
 	})
 
 	c.mu.Lock()
-	c.stopFn = stop
-	c.mu.Unlock()
+	if c.frameGen == gen && c.active {
+		c.stopFn = stop
+		c.mu.Unlock()
+	} else {
+		c.mu.Unlock()
+		if stop != nil {
+			stop()
+		}
+	}
 	return true
 }
 
@@ -140,6 +161,7 @@ func (c *CameraPipeline) Stop() {
 	stop := c.stopFn
 	c.stopFn = nil
 	c.active = false
+	c.frameGen++
 	c.mu.Unlock()
 	if stop != nil {
 		stop()
@@ -154,16 +176,24 @@ func (c *CameraPipeline) handleFrame(frame camera.Frame) {
 	if rgba == nil {
 		return
 	}
+	c.acceptFrame(rgba, frame.Mirrored)
+}
+
+func (c *CameraPipeline) acceptFrame(rgba *image.RGBA, frameMirrored bool) {
+	if rgba == nil {
+		return
+	}
 
 	c.mu.Lock()
 	if !c.active {
 		c.mu.Unlock()
 		return
 	}
+	gen := c.frameGen
 	c.latestRGBA = rgba
 	c.previewVer++
 	ver := c.previewVer
-	mirrored := frame.Mirrored || c.facing == camera.FacingFront
+	mirrored := frameMirrored || c.facing == camera.FacingFront
 	onPreview := c.onPreview
 	onJPEG := c.onJPEGFrame
 
@@ -181,9 +211,22 @@ func (c *CameraPipeline) handleFrame(frame camera.Frame) {
 		onPreview(rgba, ver, mirrored)
 	}
 	if shouldSend {
-		if data, err := EncodeResizedJPEG(rgba, VideoFrameMaxEdge, VideoFrameJPEGQual); err == nil {
-			onJPEG(sendIdx, now.UnixMilli(), data)
+		if data, err := encodeResizedJPEG(rgba, VideoFrameMaxEdge, VideoFrameJPEGQual); err == nil && len(data) > 0 {
+			c.deliverJPEG(gen, sendIdx, now.UnixMilli(), data)
 		}
+	}
+}
+
+func (c *CameraPipeline) deliverJPEG(gen uint64, idx int, tsMS int64, data []byte) {
+	c.mu.Lock()
+	if !c.active || c.frameGen != gen {
+		c.mu.Unlock()
+		return
+	}
+	onJPEG := c.onJPEGFrame
+	c.mu.Unlock()
+	if onJPEG != nil {
+		onJPEG(idx, tsMS, data)
 	}
 }
 

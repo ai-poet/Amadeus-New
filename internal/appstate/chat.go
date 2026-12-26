@@ -8,6 +8,7 @@ import (
 	mrand "math/rand/v2"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -32,9 +33,13 @@ const (
 	permissionsSeenKey = "permissionsSeen"
 )
 
-// awaitingReplyFuse bounds how long SendText/SendImage waits for a reply before timing out.
-// Defined as a package var so unit tests can shorten the fuse cleanly.
-var awaitingReplyFuse = 30 * time.Second
+// awaitingReplyFuse bounds how long SendText/SendImage waits for the first reply token,
+// while streamIdleFuse bounds silence between streaming TTS/LLM/audio chunks.
+// Defined as package vars so unit tests can shorten both fuses cleanly.
+var (
+	awaitingReplyFuse = 30 * time.Second
+	streamIdleFuse    = 15 * time.Second
+)
 
 // ChatMessage is one rendered bubble in StageView / HistoryView / TogetherView.
 type ChatMessage struct {
@@ -65,6 +70,10 @@ type DesktopHostHooks struct {
 	ListReminders  func() []system.Reminder
 	CreateReminder func(r system.Reminder) (system.Reminder, error)
 	DeleteReminder func(id string) error
+	// RetryReminder re-delivers a failed reminder without changing its schedule
+	// (daily/weekly reminders keep their ID, Repeat, Weekday and NextAt and get a
+	// one-off catch-up delivery). Returns a short description for the success toast.
+	RetryReminder func(id string) (string, error)
 	GetCapabilities func() (config.SystemCapabilities, bool, string)
 	SetCapabilities func(caps config.SystemCapabilities) error
 }
@@ -129,6 +138,10 @@ type AppController struct {
 
 	transport     backend.RealtimeTransport
 	transportStop chan struct{}
+	transportSeq  uint64
+	turnSeq       uint64
+	videoGen      uint64
+	videoActive   *VideoSession
 
 	version         uint64
 	connection      wsclient.ConnectionState
@@ -231,13 +244,15 @@ func NewAppController(opts ControllerOptions) *AppController {
 	}
 
 	api.SetHandlers(
-		func() {
-			// Only surface session-expiry when the user was actually logged in;
-			// guest probes hitting auth-gated endpoints should not show "登录已过期".
-			if !c.Auth.IsLoggedIn() {
+		func(gen uint64) {
+			// 仅处理当前已登录会话代际的 401；访客(gen=0)或旧会话迟到的 401 静默丢弃。
+			if gen == 0 || gen != c.Auth.AuthGeneration() || !c.Auth.IsLoggedIn() {
 				return
 			}
-			c.Logout()
+			if !c.Auth.LogoutIfGeneration(gen) {
+				return
+			}
+			c.resetSessionAfterLogout()
 			c.Toast("登录已过期，请重新登录", "error")
 		},
 		func(msg string) {
@@ -245,7 +260,23 @@ func NewAppController(opts ControllerOptions) *AppController {
 		},
 	)
 
-	auth.SetOnChange(func() { c.bump() })
+	// 重置皮肤缓存与睡眠中的视频会话时记录上次登录代际，避免旧账号的皮肤/视频会话泄漏到新会话（B1/B3）。
+	var lastAuthGen atomic.Uint64
+	lastAuthGen.Store(c.Auth.AuthGeneration())
+	var wasLoggedIn atomic.Bool
+	wasLoggedIn.Store(c.Auth.IsLoggedIn())
+	auth.SetOnChange(func() {
+		gen := c.Auth.AuthGeneration()
+		if prev := lastAuthGen.Swap(gen); prev != gen {
+			// 仅在「登录 → 未登录」（登出/过期）时重置皮肤缓存，避免新登录 SetSession→SetUser
+			// 代际变化（已登录态）误把刚刚 Sync 的新账号皮肤清回默认。
+			if was := wasLoggedIn.Swap(c.Auth.IsLoggedIn()); was && !c.Auth.IsLoggedIn() {
+				skin.ResetForAccount()
+			}
+			c.invalidateVideoSession()
+		}
+		c.bump()
+	})
 	device.SetOnChange(func() { c.bump() })
 	skin.SetOnChange(func(_ stage.SkinID) { c.bump() })
 	sbus.OnSceneChange(func(_ stage.SceneState) { c.bump() })
@@ -658,6 +689,46 @@ func (c *AppController) EnsureSession(ctx context.Context, explicitSessionID str
 	})
 }
 
+// SwitchBackendMode disconnects any active transport, updates AppPrefs.BackendMode,
+// and attaches the transport for the requested mode.
+// 若切回云端且尚未登录，则保持断开并返回 nil（由界面提示登录即可连接）。
+// 若断开旧 transport 失败，回滚 BackendMode 并返回错误。
+func (c *AppController) SwitchBackendMode(ctx context.Context, mode backend.BackendMode) error {
+	if mode != backend.ModeLocal {
+		mode = backend.ModeCloud
+	}
+	oldMode := c.Prefs.Get().BackendMode
+	if err := c.disconnectWithErr(); err != nil {
+		c.Prefs.Update(func(p *AppPrefs) {
+			p.BackendMode = oldMode
+		})
+		return err
+	}
+
+	c.Prefs.Update(func(p *AppPrefs) {
+		p.BackendMode = mode
+	})
+
+	if mode == backend.ModeLocal {
+		p := c.Prefs.Get()
+		var mcpCli *mcp.Client
+		if c.Desktop != nil {
+			mcpCli = c.Desktop.LocalMCPClient
+		}
+		tr := backend.NewLocalDirectTransport(mcpCli)
+		return c.attachAndConnect(ctx, tr, backend.ConnectConfig{
+			Mode:       backend.ModeLocal,
+			ConfigPath: p.LocalConfigPath,
+			ListenMode: c.currentListenMode(),
+		})
+	}
+
+	if !c.Auth.IsLoggedIn() {
+		return nil
+	}
+	return c.EnsureSession(ctx, "")
+}
+
 func (c *AppController) currentListenMode() wsclient.ListenMode {
 	c.mu.RLock()
 	rt := c.realtimeCall
@@ -668,20 +739,37 @@ func (c *AppController) currentListenMode() wsclient.ListenMode {
 	return wsclient.ListenManual
 }
 
+func (c *AppController) currentTransportSeq() uint64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.transportSeq
+}
+
 func (c *AppController) attachAndConnect(ctx context.Context, tr backend.RealtimeTransport, cfg backend.ConnectConfig) error {
 	c.Disconnect()
 
 	stopCh := make(chan struct{})
 	c.mu.Lock()
+	c.transportSeq++
+	seq := c.transportSeq
 	c.transport = tr
 	c.transportStop = stopCh
 	c.mu.Unlock()
 
-	go c.eventLoop(tr, stopCh)
-	return tr.Connect(ctx, cfg)
+	go c.eventLoop(seq, tr, stopCh)
+	err := tr.Connect(ctx, cfg)
+	if err != nil {
+		c.mu.Lock()
+		if c.transportSeq == seq {
+			c.connection = wsclient.StateFailed
+		}
+		c.mu.Unlock()
+		c.bump()
+	}
+	return err
 }
 
-func (c *AppController) eventLoop(tr backend.RealtimeTransport, stopCh <-chan struct{}) {
+func (c *AppController) eventLoop(seq uint64, tr backend.RealtimeTransport, stopCh <-chan struct{}) {
 	for {
 		select {
 		case <-stopCh:
@@ -690,27 +778,43 @@ func (c *AppController) eventLoop(tr backend.RealtimeTransport, stopCh <-chan st
 			if !ok {
 				return
 			}
-			c.handleRealtimeEvent(ev)
+			c.handleRealtimeEventForSeq(seq, ev)
 		}
 	}
 }
 
 func (c *AppController) handleRealtimeEvent(ev backend.RealtimeEvent) {
+	c.handleRealtimeEventForSeq(c.currentTransportSeq(), ev)
+}
+
+func (c *AppController) handleRealtimeEventForSeq(seq uint64, ev backend.RealtimeEvent) {
 	switch ev.Kind {
 	case backend.EventState:
 		var disconnectedToast string
 		c.mu.Lock()
+		if seq != c.transportSeq {
+			c.mu.Unlock()
+			return
+		}
 		c.connection = ev.State
+		vs := c.videoActive
 		if ev.State == wsclient.StateConnected && c.Sfx != nil {
 			c.Sfx.Stop()
 		}
-		if ev.State == wsclient.StateClosed || ev.State == wsclient.StateFailed {
-			wasWaiting := c.awaitingReply
+		switch ev.State {
+		case wsclient.StateReconnecting, wsclient.StateConnecting, wsclient.StateHandshaking:
+			// 重连期间保留流式态但不撤掉定时器，确保断流后在 streamIdleFuse 内自动退出停止态。
+			if (c.speaking || c.hasPendingAssistantLocked()) && c.awaitTimer == nil {
+				c.armStreamTimerLocked()
+			}
+		case wsclient.StateClosed, wsclient.StateFailed:
+			wasActive := c.awaitingReply || c.speaking || c.hasPendingAssistantLocked()
+			c.turnSeq++
 			c.awaitingReply = false
 			c.speaking = false
 			c.clearAwaitTimerLocked()
 			c.failPendingAssistantLocked()
-			if wasWaiting && c.lastSendError == "" {
+			if wasActive && c.lastSendError == "" {
 				disconnectedToast = "连接已断开，未能收到回复，请重试"
 				c.lastSendError = disconnectedToast
 				if c.lastError == "" {
@@ -722,6 +826,17 @@ func (c *AppController) handleRealtimeEvent(ev backend.RealtimeEvent) {
 			}
 		}
 		c.mu.Unlock()
+
+		if vs != nil {
+			switch ev.State {
+			case wsclient.StateConnected:
+				vs.onTransportConnected()
+			case wsclient.StateReconnecting:
+				vs.onTransportReconnecting()
+			case wsclient.StateClosed, wsclient.StateFailed:
+				vs.onTransportClosed()
+			}
+		}
 		if disconnectedToast != "" {
 			c.Toast(disconnectedToast, "error")
 		}
@@ -729,14 +844,28 @@ func (c *AppController) handleRealtimeEvent(ev backend.RealtimeEvent) {
 
 	case backend.EventReady:
 		c.mu.Lock()
+		if seq != c.transportSeq {
+			c.mu.Unlock()
+			return
+		}
 		if ev.SessionID != "" {
 			c.sessionID = ev.SessionID
 		}
 		if ev.AgentID != "" {
 			c.agentID = ev.AgentID
 		}
-		c.lastError = ""
-		c.lastSendError = ""
+		if (c.speaking || c.hasPendingAssistantLocked()) && !c.awaitingReply {
+			c.turnSeq++
+			c.speaking = false
+			c.awaitingReply = false
+			c.clearAwaitTimerLocked()
+			c.failPendingAssistantLocked()
+			c.lastSendError = "回复中断，请重试"
+			c.lastError = "回复中断，请重试"
+		} else {
+			c.lastError = ""
+			c.lastSendError = ""
+		}
 		c.mu.Unlock()
 		if c.Duplex != nil && ev.AudioParams.SampleRate > 0 {
 			c.Duplex.ConfigurePlayback(ev.AudioParams.SampleRate)
@@ -745,23 +874,39 @@ func (c *AppController) handleRealtimeEvent(ev backend.RealtimeEvent) {
 		c.bump()
 
 	case backend.EventSTT:
-		if strings.TrimSpace(ev.Text) == "" {
+		if seq != c.currentTransportSeq() || strings.TrimSpace(ev.Text) == "" {
 			return
 		}
 		c.appendMessage("user", ev.Text, false, nil)
 
 	case backend.EventLLM:
+		c.mu.Lock()
+		if seq != c.transportSeq {
+			c.mu.Unlock()
+			return
+		}
+		if c.speaking || c.hasPendingAssistantLocked() {
+			c.armStreamTimerLocked()
+		}
+		c.mu.Unlock()
 		if ev.Emotion != "" {
 			c.applyEmotion(ev.Emotion)
 		}
 
 	case backend.EventTTS:
-		c.handleTTSEvent(ev)
+		c.handleTTSEventForSeq(seq, ev)
 
 	case backend.EventAudioPCM:
-		c.mu.RLock()
+		c.mu.Lock()
+		if seq != c.transportSeq {
+			c.mu.Unlock()
+			return
+		}
 		aborted := time.Now().Before(c.abortedUntil) || c.reviewing
-		c.mu.RUnlock()
+		if !aborted && (c.speaking || c.hasPendingAssistantLocked()) {
+			c.armStreamTimerLocked()
+		}
+		c.mu.Unlock()
 		if aborted || c.Duplex == nil {
 			return
 		}
@@ -771,6 +916,9 @@ func (c *AppController) handleRealtimeEvent(ev backend.RealtimeEvent) {
 		c.Duplex.PushPlaybackPCM16(ev.PCM16, c.Duplex.PlaybackVersion())
 
 	case backend.EventMCP:
+		if seq != c.currentTransportSeq() {
+			return
+		}
 		go c.MCPEndpoint.Handle(context.Background(), ev.MCPPayload)
 
 	case backend.EventServerError:
@@ -779,6 +927,11 @@ func (c *AppController) handleRealtimeEvent(ev backend.RealtimeEvent) {
 		}
 		msg := UserFacingError(ev.Text, "realtime")
 		c.mu.Lock()
+		if seq != c.transportSeq {
+			c.mu.Unlock()
+			return
+		}
+		c.turnSeq++
 		c.clearAwaitTimerLocked()
 		c.awaitingReply = false
 		c.speaking = false
@@ -798,8 +951,13 @@ func (c *AppController) handleRealtimeEvent(ev backend.RealtimeEvent) {
 		}
 		msg := UserFacingError(ev.Text, "realtime")
 		c.mu.Lock()
+		if seq != c.transportSeq {
+			c.mu.Unlock()
+			return
+		}
 		c.lastError = msg
 		if ev.Fatal {
+			c.turnSeq++
 			c.clearAwaitTimerLocked()
 			c.awaitingReply = false
 			c.speaking = false
@@ -813,20 +971,49 @@ func (c *AppController) handleRealtimeEvent(ev backend.RealtimeEvent) {
 		c.bump()
 
 	case backend.EventGoodbye:
+		var goodbyeToast string
 		c.mu.Lock()
+		if seq != c.transportSeq {
+			c.mu.Unlock()
+			return
+		}
+		wasActive := c.speaking || c.awaitingReply || c.hasPendingAssistantLocked()
+		c.turnSeq++
 		c.clearAwaitTimerLocked()
 		c.speaking = false
 		c.awaitingReply = false
+		c.failPendingAssistantLocked()
+		if wasActive && c.lastSendError == "" {
+			goodbyeToast = "连接已断开，未能收到回复，请重试"
+			c.lastSendError = goodbyeToast
+			if c.lastError == "" {
+				c.lastError = goodbyeToast
+			}
+		}
 		c.mu.Unlock()
+		if goodbyeToast != "" {
+			c.Toast(goodbyeToast, "error")
+		}
 		c.bump()
 
 	case backend.EventAlarm:
+		if seq != c.currentTransportSeq() {
+			return
+		}
 		go c.SyncNativeAlarms(context.Background())
 	}
 }
 
 func (c *AppController) handleTTSEvent(ev backend.RealtimeEvent) {
+	c.handleTTSEventForSeq(c.currentTransportSeq(), ev)
+}
+
+func (c *AppController) handleTTSEventForSeq(seq uint64, ev backend.RealtimeEvent) {
 	c.mu.Lock()
+	if seq != c.transportSeq {
+		c.mu.Unlock()
+		return
+	}
 	if time.Now().Before(c.abortedUntil) || c.reviewing {
 		if ev.TTSState == "stop" {
 			c.reviewing = false
@@ -838,17 +1025,24 @@ func (c *AppController) handleTTSEvent(ev backend.RealtimeEvent) {
 	case "start":
 		c.speaking = true
 		c.awaitingReply = false
-		c.clearAwaitTimerLocked()
+		c.armStreamTimerLocked()
 	case "sentence_start":
 		c.awaitingReply = false
-		c.clearAwaitTimerLocked()
 		text := strings.TrimSpace(ev.Text)
 		if text != "" {
 			c.appendOrConcatAssistantLocked(text)
 		}
+		if c.speaking || c.hasPendingAssistantLocked() {
+			c.armStreamTimerLocked()
+		}
+	case "sentence_end":
+		if c.speaking || c.hasPendingAssistantLocked() {
+			c.armStreamTimerLocked()
+		}
 	case "stop":
 		c.speaking = false
 		c.awaitingReply = false
+		c.turnSeq++
 		c.clearAwaitTimerLocked()
 		c.finalizePendingAssistantLocked()
 	}
@@ -902,23 +1096,45 @@ func UserFacingError(raw, kind string) string {
 		case "camera":
 			return "摄像头暂不可用，请检查权限或设备连接"
 		case "realtime":
-			return ""
+			return "实时服务连接失败，请稍后重试"
 		default:
 			return "操作失败，请稍后重试"
 		}
 	}
 	lower := strings.ToLower(trimmed)
 
-	// 1. Local config file errors
-	if strings.Contains(lower, "read local config") ||
-		(strings.Contains(lower, "config.json") && (strings.Contains(lower, "no such file") || strings.Contains(lower, "cannot find") || strings.Contains(lower, "does not exist"))) {
-		return "未找到本地直连配置文件（可在设置页填写路径或使用默认 ~/.amadeus/config.json）"
+	// 1. Local config file errors (permission / JSON format / missing file)
+	isLocalCfg := strings.Contains(lower, "read local config") || strings.Contains(lower, "config.json")
+	if isLocalCfg {
+		if strings.Contains(lower, "permission denied") ||
+			strings.Contains(lower, "access is denied") ||
+			strings.Contains(lower, "operation not permitted") {
+			return "无法读取本地配置文件：权限不足，请检查 ~/.amadeus/config.json 的文件权限"
+		}
+		if isJSONSyntaxError(lower) {
+			return "本地配置文件格式错误，请检查 ~/.amadeus/config.json"
+		}
+		if strings.Contains(lower, "read local config") ||
+			strings.Contains(lower, "no such file") ||
+			strings.Contains(lower, "cannot find") ||
+			strings.Contains(lower, "does not exist") {
+			return "未找到本地直连配置文件（可在设置页填写路径或使用默认 ~/.amadeus/config.json）"
+		}
 	}
 	if strings.Contains(lower, "local session not connected") {
 		return "本地直连会话未建立，请检查本地配置文件后重试"
 	}
+	if isJSONSyntaxError(lower) {
+		return "本地配置文件格式错误，请检查 ~/.amadeus/config.json"
+	}
 
-	// 2. Microphone / audio device errors
+	// 2. Preserve clean Chinese business messages (e.g. "麦克风被其他应用占用", "余额不足，请先充值")
+	//    before kind-specific fallbacks so domain Chinese messages are never overwritten.
+	if hasChineseRune(trimmed) && !looksTechnicalError(lower) {
+		return trimmed
+	}
+
+	// 3. Microphone / audio device errors
 	if kind == "mic" ||
 		strings.Contains(lower, "snd_pcm") ||
 		strings.Contains(lower, "microphone:") ||
@@ -931,7 +1147,7 @@ func UserFacingError(raw, kind string) string {
 		return "未检测到可用麦克风，请检查系统麦克风权限或设备"
 	}
 
-	// 3. Camera errors
+	// 4. Camera errors
 	if kind == "camera" ||
 		strings.Contains(lower, "v4l2") ||
 		strings.Contains(lower, "avcapture") ||
@@ -939,13 +1155,10 @@ func UserFacingError(raw, kind string) string {
 		if strings.Contains(lower, "permission") || strings.Contains(lower, "denied") || strings.Contains(lower, "not authorized") {
 			return "未获得摄像头权限，请在系统设置中开启摄像头权限"
 		}
-		if hasChineseRune(trimmed) && !looksTechnicalError(lower) {
-			return trimmed
-		}
 		return "摄像头暂不可用，请检查权限或设备连接"
 	}
 
-	// 4. Generic filesystem / network / transport errors
+	// 5. Generic filesystem / network / transport errors
 	if strings.Contains(lower, "no such file or directory") || strings.Contains(lower, "cannot find the file") {
 		return "所需本地文件不存在或无法读取，请检查配置"
 	}
@@ -958,11 +1171,6 @@ func UserFacingError(raw, kind string) string {
 		strings.Contains(lower, "broken pipe") ||
 		strings.Contains(lower, "unexpected eof") {
 		return "网络连接异常，请检查网络或服务地址后重试"
-	}
-
-	// 5. Preserve clean Chinese business messages (e.g. from backend)
-	if hasChineseRune(trimmed) && !looksTechnicalError(lower) {
-		return trimmed
 	}
 
 	switch kind {
@@ -989,13 +1197,62 @@ func hasChineseRune(s string) bool {
 func looksTechnicalError(lower string) bool {
 	for _, tok := range []string{
 		"open /", "stat /", "snd_pcm", "no such file", "failed (-", "errno",
-		"read local config", "microphone:", "dial tcp", "eof", "runtime error",
+		"read local config", "microphone:", "camera:", "dial tcp", "runtime error",
+		"unexpected eof", "io.eof", "permission denied", "connection refused",
+		"websocket:", "v4l2", "avcapture",
 	} {
-		if strings.Contains(lower, tok) {
+		if containsASCIIToken(lower, tok) {
 			return true
 		}
 	}
 	return false
+}
+
+// containsASCIIToken checks whether tok occurs in s at ASCII alphanumeric word boundaries.
+func containsASCIIToken(s, tok string) bool {
+	if tok == "" {
+		return false
+	}
+	startAlnum := isASCIIAlnum(tok[0])
+	endAlnum := isASCIIAlnum(tok[len(tok)-1])
+	offset := 0
+	for {
+		idx := strings.Index(s[offset:], tok)
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx
+		end := pos + len(tok)
+		leftOK := !startAlnum || pos == 0 || !isASCIIAlnum(s[pos-1])
+		rightOK := !endAlnum || end == len(s) || !isASCIIAlnum(s[end])
+		if leftOK && rightOK {
+			return true
+		}
+		offset = pos + 1
+	}
+}
+
+func isASCIIAlnum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+// isJSONSyntaxError detects encoding/json decode errors without falsely matching filenames like "config.json: ...".
+func isJSONSyntaxError(lower string) bool {
+	if strings.Contains(lower, "unexpected end of json") || strings.Contains(lower, "invalid character") {
+		return true
+	}
+	offset := 0
+	for {
+		idx := strings.Index(lower[offset:], "json: ")
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx
+		if pos == 0 || (lower[pos-1] != '.' && !isASCIIAlnum(lower[pos-1])) {
+			return true
+		}
+		offset = pos + 1
+	}
 }
 
 // SetPendingRedeemCode stores a redeem code entered before login so CreditsScreen can
@@ -1065,6 +1322,7 @@ func (c *AppController) SendText(text string, suppressTTS bool) error {
 	p := c.Prefs.Get()
 
 	// 2. Guest mode (unauthenticated in Cloud mode): surface clear error and never silently hang.
+	//    预检失败不写入消息历史与 SessionLog，由 UI 保留用户输入草稿。
 	if p.BackendMode == backend.ModeCloud && !c.Auth.IsLoggedIn() {
 		msg := "请先登录账号后再发送消息（或切换本地直连模式）"
 		c.mu.Lock()
@@ -1073,7 +1331,6 @@ func (c *AppController) SendText(text string, suppressTTS bool) error {
 		c.lastError = msg
 		c.lastSendError = msg
 		c.mu.Unlock()
-		c.appendMessage("user", trimmed, false, nil)
 		c.Toast(msg, "error")
 		c.bump()
 		return fmt.Errorf("%s", msg)
@@ -1082,6 +1339,17 @@ func (c *AppController) SendText(text string, suppressTTS bool) error {
 	c.mu.Lock()
 	tr := c.transport
 	conn := c.connection
+	if tr != nil && tr.Mode() != p.BackendMode {
+		msg := "后端模式已切换，正在重连，请稍后重试"
+		c.awaitingReply = false
+		c.clearAwaitTimerLocked()
+		c.lastError = msg
+		c.lastSendError = msg
+		c.mu.Unlock()
+		c.Toast(msg, "error")
+		c.bump()
+		return fmt.Errorf("%s", msg)
+	}
 	if tr == nil || !isSendableConnectionState(conn) {
 		msg := "实时服务未连接，请检查网络或重新连接后重试"
 		if p.BackendMode == backend.ModeLocal {
@@ -1092,7 +1360,6 @@ func (c *AppController) SendText(text string, suppressTTS bool) error {
 		c.lastError = msg
 		c.lastSendError = msg
 		c.mu.Unlock()
-		c.appendMessage("user", trimmed, false, nil)
 		c.Toast(msg, "error")
 		c.bump()
 		return fmt.Errorf("transport not connected (%s)", conn)
@@ -1102,6 +1369,7 @@ func (c *AppController) SendText(text string, suppressTTS bool) error {
 	c.lastSendError = ""
 	c.awaitingReply = true
 	c.abortedUntil = time.Time{}
+	c.turnSeq++
 	c.turnsSinceRev++
 	needReview := p.SelfReview && c.turnsSinceRev >= selfReviewTurns
 	if needReview {
@@ -1124,13 +1392,16 @@ func (c *AppController) SendText(text string, suppressTTS bool) error {
 		AgentID:      c.Device.ActiveAgentID(),
 		UserPersona:  personaPtr,
 		DiaryContext: diary,
+		QueueTTL:     awaitingReplyFuse,
 	})
 	if err != nil {
+		log.Printf("amadeus: send text failed: %v", err)
 		msg := friendlyRealtimeError(err.Error())
 		if msg == "" {
 			msg = "发送失败，请重试"
 		}
 		c.mu.Lock()
+		c.turnSeq++
 		c.awaitingReply = false
 		c.clearAwaitTimerLocked()
 		c.lastError = msg
@@ -1168,6 +1439,17 @@ func (c *AppController) SendImage(jpegBytes []byte, prompt string, suppressTTS b
 	c.mu.Lock()
 	tr := c.transport
 	conn := c.connection
+	if tr != nil && tr.Mode() != p.BackendMode {
+		msg := "后端模式已切换，正在重连，请稍后重试"
+		c.awaitingReply = false
+		c.clearAwaitTimerLocked()
+		c.lastError = msg
+		c.lastSendError = msg
+		c.mu.Unlock()
+		c.Toast(msg, "error")
+		c.bump()
+		return fmt.Errorf("%s", msg)
+	}
 	if tr == nil || !isSendableConnectionState(conn) {
 		msg := "实时服务未连接，无法发送图片"
 		c.awaitingReply = false
@@ -1183,6 +1465,7 @@ func (c *AppController) SendImage(jpegBytes []byte, prompt string, suppressTTS b
 	c.lastSendError = ""
 	c.awaitingReply = true
 	c.abortedUntil = time.Time{}
+	c.turnSeq++
 	c.armAwaitTimerLocked()
 	c.mu.Unlock()
 
@@ -1198,8 +1481,10 @@ func (c *AppController) SendImage(jpegBytes []byte, prompt string, suppressTTS b
 		SuppressTTS: suppressTTS,
 	})
 	if err != nil {
+		log.Printf("amadeus: send image failed: %v", err)
 		msg := friendlyRealtimeError(err.Error())
 		c.mu.Lock()
+		c.turnSeq++
 		c.awaitingReply = false
 		c.clearAwaitTimerLocked()
 		c.lastError = msg
@@ -1213,9 +1498,21 @@ func (c *AppController) SendImage(jpegBytes []byte, prompt string, suppressTTS b
 
 // RegenerateLast uses cyber-spirit-server's native type:"regenerate" protocol.
 func (c *AppController) RegenerateLast(suppressTTS bool) error {
+	p := c.Prefs.Get()
 	c.mu.Lock()
 	tr := c.transport
 	conn := c.connection
+	if tr != nil && tr.Mode() != p.BackendMode {
+		msg := "后端模式已切换，正在重连，请稍后重试"
+		c.awaitingReply = false
+		c.clearAwaitTimerLocked()
+		c.lastError = msg
+		c.lastSendError = msg
+		c.mu.Unlock()
+		c.Toast(msg, "error")
+		c.bump()
+		return fmt.Errorf("%s", msg)
+	}
 	if tr == nil || !isSendableConnectionState(conn) {
 		msg := "实时服务未连接，无法重新生成"
 		c.awaitingReply = false
@@ -1240,6 +1537,7 @@ func (c *AppController) RegenerateLast(suppressTTS bool) error {
 	c.lastError = ""
 	c.lastSendError = ""
 	c.awaitingReply = true
+	c.turnSeq++
 	c.armAwaitTimerLocked()
 	c.mu.Unlock()
 
@@ -1250,10 +1548,13 @@ func (c *AppController) RegenerateLast(suppressTTS bool) error {
 	err := tr.SendRegenerate(backend.RegenerateTurn{
 		MessageID:   msgID,
 		SuppressTTS: suppressTTS,
+		QueueTTL:    awaitingReplyFuse,
 	})
 	if err != nil {
+		log.Printf("amadeus: send regenerate failed: %v", err)
 		msg := friendlyRealtimeError(err.Error())
 		c.mu.Lock()
+		c.turnSeq++
 		c.awaitingReply = false
 		c.clearAwaitTimerLocked()
 		c.lastError = msg
@@ -1269,6 +1570,7 @@ func (c *AppController) RegenerateLast(suppressTTS bool) error {
 func (c *AppController) Abort(reason string) {
 	c.mu.Lock()
 	tr := c.transport
+	c.turnSeq++
 	c.speaking = false
 	c.awaitingReply = false
 	c.abortedUntil = time.Now().Add(abortSilenceWindow)
@@ -1290,16 +1592,26 @@ func (c *AppController) Abort(reason string) {
 
 // StartVoiceRecording starts push-to-talk or full-duplex realtime call capture.
 func (c *AppController) StartVoiceRecording(realtime bool) error {
+	p := c.Prefs.Get()
 	c.mu.Lock()
+	tr := c.transport
+	if tr != nil && tr.Mode() != p.BackendMode {
+		msg := "后端模式已切换，正在重连，请稍后重试"
+		c.lastError = msg
+		c.lastSendError = msg
+		c.mu.Unlock()
+		c.Toast(msg, "error")
+		c.bump()
+		return fmt.Errorf("%s", msg)
+	}
 	c.realtimeCall = realtime
 	c.recording = true
 	c.muted = false
-	tr := c.transport
 	c.mu.Unlock()
 
 	if c.Bridge != nil {
 		c.Bridge.SetKeepAwake(true)
-		if c.Prefs.Get().KeepAlive {
+		if p.KeepAlive {
 			c.Bridge.ActivateBackgroundCapture()
 		}
 	}
@@ -1372,6 +1684,9 @@ func (c *AppController) SendCapturedPCM16(samples []int16) {
 	if !rec || muted || tr == nil || len(samples) == 0 {
 		return
 	}
+	if tr.Mode() != c.Prefs.Get().BackendMode {
+		return
+	}
 	_ = tr.SendAudioPCM16(samples)
 }
 
@@ -1380,10 +1695,14 @@ func (c *AppController) SendVideoControl(action string) error {
 	if action == "" {
 		return nil
 	}
+	mode := c.Prefs.Get().BackendMode
 	c.mu.RLock()
 	tr := c.transport
 	connected := c.connection == wsclient.StateConnected
 	c.mu.RUnlock()
+	if tr != nil && tr.Mode() != mode {
+		return fmt.Errorf("后端模式已切换，正在重连，请稍后重试")
+	}
 	if !connected || tr == nil {
 		return nil
 	}
@@ -1396,14 +1715,209 @@ func (c *AppController) SendVideoFrame(index int, tsMS int64, jpeg []byte) error
 	if len(jpeg) == 0 {
 		return nil
 	}
+	mode := c.Prefs.Get().BackendMode
 	c.mu.RLock()
 	tr := c.transport
 	connected := c.connection == wsclient.StateConnected
 	c.mu.RUnlock()
+	if tr != nil && tr.Mode() != mode {
+		return fmt.Errorf("后端模式已切换，正在重连，请稍后重试")
+	}
 	if !connected || tr == nil {
 		return nil
 	}
 	return tr.SendVideoFrame(index, tsMS, jpeg)
+}
+
+// VideoSession 绑定到当前 transport 与其连接代际，保证 start → frame* → stop 严格有序，
+// 断线即丢弃视频帧（不排队重放），stop 后迟到的帧被 generation 拦截。
+// 断线语义：Reconnecting 时暂停(active=false, pendingStart=true)，回到 Connected 时自动重发 start；
+// Closed/Failed 或 Disconnect/attachAndConnect 时终止会话。
+type VideoSession struct {
+	c            *AppController
+	gen          uint64
+	tr           backend.RealtimeTransport
+	connSeq      uint64
+	mu           sync.Mutex
+	active       bool
+	pendingStart bool
+}
+
+// BeginVideoSession starts a serialized video session bound to the current transport.
+// 若当前尚未连接，则保持 active=false 且 pendingStart=true；收到 EventState(Connected) 时自动补发 start。
+func (c *AppController) BeginVideoSession() *VideoSession {
+	c.mu.RLock()
+	prev := c.videoActive
+	c.mu.RUnlock()
+	if prev != nil {
+		prev.End()
+	}
+
+	v := &VideoSession{c: c}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	mode := c.Prefs.Get().BackendMode
+	c.mu.Lock()
+	c.videoGen++
+	v.gen = c.videoGen
+	v.tr = c.transport
+	v.connSeq = c.transportSeq
+	c.videoActive = v
+	canStart := v.tr != nil && c.connection == wsclient.StateConnected && v.tr.Mode() == mode
+	c.mu.Unlock()
+
+	if canStart {
+		if err := v.tr.SendVideoControl("start"); err == nil {
+			v.active = true
+			v.pendingStart = false
+		} else {
+			v.active = false
+			v.pendingStart = true
+		}
+	} else {
+		v.active = false
+		v.pendingStart = true
+	}
+	return v
+}
+
+// invalidateVideoSession 使当前视频会话失效并清理其引用（不发送 stop：断线/登出时连接已不存在）。
+// 调用方需持有 c.mu（lock 后缀约定）。
+func (c *AppController) invalidateVideoSessionLocked() {
+	if c.videoActive != nil {
+		c.videoActive.invalidateDisconnected()
+		c.videoActive = nil
+	}
+	c.videoGen++
+}
+
+// invalidateVideoSession is the locked helper used from callbacks outside c.mu.
+func (c *AppController) invalidateVideoSession() {
+	c.mu.Lock()
+	c.invalidateVideoSessionLocked()
+	c.mu.Unlock()
+}
+
+// Active reports whether this video session has sent start and is currently streaming frames.
+func (v *VideoSession) Active() bool {
+	if v == nil {
+		return false
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.active
+}
+
+// SendFrame sends one JPEG frame strictly serialized with start/stop.
+// 若会话未激活、已过期、或连接断开/后端模式切换，帧会被静默丢弃。
+func (v *VideoSession) SendFrame(index int, tsMS int64, jpeg []byte) {
+	if v == nil || len(jpeg) == 0 {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if !v.active || v.tr == nil {
+		return
+	}
+	mode := v.c.Prefs.Get().BackendMode
+	v.c.mu.RLock()
+	ok := v.c.videoGen == v.gen &&
+		v.c.transportSeq == v.connSeq &&
+		v.c.transport == v.tr &&
+		v.c.connection == wsclient.StateConnected &&
+		v.tr.Mode() == mode
+	v.c.mu.RUnlock()
+	if !ok {
+		return
+	}
+	_ = v.tr.SendVideoFrame(index, tsMS, jpeg)
+}
+
+// End idempotently terminates the video session, invalidating its generation and
+// sending stop once if start had succeeded on the still-connected transport.
+func (v *VideoSession) End() {
+	if v == nil {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	wasActive := v.active
+	v.active = false
+	v.pendingStart = false
+
+	mode := v.c.Prefs.Get().BackendMode
+	v.c.mu.Lock()
+	if v.c.videoGen == v.gen {
+		v.c.videoGen++
+	}
+	if v.c.videoActive == v {
+		v.c.videoActive = nil
+	}
+	canStop := wasActive &&
+		v.tr != nil &&
+		v.c.transportSeq == v.connSeq &&
+		v.c.transport == v.tr &&
+		v.c.connection == wsclient.StateConnected &&
+		v.tr.Mode() == mode
+	v.c.mu.Unlock()
+
+	if canStop {
+		_ = v.tr.SendVideoControl("stop")
+	}
+}
+
+func (v *VideoSession) onTransportConnected() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if !v.pendingStart || v.active || v.tr == nil {
+		return
+	}
+	mode := v.c.Prefs.Get().BackendMode
+	v.c.mu.RLock()
+	ok := v.c.videoGen == v.gen &&
+		v.c.transportSeq == v.connSeq &&
+		v.c.transport == v.tr &&
+		v.c.connection == wsclient.StateConnected &&
+		v.tr.Mode() == mode
+	v.c.mu.RUnlock()
+	if !ok {
+		return
+	}
+	if err := v.tr.SendVideoControl("start"); err == nil {
+		v.active = true
+		v.pendingStart = false
+	}
+}
+
+func (v *VideoSession) onTransportReconnecting() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.active {
+		v.active = false
+		v.pendingStart = true
+	}
+}
+
+func (v *VideoSession) onTransportClosed() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.active = false
+	v.pendingStart = false
+	v.c.mu.Lock()
+	if v.c.videoActive == v {
+		v.c.videoActive = nil
+		v.c.videoGen++
+	}
+	v.c.mu.Unlock()
+}
+
+func (v *VideoSession) invalidateDisconnected() {
+	v.mu.Lock()
+	v.active = false
+	v.pendingStart = false
+	v.mu.Unlock()
 }
 
 func (c *AppController) ToggleLonerMode() {
@@ -1437,7 +1951,8 @@ func (c *AppController) scheduleLonerLocked() {
 		tr := c.transport
 		c.scheduleLonerLocked()
 		c.mu.Unlock()
-		if tr != nil && c.Prefs.Get().SelfTalk {
+		p := c.Prefs.Get()
+		if tr != nil && p.SelfTalk && tr.Mode() == p.BackendMode {
 			_ = tr.SendText(backend.TextTurn{
 				Text:   "（独处陪伴模式：请自然地自言自语一句，简短随性）",
 				Silent: true,
@@ -1460,7 +1975,7 @@ func (c *AppController) scheduleIdleGreeting() {
 		tr := c.transport
 		idle := time.Since(c.lastUserAt) >= idleGreetingAfter
 		c.mu.RUnlock()
-		if tr != nil && idle {
+		if tr != nil && idle && tr.Mode() == p.BackendMode {
 			_ = tr.SendText(backend.TextTurn{
 				Text:   "（用户已经很久没说话了，请自然地主动搭一句话）",
 				Silent: true,
@@ -1471,9 +1986,10 @@ func (c *AppController) scheduleIdleGreeting() {
 }
 
 func (c *AppController) triggerSilentSelfReview() {
+	p := c.Prefs.Get()
 	c.mu.Lock()
 	tr := c.transport
-	if tr == nil || c.speaking {
+	if tr == nil || c.speaking || tr.Mode() != p.BackendMode {
 		c.mu.Unlock()
 		return
 	}
@@ -1551,34 +2067,50 @@ func (c *AppController) SyncNativeAlarms(ctx context.Context) {
 }
 
 func (c *AppController) Disconnect() {
+	_ = c.disconnectWithErr()
+}
+
+func (c *AppController) disconnectWithErr() error {
 	c.mu.Lock()
 	tr := c.transport
 	stopCh := c.transportStop
+	prevVideo := c.videoActive
 	c.transport = nil
 	c.transportStop = nil
+	c.transportSeq++
+	c.turnSeq++
+	c.videoActive = nil
+	c.videoGen++
+	if tr != nil || c.connection != wsclient.StateIdle {
+		c.connection = wsclient.StateClosed
+	}
 	c.speaking = false
 	c.awaitingReply = false
 	c.recording = false
 	c.clearAwaitTimerLocked()
 	c.mu.Unlock()
 
+	if prevVideo != nil {
+		prevVideo.invalidateDisconnected()
+	}
 	if stopCh != nil {
 		close(stopCh)
 	}
 	c.MCPEndpoint.Detach()
+	var discErr error
 	if tr != nil {
-		_ = tr.Disconnect()
+		discErr = tr.Disconnect()
 	}
 	if c.Duplex != nil {
 		c.Duplex.StopCapture()
 		c.Duplex.StopPlayback()
 	}
 	c.bump()
+	return discErr
 }
 
-func (c *AppController) Logout() {
+func (c *AppController) resetSessionAfterLogout() {
 	c.Disconnect()
-	c.Auth.Logout()
 	c.mu.Lock()
 	c.messages = nil
 	c.sessionID = ""
@@ -1586,6 +2118,11 @@ func (c *AppController) Logout() {
 	c.turnsSinceRev = 0
 	c.mu.Unlock()
 	c.bump()
+}
+
+func (c *AppController) Logout() {
+	c.Auth.Logout()
+	c.resetSessionAfterLogout()
 }
 
 func (c *AppController) Close() {
@@ -1687,6 +2224,11 @@ func (c *AppController) finalizePendingAssistantLocked() {
 	}
 }
 
+func (c *AppController) hasPendingAssistantLocked() bool {
+	n := len(c.messages)
+	return n > 0 && c.messages[n-1].Role == "assistant" && c.messages[n-1].Pending
+}
+
 func (c *AppController) failPendingAssistantLocked() {
 	if n := len(c.messages); n > 0 && c.messages[n-1].Role == "assistant" && c.messages[n-1].Pending {
 		c.messages[n-1].Pending = false
@@ -1695,15 +2237,35 @@ func (c *AppController) failPendingAssistantLocked() {
 }
 
 func (c *AppController) armAwaitTimerLocked() {
+	c.armTurnTimerLocked(awaitingReplyFuse)
+}
+
+func (c *AppController) armStreamTimerLocked() {
+	c.armTurnTimerLocked(streamIdleFuse)
+}
+
+func (c *AppController) armTurnTimerLocked(dur time.Duration) {
 	c.clearAwaitTimerLocked()
-	c.awaitTimer = time.AfterFunc(awaitingReplyFuse, func() {
-		msg := "等待回复超时，请检查网络后重试"
+	seq := c.turnSeq
+	c.awaitTimer = time.AfterFunc(dur, func() {
 		c.mu.Lock()
-		if !c.awaitingReply {
+		if c.closed || c.turnSeq != seq {
 			c.mu.Unlock()
 			return
 		}
+		var msg string
+		if c.awaitingReply {
+			msg = "等待回复超时，请检查网络后重试"
+		} else if c.speaking || c.hasPendingAssistantLocked() {
+			msg = "回复中断，请重试"
+		} else {
+			c.awaitTimer = nil
+			c.mu.Unlock()
+			return
+		}
+		c.turnSeq++
 		c.awaitingReply = false
+		c.speaking = false
 		c.awaitTimer = nil
 		c.failPendingAssistantLocked()
 		c.lastError = msg

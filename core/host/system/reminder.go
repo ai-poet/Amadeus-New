@@ -183,6 +183,10 @@ type ReminderService struct {
 	// window (or until the app exits).
 	pendingMissed map[string]*missedReminder
 	retryTimer    *activeTimer
+	// retryInFlight records reminder IDs that currently have an explicit
+	// RetryDelivery one-off notification in flight (for daily/weekly reminders),
+	// preventing duplicate concurrent deliveries while allowing sequential retries.
+	retryInFlight map[string]bool
 	// skippedSinceArm lists missed occurrences skipped (window exhausted) by
 	// the last timer run and not yet persisted/announced.
 	skippedSinceArm []string
@@ -265,6 +269,7 @@ func NewReminderService(opts ReminderOptions) *ReminderService {
 		items:            make(map[string]Reminder),
 		timers:           make(map[string]activeTimer),
 		pendingMissed:    make(map[string]*missedReminder),
+		retryInFlight:    make(map[string]bool),
 	}
 }
 
@@ -644,15 +649,23 @@ func (s *ReminderService) reconcileLocked(keepPending map[string]*missedReminder
 // master switch is off at delivery time.
 var errRemindersDisabled = errors.New("reminders are disabled")
 
+// errRemindersMasterOff is returned by RetryDelivery when the reminders master
+// switch is turned off.
+var errRemindersMasterOff = errors.New("提醒总开关已关闭")
+
 // deliveryJob identifies one notification to deliver. The notification content
 // is re-read from the reminder at delivery time (under s.mu) so a reminder
 // deleted, disabled or edited while queued is honoured or skipped.
 type deliveryJob struct {
 	id      string
-	pending *missedReminder // nil for a scheduled (timer) delivery
+	pending *missedReminder // nil for a scheduled (timer) or manual retry delivery
 	// gen is the occurrence generation (pending.gen for catch-up, s.nextGen for
 	// scheduled deliveries) — a result for a superseded occurrence is ignored.
 	gen uint64
+	// retry marks a one-off manual catch-up delivery for a repeated reminder
+	// (daily/weekly): skips occGen/pendingMissed checks and never mutates the
+	// reminder's schedule or timers.
+	retry bool
 }
 
 // Close ends the service lifecycle: all pending timers are stopped, retries
@@ -664,6 +677,7 @@ func (s *ReminderService) Close() {
 	s.closed = true
 	s.started = false
 	s.stopRetryLocked()
+	clear(s.retryInFlight)
 	for id := range s.timers {
 		s.stopTimerLocked(id)
 	}
@@ -701,15 +715,21 @@ func (s *ReminderService) notificationFor(r Reminder) Notification {
 // outcome (the Host interface is synchronous; the desktop ScopeHost adapter
 // waits for NSGo's done callback and returns an error when the notification was
 // not shown).
-func (s *ReminderService) deliverJob(job deliveryJob) {
+func (s *ReminderService) deliverJob(job deliveryJob) error {
 	s.mu.Lock()
 	if s.closed {
+		if job.retry {
+			delete(s.retryInFlight, job.id)
+		}
 		// Closed: queued work must not be delivered any more.
 		s.mu.Unlock()
-		return
+		return ErrClosed
 	}
 	r, ok := s.items[job.id]
 	if !ok {
+		if job.retry {
+			delete(s.retryInFlight, job.id)
+		}
 		// Deleted while queued: drop its pending entry too.
 		if job.pending != nil {
 			if pm, has := s.pendingMissed[job.id]; has && pm == job.pending {
@@ -718,9 +738,12 @@ func (s *ReminderService) deliverJob(job deliveryJob) {
 			}
 		}
 		s.mu.Unlock()
-		return
+		return ErrNotFound
 	}
-	if job.pending != nil {
+	if job.retry {
+		// 周期提醒的手动重试补发：跳过 occGen 与 pendingMissed 校验，直接发送一次通知，
+		// 不修改现有计划与定时器。
+	} else if job.pending != nil {
 		// A catch-up delivery needs the reminder still enabled and the pending
 		// entry unchanged (same occurrence); one deleted/disabled/edited while
 		// queued is dropped here, not sent.
@@ -731,7 +754,7 @@ func (s *ReminderService) deliverJob(job deliveryJob) {
 				s.armRetryLocked()
 			}
 			s.mu.Unlock()
-			return
+			return nil
 		}
 		// Deadline re-check at delivery time: a queued catch-up whose window
 		// expired while earlier deliveries were blocking is skipped (not sent).
@@ -757,7 +780,7 @@ func (s *ReminderService) deliverJob(job deliveryJob) {
 			if onFailed != nil {
 				onFailed(job.id)
 			}
-			return
+			return nil
 		}
 	} else {
 		// A scheduled firing: the timer already consumed (once) or advanced
@@ -766,10 +789,15 @@ func (s *ReminderService) deliverJob(job deliveryJob) {
 		// or the reminder was deleted (handled above).
 		if job.gen != 0 && r.occGen != job.gen {
 			s.mu.Unlock()
-			return
+			return nil
 		}
 	}
 	if !s.isEnabled() {
+		if job.retry {
+			delete(s.retryInFlight, job.id)
+			s.mu.Unlock()
+			return errRemindersMasterOff
+		}
 		if job.pending != nil {
 			// Master switch off: the catch-up delivery is held (paused) until
 			// the switch is back on (ReconcileEnabled re-arms it).
@@ -779,14 +807,14 @@ func (s *ReminderService) deliverJob(job deliveryJob) {
 				s.armRetryLocked()
 			}
 			s.mu.Unlock()
-			return
+			return errRemindersDisabled
 		}
 		// A scheduled firing consumed the occurrence when its timer fired; with
 		// the master switch off the notification is suppressed and the status
 		// recorded as failed.
 		s.mu.Unlock()
 		s.handleDeliveryResult(job, errRemindersDisabled)
-		return
+		return errRemindersDisabled
 	}
 	n := s.notificationFor(r)
 	s.mu.Unlock()
@@ -803,6 +831,7 @@ func (s *ReminderService) deliverJob(job deliveryJob) {
 		return s.host.Notify(n)
 	}()
 	s.handleDeliveryResult(job, err)
+	return err
 }
 
 func deliveryLabel(err error) (status, msg string) {
@@ -848,6 +877,9 @@ func (s *ReminderService) handleDeliveryResult(job deliveryJob, err error) {
 	// carries reminder content beyond the ID.
 	failedSignal := false
 	s.mu.Lock()
+	if job.retry {
+		delete(s.retryInFlight, job.id)
+	}
 	if s.closed {
 		// Closed: a late result must not mutate or persist the state any more
 		// (another instance may own the file by now).
@@ -866,11 +898,12 @@ func (s *ReminderService) handleDeliveryResult(job deliveryJob, err error) {
 		return
 	}
 	if job.pending == nil {
-		// Scheduled (timer) delivery: the reminder was already advanced
-		// (daily/weekly) or consumed (once) when the timer fired. A successful
-		// delivery records the success time; either way the status is recorded.
-		// A result for a superseded occurrence (a newer fire/reload) is ignored.
-		if job.gen != 0 && r.occGen != job.gen {
+		// Scheduled (timer) delivery or manual retry delivery for a repeated
+		// reminder: the reminder was already advanced (daily/weekly) or
+		// consumed (once) when the timer fired (or kept untouched for retry).
+		// A successful delivery records the success time; either way the status
+		// is recorded. A result for a superseded scheduled occurrence is ignored.
+		if !job.retry && job.gen != 0 && r.occGen != job.gen {
 			s.mu.Unlock()
 			return
 		}
@@ -1466,6 +1499,176 @@ func (s *ReminderService) Fire(id string) error {
 	s.mu.Unlock()
 	s.fireLockedOrDirect(id, 0, true)
 	return nil
+}
+
+// RetryDelivery re-delivers a reminder whose last delivery failed without
+// changing its schedule. A repeated (daily/weekly) reminder keeps its ID,
+// Repeat, Weekday and NextAt: the catch-up delivery is a one-off notification
+// (no Advance/consume of the schedule timer). A one-time (once) reminder that
+// is still enabled and pending inside the missed delivery window gets its
+// pending catch-up entry re-armed immediately (nextRetryAt = now, attempts
+// reset within budget, deadline refreshed to now+missedFireWindow); a one-time
+// reminder that was already consumed (Enabled=false, NextAt="") is re-armed:
+//   - if its last occurrence is within missedFireWindow of now (use At as the
+//     occurrence time), it gets a fresh pendingMissed entry due now+missedFireWindow;
+//   - otherwise it is rescheduled to now+1min (a true reschedule for a one-shot
+//     reminder only, same ID) and its DeliveryStatus cleared so the next firing
+//     records a fresh result.
+//
+// Returns the reminder after the call. Must be called on a started service.
+func (s *ReminderService) RetryDelivery(id string) (Reminder, error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return Reminder{}, ErrClosed
+	}
+	r, ok := s.items[id]
+	if !ok {
+		s.mu.Unlock()
+		return Reminder{}, ErrNotFound
+	}
+	if !s.isEnabled() {
+		s.mu.Unlock()
+		return Reminder{}, errRemindersMasterOff
+	}
+	now := s.now()
+
+	switch r.Repeat {
+	case "daily", "weekly":
+		// 周期提醒：保持 At/NextAt/Repeat/Weekday/Enabled/ID 及现有定时器不变，
+		// 仅执行一次独立补发；若当前已在补发中，直接返回现状态避免重复通知。
+		if s.retryInFlight[id] {
+			cur := withNextAt(r)
+			s.mu.Unlock()
+			return cur, nil
+		}
+		s.retryInFlight[id] = true
+		s.mu.Unlock()
+
+		err := s.deliverJob(deliveryJob{id: id, retry: true})
+		updated, exists := s.Get(id)
+		if !exists {
+			updated = withNextAt(r)
+		}
+		return updated, err
+
+	default: // "once"（或未填重复模式）
+		if r.Enabled {
+			// 仍在启用态：优先复用并重置已有的 pendingMissed 条目；若无条目则新建并立即补发。
+			if pm, has := s.pendingMissed[id]; has {
+				if pm.inFlight {
+					cur := withNextAt(r)
+					s.mu.Unlock()
+					return cur, nil
+				}
+				s.nextGen++
+				pm.gen = s.nextGen
+				pm.attempts = 0
+				pm.nextRetryAt = time.Time{}
+				pm.dueAt = now.Add(missedFireWindow)
+				pm.inFlight = true
+				job := deliveryJob{id: id, pending: pm, gen: pm.gen}
+				s.mu.Unlock()
+
+				err := s.deliverJob(job)
+				updated, exists := s.Get(id)
+				if !exists {
+					updated = withNextAt(r)
+				}
+				return updated, err
+			}
+
+			at, perr := time.Parse(time.RFC3339, r.At)
+			if perr != nil {
+				at = now
+			}
+			s.stopTimerLocked(id)
+			s.nextGen++
+			entry := &missedReminder{
+				gen:      s.nextGen,
+				dueAt:    now.Add(missedFireWindow),
+				inFlight: true,
+				at:       at,
+			}
+			s.pendingMissed[id] = entry
+			job := deliveryJob{id: id, pending: entry, gen: entry.gen}
+			s.mu.Unlock()
+
+			err := s.deliverJob(job)
+			updated, exists := s.Get(id)
+			if !exists {
+				updated = withNextAt(r)
+			}
+			return updated, err
+		}
+
+		// 已消费的一次性提醒：若原触发时间仍在补发窗口内，则保留 At、重新启用并立即补发；
+		// 否则按同一 ID 重排至 now+1min 并清空投递状态等待重新触发。
+		at, perr := time.Parse(time.RFC3339, r.At)
+		if perr == nil && !at.After(now) && now.Sub(at) <= missedFireWindow {
+			existing := r
+			r.Enabled = true
+			r = withNextAt(r)
+			s.nextGen++
+			r.occGen = s.nextGen
+			s.items[id] = r
+			if err := s.persistLocked(); err != nil {
+				s.items[id] = existing
+				s.mu.Unlock()
+				return Reminder{}, err
+			}
+			s.stopTimerLocked(id)
+			s.nextGen++
+			entry := &missedReminder{
+				gen:      s.nextGen,
+				dueAt:    now.Add(missedFireWindow),
+				inFlight: true,
+				at:       at,
+			}
+			s.pendingMissed[id] = entry
+			job := deliveryJob{id: id, pending: entry, gen: entry.gen}
+			onChange := s.onChange
+			s.mu.Unlock()
+
+			err := s.deliverJob(job)
+			if err != nil && onChange != nil && existing.DeliveryStatus == "failed" && truncateErr(err.Error()) == existing.DeliveryError {
+				// Enabled 已从 false 变为 true，但 DeliveryError 文案未变时补发一次变更通知。
+				onChange()
+			}
+			updated, exists := s.Get(id)
+			if !exists {
+				updated = withNextAt(r)
+			}
+			return updated, err
+		}
+
+		existing := r
+		next := now.Add(time.Minute)
+		r.At = next.Format(time.RFC3339)
+		r.Enabled = true
+		r.NextAt = r.At
+		r.DeliveryStatus = ""
+		r.DeliveryError = ""
+		s.nextGen++
+		r.occGen = s.nextGen
+		s.items[id] = r
+		if err := s.persistLocked(); err != nil {
+			s.items[id] = existing
+			s.mu.Unlock()
+			return Reminder{}, err
+		}
+		s.clearPendingLocked(id)
+		if !s.closed && s.started {
+			s.scheduleLocked(r, time.Minute)
+		}
+		onChange := s.onChange
+		res := withNextAt(r)
+		s.mu.Unlock()
+		if onChange != nil {
+			onChange()
+		}
+		return res, nil
+	}
 }
 
 func (s *ReminderService) scheduleLocked(r Reminder, d time.Duration) {

@@ -959,6 +959,14 @@ func (s *shellSystemHost) DeleteReminder(id string) error {
 	return s.reminders.Delete(id)
 }
 
+// RetryReminder re-delivers a failed reminder without changing its schedule.
+func (s *shellSystemHost) RetryReminder(id string) (system.Reminder, error) {
+	if err := s.remindersDisabledByConfig(); err != nil {
+		return system.Reminder{}, err
+	}
+	return s.reminders.RetryDelivery(id)
+}
+
 func (s *shellSystemHost) RequestPermission(name string) (string, error) {
 	if s.scopeHost == nil {
 		return "unavailable", errors.New("desktop host unavailable")

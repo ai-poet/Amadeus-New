@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -224,24 +226,43 @@ type fakeVideoFrame struct {
 }
 
 type fakeTransport struct {
-	mu       sync.Mutex
-	events   chan backend.RealtimeEvent
-	frames   []fakeVideoFrame
-	controls []string
-	sendErr  error
-	texts    []backend.TextTurn
+	mu              sync.Mutex
+	mode            backend.BackendMode
+	events          chan backend.RealtimeEvent
+	frames          []fakeVideoFrame
+	controls        []string
+	videoOrder      []string
+	videoFrameDelay time.Duration
+	sendErr         error
+	disconnectErr   error
+	disconnected    bool
+	texts           []backend.TextTurn
 }
 
 func newFakeTransport() *fakeTransport {
-	return &fakeTransport{events: make(chan backend.RealtimeEvent, 16)}
+	return &fakeTransport{
+		mode:   backend.ModeCloud,
+		events: make(chan backend.RealtimeEvent, 16),
+	}
 }
 
-func (f *fakeTransport) Mode() backend.BackendMode                                  { return backend.ModeCloud }
-func (f *fakeTransport) Connect(context.Context, backend.ConnectConfig) error       { return nil }
-func (f *fakeTransport) Disconnect() error                                          { return nil }
-func (f *fakeTransport) ReconnectNow() error                                        { return nil }
-func (f *fakeTransport) SetListenMode(wsclient.ListenMode)                          {}
-func (f *fakeTransport) SendListen(string, wsclient.ListenMode, *string) error      { return nil }
+func (f *fakeTransport) Mode() backend.BackendMode {
+	if f.mode != "" {
+		return f.mode
+	}
+	return backend.ModeCloud
+}
+func (f *fakeTransport) Connect(context.Context, backend.ConnectConfig) error { return nil }
+func (f *fakeTransport) Disconnect() error {
+	f.mu.Lock()
+	f.disconnected = true
+	err := f.disconnectErr
+	f.mu.Unlock()
+	return err
+}
+func (f *fakeTransport) ReconnectNow() error                                   { return nil }
+func (f *fakeTransport) SetListenMode(wsclient.ListenMode)                     {}
+func (f *fakeTransport) SendListen(string, wsclient.ListenMode, *string) error { return nil }
 func (f *fakeTransport) SendText(turn backend.TextTurn) error {
 	f.mu.Lock()
 	f.texts = append(f.texts, turn)
@@ -249,27 +270,35 @@ func (f *fakeTransport) SendText(turn backend.TextTurn) error {
 	f.mu.Unlock()
 	return err
 }
-func (f *fakeTransport) SendRegenerate(backend.RegenerateTurn) error                { return nil }
-func (f *fakeTransport) SendImage(backend.ImageTurn) error                          { return nil }
-func (f *fakeTransport) SendAudioPCM16([]int16) error                               { return nil }
-func (f *fakeTransport) FlushAudioSilence() error                                   { return nil }
-func (f *fakeTransport) SendAbort(string) error                                     { return nil }
-func (f *fakeTransport) SendScreenState(string, json.RawMessage) error              { return nil }
-func (f *fakeTransport) SendPresence(string) error                                  { return nil }
-func (f *fakeTransport) SendMCP(any) error                                          { return nil }
-func (f *fakeTransport) Events() <-chan backend.RealtimeEvent                       { return f.events }
+func (f *fakeTransport) SendRegenerate(backend.RegenerateTurn) error   { return nil }
+func (f *fakeTransport) SendImage(backend.ImageTurn) error             { return nil }
+func (f *fakeTransport) SendAudioPCM16([]int16) error                  { return nil }
+func (f *fakeTransport) FlushAudioSilence() error                      { return nil }
+func (f *fakeTransport) SendAbort(string) error                        { return nil }
+func (f *fakeTransport) SendScreenState(string, json.RawMessage) error { return nil }
+func (f *fakeTransport) SendPresence(string) error                     { return nil }
+func (f *fakeTransport) SendMCP(any) error                             { return nil }
+func (f *fakeTransport) Events() <-chan backend.RealtimeEvent          { return f.events }
 
 func (f *fakeTransport) SendVideoControl(action string) error {
 	f.mu.Lock()
 	f.controls = append(f.controls, action)
+	f.videoOrder = append(f.videoOrder, action)
 	f.mu.Unlock()
 	return nil
 }
 
 func (f *fakeTransport) SendVideoFrame(index int, tsMS int64, jpeg []byte) error {
 	f.mu.Lock()
+	delay := f.videoFrameDelay
+	f.mu.Unlock()
+	if delay > 0 {
+		time.Sleep(delay)
+	}
+	f.mu.Lock()
 	cp := append([]byte(nil), jpeg...)
 	f.frames = append(f.frames, fakeVideoFrame{idx: index, tsMS: tsMS, jpeg: cp})
+	f.videoOrder = append(f.videoOrder, "frame")
 	f.mu.Unlock()
 	return nil
 }
@@ -400,7 +429,7 @@ func TestSkinStoreSelectSuccessAndFailureRollback(t *testing.T) {
 }
 
 func TestSendTextGuestAndDisconnectedSurfacesErrorAndNeverHangs(t *testing.T) {
-	// 1. Unauthenticated Cloud mode (guest) -> error + toast, no awaitingReply, user message kept.
+	// 1. Unauthenticated Cloud mode (guest) -> error + toast, no awaitingReply, NOT written to history/SessionLog.
 	ctrl := NewAppController(ControllerOptions{KV: &memKV{}, DataDir: t.TempDir()})
 	defer ctrl.Close()
 
@@ -417,11 +446,14 @@ func TestSendTextGuestAndDisconnectedSurfacesErrorAndNeverHangs(t *testing.T) {
 	if len(snap.Toasts) == 0 || snap.Toasts[len(snap.Toasts)-1].Kind != "error" {
 		t.Fatalf("expected error toast, got %+v", snap.Toasts)
 	}
-	if len(snap.Messages) != 1 || snap.Messages[0].Text != "ping test 123" {
-		t.Fatalf("user message should be preserved in timeline, got %+v", snap.Messages)
+	if len(snap.Messages) != 0 {
+		t.Fatalf("guest precheck failure must not write user message to timeline, got %+v", snap.Messages)
+	}
+	if recent := ctrl.SessionLog.ReadRecent(20, 0, ""); len(recent) != 0 {
+		t.Fatalf("guest precheck failure must not write to SessionLog, got %+v", recent)
 	}
 
-	// 2. Local direct mode with nil/failed transport -> clear Chinese error, no awaitingReply.
+	// 2. Local direct mode with nil/failed transport -> clear Chinese error, no awaitingReply, NOT written to history.
 	ctrl.Prefs.Update(func(p *AppPrefs) { p.BackendMode = backend.ModeLocal })
 	if err := ctrl.SendText("hello local", true); err == nil {
 		t.Fatal("disconnected local SendText must return error")
@@ -433,9 +465,16 @@ func TestSendTextGuestAndDisconnectedSurfacesErrorAndNeverHangs(t *testing.T) {
 	if !strings.Contains(snap.LastSendError, "本地直连") {
 		t.Fatalf("expected Chinese local-mode error, got %q", snap.LastSendError)
 	}
+	if len(snap.Messages) != 0 {
+		t.Fatalf("disconnected precheck failure must not write user message to timeline, got %+v", snap.Messages)
+	}
+	if recent := ctrl.SessionLog.ReadRecent(20, 0, ""); len(recent) != 0 {
+		t.Fatalf("disconnected precheck failure must not write to SessionLog, got %+v", recent)
+	}
 
 	// 3. Transport SendText returns an error -> resets awaitingReply and surfaces error.
 	ft := newFakeTransport()
+	ft.mode = backend.ModeLocal
 	ft.sendErr = os.ErrClosed
 	ctrl.mu.Lock()
 	ctrl.transport = ft
@@ -490,6 +529,7 @@ func TestSendTextAwaitReplyFuseTimeout(t *testing.T) {
 	ctrl.Prefs.Update(func(p *AppPrefs) { p.BackendMode = backend.ModeLocal })
 
 	ft := newFakeTransport()
+	ft.mode = backend.ModeLocal
 	ctrl.mu.Lock()
 	ctrl.transport = ft
 	ctrl.connection = wsclient.StateConnected
@@ -565,6 +605,21 @@ func TestGuest401DoesNotToastSessionExpired(t *testing.T) {
 		}
 	}
 
+	// 1b. 持久登录（KV/Secrets 恢复的 token）收到携带其代际的 401 仍应被视为过期并登出。
+	kv := &memKV{m: map[string]string{"token": "tok-persisted-kv"}}
+	ctrl2 := NewAppController(ControllerOptions{KV: kv, DataDir: t.TempDir()})
+	defer ctrl2.Close()
+	ctrl2.Prefs.Update(func(p *AppPrefs) { p.ManagerBaseURL = srv.URL })
+	if !ctrl2.Auth.IsLoggedIn() {
+		t.Fatal("persisted token should hydrate logged in")
+	}
+	if _, err := ctrl2.API.ModelPricingList(context.Background(), "LLM"); err == nil {
+		t.Fatal("expected 401 for persisted token")
+	}
+	if ctrl2.Auth.IsLoggedIn() {
+		t.Fatal("401 for the hydrated session's own generation must log the user out")
+	}
+
 	// 2. Logged-in user receiving 401 SHOULD be logged out and notified "登录已过期，请重新登录".
 	ctrl.Auth.SetSession(&cloudapi.LoginResponse{Token: "tok-live", UserID: "7"})
 	if !ctrl.Auth.IsLoggedIn() {
@@ -597,6 +652,11 @@ func TestUserFacingError(t *testing.T) {
 		{"microphone: unavailable: snd_pcm_open failed (-2)", "mic", "未检测到可用麦克风"},
 		{"microphone: permission denied", "mic", "未获得麦克风权限"},
 		{"read local config: open /root/.amadeus/config.json: no such file or directory", "realtime", "本地直连配置文件"},
+		{"read local config: open /root/.amadeus/config.json: permission denied", "realtime", "权限"},
+		{"麦克风被其他应用占用", "mic", "麦克风被其他应用占用"},
+		{"read local config: open /root/.amadeus/config.json: invalid character '}' looking for beginning of value", "realtime", "格式"},
+		{"", "realtime", "实时服务连接失败"},
+		{"配置错误 eof", "realtime", "配置错误 eof"},
 		{"v4l2: cannot open /dev/video0", "camera", "摄像头暂不可用"},
 		{"dial tcp 127.0.0.1:9999: connect: connection refused", "realtime", "网络连接异常"},
 		{"余额不足，请先充值", "realtime", "余额不足，请先充值"},
@@ -629,5 +689,657 @@ func TestPendingRedeemCode(t *testing.T) {
 	}
 	if got := ctrl.PendingRedeemCode(); got != "" {
 		t.Fatalf("PendingRedeemCode after consume = %q, want empty", got)
+	}
+}
+
+func TestLate401FromGuestOrPreviousSessionDoesNotLogoutNewSession(t *testing.T) {
+	guestEntered := make(chan struct{})
+	guestRelease := make(chan struct{})
+	tok1Entered := make(chan struct{})
+	tok1Release := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		switch auth {
+		case "":
+			close(guestEntered)
+			<-guestRelease
+		case "Bearer tok-1":
+			close(tok1Entered)
+			<-tok1Release
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 401, "msg": "unauthorized", "data": nil})
+	}))
+	defer srv.Close()
+
+	ctrl := NewAppController(ControllerOptions{KV: &memKV{}, DataDir: t.TempDir()})
+	defer ctrl.Close()
+	ctrl.Prefs.Update(func(p *AppPrefs) { p.ManagerBaseURL = srv.URL })
+
+	countExpiredToasts := func() int {
+		n := 0
+		for _, toast := range ctrl.Snapshot().Toasts {
+			if strings.Contains(toast.Text, "登录已过期") {
+				n++
+			}
+		}
+		return n
+	}
+
+	// 1. In-flight guest request A -> user logs in with tok-1 -> A returns 401 -> must NOT log out tok-1.
+	doneA := make(chan error, 1)
+	go func() {
+		_, err := ctrl.API.ModelPricingList(context.Background(), "LLM")
+		doneA <- err
+	}()
+	<-guestEntered
+
+	ctrl.Auth.SetSession(&cloudapi.LoginResponse{Token: "tok-1", UserID: "1"})
+	close(guestRelease)
+	if err := <-doneA; err == nil {
+		t.Fatal("expected 401 error for guest request A")
+	}
+	if !ctrl.Auth.IsLoggedIn() || ctrl.Auth.Token() != "tok-1" {
+		t.Fatalf("late guest 401 logged out new session: loggedIn=%v tok=%q", ctrl.Auth.IsLoggedIn(), ctrl.Auth.Token())
+	}
+	if n := countExpiredToasts(); n != 0 {
+		t.Fatalf("late guest 401 must not toast session expired, got %d", n)
+	}
+
+	// 2. In-flight tok-1 request B -> user switches to tok-2 -> B returns 401 -> must NOT log out tok-2.
+	doneB := make(chan error, 1)
+	go func() {
+		_, err := ctrl.API.ModelPricingList(context.Background(), "LLM")
+		doneB <- err
+	}()
+	<-tok1Entered
+
+	ctrl.Auth.SetSession(&cloudapi.LoginResponse{Token: "tok-2", UserID: "2"})
+	close(tok1Release)
+	if err := <-doneB; err == nil {
+		t.Fatal("expected 401 error for tok-1 request B")
+	}
+	if !ctrl.Auth.IsLoggedIn() || ctrl.Auth.Token() != "tok-2" {
+		t.Fatalf("late previous-session 401 logged out new session: loggedIn=%v tok=%q", ctrl.Auth.IsLoggedIn(), ctrl.Auth.Token())
+	}
+	if n := countExpiredToasts(); n != 0 {
+		t.Fatalf("late previous-session 401 must not toast session expired, got %d", n)
+	}
+
+	// 3. Current session tok-2 request C returns 401 -> MUST log out and toast once.
+	if _, err := ctrl.API.ModelPricingList(context.Background(), "LLM"); err == nil {
+		t.Fatal("expected 401 error for tok-2 request C")
+	}
+	if ctrl.Auth.IsLoggedIn() {
+		t.Fatal("current session 401 must log user out")
+	}
+	if n := countExpiredToasts(); n != 1 {
+		t.Fatalf("expected exactly 1 session-expired toast for current session 401, got %d", n)
+	}
+
+	// 4. Verify Hydrate assigns non-zero gen=1 for persisted session and rotateSession preserves generation.
+	kv := &memKV{m: map[string]string{"token": "persisted-tok"}}
+	auth2 := NewAuthStore(nil, kv, nil)
+	if auth2.AuthGeneration() != 1 {
+		t.Fatalf("Hydrate with persisted token must set gen=1, got %d", auth2.AuthGeneration())
+	}
+	auth2.rotateSession(&cloudapi.LoginResponse{Token: "rotated-tok", Expire: 3600})
+	if auth2.AuthGeneration() != 1 || auth2.Token() != "rotated-tok" {
+		t.Fatalf("rotateSession must preserve gen=1, got gen=%d tok=%q", auth2.AuthGeneration(), auth2.Token())
+	}
+}
+
+func TestSwitchBackendModeLocalDropsCloudTransport(t *testing.T) {
+	ctrl := NewAppController(ControllerOptions{KV: &memKV{}, DataDir: t.TempDir()})
+	defer ctrl.Close()
+	// Point local config to a non-existent file so LocalDirectTransport deterministically fails fast.
+	ctrl.Prefs.Update(func(p *AppPrefs) {
+		p.LocalConfigPath = filepath.Join(t.TempDir(), "missing-config.json")
+	})
+
+	cloudFake := newFakeTransport()
+	cloudFake.mode = backend.ModeCloud
+	if err := ctrl.attachAndConnect(context.Background(), cloudFake, backend.ConnectConfig{Mode: backend.ModeCloud}); err != nil {
+		t.Fatalf("attachAndConnect cloud fake: %v", err)
+	}
+	ctrl.mu.Lock()
+	ctrl.connection = wsclient.StateConnected
+	ctrl.mu.Unlock()
+
+	// Switch to local mode: old cloud transport must be disconnected, Prefs updated to ModeLocal.
+	_ = ctrl.SwitchBackendMode(context.Background(), backend.ModeLocal)
+
+	if got := ctrl.Prefs.Get().BackendMode; got != backend.ModeLocal {
+		t.Fatalf("Prefs.BackendMode = %q, want %q", got, backend.ModeLocal)
+	}
+	cloudFake.mu.Lock()
+	wasDisc := cloudFake.disconnected
+	cloudFake.mu.Unlock()
+	if !wasDisc {
+		t.Fatal("old cloud transport must be Disconnected on SwitchBackendMode(ModeLocal)")
+	}
+	ctrl.mu.RLock()
+	curTr := ctrl.transport
+	curConn := ctrl.connection
+	ctrl.mu.RUnlock()
+	if curTr == cloudFake {
+		t.Fatal("controller.transport must no longer reference old cloud transport")
+	}
+	if curTr != nil && curTr.Mode() != backend.ModeLocal {
+		t.Fatalf("controller.transport.Mode() = %q, want %q", curTr.Mode(), backend.ModeLocal)
+	}
+	if curConn == wsclient.StateConnected {
+		t.Fatalf("connection must not remain Connected after switching to unavailable local config")
+	}
+
+	// Sending text must never reach the disconnected cloud fake.
+	if err := ctrl.SendText("after switch", true); err == nil {
+		t.Fatal("SendText should fail when local transport is not connected")
+	}
+	cloudFake.mu.Lock()
+	cloudTexts := len(cloudFake.texts)
+	cloudFake.mu.Unlock()
+	if cloudTexts != 0 {
+		t.Fatalf("old cloud transport received %d texts after switch, want 0", cloudTexts)
+	}
+
+	// Disconnect failure must roll back BackendMode and return error.
+	errFake := newFakeTransport()
+	errFake.mode = backend.ModeLocal
+	errFake.disconnectErr = errors.New("disconnect boom")
+	ctrl.mu.Lock()
+	ctrl.transport = errFake
+	ctrl.mu.Unlock()
+	if err := ctrl.SwitchBackendMode(context.Background(), backend.ModeCloud); err == nil {
+		t.Fatal("expected error when old transport Disconnect fails")
+	}
+	if got := ctrl.Prefs.Get().BackendMode; got != backend.ModeLocal {
+		t.Fatalf("BackendMode must roll back to %q on Disconnect error, got %q", backend.ModeLocal, got)
+	}
+}
+
+func TestSendTextRejectsModeMismatchTransport(t *testing.T) {
+	ctrl := NewAppController(ControllerOptions{KV: &memKV{}, DataDir: t.TempDir()})
+	defer ctrl.Close()
+
+	ctrl.Prefs.Update(func(p *AppPrefs) { p.BackendMode = backend.ModeLocal })
+	cloudFake := newFakeTransport()
+	cloudFake.mode = backend.ModeCloud
+	ctrl.mu.Lock()
+	ctrl.transport = cloudFake
+	ctrl.connection = wsclient.StateConnected
+	ctrl.mu.Unlock()
+
+	if err := ctrl.SendText("should not send", true); err == nil {
+		t.Fatal("SendText must reject transport whose Mode() != Prefs.BackendMode")
+	}
+	cloudFake.mu.Lock()
+	gotTexts := len(cloudFake.texts)
+	cloudFake.mu.Unlock()
+	if gotTexts != 0 {
+		t.Fatalf("mismatched transport received %d texts, want 0", gotTexts)
+	}
+	snap := ctrl.Snapshot()
+	if snap.LastSendError == "" || !strings.Contains(snap.LastSendError, "后端模式已切换") {
+		t.Fatalf("expected mode mismatch LastSendError, got %q", snap.LastSendError)
+	}
+	if len(snap.Messages) != 0 {
+		t.Fatalf("mode mismatch precheck failure must not append message, got %+v", snap.Messages)
+	}
+}
+
+func TestSwitchBackendModeCloudRequiresLogin(t *testing.T) {
+	ctrl := NewAppController(ControllerOptions{KV: &memKV{}, DataDir: t.TempDir()})
+	defer ctrl.Close()
+	ctrl.Prefs.Update(func(p *AppPrefs) { p.BackendMode = backend.ModeLocal })
+
+	if err := ctrl.SwitchBackendMode(context.Background(), backend.ModeCloud); err != nil {
+		t.Fatalf("SwitchBackendMode(ModeCloud) while logged out returned err: %v", err)
+	}
+	if got := ctrl.Prefs.Get().BackendMode; got != backend.ModeCloud {
+		t.Fatalf("Prefs.BackendMode = %q, want %q", got, backend.ModeCloud)
+	}
+	ctrl.mu.RLock()
+	tr := ctrl.transport
+	conn := ctrl.connection
+	ctrl.mu.RUnlock()
+	if tr != nil || conn == wsclient.StateConnected {
+		t.Fatalf("unauthenticated switch to cloud must stay disconnected: tr=%v conn=%s", tr, conn)
+	}
+}
+
+func TestLateEventsFromDisconnectedTransportIgnored(t *testing.T) {
+	ctrl := NewAppController(ControllerOptions{KV: &memKV{}, DataDir: t.TempDir()})
+	defer ctrl.Close()
+
+	fakeA := newFakeTransport()
+	if err := ctrl.attachAndConnect(context.Background(), fakeA, backend.ConnectConfig{Mode: backend.ModeCloud}); err != nil {
+		t.Fatalf("attach fakeA: %v", err)
+	}
+	fakeA.events <- backend.RealtimeEvent{Kind: backend.EventState, State: wsclient.StateConnected}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && ctrl.Snapshot().Connection != wsclient.StateConnected {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ctrl.Snapshot().Connection != wsclient.StateConnected {
+		t.Fatalf("expected Connected from fakeA, got %s", ctrl.Snapshot().Connection)
+	}
+
+	ctrl.Disconnect()
+
+	fakeB := newFakeTransport()
+	if err := ctrl.attachAndConnect(context.Background(), fakeB, backend.ConnectConfig{Mode: backend.ModeCloud}); err != nil {
+		t.Fatalf("attach fakeB: %v", err)
+	}
+	fakeB.events <- backend.RealtimeEvent{Kind: backend.EventState, State: wsclient.StateConnected}
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && ctrl.Snapshot().Connection != wsclient.StateConnected {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Late events from stale transport A must not mutate controller connection state.
+	fakeA.events <- backend.RealtimeEvent{Kind: backend.EventState, State: wsclient.StateClosed}
+	fakeA.events <- backend.RealtimeEvent{Kind: backend.EventState, State: wsclient.StateFailed}
+	// Also test direct stale-seq call simulating a racing handleRealtimeEventForSeq from A.
+	ctrl.handleRealtimeEventForSeq(1, backend.RealtimeEvent{Kind: backend.EventState, State: wsclient.StateClosed})
+
+	time.Sleep(60 * time.Millisecond)
+	if got := ctrl.Snapshot().Connection; got != wsclient.StateConnected {
+		t.Fatalf("stale transport A mutated controller connection to %s, want Connected", got)
+	}
+}
+
+func TestStreamingTTSEventsKeepTimeoutProtection(t *testing.T) {
+	origAwait := awaitingReplyFuse
+	origStream := streamIdleFuse
+	awaitingReplyFuse = 80 * time.Millisecond
+	streamIdleFuse = 80 * time.Millisecond
+	defer func() {
+		awaitingReplyFuse = origAwait
+		streamIdleFuse = origStream
+	}()
+
+	ctrl := NewAppController(ControllerOptions{KV: &memKV{}, DataDir: t.TempDir()})
+	defer ctrl.Close()
+	ctrl.Prefs.Update(func(p *AppPrefs) { p.BackendMode = backend.ModeLocal })
+
+	ft := newFakeTransport()
+	ft.mode = backend.ModeLocal
+	ctrl.mu.Lock()
+	ctrl.transport = ft
+	ctrl.connection = wsclient.StateConnected
+	ctrl.mu.Unlock()
+
+	// 1. Stream starts -> sentence_start -> Reconnecting -> stall exceeds streamIdleFuse -> must fail & exit Speaking.
+	if err := ctrl.SendText("stream stall test", true); err != nil {
+		t.Fatalf("SendText: %v", err)
+	}
+	ctrl.handleRealtimeEvent(backend.RealtimeEvent{Kind: backend.EventTTS, TTSState: "start"})
+	ctrl.handleRealtimeEvent(backend.RealtimeEvent{Kind: backend.EventTTS, TTSState: "sentence_start", Text: "半句"})
+	ctrl.handleRealtimeEvent(backend.RealtimeEvent{Kind: backend.EventState, State: wsclient.StateReconnecting})
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if !ctrl.Snapshot().Speaking {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	snap := ctrl.Snapshot()
+	if snap.Speaking {
+		t.Fatal("stalled stream must exit Speaking state after streamIdleFuse")
+	}
+	if !strings.Contains(snap.LastSendError, "中断") && !strings.Contains(snap.LastSendError, "超时") {
+		t.Fatalf("expected interruption/timeout error in LastSendError, got %q", snap.LastSendError)
+	}
+	last := snap.Messages[len(snap.Messages)-1]
+	if last.Role != "assistant" || last.Pending || !last.Failed {
+		t.Fatalf("pending assistant bubble must be marked Failed after stream stall, got %+v", last)
+	}
+	ctrl.mu.RLock()
+	tmr := ctrl.awaitTimer
+	ctrl.mu.RUnlock()
+	if tmr != nil {
+		t.Fatal("awaitTimer must be nil after timeout")
+	}
+
+	// Subsequent EventReady must NOT resurrect speaking or the failed bubble.
+	ctrl.handleRealtimeEvent(backend.RealtimeEvent{Kind: backend.EventReady, SessionID: "s-new"})
+	snap = ctrl.Snapshot()
+	if snap.Speaking || snap.AwaitingReply {
+		t.Fatalf("EventReady must not resurrect Speaking/AwaitingReply: speaking=%v awaiting=%v", snap.Speaking, snap.AwaitingReply)
+	}
+	last = snap.Messages[len(snap.Messages)-1]
+	if last.Pending || !last.Failed {
+		t.Fatalf("EventReady must not resurrect failed bubble, got %+v", last)
+	}
+
+	// 2. Repeated sentence_start keeps renewing the stream idle timer without timing out; then stopping times out.
+	// 循环按墙钟时间续期 160ms（约 2x fuse=80ms）：即使宿主机调度有抖动，只要每次续期间隔未超过 fuse 就不会超时；
+	// 停止续期后在 3x fuse 的宽限内必须自动退出 Speaking 并标记气泡 Failed。
+	ctrl.mu.Lock()
+	ctrl.connection = wsclient.StateConnected
+	ctrl.mu.Unlock()
+	if err := ctrl.SendText("stream renew test", true); err != nil {
+		t.Fatalf("SendText renew: %v", err)
+	}
+	ctrl.handleRealtimeEvent(backend.RealtimeEvent{Kind: backend.EventTTS, TTSState: "start"})
+	renewEnd := time.Now().Add(160 * time.Millisecond)
+	for time.Now().Before(renewEnd) {
+		time.Sleep(10 * time.Millisecond)
+		ctrl.handleRealtimeEvent(backend.RealtimeEvent{Kind: backend.EventTTS, TTSState: "sentence_start", Text: "续期"})
+		snap = ctrl.Snapshot()
+		if !snap.Speaking && time.Now().After(renewEnd) {
+			t.Fatalf("stream timed out prematurely at %v despite active sentence_start renewals", time.Now())
+		}
+	}
+	// 停止续期后必须在 streamIdleFuse 内自动超时并退出 Speaking（允许调度余量）。
+	stoppedAt := time.Now()
+	waitLimit := stoppedAt.Add(streamIdleFuse*3 + 200*time.Millisecond)
+	for ctrl.Snapshot().Speaking && time.Now().Before(waitLimit) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if time.Since(stoppedAt) < streamIdleFuse/2 {
+		t.Fatalf("stream exited Speaking too early (%v after last renewal)", time.Since(stoppedAt))
+	}
+	snap = ctrl.Snapshot()
+	if snap.Speaking {
+		t.Fatal("stream must time out after sentence_start events stop")
+	}
+	last = snap.Messages[len(snap.Messages)-1]
+	if last.Pending || !last.Failed {
+		t.Fatalf("pending bubble must be marked Failed after stream stops, got %+v", last)
+	}
+
+	// 3. EventGoodbye clears speaking/awaitingReply and marks pending bubble Failed.
+	if err := ctrl.SendText("goodbye test", true); err != nil {
+		t.Fatalf("SendText goodbye: %v", err)
+	}
+	ctrl.handleRealtimeEvent(backend.RealtimeEvent{Kind: backend.EventTTS, TTSState: "start"})
+	ctrl.handleRealtimeEvent(backend.RealtimeEvent{Kind: backend.EventTTS, TTSState: "sentence_start", Text: "未完"})
+	ctrl.handleRealtimeEvent(backend.RealtimeEvent{Kind: backend.EventGoodbye, Text: "bye"})
+	snap = ctrl.Snapshot()
+	if snap.Speaking || snap.AwaitingReply {
+		t.Fatalf("EventGoodbye must clear Speaking & AwaitingReply: %+v", snap)
+	}
+	last = snap.Messages[len(snap.Messages)-1]
+	if last.Role != "assistant" || last.Pending || !last.Failed {
+		t.Fatalf("EventGoodbye must mark pending bubble Failed, got %+v", last)
+	}
+	if snap.LastSendError == "" {
+		t.Fatal("EventGoodbye during active reply must populate LastSendError")
+	}
+}
+
+func TestVideoSessionOrderStartFramesStopWithoutQueueReplay(t *testing.T) {
+	ctrl := NewAppController(ControllerOptions{KV: &memKV{}, DataDir: t.TempDir()})
+	defer ctrl.Close()
+
+	ft := newFakeTransport()
+	ft.mode = backend.ModeCloud
+	if err := ctrl.attachAndConnect(context.Background(), ft, backend.ConnectConfig{Mode: backend.ModeCloud}); err != nil {
+		t.Fatalf("attachAndConnect: %v", err)
+	}
+	ctrl.handleRealtimeEvent(backend.RealtimeEvent{Kind: backend.EventState, State: wsclient.StateConnected})
+
+	// 1. Connected lifecycle: Begin -> start, SendFrame -> 1 frame, End -> stop (idempotent), post-End SendFrame ignored.
+	vs := ctrl.BeginVideoSession()
+	if !vs.Active() {
+		t.Fatal("VideoSession should be active immediately when connected")
+	}
+	ft.mu.Lock()
+	if len(ft.controls) != 1 || ft.controls[0] != "start" {
+		ft.mu.Unlock()
+		t.Fatalf("expected controls=[start], got %v", ft.controls)
+	}
+	ft.mu.Unlock()
+
+	vs.SendFrame(1, 1000, []byte{0xff, 0xd8, 0x01})
+	vs.End()
+	vs.End() // idempotent
+	vs.SendFrame(2, 2000, []byte{0xff, 0xd8, 0x02})
+
+	ft.mu.Lock()
+	if len(ft.controls) != 2 || ft.controls[0] != "start" || ft.controls[1] != "stop" {
+		ft.mu.Unlock()
+		t.Fatalf("expected controls=[start stop], got %v", ft.controls)
+	}
+	if len(ft.frames) != 1 {
+		ft.mu.Unlock()
+		t.Fatalf("expected 1 frame before End and 0 after, got %d", len(ft.frames))
+	}
+	ft.controls = nil
+	ft.frames = nil
+	ft.videoOrder = nil
+	ft.mu.Unlock()
+
+	// 2. Begin while Connecting -> deferred start; Connected -> auto start; Reconnecting -> paused; Connected -> re-start.
+	ctrl.handleRealtimeEvent(backend.RealtimeEvent{Kind: backend.EventState, State: wsclient.StateConnecting})
+	vs2 := ctrl.BeginVideoSession()
+	if vs2.Active() {
+		t.Fatal("VideoSession must not be active while Connecting")
+	}
+	vs2.SendFrame(1, 1000, []byte{0xff, 0xd8})
+	ft.mu.Lock()
+	if len(ft.controls) != 0 || len(ft.frames) != 0 {
+		ft.mu.Unlock()
+		t.Fatalf("no start/frames should be sent while Connecting: controls=%v frames=%d", ft.controls, len(ft.frames))
+	}
+	ft.mu.Unlock()
+
+	// Transition to Connected -> auto sends start, frames now pass.
+	ctrl.handleRealtimeEvent(backend.RealtimeEvent{Kind: backend.EventState, State: wsclient.StateConnected})
+	if !vs2.Active() {
+		t.Fatal("VideoSession should become active upon EventState(Connected)")
+	}
+	vs2.SendFrame(2, 2000, []byte{0xff, 0xd8})
+
+	// Transition to Reconnecting -> becomes inactive, frames dropped; back to Connected -> re-sends start.
+	ctrl.handleRealtimeEvent(backend.RealtimeEvent{Kind: backend.EventState, State: wsclient.StateReconnecting})
+	if vs2.Active() {
+		t.Fatal("VideoSession should pause (inactive) during Reconnecting")
+	}
+	vs2.SendFrame(3, 3000, []byte{0xff, 0xd8})
+	ctrl.handleRealtimeEvent(backend.RealtimeEvent{Kind: backend.EventState, State: wsclient.StateConnected})
+	if !vs2.Active() {
+		t.Fatal("VideoSession should re-activate upon returning to Connected")
+	}
+	vs2.SendFrame(4, 4000, []byte{0xff, 0xd8})
+	vs2.End()
+
+	ft.mu.Lock()
+	if len(ft.controls) != 3 || ft.controls[0] != "start" || ft.controls[1] != "start" || ft.controls[2] != "stop" {
+		ft.mu.Unlock()
+		t.Fatalf("expected controls=[start start stop], got %v", ft.controls)
+	}
+	if len(ft.frames) != 2 || ft.frames[0].idx != 2 || ft.frames[1].idx != 4 {
+		ft.mu.Unlock()
+		t.Fatalf("expected frames [2, 4], got %+v", ft.frames)
+	}
+	ft.controls = nil
+	ft.frames = nil
+	ft.videoOrder = nil
+	ft.videoFrameDelay = 50 * time.Millisecond
+	ft.mu.Unlock()
+
+	// 3. Concurrency: slow SendVideoFrame (50ms) racing with End() -> strict start, frame*, stop; zero frames after stop.
+	vs3 := ctrl.BeginVideoSession()
+	var stopFeed atomic.Bool
+	var wg sync.WaitGroup
+	for g := range 3 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 6 && !stopFeed.Load(); i++ {
+				vs3.SendFrame(worker*100+i, time.Now().UnixMilli(), []byte{0xff, 0xd8})
+			}
+		}(g)
+	}
+	time.Sleep(25 * time.Millisecond)
+	vs3.End()
+	ft.mu.Lock()
+	countAtEnd := len(ft.frames)
+	ft.mu.Unlock()
+
+	time.Sleep(100 * time.Millisecond)
+	stopFeed.Store(true)
+	wg.Wait()
+
+	ft.mu.Lock()
+	countAfterWait := len(ft.frames)
+	order := append([]string(nil), ft.videoOrder...)
+	ft.mu.Unlock()
+
+	if countAfterWait != countAtEnd {
+		t.Fatalf("frames increased after End(): atEnd=%d after100ms=%d order=%v", countAtEnd, countAfterWait, order)
+	}
+	if len(order) < 2 || order[0] != "start" || order[len(order)-1] != "stop" {
+		t.Fatalf("expected order start, frame*, stop; got %v", order)
+	}
+	for i := 1; i < len(order)-1; i++ {
+		if order[i] != "frame" {
+			t.Fatalf("unexpected control %q inside frame sequence: %v", order[i], order)
+		}
+	}
+}
+
+// TestSkinStoreStaleSyncDoesNotOverrideNewerSelect 验证 B1 的请求代际：较早发出、较晚返回的
+// Sync 响应不得覆盖之后的手动 Select；登出后的 ResetForAccount 使在途响应失效且回到默认皮肤。
+func TestSkinStoreStaleSyncDoesNotOverrideNewerSelect(t *testing.T) {
+	syncStarted := make(chan struct{}, 1)
+	releaseSync := make(chan struct{})
+	var syncRequests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/skin-config":
+			if syncRequests.Add(1) == 1 {
+				syncStarted <- struct{}{}
+				<-releaseSync
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "ok",
+				"data": map[string]any{"current": "christmas", "effective": "christmas", "skinVersion": 9},
+			})
+		case "/api/skin-config/selection":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "ok",
+				"data": map[string]any{"current": "default", "effective": "default", "skinVersion": 10},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	kv := &memKV{}
+	api := cloudapi.NewClient(srv.URL, srv.Client())
+	store := NewSkinStore(api, kv)
+
+	// 1. 发出 Sync（服务端返回 christmas）并阻塞在响应前。
+	syncDone := make(chan struct{})
+	go func() {
+		store.Sync(context.Background())
+		close(syncDone)
+	}()
+	<-syncStarted
+
+	// 2. 用户在 Sync 在途时手动选择 default：Select 后到达，序号更新。
+	if err := store.Select(context.Background(), stage.SkinDefault, true); err != nil {
+		t.Fatalf("Select(default): %v", err)
+	}
+	if store.Current() != stage.SkinDefault || store.Version() != 10 {
+		t.Fatalf("after Select: skin=%q ver=%d, want default/10", store.Current(), store.Version())
+	}
+
+	// 3. 放行旧 Sync 响应（christmas/9）：必须被丢弃。
+	close(releaseSync)
+	<-syncDone
+	if store.Current() != stage.SkinDefault || store.Version() != 10 {
+		t.Fatalf("stale Sync overwrote newer Select: skin=%q ver=%d, want default/10", store.Current(), store.Version())
+	}
+	if raw, _ := kv.GetString(storageSkinChoice); raw != string(stage.SkinDefault) {
+		t.Fatalf("KV skin choice = %q, want default", raw)
+	}
+
+	// 4. 同一账号内的普通 Sync 仍可提交（无更新的 Select）。
+	store.Sync(context.Background())
+	if store.Current() != stage.SkinChristmas || store.Version() != 9 {
+		t.Fatalf("fresh Sync should commit: skin=%q ver=%d, want christmas/9", store.Current(), store.Version())
+	}
+
+	// 5. 登出后 ResetForAccount：回到默认皮肤，且之前的登录皮肤不泄漏给下一个账号。
+	var changes []stage.SkinID
+	store.SetOnChange(func(sk stage.SkinID) { changes = append(changes, sk) })
+	store.ResetForAccount()
+	if store.Current() != stage.SkinDefault {
+		t.Fatalf("after ResetForAccount skin=%q, want default", store.Current())
+	}
+	if len(changes) != 1 || changes[0] != stage.SkinDefault {
+		t.Fatalf("ResetForAccount onChange = %v, want [default]", changes)
+	}
+}
+
+// TestPersistedSessionSurvivesLateGuest401 复现真窗口里观测到的现象：guest 401 不得把持久登录态判为过期。
+func TestPersistedSessionSurvivesLateGuest401(t *testing.T) {
+	var release = make(chan struct{})
+	hit := make(chan struct{}, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/model-pricing/list" && r.Header.Get("Authorization") == "" {
+			select {
+			case hit <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+			case <-time.After(2 * time.Second):
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 401, "msg": "unauthorized", "data": nil})
+	}))
+	defer srv.Close()
+
+	kv := &memKV{m: map[string]string{"token": "tok-persisted"}}
+	ctrl := NewAppController(ControllerOptions{KV: kv, DataDir: t.TempDir()})
+	defer ctrl.Close()
+	ctrl.Prefs.Update(func(p *AppPrefs) { p.ManagerBaseURL = srv.URL })
+
+	// 清空 token 模拟「访客请求在登录前发出」：直接置空 token 后发起请求（gen 为 0）。
+	ctrl.mu.Lock()
+	ctrl.Auth.mu.Lock()
+	tok := ctrl.Auth.token
+	ctrl.Auth.token = ""
+	ctrl.Auth.mu.Unlock()
+	ctrl.mu.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		_, err := ctrl.API.ModelPricingList(context.Background(), "LLM")
+		done <- err
+	}()
+	select {
+	case <-hit:
+	case <-time.After(2 * time.Second):
+	}
+	// 请求发出（无 token）后用户恢复登录态（Simulate SetSession 或 hydrate 恢复）：
+	ctrl.Auth.mu.Lock()
+	ctrl.Auth.token = tok
+	ctrl.Auth.mu.Unlock()
+	ctrl.Auth.SetSession(&cloudapi.LoginResponse{Token: "tok-new", UserID: "9"})
+	close(release)
+	<-done
+	if !ctrl.Auth.IsLoggedIn() {
+		t.Fatal("late guest 401 must not log out the newly signed-in session")
+	}
+	for _, toast := range ctrl.Snapshot().Toasts {
+		if strings.Contains(toast.Text, "登录已过期") {
+			t.Fatalf("unexpected session-expired toast: %+v", toast)
+		}
+	}
+	if _, ok := kv.GetString(storageLastLogout); ok {
+		t.Fatalf("lastLogoutAt must not be written by a guest 401, got %q", kv.m[storageLastLogout])
 	}
 }

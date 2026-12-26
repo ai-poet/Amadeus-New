@@ -47,7 +47,12 @@ func TestEnvelopeHTTP200BusinessErrorAnd401(t *testing.T) {
 	c := NewClient(srv.URL+"/xiaozhi", srv.Client())
 	tok := "bad"
 	c.SetTokenProvider(func() string { return tok })
-	c.SetHandlers(func() { unauthCount.Add(1) }, func(m string) { lastErr = m })
+	c.SetAuthGenerationProvider(func() uint64 { return 1 })
+	c.SetHandlers(func(gen uint64) {
+		if gen == 1 {
+			unauthCount.Add(1)
+		}
+	}, func(m string) { lastErr = m })
 
 	// 401 inside HTTP 200 envelope triggers onUnauthorized
 	if _, err := c.UserInfo(context.Background()); err == nil {
@@ -121,5 +126,71 @@ func TestDefaultProductionEndpoints(t *testing.T) {
 	c := NewClient("", nil)
 	if c.BaseURL() != "https://cyberspirit.io/xiaozhi" {
 		t.Fatalf("NewClient default BaseURL = %q, want production URL", c.BaseURL())
+	}
+}
+
+func TestEmitUnauthorizedForGenerationGating(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 401, "msg": "unauthorized", "data": nil})
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL+"/xiaozhi", srv.Client())
+
+	var gotGens []uint64
+	c.SetHandlers(func(gen uint64) {
+		gotGens = append(gotGens, gen)
+	}, nil)
+
+	// 1. Guest (no token): gen=0 must never trigger onUnauthorized.
+	if _, err := c.UserInfo(context.Background()); err == nil {
+		t.Fatal("expected 401 error for guest")
+	}
+	if len(gotGens) != 0 {
+		t.Fatalf("guest 401 must not emit unauthorized, got %v", gotGens)
+	}
+
+	// 2. Token set without generation provider: gen=0 must not trigger onUnauthorized.
+	tok := "tok-1"
+	c.SetTokenProvider(func() string { return tok })
+	if _, err := c.UserInfo(context.Background()); err == nil {
+		t.Fatal("expected 401 error without generation provider")
+	}
+	if len(gotGens) != 0 {
+		t.Fatalf("401 without generation provider must not emit unauthorized, got %v", gotGens)
+	}
+
+	// 3. With generation provider: reports exact generation used at request time; IgnoreAuth still gen=0.
+	var gen atomic.Uint64
+	gen.Store(7)
+	c.SetAuthGenerationProvider(gen.Load)
+
+	if _, _, err := c.GetBytes(context.Background(), "/user/captcha", nil, true); err == nil {
+		t.Fatal("expected 401 error for IgnoreAuth GetBytes")
+	}
+	if len(gotGens) != 0 {
+		t.Fatalf("IgnoreAuth request must not emit unauthorized, got %v", gotGens)
+	}
+
+	if _, _, err := c.GetBytes(context.Background(), "/user/info", nil, false); err == nil {
+		t.Fatal("expected 401 error for authenticated GetBytes")
+	}
+	if len(gotGens) != 1 || gotGens[0] != 7 {
+		t.Fatalf("expected unauthorized callback for gen 7, got %v", gotGens)
+	}
+
+	// 4. UploadMultipart passes captured generation on 401.
+	gen.Store(9)
+	if err := c.UploadMultipart(context.Background(), UploadOptions{
+		Endpoint: "/user/avatar",
+		FileName: "a.png",
+		FileData: []byte("png"),
+	}, nil); err == nil {
+		t.Fatal("expected 401 error for UploadMultipart")
+	}
+	if len(gotGens) != 2 || gotGens[1] != 9 {
+		t.Fatalf("expected unauthorized callback for gen 9, got %v", gotGens)
 	}
 }

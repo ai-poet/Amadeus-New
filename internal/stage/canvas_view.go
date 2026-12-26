@@ -52,16 +52,18 @@ func (c *AssetImageCache) Load(path string) error {
 	if cx != nil && !cx.Disposed() {
 		cx.Post(func() {
 			release := cx.KeepImage(src)
+			var toRelease func()
 			c.mu.Lock()
 			if _, still := c.sources[path]; still && c.gen[path] == loadGen {
-				if prev := c.keepers[path]; prev != nil {
-					prev()
-				}
+				toRelease = c.keepers[path]
 				c.keepers[path] = release
-			} else if release != nil {
-				release()
+			} else {
+				toRelease = release
 			}
 			c.mu.Unlock()
+			if toRelease != nil {
+				toRelease()
+			}
 		})
 	}
 	return nil
@@ -90,10 +92,18 @@ func (c *AssetImageCache) TrimAll() {
 		}
 		delete(c.keepers, k)
 	}
+	// 清空 sources 并递增所有已记录路径的代际 gen，确保 TrimAll 前已 Post 但尚未执行的
+	// KeepImage 回调立即自我释放，且后续 Load(path) 会按需重新 pin。
+	for k := range c.sources {
+		delete(c.sources, k)
+	}
+	for k := range c.gen {
+		c.gen[k]++
+	}
 	cx := c.cx
 	c.mu.Unlock()
 
-	if cx != nil && !cx.Disposed() {
+	if len(rels) > 0 && cx != nil && !cx.Disposed() {
 		cx.Post(func() {
 			for _, rel := range rels {
 				rel()
@@ -328,22 +338,37 @@ type CanvasViewProps struct {
 	Cache        *AssetImageCache
 	Background   func() string
 	SingingLevel func() float64
-	OnPress      func(core.PressEvent)
-	TestID       string
+	// Active 指示当前 Canvas 是否处于前台活跃态（nil 视为始终活跃）。
+	// 多个页面共享同一 Engine 时，非活跃页面停止排 RAF、不调用 Tick、不重绘，避免双时钟重复推进。
+	Active  func() bool
+	OnPress func(core.PressEvent)
+	TestID  string
 }
 
 // CanvasView renders the background image + 4-layer sprite stage + singing overlay
-// driven by cx.RequestAnimationFrame (0 FPS when idle / backgrounded).
+// driven by cx.RequestAnimationFrame with graded frame rates:
+//   - 淡入淡出 / 说话摇摆 / 唱歌特效：全帧率每显示帧推进（AnimationIntervalMS()==0）
+//   - 仅呼吸微摆：按 AnimationIntervalMS() (~50ms / 20fps) 节流跳过中间帧，Tick 仍传入真实帧间隔
+//   - 静止 / ReduceMotion（无淡入）/ 后台 / 非活跃：0 FPS 停止 RAF
 func CanvasView(cx *core.Scope, props CanvasViewProps) core.Node {
 	tickSig := core.NewSignal(cx, uint64(0))
 	elapsedSec := 0.0
-	lastAt := time.Time{}
+	lastTickAt := time.Time{}
+	pendingRedraw := false
+	activeNow := false
+	var lastEng *Engine
 
 	// Animate whenever the window is visible (Active or Inactive); pause only in Background.
 	// Desktop windows without OS focus (and headless Xvfb windows without a WM) report LifecycleInactive
 	// while still visible on screen — pausing there froze crossfades mid-transition.
 	isVisible := func() bool {
 		return cx.Env().Lifecycle() != core.LifecycleBackground
+	}
+	isActive := func() bool {
+		if props.Active == nil {
+			return true
+		}
+		return props.Active()
 	}
 
 	var stopRAF func()
@@ -358,22 +383,36 @@ func CanvasView(cx *core.Scope, props CanvasViewProps) core.Node {
 		cx.Run(func() {
 			stopRAF = cx.RequestAnimationFrame(func(at time.Time) {
 				stopRAF = nil
+				if !isActive() || !isVisible() {
+					return
+				}
 				eng := props.Engine()
 				if eng == nil {
 					return
 				}
+				// 分级帧率节流：仅呼吸微摆时距上次 Tick 不足 interval 则跳过本次 Tick 与重绘，
+				// 仍继续排下一个 RAF 等待到达间隔；一旦切入 fade/说话等高帧率状态 interval 归零立即全速推进。
+				if intervalMS := eng.AnimationIntervalMS(); intervalMS > 0 && !lastTickAt.IsZero() {
+					gap := at.Sub(lastTickAt)
+					if gap >= 0 && gap < time.Duration(intervalMS*float64(time.Millisecond)) {
+						if eng.NeedsAnimation() && isActive() && isVisible() {
+							schedule()
+						}
+						return
+					}
+				}
 				dt := 16.67
-				if !lastAt.IsZero() {
-					d := at.Sub(lastAt).Seconds() * 1000.0
-					if d > 0 && d < 100 {
+				if !lastTickAt.IsZero() {
+					d := at.Sub(lastTickAt).Seconds() * 1000.0
+					if d > 0 && d < 250 {
 						dt = d
 					}
 				}
-				lastAt = at
+				lastTickAt = at
 				elapsedSec += dt / 1000.0
 				eng.Tick(dt)
 				tickSig.Set(tickSig.GetUntracked() + 1)
-				if eng.NeedsAnimation() && isVisible() {
+				if eng.NeedsAnimation() && isActive() && isVisible() {
 					schedule()
 				}
 			})
@@ -389,9 +428,15 @@ func CanvasView(cx *core.Scope, props CanvasViewProps) core.Node {
 			stopRAF()
 			stopRAF = nil
 		}
+		// 无条件读取全部响应式依赖，保证 Engine / Active / Lifecycle / ReduceMotion 任一变化都触发 Effect。
 		eng := props.Engine()
+		active := isActive()
 		visible := isVisible()
+		reduced := cx.Env().ReduceMotion()
+		wasActive := activeNow
+		activeNow = active
 		if eng != nil {
+			eng.SetReducedMotion(reduced)
 			unsubDirty = eng.AddOnDirty(func() {
 				if cx.Disposed() {
 					return
@@ -400,18 +445,33 @@ func CanvasView(cx *core.Scope, props CanvasViewProps) core.Node {
 					if cx.Disposed() {
 						return
 					}
+					if !activeNow {
+						pendingRedraw = true
+						return
+					}
+					pendingRedraw = false
 					tickSig.Set(tickSig.GetUntracked() + 1)
 					if stopRAF == nil && eng.NeedsAnimation() && isVisible() {
-						lastAt = time.Time{}
+						lastTickAt = time.Time{}
 						schedule()
 					}
 				})
 			})
-			// Force an immediate redraw when the Engine instance changes (e.g. skin swap).
-			tickSig.Set(tickSig.GetUntracked() + 1)
+			if !active {
+				lastEng = eng
+				return
+			}
+			// 首次激活、引擎切换、从非活跃恢复或存在积压 dirty 时，立即强制重绘。
+			if eng != lastEng || !wasActive || pendingRedraw {
+				pendingRedraw = false
+				tickSig.Set(tickSig.GetUntracked() + 1)
+			}
+			lastEng = eng
+		} else {
+			lastEng = nil
 		}
-		if eng != nil && visible && eng.NeedsAnimation() {
-			lastAt = time.Time{}
+		if eng != nil && active && visible && eng.NeedsAnimation() {
+			lastTickAt = time.Time{}
 			schedule()
 		}
 	})
@@ -459,6 +519,9 @@ func CanvasView(cx *core.Scope, props CanvasViewProps) core.Node {
 			Bottom:   core.Pt(0),
 		},
 		OnLayout: func(b core.Bounds) {
+			if !activeNow {
+				return
+			}
 			if eng := props.Engine(); eng != nil && b.Size.Width > 0 && b.Size.Height > 0 {
 				eng.Resize(float64(b.Size.Width), float64(b.Size.Height))
 			}
@@ -470,7 +533,7 @@ func CanvasView(cx *core.Scope, props CanvasViewProps) core.Node {
 				return
 			}
 			snap := eng.Snapshot()
-			if math.Abs(snap.ViewportW-float64(size.Width)) > 0.5 || math.Abs(snap.ViewportH-float64(size.Height)) > 0.5 {
+			if activeNow && (math.Abs(snap.ViewportW-float64(size.Width)) > 0.5 || math.Abs(snap.ViewportH-float64(size.Height)) > 0.5) {
 				eng.Resize(float64(size.Width), float64(size.Height))
 				snap = eng.Snapshot()
 			}

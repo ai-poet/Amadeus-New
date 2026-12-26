@@ -44,6 +44,9 @@ const (
 	SwayMaxRad   = 0.008
 	SwayMaxX     = 2.0
 	SwayDecayMS  = 300.0
+
+	// BreathingIntervalMS 是仅呼吸微摆活跃时的建议帧间隔（约 20fps），用于降低空闲 CPU 占用。
+	BreathingIntervalMS = 50.0
 )
 
 // EmotionPosePool maps each bare expression to its 3 layered poses in descending fit order (54 poses total).
@@ -231,8 +234,9 @@ type Engine struct {
 	eye        EyeState
 	mouthState MouthState
 
-	breathing bool
-	autoBlink bool
+	breathing     bool
+	autoBlink     bool
+	reducedMotion bool
 
 	nowFn         func() time.Time
 	defaultRandom func() float64
@@ -255,12 +259,16 @@ type Engine struct {
 	mouthOffset   Vec2
 	mouthFadeBack *Vec2
 
-	version      uint64
-	mouthVersion uint64
-	eyeVersion   uint64
+	version        uint64
+	mouthVersion   uint64
+	eyeVersion     uint64
+	frameCount     uint64
+	pendingPoseEye bool
 
-	loaded    map[string]struct{}
-	destroyed bool
+	loaded         map[string]struct{}
+	inFlight       map[string]int
+	pendingDestroy map[string]struct{}
+	destroyed      bool
 
 	blinkTimer    *time.Timer
 	idlePoseTimer *time.Timer
@@ -340,6 +348,8 @@ func NewEngine(opts EngineOptions) *Engine {
 		poseCursor:      map[string]int{},
 		lastEmotionPick: map[string]string{},
 		loaded:          map[string]struct{}{},
+		inFlight:        map[string]int{},
+		pendingDestroy:  map[string]struct{}{},
 		dirtyListeners:  map[int]func(){},
 	}
 	e.underlay.Transform.ScaleX, e.underlay.Transform.ScaleY = unit, unit
@@ -613,7 +623,7 @@ func spriteURL(baseURL, expression, file string) string {
 }
 
 func (e *Engine) acquireTextureLocked(path string) {
-	if path == "" {
+	if path == "" || e.destroyed {
 		return
 	}
 	if _, ok := e.loaded[path]; !ok {
@@ -621,6 +631,25 @@ func (e *Engine) acquireTextureLocked(path string) {
 		globalStageMu.Lock()
 		globalTexRefs[path]++
 		globalStageMu.Unlock()
+	}
+}
+
+func releaseGlobalTexture(path string, loader TextureLoader) {
+	if path == "" {
+		return
+	}
+	unload := false
+	globalStageMu.Lock()
+	left := globalTexRefs[path] - 1
+	if left > 0 {
+		globalTexRefs[path] = left
+	} else {
+		delete(globalTexRefs, path)
+		unload = true
+	}
+	globalStageMu.Unlock()
+	if unload && loader != nil {
+		loader.Unload(path)
 	}
 }
 
@@ -634,9 +663,34 @@ func (e *Engine) loadTexture(path string) error {
 		return nil
 	}
 	e.acquireTextureLocked(path)
+	e.inFlight[path]++
 	loader := e.loader
 	e.mu.Unlock()
-	return loader.Load(path)
+
+	err := loader.Load(path)
+
+	releaseAfterDestroy := false
+	e.mu.Lock()
+	e.inFlight[path]--
+	if e.inFlight[path] <= 0 {
+		delete(e.inFlight, path)
+		if e.destroyed {
+			if _, pending := e.pendingDestroy[path]; pending {
+				delete(e.pendingDestroy, path)
+				releaseAfterDestroy = true
+			}
+		}
+	}
+	e.mu.Unlock()
+
+	if releaseAfterDestroy {
+		releaseGlobalTexture(path, loader)
+	}
+	return err
+}
+
+func (e *Engine) headFadingLocked() bool {
+	return e.head.IsFading() || (e.fade != nil && containsLayer(e.fade.layers, e.head))
 }
 
 type layerWrite struct {
@@ -646,6 +700,8 @@ type layerWrite struct {
 
 func (e *Engine) swapGroupLocked(writes []layerWrite, durMS float64) {
 	e.commitFadeLocked()
+	// 新切换组作废旧淡出阶段遗留的待应用 pose 闭眼补丁。
+	e.pendingPoseEye = false
 	var faded []*FadeLayer
 	for _, w := range writes {
 		if durMS > 0 && w.layer.FadeTo(w.path) {
@@ -676,6 +732,14 @@ func (e *Engine) commitFadeLocked() {
 		}
 		if e.mouth.FrontPath == "" {
 			e.mouth.Visible = false
+		}
+		// pose 淡入稳定后若仍处于闭眼状态且该 pose 拥有闭眼补丁，登记在解锁后补应用。
+		if ClosedEyesEnabled && e.eye == EyeClosed && !e.head.Visible {
+			if src := e.expressionSourceLocked(e.expression); src != nil {
+				if pose, ok := src.entry.Poses[e.pose]; ok && pose.Files.EyesClosed != "" {
+					e.pendingPoseEye = true
+				}
+			}
 		}
 	}
 	e.fade = nil
@@ -1127,24 +1191,76 @@ func (e *Engine) ApplyPose(expression, poseID string) error {
 	e.scalePartsLocked()
 
 	needClosedEyes := ClosedEyesEnabled && e.eye == EyeClosed && eyesClosedFile != ""
+	deferClosedEyes := needClosedEyes && e.headFadingLocked()
+	if deferClosedEyes {
+		// Rig->Pose 淡入期间 head 正承载淡出中的整头 back 层，推迟到 fade 完成时再贴闭眼补丁。
+		e.pendingPoseEye = true
+	}
 	eyeToken := e.eyeVersion
 	e.mu.Unlock()
 
-	if needClosedEyes {
+	if needClosedEyes && !deferClosedEyes {
 		eyePath := spriteURL(baseURL, target, eyesClosedFile)
-		if err := e.loadTexture(eyePath); err == nil {
-			e.mu.Lock()
-			if !e.destroyed && token == e.version && eyeToken == e.eyeVersion && e.eye == EyeClosed {
-				e.head.Commit()
-				e.head.SetTextureNow(eyePath)
-				e.head.Visible = true
-			}
-			e.mu.Unlock()
-		}
+		_ = e.applyPoseEyes(token, eyeToken, eyePath)
 	}
 	_ = e.syncPoseMouth(token)
 	e.notifyDirty()
 	return nil
+}
+
+// applyPoseEyes 加载并在校验形态/眼态代际且 head 不再淡出后应用 pose 闭眼补丁。
+func (e *Engine) applyPoseEyes(formToken, eyeToken uint64, eyePath string) error {
+	if eyePath == "" {
+		return nil
+	}
+	if err := e.loadTexture(eyePath); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	applied := false
+	if !e.destroyed && formToken == e.version && eyeToken == e.eyeVersion &&
+		e.pose != "" && ClosedEyesEnabled && e.eye == EyeClosed && !e.headFadingLocked() {
+		e.head.Commit()
+		e.head.SetTextureNow(eyePath)
+		e.head.Visible = true
+		applied = true
+	}
+	e.mu.Unlock()
+	if applied {
+		e.notifyDirty()
+	}
+	return nil
+}
+
+// applyPendingPoseEyes 在 fade 结束解锁后补应用被推迟的 pose 闭眼补丁。
+func (e *Engine) applyPendingPoseEyes() {
+	e.mu.Lock()
+	if e.destroyed || !e.pendingPoseEye || e.pose == "" || !ClosedEyesEnabled || e.eye != EyeClosed || e.headFadingLocked() {
+		if e.destroyed || e.pose == "" || !ClosedEyesEnabled || e.eye != EyeClosed {
+			e.pendingPoseEye = false
+		}
+		e.mu.Unlock()
+		return
+	}
+	src := e.expressionSourceLocked(e.expression)
+	if src == nil {
+		e.pendingPoseEye = false
+		e.mu.Unlock()
+		return
+	}
+	pose, ok := src.entry.Poses[e.pose]
+	if !ok || pose.Files.EyesClosed == "" {
+		e.pendingPoseEye = false
+		e.mu.Unlock()
+		return
+	}
+	formToken := e.version
+	eyeToken := e.eyeVersion
+	eyePath := spriteURL(src.baseURL, e.expression, pose.Files.EyesClosed)
+	e.pendingPoseEye = false
+	e.mu.Unlock()
+
+	_ = e.applyPoseEyes(formToken, eyeToken, eyePath)
 }
 
 func (e *Engine) syncPoseMouth(formToken uint64) error {
@@ -1361,6 +1477,7 @@ func (e *Engine) SetBreathing(on bool) {
 	e.mu.Lock()
 	e.breathing = on
 	if !on {
+		e.swayEnergy = 0
 		e.underlay.Transform.ScaleX, e.underlay.Transform.ScaleY = e.unit, e.unit
 		e.underlay.Transform.Rotation = 0
 		e.body.Transform.ScaleX, e.body.Transform.ScaleY = e.unit, e.unit
@@ -1374,6 +1491,29 @@ func (e *Engine) SetBreathing(on bool) {
 	}
 	e.mu.Unlock()
 	e.notifyDirty()
+}
+
+// SetReducedMotion 配置减少动态效果开关：开启后仅在淡入淡出期间请求逐帧刷新，
+// 不由呼吸微摆常驻驱动 RAF，且不改动最终静帧姿态。
+func (e *Engine) SetReducedMotion(on bool) {
+	e.mu.Lock()
+	if e.reducedMotion == on {
+		e.mu.Unlock()
+		return
+	}
+	e.reducedMotion = on
+	if on {
+		e.swayEnergy = 0
+	}
+	e.mu.Unlock()
+	e.notifyDirty()
+}
+
+// FrameCount 返回 Tick 实际推进淡入淡出或姿态变换的累计次数（只读）。
+func (e *Engine) FrameCount() uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.frameCount
 }
 
 func (e *Engine) scheduleBlinkLocked() {
@@ -1446,35 +1586,34 @@ func (e *Engine) SetEye(state EyeState) error {
 	token := e.eyeVersion
 	src := e.expressionSourceLocked(e.expression)
 	if e.pose != "" {
+		if state != EyeClosed {
+			e.pendingPoseEye = false
+			if !e.headFadingLocked() {
+				e.head.Visible = false
+			}
+			e.mu.Unlock()
+			e.notifyDirty()
+			return nil
+		}
 		if src != nil {
 			if pose, ok := src.entry.Poses[e.pose]; ok && pose.Files.EyesClosed != "" {
-				if state != EyeClosed {
-					if !e.head.IsFading() {
-						e.head.Visible = false
-					}
+				if e.headFadingLocked() {
+					// head 仍在淡出整头，推迟到 fade 完成时再贴闭眼补丁，不提前 Commit。
+					e.pendingPoseEye = true
 					e.mu.Unlock()
-					e.notifyDirty()
 					return nil
 				}
+				e.pendingPoseEye = false
 				eyePath := spriteURL(src.baseURL, e.expression, pose.Files.EyesClosed)
 				e.mu.Unlock()
-				if err := e.loadTexture(eyePath); err != nil {
-					return err
-				}
-				e.mu.Lock()
-				if !e.destroyed && token == e.eyeVersion && formToken == e.version {
-					e.head.Commit()
-					e.head.SetTextureNow(eyePath)
-					e.head.Visible = true
-				}
-				e.mu.Unlock()
-				e.notifyDirty()
-				return nil
+				return e.applyPoseEyes(formToken, token, eyePath)
 			}
 		}
+		e.pendingPoseEye = false
 		e.mu.Unlock()
 		return nil
 	}
+	e.pendingPoseEye = false
 	if src == nil {
 		e.mu.Unlock()
 		return nil
@@ -1501,14 +1640,28 @@ func (e *Engine) SetEye(state EyeState) error {
 // Tick advances fade transitions, 3-channel breathing, and speaking sway by deltaMS.
 func (e *Engine) Tick(deltaMS float64) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.destroyed {
+		e.mu.Unlock()
 		return
 	}
+	hadFade := e.fade != nil
 	e.tickFadeLocked(deltaMS)
-	if !e.breathing {
+	if !e.breathing || e.reducedMotion {
+		hadSway := e.swayEnergy > 0
+		if e.swayEnergy > 0 {
+			e.swayEnergy = math.Max(0, e.swayEnergy-deltaMS/SwayDecayMS)
+		}
+		if hadFade || hadSway {
+			e.frameCount++
+		}
+		runPendingEye := e.pendingPoseEye && !e.headFadingLocked()
+		e.mu.Unlock()
+		if runPendingEye {
+			e.applyPendingPoseEyes()
+		}
 		return
 	}
+	e.frameCount++
 	e.elapsedMS += deltaMS
 	seconds := e.elapsedMS / 1000.0
 
@@ -1558,16 +1711,47 @@ func (e *Engine) Tick(deltaMS float64) {
 	wave := math.Sin(e.elapsedMS/SwayPeriodMS) * e.swayEnergy
 	e.root.Rotation = wave * SwayMaxRad
 	e.root.X = e.baseX + wave*SwayMaxX
+
+	runPendingEye := e.pendingPoseEye && !e.headFadingLocked()
+	e.mu.Unlock()
+	if runPendingEye {
+		e.applyPendingPoseEyes()
+	}
+}
+
+func (e *Engine) needsAnimationLocked() bool {
+	if e.destroyed {
+		return false
+	}
+	if e.reducedMotion {
+		return e.fade != nil
+	}
+	return e.breathing || e.fade != nil || e.swayEnergy > 0 || isSingingExpr(e.expression)
 }
 
 // NeedsAnimation reports whether RequestAnimationFrame should keep running (idle = 0 FPS).
 func (e *Engine) NeedsAnimation() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.destroyed {
-		return false
+	return e.needsAnimationLocked()
+}
+
+// AnimationIntervalMS 返回当前建议的动画推进间隔（毫秒）。
+// 当仅有呼吸微摆在运行（无淡入淡出、无说话摇摆、嘴巴闭合且非唱歌）时返回 BreathingIntervalMS (~50ms / 20fps)，
+// 其余需要全帧率推进的场景或无需动画时返回 0。
+func (e *Engine) AnimationIntervalMS() float64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.destroyed || e.reducedMotion {
+		return 0
 	}
-	return e.breathing || e.fade != nil || e.swayEnergy > 0 || isSingingExpr(e.expression)
+	if e.fade != nil || e.swayEnergy > 0 || e.mouthState != MouthClosed || isSingingExpr(e.expression) {
+		return 0
+	}
+	if e.breathing {
+		return BreathingIntervalMS
+	}
+	return 0
 }
 
 // Snapshot returns a read-only copy of all layer states and transforms for rendering.
@@ -1600,7 +1784,7 @@ func (e *Engine) Snapshot() FrameSnapshot {
 		Head:      snapLayer("head", e.head),
 		Mouth:     snapLayer("mouth", e.mouth),
 		Singing:   isSingingExpr(e.expression),
-		Animating: e.breathing || e.fade != nil || e.swayEnergy > 0 || isSingingExpr(e.expression),
+		Animating: e.needsAnimationLocked(),
 	}
 }
 
@@ -1821,8 +2005,15 @@ func (e *Engine) Destroy() {
 		e.idlePoseTimer = nil
 	}
 	e.commitFadeLocked()
+	e.pendingPoseEye = false
 	paths := make([]string, 0, len(e.loaded))
 	for p := range e.loaded {
+		if e.inFlight[p] > 0 {
+			// 存在并发在途 loadTexture：将引用归还和 Unload 延后到在途 Load 完成时执行，
+			// 防止 Unload 先于迟到的 Load 执行导致缓存留下无主 keeper。
+			e.pendingDestroy[p] = struct{}{}
+			continue
+		}
 		paths = append(paths, p)
 	}
 	clear(e.loaded)

@@ -21,21 +21,21 @@ type appOptions struct {
 	Desktop         *desktopRuntime
 }
 
-// applyConfigPathPrefs seeds AppPrefs.LocalConfigPath from the CLI -config flag
-// when no explicit local config path has been saved in prefs yet.
-func applyConfigPathPrefs(prefs *appstate.PrefsStore, configPath string) {
+// applyConfigPathPrefs applies the CLI -config flag to AppPrefs.LocalConfigPath.
+// Precedence: explicit CLI flag (this run) > saved preference > default path.
+// 显式 -config 总是覆盖已保存的本地配置路径（返回是否发生变化）；空参数保留已保存偏好。
+func applyConfigPathPrefs(prefs *appstate.PrefsStore, configPath string) bool {
 	path := strings.TrimSpace(configPath)
 	if prefs == nil || path == "" {
-		return
+		return false
 	}
-	if strings.TrimSpace(prefs.Get().LocalConfigPath) != "" {
-		return
+	if strings.TrimSpace(prefs.Get().LocalConfigPath) == path {
+		return false
 	}
 	prefs.Update(func(p *appstate.AppPrefs) {
-		if strings.TrimSpace(p.LocalConfigPath) == "" {
-			p.LocalConfigPath = path
-		}
+		p.LocalConfigPath = path
 	})
+	return true
 }
 
 // reminderStarter is the subset of the reminder service the desktop lifecycle drives.

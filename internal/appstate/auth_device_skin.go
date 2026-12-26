@@ -42,14 +42,18 @@ const (
 // ---------------------------------------------------------------- AuthStore
 
 type AuthStore struct {
-	mu          sync.RWMutex
-	api         *cloudapi.Client
-	kv          stage.KVStore
-	secrets     SecretStore
-	token       string
-	expireAt    int64
-	user        *cloudapi.UserInfo
-	onChange    func()
+	mu       sync.RWMutex
+	api      *cloudapi.Client
+	kv       stage.KVStore
+	secrets  SecretStore
+	token    string
+	expireAt int64
+	user     *cloudapi.UserInfo
+	gen      uint64
+	// everLoggedIn 标记自进程启动以来是否经历过真实登录（Hydrate 恢复到 token 或 SetSession）。
+	// 用于区分「未登录访客被 401」与「登录态过期」。
+	everLoggedIn bool
+	onChange     func()
 }
 
 func NewAuthStore(api *cloudapi.Client, kv stage.KVStore, secrets SecretStore) *AuthStore {
@@ -57,6 +61,7 @@ func NewAuthStore(api *cloudapi.Client, kv stage.KVStore, secrets SecretStore) *
 	a.Hydrate()
 	if api != nil {
 		api.SetTokenProvider(a.Token)
+		api.SetAuthGenerationProvider(a.AuthGeneration)
 	}
 	return a
 }
@@ -99,7 +104,19 @@ func (a *AuthStore) Hydrate() {
 			a.expireAt, _ = strconv.ParseInt(exp, 10, 64)
 		}
 	}
+	if a.token != "" {
+		a.everLoggedIn = true
+	}
+	if a.token != "" && a.gen == 0 {
+		a.gen = 1
+	}
 	a.mu.Unlock()
+}
+
+func (a *AuthStore) AuthGeneration() uint64 {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.gen
 }
 
 func (a *AuthStore) Token() string {
@@ -131,6 +148,16 @@ func (a *AuthStore) UserID() string {
 }
 
 func (a *AuthStore) SetSession(resp *cloudapi.LoginResponse) {
+	a.applySession(resp, true)
+}
+
+// rotateSession updates the active account's token/expiry in-place without advancing
+// the auth generation, so concurrent in-flight requests from the same session remain valid.
+func (a *AuthStore) rotateSession(resp *cloudapi.LoginResponse) {
+	a.applySession(resp, false)
+}
+
+func (a *AuthStore) applySession(resp *cloudapi.LoginResponse, advanceGen bool) {
 	if resp == nil || strings.TrimSpace(resp.Token) == "" {
 		return
 	}
@@ -147,6 +174,10 @@ func (a *AuthStore) SetSession(resp *cloudapi.LoginResponse) {
 	a.mu.Lock()
 	a.token = tok
 	a.expireAt = expAt
+	a.everLoggedIn = true
+	if advanceGen || a.gen == 0 {
+		a.gen++
+	}
 	a.mu.Unlock()
 
 	if a.secrets != nil {
@@ -229,17 +260,11 @@ func (a *AuthStore) RefreshTokenIfNeeded(ctx context.Context) {
 		return
 	}
 	if resp, err := a.api.RefreshToken(ctx); err == nil && resp != nil && resp.Token != "" {
-		a.SetSession(resp)
+		a.rotateSession(resp)
 	}
 }
 
-func (a *AuthStore) Logout() {
-	a.mu.Lock()
-	a.token = ""
-	a.expireAt = 0
-	a.user = nil
-	a.mu.Unlock()
-
+func (a *AuthStore) clearPersistedSession() {
 	if a.secrets != nil {
 		_ = a.secrets.DeleteSecret(secretTokenKey)
 	}
@@ -249,6 +274,46 @@ func (a *AuthStore) Logout() {
 		a.kv.SetString(storageTokenExpKey, "")
 		a.kv.SetString(storageLastLogout, strconv.FormatInt(time.Now().UnixMilli(), 10))
 	}
+}
+
+// LogoutIfGeneration atomically verifies that the current logged-in session matches gen
+// and clears it if so, preventing a stale 401 from logging out a newly signed-in account.
+// 返回 true 时表示本次调用确实清除了一个正在使用的登录会话。
+func (a *AuthStore) LogoutIfGeneration(gen uint64) bool {
+	if gen == 0 {
+		return false
+	}
+	a.mu.Lock()
+	if a.token == "" || a.gen != gen {
+		a.mu.Unlock()
+		return false
+	}
+	// 自上次 Hydrate/登录以来是否真正有过可用的登录态：若启动时就没有 token（旧安装/已登出），
+	// 一个不带凭据的 401 不应被当作「登录已过期」去写 lastLogoutAt 或触发登出副作用。
+	if !a.everLoggedIn {
+		a.mu.Unlock()
+		return false
+	}
+	a.token = ""
+	a.expireAt = 0
+	a.user = nil
+	a.gen++
+	a.mu.Unlock()
+
+	a.clearPersistedSession()
+	a.emit()
+	return true
+}
+
+func (a *AuthStore) Logout() {
+	a.mu.Lock()
+	a.token = ""
+	a.expireAt = 0
+	a.user = nil
+	a.gen++
+	a.mu.Unlock()
+
+	a.clearPersistedSession()
 	a.emit()
 }
 
@@ -470,6 +535,12 @@ type SkinStore struct {
 	kv       stage.KVStore
 	current  stage.SkinID
 	version  int
+	// reqSeq orders Sync/Select requests: only the response of the latest
+	// request may commit, so an older Sync response can never overwrite a
+	// newer manual selection (B1).
+	reqSeq uint64
+	// ownerGen is bumped when the store is reset for another account.
+	ownerGen uint64
 	onChange func(stage.SkinID)
 }
 
@@ -501,10 +572,18 @@ func (s *SkinStore) Version() int {
 	return s.version
 }
 
+// Sync 拉取服务端皮肤配置并提交到 Store。它带有请求代际：只有最新一次 Sync/Select
+// 的响应可以落盘，较早发出的 Sync 响应即使晚到也不会覆盖之后的手动选择（B1）。
 func (s *SkinStore) Sync(ctx context.Context) {
 	if s.api == nil {
 		return
 	}
+	s.mu.Lock()
+	s.reqSeq++
+	seq := s.reqSeq
+	owner := s.ownerGen
+	s.mu.Unlock()
+
 	cfg, err := s.api.SkinConfig(ctx)
 	if err != nil || cfg == nil {
 		return
@@ -516,10 +595,18 @@ func (s *SkinStore) Sync(ctx context.Context) {
 	if eff != stage.SkinChristmas {
 		eff = stage.SkinDefault
 	}
+	version := cfg.SkinVersion
 	s.mu.Lock()
+	if seq < s.reqSeq || owner != s.ownerGen {
+		// Superseded by a newer Select/Sync or by an account switch: drop.
+		s.mu.Unlock()
+		return
+	}
 	changed := s.current != eff
 	s.current = eff
-	s.version = cfg.SkinVersion
+	if version > 0 {
+		s.version = version
+	}
 	cb := s.onChange
 	s.mu.Unlock()
 	if s.kv != nil {
@@ -530,10 +617,35 @@ func (s *SkinStore) Sync(ctx context.Context) {
 	}
 }
 
+// ResetForAccount clears the cached skin selection when the signed-in account
+// changes or the user logs out, so a previous account's Christmas skin does not
+// leak into the next session.
+func (s *SkinStore) ResetForAccount() {
+	s.mu.Lock()
+	s.reqSeq++
+	s.ownerGen++
+	changed := s.current != stage.SkinDefault
+	s.current = stage.SkinDefault
+	s.version = 0
+	cb := s.onChange
+	s.mu.Unlock()
+	if s.kv != nil {
+		s.kv.SetString(storageSkinChoice, string(stage.SkinDefault))
+	}
+	if changed && cb != nil {
+		cb(stage.SkinDefault)
+	}
+}
+
 func (s *SkinStore) Select(ctx context.Context, skin stage.SkinID, loggedIn bool) error {
 	if skin != stage.SkinChristmas {
 		skin = stage.SkinDefault
 	}
+	s.mu.Lock()
+	s.reqSeq++
+	owner := s.ownerGen
+	s.mu.Unlock()
+
 	eff := skin
 	var nextVersion int
 	var hasVersion bool
@@ -557,6 +669,11 @@ func (s *SkinStore) Select(ctx context.Context, skin stage.SkinID, loggedIn bool
 		}
 	}
 	s.mu.Lock()
+	if owner != s.ownerGen {
+		// The account changed while the selection request was in flight.
+		s.mu.Unlock()
+		return nil
+	}
 	s.current = eff
 	if hasVersion {
 		s.version = nextVersion

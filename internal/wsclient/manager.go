@@ -59,8 +59,19 @@ type Callbacks struct {
 }
 
 type queuedMessage struct {
-	raw []byte
-	at  time.Time
+	raw     []byte
+	at      time.Time
+	expires time.Time // zero means at.Add(queueTTL)
+}
+
+func itemExpired(item queuedMessage, now time.Time) bool {
+	if item.at.Before(now.Add(-queueTTL)) {
+		return true
+	}
+	if !item.expires.IsZero() && !now.Before(item.expires) {
+		return true
+	}
+	return false
 }
 
 // Manager is the Go implementation of amadeus-system's WebSocketManager.ts,
@@ -620,6 +631,12 @@ func (m *Manager) scheduleRetry(serverShutdown bool) {
 
 // Send marshals and sends a JSON client frame, queuing with 60s TTL while handshaking/reconnecting.
 func (m *Manager) Send(msg any) error {
+	return m.SendExpiring(msg, 0)
+}
+
+// SendExpiring marshals and sends a JSON client frame. When not yet connected, the frame is
+// queued with a per-item TTL (ttl<=0 defaults to queueTTL=60s; never exceeds queueTTL).
+func (m *Manager) SendExpiring(msg any, ttl time.Duration) error {
 	raw, err := json.Marshal(msg)
 	if err != nil {
 		return err
@@ -630,20 +647,41 @@ func (m *Manager) Send(msg any) error {
 		m.mu.Unlock()
 		return m.writeMessage(conn, websocket.TextMessage, raw)
 	}
-	cutoff := m.nowFn().Add(-queueTTL)
+	now := m.nowFn()
 	fresh := m.queue[:0]
 	for _, item := range m.queue {
-		if !item.at.Before(cutoff) {
+		if !itemExpired(item, now) {
 			fresh = append(fresh, item)
 		}
 	}
-	fresh = append(fresh, queuedMessage{raw: raw, at: m.nowFn()})
+	var exp time.Time
+	if ttl > 0 {
+		exp = now.Add(ttl)
+	}
+	fresh = append(fresh, queuedMessage{raw: raw, at: now, expires: exp})
 	if len(fresh) > maxQueueSize {
 		fresh = fresh[len(fresh)-maxQueueSize:]
 	}
 	m.queue = fresh
 	m.mu.Unlock()
 	return nil
+}
+
+// SendImmediate writes a JSON client frame only when StateConnected && conn != nil.
+// When disconnected or reconnecting, it returns nil without queueing for replay.
+func (m *Manager) SendImmediate(msg any) error {
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	if m.state != StateConnected || m.conn == nil {
+		m.mu.Unlock()
+		return nil
+	}
+	conn := m.conn
+	m.mu.Unlock()
+	return m.writeMessage(conn, websocket.TextMessage, raw)
 }
 
 // SendAudio writes one raw binary audio frame (Opus packet or PCM16 frame).
@@ -677,10 +715,10 @@ func (m *Manager) SendMCP(payload any) error {
 }
 
 func (m *Manager) takeFreshQueueLocked() [][]byte {
-	cutoff := m.nowFn().Add(-queueTTL)
+	now := m.nowFn()
 	var out [][]byte
 	for _, item := range m.queue {
-		if !item.at.Before(cutoff) {
+		if !itemExpired(item, now) {
 			out = append(out, item.raw)
 		}
 	}

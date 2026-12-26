@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -506,5 +507,430 @@ func TestPreviewEmotionAll21DefaultAndChristmas(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRigToPoseWhileClosedEyesKeepsFullHead(t *testing.T) {
+	ResetEntryMemory()
+	ResetTextureRefs()
+	defM, _ := loadRealManifests(t)
+
+	e := NewEngine(EngineOptions{
+		BaseURL:       defM.BaseURL,
+		Manifest:      defM,
+		BottomInset:   114,
+		Random:        func() float64 { return 0.0 },
+		DisableTimers: true,
+	})
+	defer e.Destroy()
+
+	if err := e.Mount(430, 800); err != nil {
+		t.Fatalf("Mount: %v", err)
+	}
+	if err := e.SetExpression("normal", "", false); err != nil {
+		t.Fatalf("SetExpression(normal): %v", err)
+	}
+	e.Tick(300)
+	if err := e.SetEye(EyeClosed); err != nil {
+		t.Fatalf("SetEye(EyeClosed): %v", err)
+	}
+	if err := e.ApplyPose("normal", "pose-explain"); err != nil {
+		t.Fatalf("ApplyPose(pose-explain): %v", err)
+	}
+
+	// p=0：淡出中的 rig 整头必须仍在 back 层，不得被 pose 闭眼局部补丁提前 Commit 清掉。
+	snap0 := e.Snapshot()
+	if !snap0.Head.Visible || !snap0.Head.BackVis || snap0.Head.BackAlpha < 0.99 || snap0.Head.BackPath == "" {
+		t.Fatalf("rig->pose p=0 while closed eyes dropped full head: %+v", snap0.Head)
+	}
+	if strings.Contains(snap0.Head.FrontPath, "-eyesClosed") && snap0.Head.FrontAlp <= 0.5 {
+		t.Fatalf("pose eyesClosed patch prematurely covered fading head at p=0: %+v", snap0.Head)
+	}
+	if snap0.Body.FrontAlp != 0 {
+		t.Fatalf("expected body front alpha 0 at p=0, got %v", snap0.Body.FrontAlp)
+	}
+
+	// 模拟自动眨眼在淡入期间睁眼（约 110ms 后睁眼）：back 整头不可丢失，body 正常淡入。
+	if err := e.SetEye(EyeOpen); err != nil {
+		t.Fatalf("SetEye(EyeOpen): %v", err)
+	}
+	e.Tick(50)
+	snap50 := e.Snapshot()
+	if !snap50.Head.Visible || !snap50.Head.BackVis || snap50.Head.BackPath == "" {
+		t.Fatalf("head back layer lost at 50ms after SetEye(EyeOpen): %+v", snap50.Head)
+	}
+	if snap50.Body.FrontAlp <= 0 {
+		t.Fatalf("body should be fading in at 50ms, got %+v", snap50.Body)
+	}
+
+	// 完成淡入：pose 稳定、睁眼状态下 head 应隐藏，body 完全就位。
+	e.Tick(FadePoseMS)
+	snapEnd := e.Snapshot()
+	if snapEnd.Head.Visible {
+		t.Fatalf("settled open-eye pose should hide head layer, got %+v", snapEnd.Head)
+	}
+	if snapEnd.Body.FrontAlp != 1 || snapEnd.Body.BackVis {
+		t.Fatalf("pose body did not settle cleanly: %+v", snapEnd.Body)
+	}
+}
+
+func TestBlinkDuringRigPoseFade(t *testing.T) {
+	ResetEntryMemory()
+	ResetTextureRefs()
+	defM, _ := loadRealManifests(t)
+
+	loader := &spyLoader{}
+	e := NewEngine(EngineOptions{
+		BaseURL:       defM.BaseURL,
+		Manifest:      defM,
+		BottomInset:   114,
+		Random:        func() float64 { return 0.0 },
+		Loader:        loader,
+		DisableTimers: true,
+	})
+	if err := e.Mount(430, 800); err != nil {
+		t.Fatalf("Mount: %v", err)
+	}
+	if err := e.SetExpression("normal", "", false); err != nil {
+		t.Fatalf("SetExpression(normal): %v", err)
+	}
+	e.Tick(300)
+	if err := e.SetEye(EyeClosed); err != nil {
+		t.Fatalf("SetEye(EyeClosed): %v", err)
+	}
+	if err := e.ApplyPose("normal", "pose-explain"); err != nil {
+		t.Fatalf("ApplyPose(pose-explain): %v", err)
+	}
+
+	// 保持闭眼直到淡入完成：淡入结束后自动补应用 pose 闭眼补丁。
+	e.Tick(FadePoseMS + 20)
+	snap := e.Snapshot()
+	if !snap.Head.Visible || !strings.HasSuffix(snap.Head.FrontPath, "/pose-explain-eyesClosed.webp") ||
+		snap.Head.FrontAlp != 1 || snap.Head.BackVis {
+		t.Fatalf("expected settled pose closed-eyes patch, got %+v", snap.Head)
+	}
+	eyePath := snap.Head.FrontPath
+
+	if err := e.SetEye(EyeOpen); err != nil {
+		t.Fatalf("SetEye(EyeOpen): %v", err)
+	}
+	if s := e.Snapshot(); s.Head.Visible {
+		t.Fatalf("SetEye(EyeOpen) should hide posed head patch, got %+v", s.Head)
+	}
+
+	e.Tick(50)
+	e.Destroy()
+
+	if rc := TextureRefCount(eyePath); rc != 0 {
+		t.Fatalf("eye patch refcount = %d after Destroy, want 0", rc)
+	}
+	loader.mu.Lock()
+	loadedCopy := append([]string(nil), loader.loaded...)
+	unloadedCopy := append([]string(nil), loader.unloaded...)
+	loader.mu.Unlock()
+	for _, p := range loadedCopy {
+		if rc := TextureRefCount(p); rc != 0 {
+			t.Fatalf("leaked texture refcount for %q: %d", p, rc)
+		}
+	}
+	foundUnload := false
+	for _, p := range unloadedCopy {
+		if p == eyePath {
+			foundUnload = true
+			break
+		}
+	}
+	if !foundUnload {
+		t.Fatalf("expected eyePath %q in unloaded list %v", eyePath, unloadedCopy)
+	}
+}
+
+func TestPoseToPoseWhileClosedEyesAppliesPatchImmediately(t *testing.T) {
+	ResetEntryMemory()
+	ResetTextureRefs()
+	defM, _ := loadRealManifests(t)
+
+	e := NewEngine(EngineOptions{
+		BaseURL:       defM.BaseURL,
+		Manifest:      defM,
+		BottomInset:   114,
+		Random:        func() float64 { return 0.0 },
+		DisableTimers: true,
+	})
+	defer e.Destroy()
+
+	if err := e.Mount(430, 800); err != nil {
+		t.Fatalf("Mount: %v", err)
+	}
+	if err := e.SetExpression("normal", "", false); err != nil {
+		t.Fatalf("SetExpression(normal): %v", err)
+	}
+	e.Tick(300)
+	if err := e.ApplyPose("normal", "pose-explain"); err != nil {
+		t.Fatalf("ApplyPose(pose-explain): %v", err)
+	}
+	e.Tick(FadePoseMS + 20)
+	if err := e.SetEye(EyeClosed); err != nil {
+		t.Fatalf("SetEye(EyeClosed): %v", err)
+	}
+
+	// 已处于 pose 稳定态且闭眼，切到同表情另一 pose（head 不参与淡出）：应立刻贴上新 pose 闭眼补丁。
+	if err := e.ApplyPose("normal", "pose-folded-arms"); err != nil {
+		t.Fatalf("ApplyPose(pose-folded-arms): %v", err)
+	}
+	snap := e.Snapshot()
+	if !snap.Head.Visible || !strings.HasSuffix(snap.Head.FrontPath, "/pose-folded-arms-eyesClosed.webp") {
+		t.Fatalf("pose->pose while closed eyes should apply new patch immediately, got %+v", snap.Head)
+	}
+}
+
+func TestBreathingOnlyRunsAtLowFrameRate(t *testing.T) {
+	ResetEntryMemory()
+	ResetTextureRefs()
+	defM, _ := loadRealManifests(t)
+
+	e := NewEngine(EngineOptions{
+		BaseURL:       defM.BaseURL,
+		Manifest:      defM,
+		Random:        func() float64 { return 0.0 },
+		DisableTimers: true,
+	})
+	defer e.Destroy()
+
+	if err := e.Mount(430, 800); err != nil {
+		t.Fatalf("Mount: %v", err)
+	}
+	if iv := e.AnimationIntervalMS(); iv <= 0 || iv > 60 {
+		t.Fatalf("breathing-only AnimationIntervalMS() = %v, want (0, 60]", iv)
+	}
+
+	e.DriveMouth(0.6)
+	e.Tick(16)
+	if e.AnimationIntervalMS() != 0 {
+		t.Fatalf("expected full frame rate while speaking/swaying, got %v", e.AnimationIntervalMS())
+	}
+	e.CloseMouth()
+	e.SetBreathing(false)
+	if e.NeedsAnimation() {
+		t.Fatal("NeedsAnimation() should be false after CloseMouth + SetBreathing(false)")
+	}
+	e.mu.Lock()
+	se := e.swayEnergy
+	e.mu.Unlock()
+	if se != 0 {
+		t.Fatalf("swayEnergy = %v after SetBreathing(false), want 0", se)
+	}
+
+	e.SetBreathing(true)
+	if !e.NeedsAnimation() {
+		t.Fatal("NeedsAnimation() should be true after SetBreathing(true)")
+	}
+}
+
+func TestFadeAndSwayUseFullFrameRate(t *testing.T) {
+	ResetEntryMemory()
+	ResetTextureRefs()
+	defM, _ := loadRealManifests(t)
+
+	e := NewEngine(EngineOptions{
+		BaseURL:       defM.BaseURL,
+		Manifest:      defM,
+		Random:        func() float64 { return 0.0 },
+		DisableTimers: true,
+	})
+	defer e.Destroy()
+
+	if err := e.Mount(430, 800); err != nil {
+		t.Fatalf("Mount: %v", err)
+	}
+	e.TryIdlePose(poseReasonEntry)
+	if !e.NeedsAnimation() || e.AnimationIntervalMS() != 0 {
+		t.Fatalf("pose fade should run at full frame rate: needs=%v interval=%v", e.NeedsAnimation(), e.AnimationIntervalMS())
+	}
+	e.Tick(FadePoseMS + 20)
+	if !e.NeedsAnimation() || e.AnimationIntervalMS() <= 0 {
+		t.Fatalf("settled breathing should return to low frame rate: needs=%v interval=%v", e.NeedsAnimation(), e.AnimationIntervalMS())
+	}
+}
+
+func TestReducedMotionStopsBreathingRAF(t *testing.T) {
+	ResetEntryMemory()
+	ResetTextureRefs()
+	defM, _ := loadRealManifests(t)
+
+	e := NewEngine(EngineOptions{
+		BaseURL:       defM.BaseURL,
+		Manifest:      defM,
+		Random:        func() float64 { return 0.0 },
+		DisableTimers: true,
+	})
+	defer e.Destroy()
+
+	if err := e.Mount(430, 800); err != nil {
+		t.Fatalf("Mount: %v", err)
+	}
+	e.SetReducedMotion(true)
+	if e.NeedsAnimation() {
+		t.Fatal("NeedsAnimation() should be false when ReducedMotion is true and no fade active")
+	}
+
+	e.TryIdlePose(poseReasonEntry)
+	if !e.NeedsAnimation() {
+		t.Fatal("NeedsAnimation() should be true during pose fade even under ReducedMotion")
+	}
+	e.Tick(FadePoseMS + 20)
+	if e.NeedsAnimation() {
+		t.Fatal("NeedsAnimation() should return to false after fade completes under ReducedMotion")
+	}
+	if snap := e.Snapshot(); snap.Body.FrontAlp != 1 || snap.Body.BackVis {
+		t.Fatalf("fade did not commit under ReducedMotion: %+v", snap.Body)
+	}
+}
+
+func TestSwayEnergyDecaysAfterBreathingOff(t *testing.T) {
+	ResetEntryMemory()
+	ResetTextureRefs()
+	defM, _ := loadRealManifests(t)
+
+	e := NewEngine(EngineOptions{
+		BaseURL:       defM.BaseURL,
+		Manifest:      defM,
+		Random:        func() float64 { return 0.0 },
+		DisableTimers: true,
+	})
+	defer e.Destroy()
+
+	if err := e.Mount(430, 800); err != nil {
+		t.Fatalf("Mount: %v", err)
+	}
+	e.DriveMouth(1)
+	e.Tick(16)
+	e.CloseMouth()
+	e.SetBreathing(false)
+	e.Tick(5000)
+
+	e.mu.Lock()
+	se := e.swayEnergy
+	e.mu.Unlock()
+	if se != 0 {
+		t.Fatalf("swayEnergy = %v, want 0", se)
+	}
+	if e.NeedsAnimation() {
+		t.Fatal("NeedsAnimation() should be false after breathing off and sway decayed")
+	}
+}
+
+type blockingSpyLoader struct {
+	mu          sync.Mutex
+	blockFirst  bool
+	blockedPath string
+	started     chan string
+	release     chan struct{}
+	events      []string
+	unloaded    []string
+}
+
+func (b *blockingSpyLoader) Load(p string) error {
+	b.mu.Lock()
+	shouldBlock := b.blockFirst && b.blockedPath == ""
+	if shouldBlock {
+		b.blockedPath = p
+	}
+	b.mu.Unlock()
+
+	if shouldBlock {
+		b.started <- p
+		<-b.release
+	}
+
+	b.mu.Lock()
+	b.events = append(b.events, "load:"+p)
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *blockingSpyLoader) Unload(p string) {
+	b.mu.Lock()
+	b.events = append(b.events, "unload:"+p)
+	b.unloaded = append(b.unloaded, p)
+	b.mu.Unlock()
+}
+
+func TestDestroyWhileTextureLoadPendingNoOrphanRefs(t *testing.T) {
+	ResetEntryMemory()
+	ResetTextureRefs()
+	defM, _ := loadRealManifests(t)
+
+	loader := &blockingSpyLoader{
+		blockFirst: true,
+		started:    make(chan string, 1),
+		release:    make(chan struct{}),
+	}
+	e := NewEngine(EngineOptions{
+		BaseURL:       defM.BaseURL,
+		Manifest:      defM,
+		Random:        func() float64 { return 0.0 },
+		Loader:        loader,
+		DisableTimers: true,
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		done <- e.SetExpression("normal", "", false)
+	}()
+
+	var blockedPath string
+	select {
+	case blockedPath = <-loader.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for loader.Load to start")
+	}
+
+	// 主线程在纹理加载阻塞期间销毁引擎。
+	e.Destroy()
+
+	// 放行在途加载，并等待 SetExpression 返回。
+	close(loader.release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("SetExpression returned error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SetExpression to return")
+	}
+
+	if rc := TextureRefCount(blockedPath); rc != 0 {
+		t.Fatalf("TextureRefCount(%q) = %d, want 0 (orphan ref leaked)", blockedPath, rc)
+	}
+
+	loader.mu.Lock()
+	unloaded := append([]string(nil), loader.unloaded...)
+	events := append([]string(nil), loader.events...)
+	loader.mu.Unlock()
+
+	foundUnload := false
+	for _, p := range unloaded {
+		if p == blockedPath {
+			foundUnload = true
+			break
+		}
+	}
+	if !foundUnload {
+		t.Fatalf("expected %q in loader.unloaded, got %v", blockedPath, unloaded)
+	}
+
+	// Unload 必须发生在迟到的 Load 完成之后，确保缓存不会留下无主 keeper。
+	loadIdx, unloadIdx := -1, -1
+	for i, ev := range events {
+		if ev == "load:"+blockedPath && loadIdx == -1 {
+			loadIdx = i
+		}
+		if ev == "unload:"+blockedPath {
+			unloadIdx = i
+		}
+	}
+	if loadIdx == -1 || unloadIdx == -1 || unloadIdx < loadIdx {
+		t.Fatalf("expected unload after load for %q, events=%v", blockedPath, events)
 	}
 }

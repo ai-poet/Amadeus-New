@@ -112,7 +112,8 @@ type Client struct {
 	baseURL        string
 	httpClient     *http.Client
 	tokenFn        func() string
-	onUnauthorized func()
+	authGenFn      func() uint64
+	onUnauthorized func(gen uint64)
 	onError        func(msg string)
 }
 
@@ -152,7 +153,13 @@ func (c *Client) SetTokenProvider(fn func() string) {
 	c.mu.Unlock()
 }
 
-func (c *Client) SetHandlers(onUnauthorized func(), onError func(string)) {
+func (c *Client) SetAuthGenerationProvider(fn func() uint64) {
+	c.mu.Lock()
+	c.authGenFn = fn
+	c.mu.Unlock()
+}
+
+func (c *Client) SetHandlers(onUnauthorized func(uint64), onError func(string)) {
 	c.mu.Lock()
 	c.onUnauthorized = onUnauthorized
 	c.onError = onError
@@ -160,13 +167,40 @@ func (c *Client) SetHandlers(onUnauthorized func(), onError func(string)) {
 }
 
 func (c *Client) currentToken() string {
+	tok, _ := c.currentAuth()
+	return tok
+}
+
+// currentAuth returns the normalized token and the auth generation captured consistently
+// at request construction time. When no token is attached or no generation provider is
+// configured, generation is 0.
+func (c *Client) currentAuth() (string, uint64) {
 	c.mu.RLock()
-	fn := c.tokenFn
+	tokFn := c.tokenFn
+	genFn := c.authGenFn
 	c.mu.RUnlock()
-	if fn == nil {
-		return ""
+	if tokFn == nil {
+		return "", 0
 	}
-	return NormalizeToken(fn())
+	if genFn == nil {
+		return NormalizeToken(tokFn()), 0
+	}
+	for range 4 {
+		g1 := genFn()
+		tok := NormalizeToken(tokFn())
+		g2 := genFn()
+		if g1 == g2 {
+			if tok == "" {
+				return "", 0
+			}
+			return tok, g1
+		}
+	}
+	tok := NormalizeToken(tokFn())
+	if tok == "" {
+		return "", 0
+	}
+	return tok, 0
 }
 
 // NormalizeToken strips JSON wrapper or leading "Bearer " prefix.
@@ -211,12 +245,15 @@ func (c *Client) BuildURL(endpoint string, params map[string]string) string {
 	return u.String()
 }
 
-func (c *Client) emitUnauthorized() {
+func (c *Client) emitUnauthorizedFor(gen uint64) {
+	if gen == 0 {
+		return
+	}
 	c.mu.RLock()
 	fn := c.onUnauthorized
 	c.mu.RUnlock()
 	if fn != nil {
-		fn()
+		fn(gen)
 	}
 }
 
@@ -254,9 +291,11 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, reqBody an
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	var reqGen uint64
 	if !opts.IgnoreAuth {
-		if tok := c.currentToken(); tok != "" {
+		if tok, gen := c.currentAuth(); tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)
+			reqGen = gen
 		}
 	}
 	for k, v := range opts.Headers {
@@ -278,7 +317,7 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, reqBody an
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if resp.StatusCode == http.StatusUnauthorized {
-			c.emitUnauthorized()
+			c.emitUnauthorizedFor(reqGen)
 		}
 		msg := fmt.Sprintf("服务暂时不可用（%d）", resp.StatusCode)
 		if !opts.Silent {
@@ -306,7 +345,7 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, reqBody an
 			msg = "请求失败"
 		}
 		if env.Code == http.StatusUnauthorized {
-			c.emitUnauthorized()
+			c.emitUnauthorizedFor(reqGen)
 		} else if !opts.Silent {
 			c.emitError(msg)
 		}
@@ -331,9 +370,11 @@ func (c *Client) GetBytes(ctx context.Context, endpoint string, params map[strin
 	if err != nil {
 		return nil, "", err
 	}
+	var reqGen uint64
 	if !ignoreAuth {
-		if tok := c.currentToken(); tok != "" {
+		if tok, gen := c.currentAuth(); tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)
+			reqGen = gen
 		}
 	}
 	resp, err := c.httpClient.Do(req)
@@ -342,6 +383,9 @@ func (c *Client) GetBytes(ctx context.Context, endpoint string, params map[strin
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusUnauthorized {
+			c.emitUnauthorizedFor(reqGen)
+		}
 		return nil, "", &APIError{Code: resp.StatusCode, Message: fmt.Sprintf("HTTP %d", resp.StatusCode), Path: endpoint}
 	}
 	data, err := io.ReadAll(resp.Body)
@@ -426,8 +470,10 @@ func (c *Client) UploadMultipart(ctx context.Context, opts UploadOptions, out an
 	req.ContentLength = int64(len(rawBytes))
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	req.Header.Set("Accept", "application/json")
-	if tok := c.currentToken(); tok != "" {
+	var reqGen uint64
+	if tok, gen := c.currentAuth(); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
+		reqGen = gen
 	}
 
 	resp, err := c.httpClient.Do(req)
@@ -437,7 +483,7 @@ func (c *Client) UploadMultipart(ctx context.Context, opts UploadOptions, out an
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized {
-		c.emitUnauthorized()
+		c.emitUnauthorizedFor(reqGen)
 		return &APIError{Code: 401, Message: "登录已过期", Path: opts.Endpoint}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -456,6 +502,9 @@ func (c *Client) UploadMultipart(ctx context.Context, opts UploadOptions, out an
 		msg := env.Msg
 		if msg == "" {
 			msg = "上传失败"
+		}
+		if env.Code == http.StatusUnauthorized {
+			c.emitUnauthorizedFor(reqGen)
 		}
 		return &APIError{Code: env.Code, Message: msg, Path: opts.Endpoint}
 	}

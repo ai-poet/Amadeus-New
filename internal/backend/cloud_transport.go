@@ -128,7 +128,7 @@ func (t *CloudWSTransport) SendListen(state string, mode wsclient.ListenMode, us
 }
 
 func (t *CloudWSTransport) SendText(turn TextTurn) error {
-	return t.ws.Send(wsclient.ClientText{
+	return t.ws.SendExpiring(wsclient.ClientText{
 		Type:         "text",
 		Text:         turn.Text,
 		Silent:       turn.Silent,
@@ -136,16 +136,16 @@ func (t *CloudWSTransport) SendText(turn TextTurn) error {
 		AgentID:      turn.AgentID,
 		UserPersona:  turn.UserPersona,
 		DiaryContext: turn.DiaryContext,
-	})
+	}, turn.QueueTTL)
 }
 
 func (t *CloudWSTransport) SendRegenerate(turn RegenerateTurn) error {
-	return t.ws.Send(wsclient.ClientRegenerate{
+	return t.ws.SendExpiring(wsclient.ClientRegenerate{
 		Type:        "regenerate",
 		MessageID:   turn.MessageID,
 		SuppressTTS: turn.SuppressTTS,
 		UserPersona: turn.UserPersona,
-	})
+	}, turn.QueueTTL)
 }
 
 func (t *CloudWSTransport) SendImage(turn ImageTurn) error {
@@ -208,11 +208,11 @@ func (t *CloudWSTransport) SendAbort(reason string) error {
 }
 
 func (t *CloudWSTransport) SendVideoControl(action string) error {
-	return t.ws.Send(wsclient.ClientVideoControl{Type: "video_control", Action: action, State: action})
+	return t.ws.SendImmediate(wsclient.ClientVideoControl{Type: "video_control", Action: action, State: action})
 }
 
 func (t *CloudWSTransport) SendVideoFrame(index int, tsMS int64, jpeg []byte) error {
-	return t.ws.Send(wsclient.ClientVideoFrame{
+	return t.ws.SendImmediate(wsclient.ClientVideoFrame{
 		Type:       "video_frame",
 		FrameIndex: index,
 		Timestamp:  tsMS,
