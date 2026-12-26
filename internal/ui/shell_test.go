@@ -2,10 +2,14 @@ package ui_test
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +21,7 @@ import (
 	"github.com/ai-poet/amadeus-system-new/core/host/system"
 	"github.com/ai-poet/amadeus-system-new/internal/appstate"
 	"github.com/ai-poet/amadeus-system-new/internal/backend"
+	"github.com/ai-poet/amadeus-system-new/internal/cloudapi"
 	"github.com/ai-poet/amadeus-system-new/internal/platform"
 	"github.com/ai-poet/amadeus-system-new/internal/stage"
 	"github.com/ai-poet/amadeus-system-new/internal/ui"
@@ -496,4 +501,257 @@ func TestHistoryScreenGuestSendShowsErrorNotSilentHang(t *testing.T) {
 	if ctrl.Snapshot().AwaitingReply {
 		t.Fatal("HistoryScreen guest send must not hang in AwaitingReply")
 	}
+}
+
+func TestSettingsBackendRowWrapsAndToggles(t *testing.T) {
+	ctrl, _ := newTestController(t)
+	var handle *ui.ShellHandle
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return ui.AppShell(cx, ui.ShellOptions{
+			Ctrl:            ctrl,
+			SkipBoot:        true,
+			SkipAutoConnect: true,
+			OnReady:         func(h *ui.ShellHandle) { handle = h },
+		})
+	}, nsgotest.Size(430, 900), resourceAssetReader())
+
+	handle.NavigateTo("/settings")
+	app.WaitFor("id:am-settings-backend-row", 2*time.Second)
+	app.WaitFor("id:am-settings-mode-cloud", 2*time.Second)
+	app.WaitFor("id:am-settings-mode-local", 2*time.Second)
+	app.WaitFor("id:am-settings-uplink-fmt >> text:上行音频: OPUS", 2*time.Second)
+
+	app.Press("id:am-settings-uplink-fmt")
+	app.WaitFor("id:am-settings-uplink-fmt >> text:上行音频: PCM", 2*time.Second)
+}
+
+func TestPermissionsHidesAndroidHostSectionOnDesktop(t *testing.T) {
+	ctrl, _ := newTestController(t)
+	var handle *ui.ShellHandle
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return ui.AppShell(cx, ui.ShellOptions{
+			Ctrl:            ctrl,
+			SkipBoot:        true,
+			SkipAutoConnect: true,
+			OnReady:         func(h *ui.ShellHandle) { handle = h },
+		})
+	}, nsgotest.Size(430, 900), resourceAssetReader())
+
+	handle.NavigateTo("/permissions")
+	app.WaitFor("id:am-screen-permissions", 2*time.Second)
+	app.WaitForGone("id:am-perm-android-section", 2*time.Second)
+	app.WaitForGone("text:移动端保活与全屏来电", 2*time.Second)
+}
+
+func TestEmptyStatesHideBlankCardsAndUsageLoadMore(t *testing.T) {
+	ctrl, _ := newTestController(t)
+	var handle *ui.ShellHandle
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return ui.AppShell(cx, ui.ShellOptions{
+			Ctrl:            ctrl,
+			SkipBoot:        true,
+			SkipAutoConnect: true,
+			OnReady:         func(h *ui.ShellHandle) { handle = h },
+		})
+	}, nsgotest.Size(430, 900), resourceAssetReader())
+
+	// Music empty state: shows "0 B" and hides list card.
+	handle.NavigateTo("/music")
+	app.WaitFor("text:歌单还是空的", 2*time.Second)
+	app.WaitFor("id:am-music-summary", 2*time.Second)
+	app.WaitFor("text:共 0 首 · 占用 0 B", 2*time.Second)
+	app.WaitForGone("id:am-music-list-card", 2*time.Second)
+
+	// Alarms empty state: hides list card.
+	handle.NavigateTo("/alarms")
+	app.WaitFor("text:还没有设置闹钟", 2*time.Second)
+	app.WaitForGone("id:am-alarms-list-card", 2*time.Second)
+
+	// Devices empty state: shows active-agent empty hint and hides empty list cards.
+	handle.NavigateTo("/devices")
+	app.WaitFor("text:暂无活跃角色", 2*time.Second)
+	app.WaitForGone("id:am-devices-agents-card", 2*time.Second)
+	app.WaitForGone("id:am-devices-list-card", 2*time.Second)
+
+	// Usage empty state: hides both list card and "加载更多" button.
+	handle.NavigateTo("/usage")
+	app.WaitFor("text:暂无积分流水", 2*time.Second)
+	app.WaitForGone("id:am-usage-list-card", 2*time.Second)
+	app.WaitForGone("id:am-usage-load-more", 2*time.Second)
+	app.WaitForGone("text:加载更多", 2*time.Second)
+}
+
+func TestModelPricingGuest401ShowsLoginPromptWithoutExpiredToast(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 401, "msg": "unauthorized", "data": nil})
+	}))
+	defer srv.Close()
+
+	ctrl, _ := newTestController(t)
+	ctrl.Prefs.Update(func(p *appstate.AppPrefs) { p.ManagerBaseURL = srv.URL })
+
+	var handle *ui.ShellHandle
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return ui.AppShell(cx, ui.ShellOptions{
+			Ctrl:            ctrl,
+			SkipBoot:        true,
+			SkipAutoConnect: true,
+			OnReady:         func(h *ui.ShellHandle) { handle = h },
+		})
+	}, nsgotest.Size(430, 900), resourceAssetReader())
+
+	handle.NavigateTo("/model-pricing")
+	app.WaitFor("id:am-pricing-need-login", 2*time.Second)
+	app.WaitFor("id:am-pricing-need-login >> text:请先登录", 2*time.Second)
+	app.WaitForGone("id:am-toast", 2*time.Second)
+
+	// Switching tabs as guest must still not emit "登录已过期" toast.
+	app.Press("id:am-pricing-tab-tts")
+	app.WaitFor("id:am-pricing-need-login >> text:请先登录", 2*time.Second)
+	for _, toast := range ctrl.Snapshot().Toasts {
+		if strings.Contains(toast.Text, "登录已过期") {
+			t.Fatalf("unexpected expired toast on guest model pricing: %+v", toast)
+		}
+	}
+
+	// Verify global bottom toast stack still displays normal toasts.
+	ctrl.Toast("底部通知测试", "info")
+	app.WaitFor("id:am-toast-stack", 2*time.Second)
+	app.WaitFor("id:am-toast >> text:底部通知测试", 2*time.Second)
+}
+
+func TestRemindersFailedShowsReasonAndRetries(t *testing.T) {
+	ctrl, reminders := newTestController(t)
+	*reminders = append(*reminders, system.Reminder{
+		ID:             "rem-fail",
+		Title:          "drink water",
+		Body:           "drink water",
+		At:             "2026-12-26T03:26:00Z",
+		Repeat:         "once",
+		Enabled:        false,
+		DeliveryStatus: "failed",
+		DeliveryError:  "notification was not shown (system refused or notification service unavailable)",
+	})
+
+	var handle *ui.ShellHandle
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return ui.AppShell(cx, ui.ShellOptions{
+			Ctrl:            ctrl,
+			SkipBoot:        true,
+			SkipAutoConnect: true,
+			OnReady:         func(h *ui.ShellHandle) { handle = h },
+		})
+	}, nsgotest.Size(430, 900), resourceAssetReader())
+
+	handle.NavigateTo("/reminders")
+	app.WaitFor("id:am-reminder-error-rem-fail", 2*time.Second)
+	app.WaitFor("text:系统未显示通知", 2*time.Second)
+	wantWhen := time.Date(2026, 12, 26, 3, 26, 0, 0, time.UTC).In(time.Local).Format("01-02 15:04 MST")
+	app.WaitFor("text:"+wantWhen+" · 送达失败", 2*time.Second)
+	app.WaitFor("id:am-reminder-retry-rem-fail", 2*time.Second)
+
+	app.Press("id:am-reminder-retry-rem-fail")
+	app.WaitForGone("id:am-reminder-retry-rem-fail", 2*time.Second)
+	app.WaitFor("text:drink water", 2*time.Second)
+	app.WaitFor("text:待触发", 2*time.Second)
+}
+
+func TestCreditsRedeemGuestPromptsLoginAndAutoResumes(t *testing.T) {
+	var redeemCalls atomic.Int32
+	var redeemedCode string
+	var mu sync.Mutex
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/product/type/credits":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": []map[string]any{
+					{"id": "1", "name": "基础", "price": 9.90, "credits": "120"},
+					{"id": "2", "name": "高级", "price": 29.90, "credits": "500"},
+					{"id": "3", "name": "标准", "price": 19.90, "credits": "300"},
+				},
+			})
+		case "/redeem-code/redeem":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			redeemedCode = body["code"]
+			mu.Unlock()
+			redeemCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{"success": true, "message": "ok"},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{}})
+		}
+	}))
+	defer srv.Close()
+
+	ctrl, _ := newTestController(t)
+	ctrl.Prefs.Update(func(p *appstate.AppPrefs) { p.ManagerBaseURL = srv.URL })
+
+	var handle *ui.ShellHandle
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return ui.AppShell(cx, ui.ShellOptions{
+			Ctrl:            ctrl,
+			SkipBoot:        true,
+			SkipAutoConnect: true,
+			OnReady:         func(h *ui.ShellHandle) { handle = h },
+		})
+	}, nsgotest.Size(430, 900), resourceAssetReader())
+
+	handle.NavigateTo("/credits")
+	app.WaitFor("id:am-redeem-input", 2*time.Second)
+	app.Type("id:am-redeem-input", "TESTCODE")
+	app.Press("id:am-redeem-submit")
+
+	// Should guide guest to /login with toast and queue TESTCODE.
+	app.WaitFor("id:am-screen-login", 2*time.Second)
+	if ctrl.PendingRedeemCode() != "TESTCODE" {
+		t.Fatalf("PendingRedeemCode = %q, want TESTCODE", ctrl.PendingRedeemCode())
+	}
+
+	// Backing out without logging in shows clear pending hint on /credits.
+	app.Press("id:am-header-back")
+	app.WaitFor("id:am-redeem-pending-hint", 2*time.Second)
+
+	// Completing login automatically triggers redemption for TESTCODE.
+	ctrl.Auth.SetSession(&cloudapi.LoginResponse{Token: "tok-1", UserID: "9"})
+	app.WaitUntil(2*time.Second, func() bool {
+		return redeemCalls.Load() == 1
+	})
+	mu.Lock()
+	gotCode := redeemedCode
+	mu.Unlock()
+	if gotCode != "TESTCODE" {
+		t.Fatalf("auto-redeemed code = %q, want TESTCODE", gotCode)
+	}
+	if ctrl.PendingRedeemCode() != "" {
+		t.Fatalf("PendingRedeemCode should be cleared after resume, got %q", ctrl.PendingRedeemCode())
+	}
+}
+
+func TestToolsTitleAndNonContradictoryMCPStatus(t *testing.T) {
+	ctrl, _ := newTestController(t)
+	var handle *ui.ShellHandle
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return ui.AppShell(cx, ui.ShellOptions{
+			Ctrl:            ctrl,
+			SkipBoot:        true,
+			SkipAutoConnect: true,
+			OnReady:         func(h *ui.ShellHandle) { handle = h },
+		})
+	}, nsgotest.Size(430, 900), resourceAssetReader())
+
+	handle.NavigateTo("/tools")
+	app.WaitFor("text:她能做的事", 2*time.Second)
+	app.WaitForGone("text:她能做的是", 2*time.Second)
+	app.WaitFor("id:am-tools-mcp-status", 2*time.Second)
+	app.WaitFor("text:MCP 未连接", 2*time.Second)
+	app.WaitForGone("text:MCP 就绪（等待连接）", 2*time.Second)
 }

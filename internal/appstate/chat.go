@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	mrand "math/rand/v2"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -158,9 +160,10 @@ type AppController struct {
 	pendingConfirm  *ToolConfirmRequest
 	lightboxBytes   []byte
 	lightboxURL     string
-	incomingCall    *platform.IncomingCall
-	musicState      media.MusicState
-	orderWatch      OrderWatchState
+	incomingCall      *platform.IncomingCall
+	musicState        media.MusicState
+	orderWatch        OrderWatchState
+	pendingRedeemCode string
 
 	nextSubID       int
 	subscribers     map[int]func(AppSnapshot)
@@ -229,6 +232,11 @@ func NewAppController(opts ControllerOptions) *AppController {
 
 	api.SetHandlers(
 		func() {
+			// Only surface session-expiry when the user was actually logged in;
+			// guest probes hitting auth-gated endpoints should not show "登录已过期".
+			if !c.Auth.IsLoggedIn() {
+				return
+			}
 			c.Logout()
 			c.Toast("登录已过期，请重新登录", "error")
 		},
@@ -766,7 +774,10 @@ func (c *AppController) handleRealtimeEvent(ev backend.RealtimeEvent) {
 		go c.MCPEndpoint.Handle(context.Background(), ev.MCPPayload)
 
 	case backend.EventServerError:
-		msg := friendlyRealtimeError(ev.Text)
+		if strings.TrimSpace(ev.Text) != "" {
+			log.Printf("amadeus: server realtime error: %s", ev.Text)
+		}
+		msg := UserFacingError(ev.Text, "realtime")
 		c.mu.Lock()
 		c.clearAwaitTimerLocked()
 		c.awaitingReply = false
@@ -782,7 +793,10 @@ func (c *AppController) handleRealtimeEvent(ev backend.RealtimeEvent) {
 		c.bump()
 
 	case backend.EventError:
-		msg := friendlyRealtimeError(ev.Text)
+		if strings.TrimSpace(ev.Text) != "" {
+			log.Printf("amadeus: realtime error (fatal=%v): %s", ev.Fatal, ev.Text)
+		}
+		msg := UserFacingError(ev.Text, "realtime")
 		c.mu.Lock()
 		c.lastError = msg
 		if ev.Fatal {
@@ -874,18 +888,138 @@ func isSendableConnectionState(st wsclient.ConnectionState) bool {
 }
 
 func friendlyRealtimeError(raw string) string {
+	return UserFacingError(raw, "realtime")
+}
+
+// UserFacingError translates internal/OS/driver English error strings into concise
+// Chinese messages for UI display. Callers should log the raw error separately.
+func UserFacingError(raw, kind string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return ""
+		switch kind {
+		case "mic":
+			return "未检测到可用麦克风，请检查系统麦克风权限或设备"
+		case "camera":
+			return "摄像头暂不可用，请检查权限或设备连接"
+		case "realtime":
+			return ""
+		default:
+			return "操作失败，请稍后重试"
+		}
 	}
 	lower := strings.ToLower(trimmed)
-	if strings.Contains(lower, "read local config") || (strings.Contains(lower, "config.json") && strings.Contains(lower, "no such file")) {
-		return "本地直连配置文件未找到，请通过 -config 参数或在设置页配置本地 JSON 路径"
+
+	// 1. Local config file errors
+	if strings.Contains(lower, "read local config") ||
+		(strings.Contains(lower, "config.json") && (strings.Contains(lower, "no such file") || strings.Contains(lower, "cannot find") || strings.Contains(lower, "does not exist"))) {
+		return "未找到本地直连配置文件（可在设置页填写路径或使用默认 ~/.amadeus/config.json）"
 	}
 	if strings.Contains(lower, "local session not connected") {
 		return "本地直连会话未建立，请检查本地配置文件后重试"
 	}
-	return trimmed
+
+	// 2. Microphone / audio device errors
+	if kind == "mic" ||
+		strings.Contains(lower, "snd_pcm") ||
+		strings.Contains(lower, "microphone:") ||
+		strings.Contains(lower, "duplex audio closed") ||
+		strings.Contains(lower, "no input device") ||
+		strings.Contains(lower, "audio capture") {
+		if strings.Contains(lower, "permission") || strings.Contains(lower, "denied") || strings.Contains(lower, "not authorized") {
+			return "未获得麦克风权限，请在系统设置中开启麦克风权限"
+		}
+		return "未检测到可用麦克风，请检查系统麦克风权限或设备"
+	}
+
+	// 3. Camera errors
+	if kind == "camera" ||
+		strings.Contains(lower, "v4l2") ||
+		strings.Contains(lower, "avcapture") ||
+		strings.Contains(lower, "camera:") {
+		if strings.Contains(lower, "permission") || strings.Contains(lower, "denied") || strings.Contains(lower, "not authorized") {
+			return "未获得摄像头权限，请在系统设置中开启摄像头权限"
+		}
+		if hasChineseRune(trimmed) && !looksTechnicalError(lower) {
+			return trimmed
+		}
+		return "摄像头暂不可用，请检查权限或设备连接"
+	}
+
+	// 4. Generic filesystem / network / transport errors
+	if strings.Contains(lower, "no such file or directory") || strings.Contains(lower, "cannot find the file") {
+		return "所需本地文件不存在或无法读取，请检查配置"
+	}
+	if strings.Contains(lower, "connection refused") ||
+		strings.Contains(lower, "no such host") ||
+		strings.Contains(lower, "i/o timeout") ||
+		strings.Contains(lower, "context deadline exceeded") ||
+		strings.Contains(lower, "dial tcp") ||
+		strings.Contains(lower, "websocket:") ||
+		strings.Contains(lower, "broken pipe") ||
+		strings.Contains(lower, "unexpected eof") {
+		return "网络连接异常，请检查网络或服务地址后重试"
+	}
+
+	// 5. Preserve clean Chinese business messages (e.g. from backend)
+	if hasChineseRune(trimmed) && !looksTechnicalError(lower) {
+		return trimmed
+	}
+
+	switch kind {
+	case "mic":
+		return "未检测到可用麦克风，请检查系统麦克风权限或设备"
+	case "camera":
+		return "摄像头暂不可用，请检查权限或设备连接"
+	case "realtime":
+		return "实时服务连接失败，请稍后重试"
+	default:
+		return "操作失败，请稍后重试"
+	}
+}
+
+func hasChineseRune(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksTechnicalError(lower string) bool {
+	for _, tok := range []string{
+		"open /", "stat /", "snd_pcm", "no such file", "failed (-", "errno",
+		"read local config", "microphone:", "dial tcp", "eof", "runtime error",
+	} {
+		if strings.Contains(lower, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// SetPendingRedeemCode stores a redeem code entered before login so CreditsScreen can
+// resume redemption once the user finishes signing in.
+func (c *AppController) SetPendingRedeemCode(code string) {
+	c.mu.Lock()
+	c.pendingRedeemCode = strings.TrimSpace(code)
+	c.mu.Unlock()
+}
+
+// PendingRedeemCode returns the currently queued pre-login redeem code without clearing it.
+func (c *AppController) PendingRedeemCode() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.pendingRedeemCode
+}
+
+// ConsumePendingRedeemCode returns and clears the queued pre-login redeem code.
+func (c *AppController) ConsumePendingRedeemCode() string {
+	c.mu.Lock()
+	code := c.pendingRedeemCode
+	c.pendingRedeemCode = ""
+	c.mu.Unlock()
+	return code
 }
 
 // PermissionsSeen reports whether the user has already passed the first-run permissions screen.
@@ -1171,10 +1305,11 @@ func (c *AppController) StartVoiceRecording(realtime bool) error {
 	}
 	if c.Duplex != nil {
 		if err := c.Duplex.StartCapture(realtime); err != nil {
+			log.Printf("amadeus: StartVoiceRecording capture failed: %v", err)
 			c.mu.Lock()
 			c.recording = false
 			c.mu.Unlock()
-			c.Toast("麦克风启动失败: "+err.Error(), "error")
+			c.Toast(UserFacingError(err.Error(), "mic"), "error")
 			c.bump()
 			return err
 		}

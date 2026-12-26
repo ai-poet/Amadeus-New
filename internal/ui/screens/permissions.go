@@ -2,6 +2,8 @@ package screens
 
 import (
 	"fmt"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -10,6 +12,13 @@ import (
 	"github.com/ai-poet/amadeus-system-new/internal/ui/components"
 	"github.com/ai-poet/amadeus-system-new/internal/ui/theme"
 )
+
+func isAndroidHost(d *Deps) bool {
+	if runtime.GOOS == "android" {
+		return true
+	}
+	return d != nil && d.Ctrl != nil && d.Ctrl.Desktop != nil && strings.EqualFold(d.Ctrl.Desktop.PlatformName, "android")
+}
 
 const permissionProbeTimeout = 1500 * time.Millisecond
 
@@ -334,42 +343,53 @@ func PermissionsScreen(cx *core.Scope, d *Deps) core.Node {
 				),
 				components.AmSectionTitle("MCP 工具能力授权"),
 				components.AmCard(permRows...),
-				components.AmSectionTitle("移动端保活与全屏来电（Android 宿主增强）"),
-				components.AmCard(
-					core.Text{
-						ContentFunc: func() string {
-							c := alarmCaps.Get()
-							o := oemProf.Get()
-							return fmt.Sprintf("精确闹钟：%v · 锁屏全屏来电：%v · 设备厂商：%s", c.ExactAlarm, c.FullScreenIntent, o.Vendor)
-						},
-						Style: core.Style{Color: theme.Text2, FontFamily: theme.FontMono, FontSize: 12},
+				core.Show{
+					When: func() bool { return isAndroidHost(d) },
+					Then: func(cx *core.Scope) core.Node {
+						return core.View{
+							TestID: "am-perm-android-section",
+							Style:  core.Style{Direction: core.Column, Gap: 10},
+							Children: []core.Node{
+								components.AmSectionTitle("移动端保活与全屏来电（Android 宿主增强）"),
+								components.AmCard(
+									core.Text{
+										ContentFunc: func() string {
+											c := alarmCaps.Get()
+											o := oemProf.Get()
+											return fmt.Sprintf("精确闹钟：%v · 锁屏全屏来电：%v · 设备厂商：%s", c.ExactAlarm, c.FullScreenIntent, o.Vendor)
+										},
+										Style: core.Style{Color: theme.Text2, FontFamily: theme.FontMono, FontSize: 12},
+									},
+									core.View{
+										Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 8},
+										Children: []core.Node{
+											components.AmButtonSmall("精确闹钟设置", components.ButtonOutline, func() {
+												if d.Ctrl.Bridge != nil {
+													d.Ctrl.Bridge.OpenExactAlarmSettings()
+												}
+											}),
+											components.AmButtonSmall("全屏来电权限", components.ButtonOutline, func() {
+												if d.Ctrl.Bridge != nil {
+													d.Ctrl.Bridge.OpenFullScreenIntentSettings()
+												}
+											}),
+											components.AmButtonSmall("忽略电池优化", components.ButtonOutline, func() {
+												if d.Ctrl.Bridge != nil {
+													d.Ctrl.Bridge.RequestBatteryOptimizationExemption()
+												}
+											}),
+											components.AmButtonSmall("厂商自启设置", components.ButtonGhost, func() {
+												if d.Ctrl.Bridge != nil {
+													d.Ctrl.Bridge.OpenManufacturerBatterySettings()
+												}
+											}),
+										},
+									},
+								),
+							},
+						}
 					},
-					core.View{
-						Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 8},
-						Children: []core.Node{
-							components.AmButtonSmall("精确闹钟设置", components.ButtonOutline, func() {
-								if d.Ctrl.Bridge != nil {
-									d.Ctrl.Bridge.OpenExactAlarmSettings()
-								}
-							}),
-							components.AmButtonSmall("全屏来电权限", components.ButtonOutline, func() {
-								if d.Ctrl.Bridge != nil {
-									d.Ctrl.Bridge.OpenFullScreenIntentSettings()
-								}
-							}),
-							components.AmButtonSmall("忽略电池优化", components.ButtonOutline, func() {
-								if d.Ctrl.Bridge != nil {
-									d.Ctrl.Bridge.RequestBatteryOptimizationExemption()
-								}
-							}),
-							components.AmButtonSmall("厂商自启设置", components.ButtonGhost, func() {
-								if d.Ctrl.Bridge != nil {
-									d.Ctrl.Bridge.OpenManufacturerBatterySettings()
-								}
-							}),
-						},
-					},
-				),
+				},
 			),
 		},
 	}

@@ -25,6 +25,11 @@ const (
 
 // AmButton renders an Amadeus-styled touch/mouse button.
 func AmButton(label string, variant ButtonVariant, onPress func(), testID ...string) core.Node {
+	return AmButtonFunc(func() string { return label }, variant, onPress, testID...)
+}
+
+// AmButtonFunc renders an Amadeus-styled touch/mouse button with a reactive label.
+func AmButtonFunc(label func() string, variant ButtonVariant, onPress func(), testID ...string) core.Node {
 	bg := theme.Gold
 	fg := theme.BgBar
 	border := theme.Gold
@@ -55,14 +60,14 @@ func AmButton(label string, variant ButtonVariant, onPress func(), testID ...str
 		TestID: tid,
 		Role:   core.RoleButton,
 		Style: core.Style{
-			Background:      bg,
-			BorderWidth:     bw,
-			BorderColor:     border,
-			CornerRadius:    theme.RadiusCard,
-			MinHeight:       core.Pt(theme.HeightBtn),
-			Padding:         core.Symmetric(10, 16),
-			JustifyContent:  core.JustifyCenter,
-			AlignItems:      core.AlignCenter,
+			Background:     bg,
+			BorderWidth:    bw,
+			BorderColor:    border,
+			CornerRadius:   theme.RadiusCard,
+			MinHeight:      core.Pt(theme.HeightBtn),
+			Padding:        core.Symmetric(10, 16),
+			JustifyContent: core.JustifyCenter,
+			AlignItems:     core.AlignCenter,
 		},
 		OnPress: func(core.PressEvent) {
 			if onPress != nil {
@@ -71,7 +76,7 @@ func AmButton(label string, variant ButtonVariant, onPress func(), testID ...str
 		},
 		Children: []core.Node{
 			core.Text{
-				Content: label,
+				ContentFunc: label,
 				Style: core.Style{
 					Color:           fg,
 					FontFamily:      theme.FontMono,
@@ -86,6 +91,11 @@ func AmButton(label string, variant ButtonVariant, onPress func(), testID ...str
 
 // AmButtonSmall renders a compact chip/action button for toolbars and list rows.
 func AmButtonSmall(label string, variant ButtonVariant, onPress func(), testID ...string) core.Node {
+	return AmButtonSmallFunc(func() string { return label }, variant, onPress, testID...)
+}
+
+// AmButtonSmallFunc renders a compact chip/action button with a reactive label.
+func AmButtonSmallFunc(label func() string, variant ButtonVariant, onPress func(), testID ...string) core.Node {
 	bg := theme.GoldSoft
 	fg := theme.Gold
 	border := theme.LineGold
@@ -126,7 +136,7 @@ func AmButtonSmall(label string, variant ButtonVariant, onPress func(), testID .
 		},
 		Children: []core.Node{
 			core.Text{
-				Content: label,
+				ContentFunc: label,
 				Style: core.Style{
 					Color:      fg,
 					FontFamily: theme.FontMono,
@@ -410,6 +420,20 @@ func AmCard(children ...core.Node) core.Node {
 	st.Direction = core.Column
 	st.Gap = 10
 	return core.View{Style: st, Children: children}
+}
+
+// AmCardIf renders a standard #1a1a1a bordered card only when show() returns true,
+// preventing blank gray card bars for empty lists.
+func AmCardIf(show func() bool, testID string, children ...core.Node) core.Node {
+	return core.Show{
+		When: show,
+		Then: func(cx *core.Scope) core.Node {
+			st := theme.CardStyle()
+			st.Direction = core.Column
+			st.Gap = 10
+			return core.View{TestID: testID, Style: st, Children: children}
+		},
+	}
 }
 
 // AmEmphasisCard wraps children in a gold-bordered warm card.
@@ -998,14 +1022,16 @@ func AmGlobalOverlays(
 	}
 
 	toastStack := core.View{
+		TestID: "am-toast-stack",
 		Style: core.Style{
 			Position:      core.Absolute,
-			Top:           core.Pt(12),
+			Bottom:        core.Pt(96),
 			Left:          core.Pt(16),
 			Right:         core.Pt(16),
 			ZIndex:        9999,
-			PaddingEnv:    core.EnvEdges{Top: core.EnvSafeArea},
+			PaddingEnv:    core.EnvEdges{Bottom: core.EnvSafeArea},
 			Direction:     core.Column,
+			AlignItems:    core.AlignCenter,
 			Gap:           8,
 			PointerEvents: core.PointerEventsBoxNone,
 		},
@@ -1028,6 +1054,8 @@ func AmGlobalOverlays(
 					return core.View{
 						TestID: "am-toast",
 						Style: core.Style{
+							Width:        core.Pct(100),
+							MaxWidth:     core.Pt(398),
 							Background:   theme.BgBar,
 							BorderWidth:  1,
 							BorderColor:  border,

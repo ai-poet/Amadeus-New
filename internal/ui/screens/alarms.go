@@ -54,7 +54,9 @@ func AlarmsScreen(cx *core.Scope, d *Deps) core.Node {
 				return components.AmEmpty("还没有设置闹钟", "到点后红莉栖会伴随 Steins;Gate 铃声叫醒你。", "创建第一个闹钟", func() { d.Push("alarm-edit") })
 			},
 		},
-		components.AmCard(
+		components.AmCardIf(
+			func() bool { return len(alarms.Get()) > 0 },
+			"am-alarms-list-card",
 			core.Each(
 				func() []cloudapi.Alarm { return alarms.Get() },
 				func(a cloudapi.Alarm) string { return a.ID.String() },

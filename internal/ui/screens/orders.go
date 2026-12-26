@@ -40,7 +40,9 @@ func OrdersScreen(cx *core.Scope, d *Deps) core.Node {
 				return components.AmEmpty("暂无订单记录", "充值或订阅后，订单会展示在这里。", "去充值", func() { d.Push("credits") })
 			},
 		},
-		components.AmCard(
+		components.AmCardIf(
+			func() bool { return len(orders.Get()) > 0 },
+			"am-orders-list-card",
 			core.Each(
 				func() []cloudapi.Order { return orders.Get() },
 				func(o cloudapi.Order) string { return o.ID.String() },

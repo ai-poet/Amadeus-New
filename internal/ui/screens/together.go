@@ -3,6 +3,7 @@ package screens
 import (
 	"context"
 	"image"
+	"log"
 	"math"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo/camera"
 	"github.com/nsgo-dev/nsgo/core"
 
+	"github.com/ai-poet/amadeus-system-new/internal/appstate"
 	"github.com/ai-poet/amadeus-system-new/internal/stage"
 	"github.com/ai-poet/amadeus-system-new/internal/ui/components"
 	"github.com/ai-poet/amadeus-system-new/internal/ui/theme"
@@ -37,7 +39,10 @@ func TogetherScreen(cx *core.Scope, d *Deps) core.Node {
 	})
 
 	go func() {
-		_ = d.Ctrl.EnsureSession(context.Background(), "")
+		if err := d.Ctrl.EnsureSession(context.Background(), ""); err != nil {
+			log.Printf("amadeus: voice session connect failed: %v", err)
+			return
+		}
 		_ = d.Ctrl.StartVoiceRecording(true)
 	}()
 
@@ -81,7 +86,10 @@ func TogetherScreen(cx *core.Scope, d *Deps) core.Node {
 				_ = d.Ctrl.SendVideoFrame(idx, tsMS, jpegData)
 			},
 			func(err error) {
-				d.Ctrl.Toast("摄像头异常: "+err.Error(), "error")
+				if err != nil {
+					log.Printf("amadeus: camera stream error: %v", err)
+					d.Ctrl.Toast(appstate.UserFacingError(err.Error(), "camera"), "error")
+				}
 			},
 		)
 		if d.Ctrl.Camera.Start(camera.FacingFront) {

@@ -14,6 +14,13 @@ import (
 	"github.com/ai-poet/amadeus-system-new/internal/ui/theme"
 )
 
+func formatMusicTotalSize(raw string) string {
+	if s := cloudapi.FormatFileSize(raw); s != "" {
+		return s
+	}
+	return "0 B"
+}
+
 // MusicScreen implements /music (MusicView.vue): paginated agent music library,
 // authenticated streaming playback (audio/stream.Open + audio.NewPlayer),
 // multipart audio upload with real-time progress %, and delete confirmation.
@@ -44,7 +51,7 @@ func MusicScreen(cx *core.Scope, d *Deps) core.Node {
 	uploadTrack := func() {
 		agentID := d.Ctrl.Device.ActiveAgentID()
 		if !d.Ctrl.Auth.IsLoggedIn() || agentID == "" {
-			d.Ctrl.Toast("请先登录并选择角色", "error")
+			d.Ctrl.Toast("请先登录并选择角色后再上传", "error")
 			return
 		}
 		cx.PickFiles(core.PickFilesOptions{Types: []string{"audio/*"}}, func(files []core.File, err error) {
@@ -124,9 +131,10 @@ func MusicScreen(cx *core.Scope, d *Deps) core.Node {
 		components.AmButtonSmall("上传歌曲", components.ButtonPrimary, uploadTrack, "am-music-upload"),
 		components.AmEmphasisCard(
 			core.Text{
+				TestID: "am-music-summary",
 				ContentFunc: func() string {
 					st := stats.Get()
-					return fmt.Sprintf("共 %d 首 · 占用 %s", st.TotalCount, cloudapi.FormatFileSize(st.TotalSize.String()))
+					return fmt.Sprintf("共 %d 首 · 占用 %s", st.TotalCount, formatMusicTotalSize(st.TotalSize.String()))
 				},
 				Style: core.Style{Color: theme.Gold, FontFamily: theme.FontMono, FontSize: 12},
 			},
@@ -171,13 +179,15 @@ func MusicScreen(cx *core.Scope, d *Deps) core.Node {
 				},
 			},
 		),
-		components.AmCard(
-			core.Show{
-				When: func() bool { return !loading.Get() && len(tracks.Get()) == 0 },
-				Then: func(cx *core.Scope) core.Node {
-					return components.AmEmpty("歌单还是空的", "上传你喜欢的歌曲，聊天时可以直接让红莉栖放给你听。", "上传第一首", uploadTrack)
-				},
+		core.Show{
+			When: func() bool { return !loading.Get() && len(tracks.Get()) == 0 },
+			Then: func(cx *core.Scope) core.Node {
+				return components.AmEmpty("歌单还是空的", "上传你喜欢的歌曲，聊天时可以直接让红莉栖放给你听。", "上传第一首", uploadTrack)
 			},
+		},
+		components.AmCardIf(
+			func() bool { return len(tracks.Get()) > 0 },
+			"am-music-list-card",
 			core.Each(
 				func() []cloudapi.AgentMusic { return tracks.Get() },
 				func(tr cloudapi.AgentMusic) string { return tr.ID.String() },

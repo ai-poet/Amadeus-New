@@ -105,7 +105,9 @@ func SessionArchiveScreen(cx *core.Scope, d *Deps) core.Node {
 				return components.AmEmpty("没有匹配的会话档案", "和红莉栖对话后，历史会话会自动归档在这里。", "", nil)
 			},
 		},
-		components.AmCard(
+		components.AmCardIf(
+			func() bool { return len(filtered()) > 0 },
+			"am-archive-list-card",
 			core.Each(
 				filtered,
 				func(r archiveRow) string { return r.Source + ":" + r.SessionID + ":" + r.Title },

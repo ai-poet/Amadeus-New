@@ -64,7 +64,15 @@ func DevicesScreen(cx *core.Scope, d *Deps) core.Node {
 			components.AmButtonSmall("注册并绑定本机设备", components.ButtonPrimary, bindVirtual),
 		),
 		components.AmSectionTitle("活跃角色（点击切换）"),
-		components.AmCard(
+		core.Show{
+			When: func() bool { return !loading.Get() && len(agents.Get()) == 0 },
+			Then: func(cx *core.Scope) core.Node {
+				return components.AmEmpty("暂无活跃角色", "登录账号后可在这里查看并切换活跃对话角色。", "", nil)
+			},
+		},
+		components.AmCardIf(
+			func() bool { return len(agents.Get()) > 0 },
+			"am-devices-agents-card",
 			core.Each(
 				func() []cloudapi.Agent { return agents.Get() },
 				func(a cloudapi.Agent) string { return a.ID.String() },
@@ -85,13 +93,15 @@ func DevicesScreen(cx *core.Scope, d *Deps) core.Node {
 			),
 		),
 		components.AmSectionTitle("已绑定硬件与虚拟终端"),
-		components.AmCard(
-			core.Show{
-				When: func() bool { return !loading.Get() && len(devices.Get()) == 0 },
-				Then: func(cx *core.Scope) core.Node {
-					return components.AmEmpty("暂无绑定设备", "点击上方按钮自动注册本机虚拟设备，或绑定你的 ESP32 硬件。", "", nil)
-				},
+		core.Show{
+			When: func() bool { return !loading.Get() && len(devices.Get()) == 0 },
+			Then: func(cx *core.Scope) core.Node {
+				return components.AmEmpty("暂无绑定设备", "点击上方按钮自动注册本机虚拟设备，或绑定你的 ESP32 硬件。", "", nil)
 			},
+		},
+		components.AmCardIf(
+			func() bool { return len(devices.Get()) > 0 },
+			"am-devices-list-card",
 			core.Each(
 				func() []cloudapi.Device { return devices.Get() },
 				func(dev cloudapi.Device) string { return dev.ID.String() + dev.MacAddress },

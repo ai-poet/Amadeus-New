@@ -32,11 +32,12 @@ func ToolsScreen(cx *core.Scope, d *Deps) core.Node {
 				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween},
 				Children: []core.Node{
 					core.Text{
+						TestID: "am-tools-mcp-status",
 						ContentFunc: func() string {
 							if d.Snap.Get().MCPInitialized {
 								return fmt.Sprintf("MCP 已握手 · 已授权 %d 项能力", len(d.Ctrl.Tools.List()))
 							}
-							return fmt.Sprintf("MCP 就绪（等待连接） · 共 %d 项能力", len(defs))
+							return fmt.Sprintf("MCP 未连接 · 共 %d 项能力", len(defs))
 						},
 						Style: core.Style{Color: theme.Gold, FontFamily: theme.FontMono, FontSize: 12},
 					},

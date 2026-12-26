@@ -542,3 +542,92 @@ func TestPermissionsSeenPersistence(t *testing.T) {
 		t.Fatalf("expected KV key %q = 1, got (%q, %v)", permissionsSeenKey, raw, ok)
 	}
 }
+
+func TestGuest401DoesNotToastSessionExpired(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 401, "msg": "unauthorized", "data": nil})
+	}))
+	defer srv.Close()
+
+	ctrl := NewAppController(ControllerOptions{KV: &memKV{}, DataDir: t.TempDir()})
+	defer ctrl.Close()
+	ctrl.Prefs.Update(func(p *AppPrefs) { p.ManagerBaseURL = srv.URL })
+
+	// 1. Guest (never logged in) calling an auth-gated endpoint must NOT toast "登录已过期".
+	if _, err := ctrl.API.ModelPricingList(context.Background(), "LLM"); err == nil {
+		t.Fatal("expected 401 error from test server")
+	}
+	for _, toast := range ctrl.Snapshot().Toasts {
+		if strings.Contains(toast.Text, "登录已过期") {
+			t.Fatalf("guest must not receive session-expired toast, got %+v", toast)
+		}
+	}
+
+	// 2. Logged-in user receiving 401 SHOULD be logged out and notified "登录已过期，请重新登录".
+	ctrl.Auth.SetSession(&cloudapi.LoginResponse{Token: "tok-live", UserID: "7"})
+	if !ctrl.Auth.IsLoggedIn() {
+		t.Fatal("expected logged-in state after SetSession")
+	}
+	if _, err := ctrl.API.ModelPricingList(context.Background(), "LLM"); err == nil {
+		t.Fatal("expected 401 error for expired token")
+	}
+	if ctrl.Auth.IsLoggedIn() {
+		t.Fatal("expected 401 on authenticated session to log user out")
+	}
+	foundExpired := false
+	for _, toast := range ctrl.Snapshot().Toasts {
+		if strings.Contains(toast.Text, "登录已过期") {
+			foundExpired = true
+			break
+		}
+	}
+	if !foundExpired {
+		t.Fatalf("expected session-expired toast for authenticated 401, got %+v", ctrl.Snapshot().Toasts)
+	}
+}
+
+func TestUserFacingError(t *testing.T) {
+	cases := []struct {
+		raw  string
+		kind string
+		want string
+	}{
+		{"microphone: unavailable: snd_pcm_open failed (-2)", "mic", "未检测到可用麦克风"},
+		{"microphone: permission denied", "mic", "未获得麦克风权限"},
+		{"read local config: open /root/.amadeus/config.json: no such file or directory", "realtime", "本地直连配置文件"},
+		{"v4l2: cannot open /dev/video0", "camera", "摄像头暂不可用"},
+		{"dial tcp 127.0.0.1:9999: connect: connection refused", "realtime", "网络连接异常"},
+		{"余额不足，请先充值", "realtime", "余额不足，请先充值"},
+		{"unexpected internal panic xyz", "realtime", "实时服务连接失败"},
+	}
+	for _, tc := range cases {
+		got := UserFacingError(tc.raw, tc.kind)
+		if !strings.Contains(got, tc.want) {
+			t.Errorf("UserFacingError(%q, %q) = %q, want substring %q", tc.raw, tc.kind, got, tc.want)
+		}
+		if strings.Contains(got, "snd_pcm") || strings.Contains(got, "read local config") {
+			t.Errorf("UserFacingError(%q, %q) leaked raw internal error: %q", tc.raw, tc.kind, got)
+		}
+	}
+}
+
+func TestPendingRedeemCode(t *testing.T) {
+	ctrl := NewAppController(ControllerOptions{KV: &memKV{}, DataDir: t.TempDir()})
+	defer ctrl.Close()
+
+	if ctrl.PendingRedeemCode() != "" {
+		t.Fatal("initial PendingRedeemCode should be empty")
+	}
+	ctrl.SetPendingRedeemCode("  TESTCODE  ")
+	if got := ctrl.PendingRedeemCode(); got != "TESTCODE" {
+		t.Fatalf("PendingRedeemCode = %q, want TESTCODE", got)
+	}
+	if got := ctrl.ConsumePendingRedeemCode(); got != "TESTCODE" {
+		t.Fatalf("ConsumePendingRedeemCode = %q, want TESTCODE", got)
+	}
+	if got := ctrl.PendingRedeemCode(); got != "" {
+		t.Fatalf("PendingRedeemCode after consume = %q, want empty", got)
+	}
+}

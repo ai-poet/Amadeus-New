@@ -180,24 +180,46 @@ func SettingsScreen(cx *core.Scope, d *Deps) core.Node {
 			}),
 			components.AmListRow("权限与保活引导", "麦克风、摄像头、敏感 MCP 与 Android 厂商设置", "", func() { d.Push("permissions") }),
 			core.View{
-				Style: core.Style{Direction: core.Row, Gap: 8},
+				TestID: "am-settings-backend-row",
+				Style:  core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 8},
 				Children: []core.Node{
-					components.AmButtonSmall("云端小智 WS 模式", components.ButtonOutline, func() {
-						d.Ctrl.Prefs.Update(func(pr *appstate.AppPrefs) { pr.BackendMode = backend.ModeCloud })
-						d.Ctrl.Toast("已切换至云端 WS 模式", "info")
-					}),
-					components.AmButtonSmall("本地直连 core/session", components.ButtonOutline, func() {
-						d.Ctrl.Prefs.Update(func(pr *appstate.AppPrefs) { pr.BackendMode = backend.ModeLocal })
-						d.Ctrl.Toast("已切换至本地直连模式", "info")
-					}),
-					components.AmButtonSmall("上行音频: Opus/PCM", components.ButtonGhost, func() {
-						next := "pcm"
-						if d.Snap.Get().Prefs.UplinkFormat == "pcm" {
-							next = "opus"
-						}
-						d.Ctrl.Prefs.Update(func(pr *appstate.AppPrefs) { pr.UplinkFormat = next })
-						d.Ctrl.Toast("上行音频格式已设为 "+strings.ToUpper(next), "info")
-					}),
+					components.AmToggleChip(
+						"云端小智 WS 模式",
+						func() bool { return d.Snap.Get().Prefs.BackendMode == backend.ModeCloud },
+						func() {
+							d.Ctrl.Prefs.Update(func(pr *appstate.AppPrefs) { pr.BackendMode = backend.ModeCloud })
+							d.Ctrl.Toast("已切换至云端 WS 模式", "info")
+						},
+						"am-settings-mode-cloud",
+					),
+					components.AmToggleChip(
+						"本地直连 core/session",
+						func() bool { return d.Snap.Get().Prefs.BackendMode == backend.ModeLocal },
+						func() {
+							d.Ctrl.Prefs.Update(func(pr *appstate.AppPrefs) { pr.BackendMode = backend.ModeLocal })
+							d.Ctrl.Toast("已切换至本地直连模式", "info")
+						},
+						"am-settings-mode-local",
+					),
+					components.AmButtonSmallFunc(
+						func() string {
+							fmtName := strings.ToUpper(strings.TrimSpace(d.Snap.Get().Prefs.UplinkFormat))
+							if fmtName == "" {
+								fmtName = "OPUS"
+							}
+							return "上行音频: " + fmtName
+						},
+						components.ButtonGhost,
+						func() {
+							next := "pcm"
+							if d.Snap.Get().Prefs.UplinkFormat == "pcm" {
+								next = "opus"
+							}
+							d.Ctrl.Prefs.Update(func(pr *appstate.AppPrefs) { pr.UplinkFormat = next })
+							d.Ctrl.Toast("上行音频格式已设为 "+strings.ToUpper(next), "info")
+						},
+						"am-settings-uplink-fmt",
+					),
 				},
 			},
 			core.Input{Placeholder: "Manager API 地址", Value: func() string { return mgrURL.Get() }, OnChange: func(v string) { mgrURL.Set(v) }, Style: theme.InputStyle()},

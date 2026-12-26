@@ -33,7 +33,8 @@ func SubscriptionScreen(cx *core.Scope, d *Deps) core.Node {
 				}
 			}
 			if list, err := d.Ctrl.API.Products(context.Background(), "subscription"); err == nil {
-				cx.Post(func() { plans.Set(list) })
+				sorted := sortProductsByPrice(list)
+				cx.Post(func() { plans.Set(sorted) })
 			}
 		}()
 	}
@@ -113,7 +114,9 @@ func SubscriptionScreen(cx *core.Scope, d *Deps) core.Node {
 			},
 		),
 		components.AmSectionTitle("订阅套餐（外部浏览器弹出支付）"),
-		components.AmCard(
+		components.AmCardIf(
+			func() bool { return len(plans.Get()) > 0 },
+			"am-sub-plans-card",
 			core.Each(
 				func() []cloudapi.Product { return plans.Get() },
 				func(p cloudapi.Product) string { return p.ID.String() },

@@ -3,6 +3,8 @@ package screens
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -12,6 +14,31 @@ import (
 	"github.com/ai-poet/amadeus-system-new/internal/ui/theme"
 )
 
+func effectiveProductPrice(p cloudapi.Product) float64 {
+	if p.DisplayPrice != nil {
+		return *p.DisplayPrice
+	}
+	return p.Price
+}
+
+func sortProductsByPrice(list []cloudapi.Product) []cloudapi.Product {
+	out := append([]cloudapi.Product(nil), list...)
+	sort.SliceStable(out, func(i, j int) bool {
+		pi := effectiveProductPrice(out[i])
+		pj := effectiveProductPrice(out[j])
+		if pi != pj {
+			return pi < pj
+		}
+		ci, _ := strconv.ParseFloat(strings.TrimSpace(out[i].Credits.String()), 64)
+		cj, _ := strconv.ParseFloat(strings.TrimSpace(out[j].Credits.String()), 64)
+		if ci != cj {
+			return ci < cj
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
 // CreditsScreen implements /credits (CreditsView.vue):
 // available credits emphasis card, top-up packs with external browser checkout
 // (POST /xiaozhi/payment/checkout + cx.OpenURL + OrderWatcher polling),
@@ -20,7 +47,8 @@ func CreditsScreen(cx *core.Scope, d *Deps) core.Node {
 	credit := core.NewSignal(cx, cloudapi.CreditInfo{})
 	products := newAnySignal[[]cloudapi.Product](cx, nil)
 	txs := newAnySignal[[]cloudapi.CreditTransaction](cx, nil)
-	redeemInput := core.NewSignal(cx, "")
+	redeemInput := core.NewSignal(cx, d.Ctrl.PendingRedeemCode())
+	hasPendingRedeem := core.NewSignal(cx, d.Ctrl.PendingRedeemCode() != "")
 	busy := core.NewSignal(cx, false)
 
 	load := func() {
@@ -34,7 +62,8 @@ func CreditsScreen(cx *core.Scope, d *Deps) core.Node {
 				}
 			}
 			if list, err := d.Ctrl.API.Products(context.Background(), "credits"); err == nil {
-				cx.Post(func() { products.Set(list) })
+				sorted := sortProductsByPrice(list)
+				cx.Post(func() { products.Set(sorted) })
 			}
 		}()
 	}
@@ -67,16 +96,21 @@ func CreditsScreen(cx *core.Scope, d *Deps) core.Node {
 		}()
 	}
 
-	redeem := func() {
-		code := strings.TrimSpace(redeemInput.GetUntracked())
+	redeemWithCode := func(code string) {
+		code = strings.TrimSpace(code)
 		if code == "" {
 			d.Ctrl.Toast("请输入兑换码", "error")
 			return
 		}
 		if !d.Ctrl.Auth.IsLoggedIn() {
+			d.Ctrl.SetPendingRedeemCode(code)
+			hasPendingRedeem.Set(true)
+			d.Ctrl.Toast("请先登录账号后再兑换，登录后将自动继续", "info")
 			d.Push("login")
 			return
 		}
+		d.Ctrl.SetPendingRedeemCode("")
+		hasPendingRedeem.Set(false)
 		go func() {
 			res, err := d.Ctrl.API.RedeemCode(context.Background(), code)
 			cx.Post(func() {
@@ -98,6 +132,25 @@ func CreditsScreen(cx *core.Scope, d *Deps) core.Node {
 			})
 		}()
 	}
+
+	redeem := func() {
+		redeemWithCode(redeemInput.GetUntracked())
+	}
+
+	// Resume queued redemption automatically once the user completes login.
+	cx.Effect(func() {
+		if !d.Snap.Get().LoggedIn {
+			return
+		}
+		pending := strings.TrimSpace(d.Ctrl.ConsumePendingRedeemCode())
+		if pending == "" {
+			hasPendingRedeem.Set(false)
+			return
+		}
+		hasPendingRedeem.Set(false)
+		redeemInput.Set(pending)
+		redeemWithCode(pending)
+	})
 
 	return components.PageShell("积分充值与兑换", d.Pop,
 		components.AmButtonSmall("流水", components.ButtonGhost, func() { d.Push("usage") }),
@@ -146,15 +199,33 @@ func CreditsScreen(cx *core.Scope, d *Deps) core.Node {
 						TestID:      "am-redeem-input",
 						Placeholder: "输入积分或会员兑换码…",
 						Value:       func() string { return redeemInput.Get() },
-						OnChange:    func(v string) { redeemInput.Set(v) },
-						Style:       core.Style{FlexGrow: 1, Background: theme.Surface, BorderWidth: 1, BorderColor: theme.Line, CornerRadius: 4, Color: theme.TextHi, FontSize: 14, Padding: core.Symmetric(10, 12)},
+						OnChange: func(v string) {
+							redeemInput.Set(v)
+							if strings.TrimSpace(v) == "" {
+								d.Ctrl.SetPendingRedeemCode("")
+								hasPendingRedeem.Set(false)
+							}
+						},
+						Style: core.Style{FlexGrow: 1, Background: theme.Surface, BorderWidth: 1, BorderColor: theme.Line, CornerRadius: 4, Color: theme.TextHi, FontSize: 14, Padding: core.Symmetric(10, 12)},
 					},
 					components.AmButtonSmall("立即兑换", components.ButtonPrimary, redeem, "am-redeem-submit"),
 				},
 			},
+			core.Show{
+				When: func() bool { return !d.Snap.Get().LoggedIn && hasPendingRedeem.Get() && strings.TrimSpace(redeemInput.Get()) != "" },
+				Then: func(cx *core.Scope) core.Node {
+					return core.Text{
+						TestID:  "am-redeem-pending-hint",
+						Content: "请先登录账号，登录后将自动继续兑换当前兑换码",
+						Style:   core.Style{Color: theme.Amber, FontSize: 12},
+					}
+				},
+			},
 		),
 		components.AmSectionTitle("积分充值包（外部浏览器弹出支付）"),
-		components.AmCard(
+		components.AmCardIf(
+			func() bool { return len(products.Get()) > 0 },
+			"am-credits-products-card",
 			core.Each(
 				func() []cloudapi.Product { return products.Get() },
 				func(p cloudapi.Product) string { return p.ID.String() },
