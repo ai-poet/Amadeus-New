@@ -54,7 +54,14 @@ func (k *testMemKV) SetString(key, val string) {
 
 func newTestController(t *testing.T) (*appstate.AppController, *[]system.Reminder) {
 	t.Helper()
-	kv := &testMemKV{m: map[string]string{}}
+	return newTestControllerWithKV(t, &testMemKV{m: map[string]string{}})
+}
+
+func newTestControllerWithKV(t *testing.T, kv *testMemKV) (*appstate.AppController, *[]system.Reminder) {
+	t.Helper()
+	if kv == nil {
+		kv = &testMemKV{m: map[string]string{}}
+	}
 	var mu sync.Mutex
 	reminders := []system.Reminder{}
 	caps := config.DefaultSystemCapabilities()
@@ -89,6 +96,18 @@ func newTestController(t *testing.T) (*appstate.AppController, *[]system.Reminde
 				}
 				reminders = out
 				return nil
+			},
+			RetryReminder: func(id string) (string, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				for i := range reminders {
+					if reminders[i].ID == id {
+						reminders[i].DeliveryStatus = "delivered"
+						reminders[i].DeliveryError = ""
+						return "已重新发送提醒", nil
+					}
+				}
+				return "", system.ErrNotFound
 			},
 			GetCapabilities: func() (config.SystemCapabilities, bool, string) {
 				mu.Lock()
@@ -348,8 +367,13 @@ func TestStageSkinPickerScenePairingAndStageSettingsPreview(t *testing.T) {
 	app.WaitFor("id:am-stage-skin-christmas", 2*time.Second)
 	app.Press("id:am-stage-skin-christmas")
 	app.WaitUntil(2*time.Second, func() bool {
-		return ctrl.Skin.Current() == stage.SkinChristmas
+		sc := ctrl.StageBus.Scene()
+		eng := ctrl.StageBus.Engine()
+		return ctrl.Skin.Current() == stage.SkinChristmas &&
+			sc.Place == stage.SceneDesk &&
+			eng != nil && strings.Contains(eng.Snapshot().Body.FrontPath, "christmas")
 	})
+	app.Settle()
 	app.Press("id:am-stage-emo-happy")
 	app.Press("id:am-stage-skin-default")
 	app.WaitUntil(2*time.Second, func() bool {
@@ -387,8 +411,14 @@ func TestPermissionsScreenResolvesSystemPermissions(t *testing.T) {
 	app.WaitFor("id:am-sysperm-cam >> text:未申请", 2*time.Second)
 	app.WaitFor("id:am-sysperm-notif >> text:未申请", 2*time.Second)
 	app.WaitFor("id:am-sysperm-loc >> text:未申请", 2*time.Second)
+	// 仅访问权限页不应在构造时提前写入 permissionsSeen，必须等用户点返回/完成。
+	if ctrl.PermissionsSeen() {
+		t.Fatal("mounting /permissions must not mark permissionsSeen before done/back")
+	}
+	app.Press("id:am-header-back")
+	app.WaitFor("id:am-screen-stage", 2*time.Second)
 	if !ctrl.PermissionsSeen() {
-		t.Fatal("visiting /permissions must mark permissionsSeen in KV")
+		t.Fatal("completing /permissions via back/done must mark permissionsSeen in KV")
 	}
 }
 
@@ -434,21 +464,35 @@ func TestStageSettingsEmotionChipsUpdateEngine(t *testing.T) {
 		})
 	}, nsgotest.Size(430, 900), resourceAssetReader())
 
+	app.WaitUntil(2*time.Second, func() bool {
+		return ctrl.StageBus.Engine() != nil
+	})
+	mainExprBefore := ctrl.StageBus.Engine().CurrentExpression()
+
 	handle.NavigateTo("/stage-settings")
 	app.WaitFor("id:am-stage-settings-preview", 2*time.Second)
 	app.WaitFor("id:am-stage-emo-happy", 2*time.Second)
+	app.WaitUntil(2*time.Second, func() bool {
+		return handle.PreviewEngine() != nil
+	})
 
 	app.Press("id:am-stage-emo-happy")
 	app.WaitUntil(2*time.Second, func() bool {
-		eng := ctrl.StageBus.Engine()
+		eng := handle.PreviewEngine()
 		return eng != nil && eng.CurrentExpression() == "happy"
 	})
+	if got := ctrl.StageBus.Engine().CurrentExpression(); got != mainExprBefore {
+		t.Fatalf("main stage engine expression mutated by preview: got %q, want %q", got, mainExprBefore)
+	}
 
 	app.Press("id:am-stage-emo-surprised")
 	app.WaitUntil(2*time.Second, func() bool {
-		eng := ctrl.StageBus.Engine()
+		eng := handle.PreviewEngine()
 		return eng != nil && eng.CurrentExpression() == "sided_surprised"
 	})
+	if got := ctrl.StageBus.Engine().CurrentExpression(); got != mainExprBefore {
+		t.Fatalf("main stage engine expression mutated after second preview: got %q, want %q", got, mainExprBefore)
+	}
 }
 
 func TestStageGuestGateDialogAndLoginNavigation(t *testing.T) {
@@ -497,7 +541,12 @@ func TestHistoryScreenGuestSendShowsErrorNotSilentHang(t *testing.T) {
 	app.Press("id:am-history-send")
 
 	app.WaitFor("id:am-history-error", 2*time.Second)
-	app.WaitFor("text:ping test 123", 2*time.Second)
+	if len(ctrl.Snapshot().Messages) != 0 {
+		t.Fatalf("failed guest send must not persist into Messages, got %+v", ctrl.Snapshot().Messages)
+	}
+	if got := app.Find("id:am-history-input").Text; got != "ping test 123" {
+		t.Fatalf("failed guest send must preserve input draft, got %q", got)
+	}
 	if ctrl.Snapshot().AwaitingReply {
 		t.Fatal("HistoryScreen guest send must not hang in AwaitingReply")
 	}
@@ -715,12 +764,11 @@ func TestCreditsRedeemGuestPromptsLoginAndAutoResumes(t *testing.T) {
 	if ctrl.PendingRedeemCode() != "TESTCODE" {
 		t.Fatalf("PendingRedeemCode = %q, want TESTCODE", ctrl.PendingRedeemCode())
 	}
+	if handle.PendingRedeemFlow() == nil {
+		t.Fatal("PendingRedeemFlow should be active while on /login")
+	}
 
-	// Backing out without logging in shows clear pending hint on /credits.
-	app.Press("id:am-header-back")
-	app.WaitFor("id:am-redeem-pending-hint", 2*time.Second)
-
-	// Completing login automatically triggers redemption for TESTCODE.
+	// Completing login (without backing out) automatically triggers redemption for TESTCODE.
 	ctrl.Auth.SetSession(&cloudapi.LoginResponse{Token: "tok-1", UserID: "9"})
 	app.WaitUntil(2*time.Second, func() bool {
 		return redeemCalls.Load() == 1
@@ -731,9 +779,9 @@ func TestCreditsRedeemGuestPromptsLoginAndAutoResumes(t *testing.T) {
 	if gotCode != "TESTCODE" {
 		t.Fatalf("auto-redeemed code = %q, want TESTCODE", gotCode)
 	}
-	if ctrl.PendingRedeemCode() != "" {
-		t.Fatalf("PendingRedeemCode should be cleared after resume, got %q", ctrl.PendingRedeemCode())
-	}
+	app.WaitUntil(2*time.Second, func() bool {
+		return ctrl.PendingRedeemCode() == "" && handle.PendingRedeemFlow() == nil
+	})
 }
 
 func TestToolsTitleAndNonContradictoryMCPStatus(t *testing.T) {
