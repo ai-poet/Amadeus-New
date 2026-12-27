@@ -32,6 +32,10 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	// `amadeus-cli voice …` manages cloned Qwen-Audio voices directly (BYOK).
+	if len(args) > 0 && args[0] == "voice" {
+		return runVoice(ctx, args[1:], stdout, stderr)
+	}
 	flags := flag.NewFlagSet("amadeus-cli", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	configPath := flags.String("config", "", "local JSON config (default ~/.amadeus/config.json)")

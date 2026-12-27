@@ -58,10 +58,13 @@ import {
   type VoiceCloneRegion,
 } from '@/app/platform/nsgoProviders';
 import {
+  CLONE_AUDIO_MIN_SECONDS,
   applyCloneToDraft,
   cloneDisplayName,
+  cloneDurationHint,
   cloneKeyChangeWarning,
   profileCloneState,
+  readCloneAudioDuration,
   switchBackInDraft,
   useVoiceClone,
   validateCloneAudio,
@@ -150,6 +153,10 @@ const deleting = ref(false);
 const clone = useVoiceClone();
 const cloneName = ref('');
 const cloneFile = ref<File | null>(null);
+/** 参考音频时长（秒）；0 = 还没读到（<audio> 元数据失败时按未知处理，不拦）。 */
+const cloneDuration = ref(0);
+/** 每选一次文件 +1，晚到的时长结果不覆盖后选的文件。 */
+let cloneFileSeq = 0;
 const cloneRegion = ref<VoiceCloneRegion>('beijing');
 const cloneInput = ref<HTMLInputElement | null>(null);
 const cloneRecording = ref(false);
@@ -206,6 +213,13 @@ const draftCloneInUse = computed(
   () =>
     !!draft.value.ttsVoice &&
     (isClonedQwenVoice(draft.value.ttsVoice) || draft.value.voiceClone?.voiceId === draft.value.ttsVoice),
+);
+
+/** 参考音频时长提示：太短（<10 秒）会阻止提交，太长只是建议（千问只取前约 30 秒）。 */
+const cloneDurationWarning = computed(() => cloneDurationHint(cloneDuration.value));
+const cloneTooShort = computed(() => cloneDuration.value > 0 && cloneDuration.value < CLONE_AUDIO_MIN_SECONDS);
+const cloneDurationLabel = computed(() =>
+  cloneDuration.value > 0 ? `约 ${cloneDuration.value.toFixed(cloneDuration.value >= 10 ? 0 : 1)} 秒` : '',
 );
 
 const cloneStatusLabel = computed(() => {
@@ -282,9 +296,18 @@ function setCloneFile(file: File | null) {
     return;
   }
   cloneFile.value = file;
+  cloneDuration.value = 0;
+  const seq = ++cloneFileSeq;
   if (!cloneName.value.trim()) {
     cloneName.value = (file.name || '').replace(/\.[^.]+$/u, '').slice(0, 20);
   }
+  // 时长异步读取（WAV/MP4 读文件头，其余靠 <audio> 元数据）；读到太短的立即提示。
+  void readCloneAudioDuration(file).then((sec) => {
+    if (seq !== cloneFileSeq) return;
+    cloneDuration.value = sec;
+    const hint = cloneDurationHint(sec);
+    if (hint && sec < CLONE_AUDIO_MIN_SECONDS) toast(hint, 'error');
+  });
 }
 
 function onCloneFileChange(e: Event) {
@@ -342,6 +365,11 @@ async function runClone() {
   }
   if (!cloneFile.value) {
     toast('请先选择或录制一段参考音频', 'error');
+    return;
+  }
+  // 已知时长太短：千问会直接 400（Audio.AudioShortError），本地先拦下，不浪费一次上传。
+  if (cloneTooShort.value) {
+    toast(cloneDurationWarning.value || `参考音频太短：请用 ${CLONE_AUDIO_MIN_SECONDS}–30 秒清晰人声`, 'error', 5000);
     return;
   }
   const existingId = draft.value.id || '';
@@ -441,6 +469,8 @@ function resetCloneUi() {
   clone.reset();
   cloneName.value = '';
   cloneFile.value = null;
+  cloneDuration.value = 0;
+  cloneFileSeq++;
   cloneStep.value = '';
   if (cloneRecorder) {
     try {
@@ -1314,12 +1344,21 @@ function kindIcon(kind: ProviderKind) {
                         {{ cloneRecording ? '结束录音' : '录音' }}
                       </AmButton>
                       <span v-if="cloneFile" class="voice-clone__fileinfo num">
-                        {{ cloneFile.name }} · {{ (cloneFile.size / 1024 / 1024).toFixed(2) }} MB
+                        {{ cloneFile.name }} · {{ (cloneFile.size / 1024 / 1024).toFixed(2) }} MB<template v-if="cloneDurationLabel"> · {{ cloneDurationLabel }}</template>
                       </span>
                       <span v-else class="voice-clone__fileinfo">未选择（wav / mp3 / m4a，≤10MB）</span>
                     </div>
+                    <p v-if="cloneDurationWarning" class="voice-clone__warn" :role="cloneTooShort ? 'alert' : 'status'">
+                      {{ cloneTooShort ? '✕' : '⚠' }} {{ cloneDurationWarning }}
+                    </p>
                     <div class="voice-clone__row voice-clone__row--go">
-                      <AmButton size="sm" variant="primary" :disabled="clone.busy.value" @click="runClone()">
+                      <AmButton
+                        size="sm"
+                        variant="primary"
+                        :disabled="clone.busy.value || cloneTooShort"
+                        :title="cloneTooShort ? cloneDurationWarning : undefined"
+                        @click="runClone()"
+                      >
                         <span v-if="clone.busy.value" class="btn__spinner" aria-hidden="true" />
                         <Plus v-else :size="12" aria-hidden="true" />
                         {{ clone.busy.value ? '克隆中…' : '克隆我的音色' }}

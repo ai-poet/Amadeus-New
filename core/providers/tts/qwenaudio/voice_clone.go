@@ -56,10 +56,37 @@ var (
 )
 
 // CloneError is an upstream HTTP error from the DashScope customization API.
+// Code is the upstream `code` field when the body is a JSON error object
+// (e.g. "BadRequest.ResourceNotExist").
 type CloneError struct {
 	StatusCode int
 	Body       string
 	Message    string
+	Code       string
+}
+
+// IsResourceNotExist reports whether the upstream error means "no such voice".
+// DashScope answers both a missing voice and a malformed/empty voice_id for
+// query_voice / delete_voice with HTTP 400 code "BadRequest.ResourceNotExist"
+// ("The Required resource not exist"); there is no distinct 404.
+func (e *CloneError) IsResourceNotExist() bool {
+	if e == nil {
+		return false
+	}
+	if e.Code == "BadRequest.ResourceNotExist" {
+		return true
+	}
+	if e.StatusCode == http.StatusNotFound {
+		return true
+	}
+	if e.StatusCode != http.StatusBadRequest {
+		return false
+	}
+	low := strings.ToLower(e.Body + " " + e.Message)
+	return strings.Contains(low, "resourcenotexist") ||
+		strings.Contains(low, "resource not exist") ||
+		strings.Contains(low, "not found") ||
+		strings.Contains(low, "not exist")
 }
 
 func (e *CloneError) Error() string {
@@ -286,6 +313,18 @@ func upstreamMessage(raw string) string {
 	return truncateRunes(raw, 300)
 }
 
+// upstreamCode extracts the `code` field of a DashScope error body ("" when
+// the body is not a JSON error object).
+func upstreamCode(raw string) string {
+	var parsed struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal([]byte(raw), &parsed) == nil {
+		return strings.TrimSpace(parsed.Code)
+	}
+	return ""
+}
+
 func (c *CloneClient) doCustomizationRequest(ctx context.Context, payload map[string]any) ([]byte, error) {
 	apiKey := strings.TrimSpace(c.APIKey)
 	if apiKey == "" {
@@ -318,6 +357,7 @@ func (c *CloneClient) doCustomizationRequest(ctx context.Context, payload map[st
 			StatusCode: resp.StatusCode,
 			Body:       truncateRunes(string(raw), 300),
 			Message:    upstreamMessage(string(raw)),
+			Code:       upstreamCode(string(raw)),
 		}
 	}
 	return raw, nil
@@ -352,7 +392,59 @@ func (c *CloneClient) CreateVoice(ctx context.Context, name, filename string, au
 	if err := json.Unmarshal(raw, &out); err != nil || strings.TrimSpace(out.Output.VoiceID) == "" {
 		return "", fmt.Errorf("create_voice 未返回有效 voice_id: %s", truncateRunes(string(raw), 300))
 	}
-	return strings.TrimSpace(out.Output.VoiceID), nil
+	// query_voice / delete_voice only resolve the full voice id that
+	// create_voice returned ({target_model}-{prefix}-{唯一标识}); see
+	// NormalizeVoiceID.
+	return NormalizeVoiceID(out.Output.VoiceID, c.TargetModel()), nil
+}
+
+// NormalizeVoiceID returns the canonical full DashScope voice id for a
+// target model. Qwen-Audio voice-enrollment creates voices under the id
+// "{target_model}-{prefix}-{唯一标识}" (e.g.
+// "qwen-audio-3.1-tts-plus-r3voice-fd09…"), and list_voice returns exactly
+// that id. query_voice and delete_voice only resolve that full id: a voice
+// queried or deleted by its tail part ("r3voice-fd09…") is answered with
+// HTTP 400 BadRequest.ResourceNotExist ("The Required resource not exist"),
+// the same error as a voice that does not exist at all — so a truncated id
+// looks like a missing voice. The documented request body for query_voice /
+// delete_voice has no prefix fallback field, so a truncated id is repaired
+// locally before it is sent.
+//
+// For targetModel "qwen-audio-3.1-tts-plus", "r3voice-fd09…" becomes
+// "qwen-audio-3.1-tts-plus-r3voice-fd09…"; a full id is returned unchanged
+// (modulo case of the model prefix). A bare prefix ("r3voice") becomes
+// "qwen-audio-3.1-tts-plus-r3voice" as a best-effort lookup. An empty target
+// model falls back to DefaultCloneTargetModel only when the id already looks
+// like a Qwen-Audio / CosyVoice voice; otherwise the id is returned as-is.
+func NormalizeVoiceID(voiceID, targetModel string) string {
+	vid := strings.TrimSpace(voiceID)
+	if vid == "" {
+		return ""
+	}
+	tm := strings.TrimSpace(targetModel)
+	if tm == "" {
+		low := strings.ToLower(vid)
+		if strings.HasPrefix(low, "qwen-audio") || strings.HasPrefix(low, "cosyvoice") {
+			tm = DefaultCloneTargetModel
+		} else {
+			return vid
+		}
+	}
+	low := strings.ToLower(vid)
+	lowModel := strings.ToLower(tm)
+	if strings.HasPrefix(low, lowModel) {
+		rest := vid[len(lowModel):]
+		// Already the full id (or a bare prefix): keep the caller's casing.
+		if rest == "" || rest[0] == '-' || rest[0] == '_' {
+			return tm + rest
+		}
+		return vid
+	}
+	// Another model's id (e.g. cosyvoice-v3-flash-…) belongs to that model.
+	if strings.HasPrefix(low, "qwen-audio") || strings.HasPrefix(low, "cosyvoice") {
+		return vid
+	}
+	return tm + "-" + vid
 }
 
 // QueryVoice calls action=query_voice and returns output.status verbatim
@@ -362,7 +454,7 @@ func (c *CloneClient) QueryVoice(ctx context.Context, voiceID string) (string, e
 		"model": voiceEnrollmentModel,
 		"input": map[string]any{
 			"action":   "query_voice",
-			"voice_id": voiceID,
+			"voice_id": NormalizeVoiceID(voiceID, c.TargetModel()),
 		},
 	}
 	raw, err := c.doCustomizationRequest(ctx, payload)
@@ -380,13 +472,61 @@ func (c *CloneClient) QueryVoice(ctx context.Context, voiceID string) (string, e
 	return strings.TrimSpace(out.Output.Status), nil
 }
 
+// VoiceSummary is one entry of a list_voice response.
+type VoiceSummary struct {
+	VoiceID     string
+	TargetModel string
+	Status      string
+}
+
+// ListVoices calls action=list_voice filtered by voice-name prefix and returns
+// the voices the account holds for it. It is used to recover the full
+// "{target_model}-{prefix}-{唯一标识}" id of a clone that was remembered with
+// only its short tail.
+func (c *CloneClient) ListVoices(ctx context.Context, prefix string) ([]VoiceSummary, error) {
+	payload := map[string]any{
+		"model": voiceEnrollmentModel,
+		"input": map[string]any{
+			"action":     "list_voice",
+			"prefix":     strings.TrimSpace(prefix),
+			"page_size":  50,
+			"page_index": 0,
+		},
+	}
+	raw, err := c.doCustomizationRequest(ctx, payload)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Output struct {
+			VoiceList []struct {
+				VoiceID     string `json:"voice_id"`
+				TargetModel string `json:"target_model"`
+				Status      string `json:"status"`
+			} `json:"voice_list"`
+		} `json:"output"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("解析 list_voice 响应失败: %w (%s)", err, truncateRunes(string(raw), 300))
+	}
+	list := make([]VoiceSummary, 0, len(out.Output.VoiceList))
+	for _, v := range out.Output.VoiceList {
+		id := strings.TrimSpace(v.VoiceID)
+		if id == "" {
+			continue
+		}
+		list = append(list, VoiceSummary{VoiceID: id, TargetModel: strings.TrimSpace(v.TargetModel), Status: strings.TrimSpace(v.Status)})
+	}
+	return list, nil
+}
+
 // DeleteVoice calls action=delete_voice to remove a cloned voice from the account.
 func (c *CloneClient) DeleteVoice(ctx context.Context, voiceID string) error {
 	payload := map[string]any{
 		"model": voiceEnrollmentModel,
 		"input": map[string]any{
 			"action":   "delete_voice",
-			"voice_id": strings.TrimSpace(voiceID),
+			"voice_id": NormalizeVoiceID(voiceID, c.TargetModel()),
 		},
 	}
 	_, err := c.doCustomizationRequest(ctx, payload)

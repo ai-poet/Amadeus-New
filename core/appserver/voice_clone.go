@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -305,6 +306,10 @@ func (h *Handler) startVoiceClone(w http.ResponseWriter, r *http.Request) {
 		writeSystemError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+
+	// Keep the full canonical id ({target_model}-{prefix}-{…}): DashScope
+	// query_voice / delete_voice (and TTS streaming) only resolve that form.
+	voiceID = qwenaudio.NormalizeVoiceID(voiceID, client.TargetModel())
 
 	pollCtx, pollCancel := context.WithTimeout(context.Background(), voiceClonePollBudget)
 	job := h.voiceClones.create(VoiceCloneJob{
@@ -634,8 +639,8 @@ func (h *Handler) deleteClonedVoice(w http.ResponseWriter, r *http.Request, jobI
 	}
 	cfg["region"] = regionOf(profile.VoiceCloneRegion)
 	client := h.buildCloneClient(cfg)
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	err = client.DeleteVoice(ctx, voiceID)
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	voiceID, err = h.deleteVoiceUpstream(ctx, client, profile.VoiceClone, voiceID)
 	cancel()
 	if err != nil && !isNotFoundCloneError(err) {
 		writeSystemError(w, http.StatusBadGateway, "本地方案已换回原音色，但千问账号侧删除音色失败："+err.Error())
@@ -648,18 +653,154 @@ func (h *Handler) deleteClonedVoice(w http.ResponseWriter, r *http.Request, jobI
 	})
 }
 
-// isNotFoundCloneError treats a 404 (or a 400 "voice not found") from
-// delete_voice as already deleted: the local profile still gets cleaned up.
+// deleteVoiceUpstream deletes a cloned voice from the DashScope account and
+// returns the full voice id that was sent to delete_voice.
+//
+// DashScope's query_voice / delete_voice only resolve the full voice id
+// "{target_model}-{prefix}-{唯一标识}". A simple id like "r3voice-fd09…"
+// gets HTTP 400 BadRequest.ResourceNotExist — the same error as a voice that
+// is already gone — so the id passed for deletion is first canonicalized
+// (NormalizeVoiceID) with the clone's target model. A clone remembered with
+// only that short id (by an older build or typed by hand) that the normalized
+// id does not find is resolved through list_voice(prefix) → voice_id and the
+// delete is retried before the voice is reported as already gone.
+//
+// After a successful delete_voice the voice is queried once more: a voice
+// that still answers with a status was not actually removed, and that is
+// reported as an error instead of a false "已删除".
+func (h *Handler) deleteVoiceUpstream(ctx context.Context, client *qwenaudio.CloneClient, remembered *config.VoiceCloneInfo, voiceID string) (string, error) {
+	trimmed := strings.TrimSpace(voiceID)
+	targetModel := client.TargetModel()
+	if remembered != nil && strings.TrimSpace(remembered.VoiceID) == trimmed {
+		if tm := strings.TrimSpace(remembered.TargetModel); tm != "" {
+			targetModel = tm
+		}
+	}
+	// "repaired" = the id is the full "{target_model}-{prefix}-{unique}" form
+	// (either it already was, or NormalizeVoiceID completed it faithfully).
+	repaired := isFullCloneVoiceID(trimmed, targetModel) || !isTailOnlyVoiceID(trimmed)
+	fullID := qwenaudio.NormalizeVoiceID(trimmed, targetModel)
+	if !repaired {
+		// A short id ("r3voice-fd09…") remembers neither which target model
+		// created it nor whether the default is right: ask the account.
+		// list_voice(prefix) is the only documented way to turn the tail
+		// into the full id.
+		if listed, ok := resolveVoiceIDByList(ctx, client, tailPrefixOf(trimmed), fullID, trimmed); ok {
+			fullID = listed
+			repaired = true
+		}
+	}
+	deleteErr := client.DeleteVoice(ctx, fullID)
+	if deleteErr != nil && isNotFoundCloneError(deleteErr) && !repaired {
+		// The list_voice lookup failed (transient) and the normalized
+		// candidate is not a voice of the account: if the account does not
+		// list it either, the voice is truly gone (deleted earlier / in the
+		// console) and the goal state holds.
+		listed, ok := "", false
+		if prefix := tailPrefixOf(trimmed); prefix != "" {
+			listed, ok = resolveVoiceIDByList(ctx, client, prefix, fullID, trimmed)
+		}
+		if ok && !strings.EqualFold(listed, fullID) {
+			fullID = listed
+			deleteErr = client.DeleteVoice(ctx, fullID)
+		} else {
+			return fullID, nil
+		}
+	}
+	if deleteErr != nil {
+		if isNotFoundCloneError(deleteErr) {
+			// Already gone (raced with an earlier delete, or removed in the
+			// DashScope console): the goal state holds.
+			return fullID, nil
+		}
+		return fullID, deleteErr
+	}
+	// Verify: the voice must no longer be queryable.
+	status, qerr := client.QueryVoice(ctx, fullID)
+	if qerr == nil {
+		return fullID, fmt.Errorf("千问账号侧删除音色未生效：delete_voice 返回成功，但该音色仍可查询（状态 %q）", strings.TrimSpace(status))
+	}
+	if isNotFoundCloneError(qerr) || ctx.Err() != nil {
+		return fullID, nil
+	}
+	// A transient query error after a successful delete is not a failure.
+	return fullID, nil
+}
+
+// isFullCloneVoiceID reports whether voiceID already starts with the
+// canonical "<targetModel>-" prefix.
+func isFullCloneVoiceID(voiceID, targetModel string) bool {
+	tm := strings.ToLower(strings.TrimSpace(targetModel))
+	low := strings.ToLower(strings.TrimSpace(voiceID))
+	if tm == "" || !strings.HasPrefix(low, tm) {
+		return false
+	}
+	rest := low[len(tm):]
+	return len(rest) > 0 && (rest[0] == '-' || rest[0] == '_')
+}
+
+// isTailOnlyVoiceID reports whether a voice id is only the tail part of a
+// DashScope voice id ({prefix}-{unique}, e.g. "r3voice-fd09…") rather than a
+// full "{target_model}-{prefix}-{unique}" id.
+func isTailOnlyVoiceID(voiceID string) bool {
+	low := strings.ToLower(strings.TrimSpace(voiceID))
+	if low == "" || strings.HasPrefix(low, "qwen-audio") || strings.HasPrefix(low, "cosyvoice") {
+		return false
+	}
+	return strings.Contains(low, "-")
+}
+
+// tailPrefixOf returns the voice-name prefix embedded in a short voice id
+// ("r3voice-fd09…" → "r3voice"); "" when the id has no tail prefix.
+func tailPrefixOf(voiceID string) string {
+	vid := strings.TrimSpace(voiceID)
+	if i := strings.IndexByte(vid, '-'); i > 0 {
+		return vid[:i]
+	}
+	return ""
+}
+
+// resolveVoiceIDByList looks the full voice id up through list_voice(prefix)
+// and picks the entry whose id ends with the expected full id or with the
+// "-{tail}" of the short id. index="list_voice".
+func resolveVoiceIDByList(ctx context.Context, client *qwenaudio.CloneClient, prefix, wantFull, shortID string) (string, bool) {
+	entries, err := client.ListVoices(ctx, prefix)
+	if err != nil {
+		return "", false
+	}
+	for _, e := range entries {
+		if strings.EqualFold(e.VoiceID, wantFull) {
+			return e.VoiceID, true
+		}
+	}
+	// A short id keeps its unique tail ("{prefix}-{unique}"): the listed id
+	// ends with "-{short}" whatever target model it was created for.
+	tail := "-" + wantFull
+	for _, e := range entries {
+		if strings.HasSuffix(strings.ToLower(e.VoiceID), strings.ToLower(tail)) {
+			return e.VoiceID, true
+		}
+	}
+	// The caller's short id may also be just the tail.
+	if i := strings.Index(shortID, "-"); i > 0 {
+		shortTail := strings.ToLower(shortID)
+		for _, e := range entries {
+			if strings.HasSuffix(strings.ToLower(e.VoiceID), "-"+shortTail) {
+				return e.VoiceID, true
+			}
+		}
+	}
+	return "", false
+}
+
+// isNotFoundCloneError treats a 404 or a 400 BadRequest.ResourceNotExist
+// ("The Required resource not exist" — DashScope's answer for a voice that
+// does not exist) from delete_voice / query_voice as already deleted: the
+// local profile still gets cleaned up.
 func isNotFoundCloneError(err error) bool {
 	var ce *qwenaudio.CloneError
 	if errors.As(err, &ce) {
-		if ce.StatusCode == http.StatusNotFound {
-			return true
-		}
-		low := strings.ToLower(ce.Body + " " + ce.Message)
-		if ce.StatusCode == http.StatusBadRequest && (strings.Contains(low, "not found") || strings.Contains(low, "not exist")) {
-			return true
-		}
+		return ce.IsResourceNotExist()
 	}
 	return false
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,11 @@ func testWAV() []byte {
 	return []byte("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00")
 }
 
+// fakeQwenCloneServer emulates the parts of DashScope voice-enrollment the
+// bridge uses. Like the real service it only resolves a voice by its full
+// "{target_model}-{prefix}-{unique}" id: query_voice / delete_voice with any
+// other id (e.g. the bare tail "alice-20261227-xyz") get HTTP 400
+// BadRequest.ResourceNotExist, and so does a voice that was deleted.
 type fakeQwenCloneServer struct {
 	srv          *httptest.Server
 	mu           sync.Mutex
@@ -36,11 +42,37 @@ type fakeQwenCloneServer struct {
 	deleteStatus int
 	deleteBody   string
 	queryErrCode int
+	// listVoiceIDs overrides the list_voice answer (default: every voice
+	// created or seeded through seedVoice).
+	listVoiceIDs []string
+	// voices holds the full ids that exist upstream → their status.
+	voices map[string]string
+}
+
+func (f *fakeQwenCloneServer) seedVoice(id, status string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.voices == nil {
+		f.voices = map[string]string{}
+	}
+	f.voices[id] = status
+}
+
+func (f *fakeQwenCloneServer) hasVoice(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.voices[id]
+	return ok
+}
+
+func resourceNotExist(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusBadRequest)
+	_, _ = w.Write([]byte(`{"code":"BadRequest.ResourceNotExist","message":"The Required resource not exist"}`))
 }
 
 func newFakeQwenCloneServer(t *testing.T) *fakeQwenCloneServer {
 	t.Helper()
-	f := &fakeQwenCloneServer{}
+	f := &fakeQwenCloneServer{voices: map[string]string{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		var body map[string]any
@@ -58,12 +90,21 @@ func newFakeQwenCloneServer(t *testing.T) *fakeQwenCloneServer {
 			// optional one-shot failure, then success
 			delStatus, delBody := f.deleteStatus, f.deleteBody
 			f.deleteStatus, f.deleteBody = 0, ""
-			f.mu.Unlock()
+			voiceID, _ := in["voice_id"].(string)
+			_, known := f.voices[voiceID]
 			if delStatus != 0 && delStatus != 200 {
+				f.mu.Unlock()
 				w.WriteHeader(delStatus)
 				_, _ = w.Write([]byte(delBody))
 				return
 			}
+			if !known {
+				f.mu.Unlock()
+				resourceNotExist(w)
+				return
+			}
+			delete(f.voices, voiceID)
+			f.mu.Unlock()
 			_, _ = w.Write([]byte(`{"output":{}}`))
 			return
 		}
@@ -75,17 +116,25 @@ func newFakeQwenCloneServer(t *testing.T) *fakeQwenCloneServer {
 				_, _ = w.Write([]byte(createBody))
 				return
 			}
-			_, _ = w.Write([]byte(`{"output":{"voice_id":"qwen-audio-3.1-tts-plus-` + prefix + `-20261227-xyz"},"request_id":"rc"}`))
+			id := "qwen-audio-3.1-tts-plus-" + prefix + "-20261227-xyz"
+			f.seedVoice(id, "DEPLOYING")
+			_, _ = w.Write([]byte(`{"output":{"voice_id":"` + id + `"},"request_id":"rc"}`))
 		case "query_voice":
+			voiceID, _ := in["voice_id"].(string)
 			f.mu.Lock()
 			idx := f.queryCount
 			f.queryCount++
 			statusList := append([]string(nil), f.queryStatus...)
 			errCode := f.queryErrCode
+			_, known := f.voices[voiceID]
 			f.mu.Unlock()
 			if errCode != 0 {
 				w.WriteHeader(errCode)
 				_, _ = w.Write([]byte(`{"code":"InternalError","message":"busy"}`))
+				return
+			}
+			if !known {
+				resourceNotExist(w)
 				return
 			}
 			st := "OK"
@@ -96,6 +145,28 @@ func newFakeQwenCloneServer(t *testing.T) *fakeQwenCloneServer {
 				st = statusList[idx]
 			}
 			_, _ = w.Write([]byte(`{"output":{"status":"` + st + `"}}`))
+		case "list_voice":
+			wantPrefix, _ := in["prefix"].(string)
+			f.mu.Lock()
+			override := append([]string(nil), f.listVoiceIDs...)
+			var ids []string
+			for id := range f.voices {
+				ids = append(ids, id)
+			}
+			f.mu.Unlock()
+			if override != nil {
+				ids = override
+			}
+			var items []string
+			for _, id := range ids {
+				// "{target_model}-{prefix}-{unique}": prefix sits between the
+				// two surrounding dashes.
+				if wantPrefix != "" && !strings.Contains(id, "-"+wantPrefix+"-") {
+					continue
+				}
+				items = append(items, `{"voice_id":"`+id+`","target_model":"qwen-audio-3.1-tts-plus","status":"OK"}`)
+			}
+			_, _ = w.Write([]byte(`{"output":{"voice_list":[` + strings.Join(items, ",") + `],"page_index":0,"page_size":50,"total_count":` + fmt.Sprint(len(items)) + `},"usage":{"count":1}}`))
 		default:
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"message":"unknown action"}`))
@@ -567,6 +638,27 @@ func TestVoiceCloneDeleteSwitchBackAndForget(t *testing.T) {
 	if lastAuth != "Bearer sk-ws-clone-del-0001" {
 		t.Fatalf("delete auth = %q", lastAuth)
 	}
+	// The delete is verified by querying the voice again: it is gone upstream.
+	if e.qwen.hasVoice(voiceID) {
+		t.Fatalf("voice %s still exists upstream after delete", voiceID)
+	}
+	e.qwen.mu.Lock()
+	actions := make([]string, 0, len(e.qwen.bodies))
+	for _, b := range e.qwen.bodies {
+		if in, _ := b["input"].(map[string]any); in != nil {
+			actions = append(actions, fmt.Sprint(in["action"]))
+		}
+	}
+	e.qwen.mu.Unlock()
+	delIdx := -1
+	for i, a := range actions {
+		if a == "delete_voice" {
+			delIdx = i
+		}
+	}
+	if delIdx < 0 || delIdx+1 >= len(actions) || actions[delIdx+1] != "query_voice" {
+		t.Fatalf("delete_voice must be followed by a verification query_voice; actions=%v", actions)
+	}
 
 	// A failing upstream delete switches the local profile back (the voice
 	// id is removed from providers.json) and reports the upstream message.
@@ -654,6 +746,186 @@ func TestVoiceCloneDeleteSwitchBackAndForget(t *testing.T) {
 	}
 	if got, _ := e.mgr.GetResolved(view.ID); got.VoiceClone != nil || got.TTSVoice != config.TTSVoice {
 		t.Fatalf("forget did not clear clone: %+v", got)
+	}
+}
+
+// TestVoiceCloneDeleteRepairsShortTailVoiceID covers the retest finding: a
+// clone remembered with only the tail part of its voice id ("r3voice-fd09…")
+// gets HTTP 400 BadRequest.ResourceNotExist from delete_voice/query_voice
+// unless it is first resolved to the full "{target_model}-{prefix}-{unique}"
+// id through list_voice.
+func TestVoiceCloneDeleteRepairsShortTailVoiceID(t *testing.T) {
+	e := newVoiceCloneTestEnv(t)
+	const shortID = "r3voice-fd09e00246b74c3281ffa6853f58de50"
+	fullID := config.QwenAudioCloneTTSModel + "-" + shortID
+	view, err := e.mgr.Upsert(config.ProviderProfile{Kind: config.ProviderRealtimeQwen, Name: "千问（Qwen）", APIKey: "sk-ws-clone-short-0001"}, config.UpsertOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.mgr.Activate(view.ID); err != nil {
+		t.Fatal(err)
+	}
+	// An older build saved the short tail as the clone voice.
+	if _, err := e.mgr.ApplyVoiceClone(view.ID, "r3voice", shortID, config.QwenAudioCloneTTSModel, "beijing", false); err != nil {
+		t.Fatal(err)
+	}
+	e.qwen.seedVoice(fullID, "OK")
+	rec, parsed := e.do(http.MethodPost, "/api/system/voice-clone/vc-legacy/delete", map[string]any{"profileId": view.ID, "voiceId": shortID}, e.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete legacy short id = %d %s", rec.Code, rec.Body.String())
+	}
+	if parsed["data"].(map[string]any)["deleted"] != fullID {
+		t.Fatalf("delete data = %+v (want deleted=%s)", parsed["data"], fullID)
+	}
+	// list_voice(prefix) → delete_voice(full) → query_voice(full).
+	e.qwen.mu.Lock()
+	var seq []string
+	for _, b := range e.qwen.bodies {
+		in, _ := b["input"].(map[string]any)
+		seq = append(seq, fmt.Sprintf("%v:%v", in["action"], in["voice_id"]))
+		if a := fmt.Sprint(in["action"]); a == "list_voice" || a == "query_voice" || a == "delete_voice" {
+			if a == "list_voice" && in["prefix"] != "r3voice" {
+				t.Errorf("list_voice prefix = %v, want r3voice", in["prefix"])
+			}
+			if (a == "query_voice" || a == "delete_voice") && in["voice_id"] != fullID {
+				t.Errorf("%s sent voice_id %v, want the full id %s", a, in["voice_id"], fullID)
+			}
+		}
+	}
+	e.qwen.mu.Unlock()
+	// list_voice(prefix) resolves the account's real id for the tail, then
+	// delete_voice + the verification query use the full id.
+	want := []string{"list_voice:<nil>", "delete_voice:" + fullID, "query_voice:" + fullID}
+	if len(seq) != len(want) {
+		t.Fatalf("upstream sequence = %v, want %v", seq, want)
+	}
+	for i := range want {
+		if seq[i] != want[i] {
+			t.Fatalf("upstream sequence = %v, want %v", seq, want)
+		}
+	}
+	if e.qwen.hasVoice(fullID) {
+		t.Fatalf("voice %s still exists upstream", fullID)
+	}
+	if got, _ := e.mgr.GetResolved(view.ID); got.TTSVoice != config.TTSVoice || got.VoiceClone != nil {
+		t.Fatalf("local clone not cleaned: %+v", got)
+	}
+}
+
+// TestVoiceCloneDeleteShortIDFoundByList: the tail id is resolved through
+// list_voice(prefix), so even a clone stored under a non-default target
+// model is deleted by its real full id.
+func TestVoiceCloneDeleteShortIDFoundByList(t *testing.T) {
+	e := newVoiceCloneTestEnv(t)
+	const shortID = "r3voice-fd09e00246b74c3281ffa6853f58de50"
+	otherFull := "qwen-audio-3.0-tts-plus-" + shortID
+	view, err := e.mgr.Upsert(config.ProviderProfile{Kind: config.ProviderRealtimeQwen, Name: "千问（Qwen）", APIKey: "sk-ws-clone-short-0002"}, config.UpsertOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The profile remembers the short tail under the default model: the
+	// account, however, only holds the voice under its 3.0 id, so the
+	// normalized candidate would miss it. The delete_voice that misses is
+	// answered ResourceNotExist; the tail is then resolved through
+	// list_voice(prefix) and the real id is deleted.
+	var sentToDelete []string
+	e.h.Voices().newClient = func(cfg map[string]any) *qwenaudio.CloneClient {
+		c := fastCloneClient(e.qwen.srv.URL, cfg)
+		c.HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Body != nil {
+				raw, _ := io.ReadAll(r.Body)
+				var body map[string]any
+				_ = json.Unmarshal(raw, &body)
+				r.Body = io.NopCloser(bytes.NewReader(raw))
+				if in, _ := body["input"].(map[string]any); in != nil {
+					if fmt.Sprint(in["action"]) == "delete_voice" {
+						sentToDelete = append(sentToDelete, fmt.Sprint(in["voice_id"]))
+					}
+				}
+			}
+			return http.DefaultTransport.RoundTrip(r)
+		})}
+		return c
+	}
+	if _, err := e.mgr.ApplyVoiceClone(view.ID, "r3voice", shortID, config.QwenAudioCloneTTSModel, "beijing", false); err != nil {
+		t.Fatal(err)
+	}
+	e.qwen.seedVoice(otherFull, "OK")
+	rec, parsed := e.do(http.MethodPost, "/api/system/voice-clone/x/delete", map[string]any{"profileId": view.ID}, e.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete = %d %s", rec.Code, rec.Body.String())
+	}
+	if parsed["data"].(map[string]any)["deleted"] != otherFull {
+		t.Fatalf("deleted = %v, want %s", parsed["data"].(map[string]any)["deleted"], otherFull)
+	}
+	if e.qwen.hasVoice(otherFull) {
+		t.Fatalf("voice %s still exists upstream", otherFull)
+	}
+	// list_voice resolved the real id first, so delete_voice only ever saw the
+	// full id (never a miss, never the bare tail).
+	if len(sentToDelete) != 1 || sentToDelete[0] != otherFull {
+		t.Fatalf("delete_voice ids = %v, want [%s]", sentToDelete, otherFull)
+	}
+	// list_voice(prefix=r3voice) was used to find the real id.
+	listed := false
+	e.qwen.mu.Lock()
+	for _, b := range e.qwen.bodies {
+		if in, _ := b["input"].(map[string]any); in != nil && fmt.Sprint(in["action"]) == "list_voice" && fmt.Sprint(in["prefix"]) == "r3voice" {
+			listed = true
+		}
+	}
+	e.qwen.mu.Unlock()
+	if !listed {
+		t.Fatal("list_voice(prefix) was not called to resolve the short id")
+	}
+}
+
+// TestVoiceCloneDeleteNotVerified: delete_voice answering 200 while the voice
+// is still queryable must be reported as a failure, not as "已删除".
+func TestVoiceCloneDeleteNotVerified(t *testing.T) {
+	e := newVoiceCloneTestEnv(t)
+	const voiceID = "qwen-audio-3.1-tts-plus-alice-20261227-xyz"
+	view, err := e.mgr.Upsert(config.ProviderProfile{Kind: config.ProviderRealtimeQwen, Name: "千问（Qwen）", APIKey: "sk-ws-clone-unverified-0001"}, config.UpsertOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.mgr.ApplyVoiceClone(view.ID, "alice", voiceID, config.QwenAudioCloneTTSModel, "beijing", false); err != nil {
+		t.Fatal(err)
+	}
+	e.qwen.seedVoice(voiceID, "OK")
+	// A delete_voice that answers 200 but leaves the voice in the store, so
+	// the follow-up query_voice still reports OK.
+	e.h.Voices().newClient = func(cfg map[string]any) *qwenaudio.CloneClient {
+		c := fastCloneClient(e.qwen.srv.URL, cfg)
+		c.HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Body != nil {
+				raw, _ := io.ReadAll(r.Body)
+				var body map[string]any
+				_ = json.Unmarshal(raw, &body)
+				r.Body = io.NopCloser(bytes.NewReader(raw))
+				if in, _ := body["input"].(map[string]any); in != nil && in["action"] == "delete_voice" {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"output":{},"request_id":"r"}`)),
+						Request:    r,
+					}, nil
+				}
+			}
+			return http.DefaultTransport.RoundTrip(r)
+		})}
+		return c
+	}
+	rec, parsed := e.do(http.MethodPost, "/api/system/voice-clone/x/delete", map[string]any{"profileId": view.ID, "voiceId": voiceID}, e.token)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("unverified delete = %d %s, want 502", rec.Code, rec.Body.String())
+	}
+	msg, _ := parsed["msg"].(string)
+	if !strings.Contains(msg, "未生效") || !strings.Contains(msg, `"OK"`) || !strings.Contains(msg, "本地方案已换回原音色") {
+		t.Fatalf("msg = %q", msg)
+	}
+	if !e.qwen.hasVoice(voiceID) {
+		t.Fatal("fake delete should have left the voice in the store")
 	}
 }
 

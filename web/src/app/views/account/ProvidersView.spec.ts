@@ -95,6 +95,25 @@ describe('千问「克隆我的音色」入口（BYOK 本地直连）', () => {
     expect(script).toContain('voiceCloneKeyMismatch');
   });
 
+  it('参考音频过短（<10 秒）时给出提示并阻止提交克隆', () => {
+    // The helper reads the duration and the view blocks the submit.
+    expect(script).toContain('readCloneAudioDuration(');
+    expect(template).toContain('cloneDurationWarning');
+    expect(template).toContain('cloneTooShort');
+    expect(template).toContain(':disabled="clone.busy.value || cloneTooShort"');
+    const runClone = script.match(/async function runClone\(\)[\s\S]*?\n}/)?.[0] ?? '';
+    expect(runClone).toContain('cloneTooShort.value');
+    expect(runClone).toContain('参考音频太短');
+    expect(runClone).toContain('CLONE_AUDIO_MIN_SECONDS');
+    // setCloneFile records the duration and warns right away.
+    const setClone = script.match(/function setCloneFile\([\s\S]*?\n}/)?.[0] ?? '';
+    expect(setClone).toContain('cloneDuration.value');
+    expect(setClone).toContain('cloneDurationHint(');
+    // The hint text lives in the composable (covered by useVoiceClone.spec.ts).
+    expect(script).toContain('cloneDurationHint(');
+    expect(script).not.toContain("参考音频不能超过 10MB'");
+  });
+
   it('脚本通过 /api/system/voice-clone 系列接口克隆（不直接拿 key 调外部），且不写 sessionVoice', () => {
     expect(script).toContain('useVoiceClone(');
     expect(script).toContain('clone.start(');

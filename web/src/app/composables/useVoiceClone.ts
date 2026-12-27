@@ -61,6 +61,199 @@ export function validateCloneName(name: string): string {
   return name.trim() ? '' : '请给克隆音色起个名字';
 }
 
+/** 参考音频时长建议范围（秒），与页面文案「10–30 秒」一致。千问上游对过短音频直接 400（AudioShortError）。 */
+export const CLONE_AUDIO_MIN_SECONDS = 10;
+export const CLONE_AUDIO_MAX_SECONDS = 30;
+
+/** 时长是否落在建议区间内（边界含）。未知时长（0 / NaN / 负数）不算。 */
+export function isCloneDurationInRange(seconds: number): boolean {
+  return Number.isFinite(seconds) && seconds >= CLONE_AUDIO_MIN_SECONDS && seconds <= CLONE_AUDIO_MAX_SECONDS;
+}
+
+/**
+ * 参考音频时长提示：<10 秒返回「参考音频太短…」（阻止提交），>30 秒返回建议提示（不阻止），
+ * 时长未知返回空字符串。不依赖 duration 的调用方传 0 即可。
+ */
+export function cloneDurationHint(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  if (seconds < CLONE_AUDIO_MIN_SECONDS) {
+    return '参考音频太短：请用 10–30 秒清晰人声（过短会被千问拒绝，AudioShortError）';
+  }
+  if (seconds > CLONE_AUDIO_MAX_SECONDS) {
+    return '参考音频超过 30 秒：千问只取前约 30 秒，建议裁到 10–30 秒';
+  }
+  return '';
+}
+
+/**
+ * 从 WAV 文件头读取时长（秒）：RIFF/WAVE，支持 fmt(16+字节 PCM/float) 与 data chunk，
+ * 遇到未知 chunk 按 size 跳过。非法/截断的文件返回 0。
+ */
+export function wavDurationSeconds(bytes: Uint8Array | ArrayBuffer): number {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (u8.length < 12) return 0;
+  const tag = (offset: number): string =>
+    String.fromCharCode(u8[offset], u8[offset + 1], u8[offset + 2], u8[offset + 3]);
+  if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return 0;
+  const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  let byteRate = 0;
+  let dataSize = 0;
+  let offset = 12;
+  while (offset + 8 <= u8.length) {
+    const id = tag(offset);
+    const size = view.getUint32(offset + 4, true);
+    const body = offset + 8;
+    if (id === 'fmt ' && body + 16 <= u8.length) {
+      byteRate = view.getUint32(body + 8, true);
+    } else if (id === 'data') {
+      // 流式/截断的 wav 可能把 data size 写成 0 或超出文件长度：用文件实际剩余长度兜底。
+      dataSize = size === 0 || body + size > u8.length ? u8.length - body : size;
+      break;
+    }
+    offset = body + size + (size % 2);
+  }
+  if (byteRate <= 0 || dataSize <= 0) return 0;
+  return dataSize / byteRate;
+}
+
+/** 从 MP4/M4A 容器读详情：moov→mvhd（timescale / duration）。非 MP4 或截断返回 0。 */
+export function mp4DurationSeconds(bytes: Uint8Array | ArrayBuffer): number {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (u8.length < 16) return 0;
+  const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const tag = (offset: number): string =>
+    String.fromCharCode(u8[offset], u8[offset + 1], u8[offset + 2], u8[offset + 3]);
+  if (tag(4) !== 'ftyp') return 0;
+  const containers = new Set(['moov', 'trak', 'mdia', 'minf', 'stbl']);
+  const walk = (start: number, end: number, depth: number): number => {
+    if (depth > 6) return 0;
+    let offset = start;
+    while (offset + 8 <= end) {
+      let size = view.getUint32(offset, false);
+      let header = 8;
+      if (size === 1) {
+        if (offset + 16 > end) return 0;
+        // 64-bit size: 高 32 位在前（>4GB 的 m4a 基本不会出现，但照规范读）。
+        const hi = view.getUint32(offset + 8, false);
+        const lo = view.getUint32(offset + 12, false);
+        size = hi * 0x100000000 + lo;
+        header = 16;
+      } else if (size === 0) {
+        size = end - offset;
+      }
+      if (size < header) return 0;
+      const boxEnd = Math.min(offset + size, end);
+      const id = tag(offset + 4);
+      if (id === 'mvhd') {
+        let body = offset + header;
+        const version = u8[body];
+        body += 4; // version + flags
+        let timescale = 0;
+        let duration = 0;
+        if (version === 1) {
+          if (body + 28 > boxEnd) return 0;
+          timescale = view.getUint32(body + 16, false);
+          duration = view.getUint32(body + 20, false) * 0x100000000 + view.getUint32(body + 24, false);
+        } else {
+          if (body + 12 > boxEnd) return 0;
+          timescale = view.getUint32(body + 8, false);
+          duration = view.getUint32(body + 12, false);
+        }
+        if (timescale <= 0 || duration <= 0) return 0;
+        return duration / timescale;
+      }
+      if (containers.has(id)) {
+        const nested = walk(offset + header, boxEnd, depth + 1);
+        if (nested > 0) return nested;
+      }
+      offset = boxEnd;
+    }
+    return 0;
+  };
+  return walk(0, u8.length, 0);
+}
+
+/** 文件头只读前 1MB（够装下 fmt/data 头与 m4a 的 moov）。 */
+const CLONE_HEAD_BYTES = 1024 * 1024;
+
+/**
+ * 读参考音频时长（秒）：先读文件头（WAV / MP4-M4A 容器解析，不需要 DOM/解码），
+ * 拿不到再交给 <audio> 元数据（mp3/flac/ogg/webm 等）。读不到返回 0（调用方按未知处理）。
+ */
+export async function readCloneAudioDuration(
+  file: Blob & { name?: string; type?: string },
+  opts: {
+    readBytes?: (blob: Blob, max?: number) => Promise<Uint8Array>;
+    audioDuration?: (blob: Blob) => Promise<number>;
+  } = {},
+): Promise<number> {
+  const readBytes = opts.readBytes ?? (async (b: Blob, max?: number) => {
+    const part = max !== undefined ? b.slice(0, max) : b;
+    return new Uint8Array(await part.arrayBuffer());
+  });
+  try {
+    const head = await readBytes(file, CLONE_HEAD_BYTES);
+    // data chunk 可能不在前 1MB（大文件）：确认是 RIFF/MP4 容器就整文件读一次（≤10MB）。
+    if (wavDurationSeconds(head) > 0 || mp4DurationSeconds(head) > 0) return wavDurationSeconds(head) || mp4DurationSeconds(head);
+    if (head.length >= 12) {
+      const isWav = String.fromCharCode(head[0], head[1], head[2], head[3]) === 'RIFF' && String.fromCharCode(head[8], head[9], head[10], head[11]) === 'WAVE';
+      const isMp4 = String.fromCharCode(head[4], head[5], head[6], head[7]) === 'ftyp';
+      if (isWav || isMp4) {
+        const full = await readBytes(file);
+        const sec = wavDurationSeconds(full) || mp4DurationSeconds(full);
+        if (sec > 0) return sec;
+      }
+    }
+  } catch {
+    /* 读文件头失败：走 <audio> 兜底 */
+  }
+  const audioDuration = opts.audioDuration ?? audioElementDuration;
+  try {
+    const sec = await audioDuration(file);
+    if (Number.isFinite(sec) && sec > 0) return sec;
+  } catch {
+    /* 元数据读不到：按未知处理 */
+  }
+  return 0;
+}
+
+/** 用 <audio> 元数据读时长（mp3/flac/ogg/webm 等），拿不到返回 0。超时/出错不会抛。 */
+export function audioElementDuration(blob: Blob, timeoutMs = 4000): Promise<number> {
+  return new Promise((resolve) => {
+    if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      resolve(0);
+      return;
+    }
+    let url = '';
+    let done = false;
+    const audio = document.createElement('audio');
+    const finish = (sec: number) => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      audio.onloadedmetadata = null;
+      audio.onerror = null;
+      try {
+        audio.removeAttribute('src');
+        url && URL.revokeObjectURL(url);
+      } catch {
+        /* ignore */
+      }
+      resolve(Number.isFinite(sec) && sec > 0 ? sec : 0);
+    };
+    const timer = window.setTimeout(() => finish(0), timeoutMs);
+    try {
+      url = URL.createObjectURL(blob);
+      audio.preload = 'metadata';
+      audio.onloadedmetadata = () => finish(audio.duration);
+      audio.onerror = () => finish(0);
+      audio.src = url;
+    } catch {
+      finish(0);
+    }
+  });
+}
+
 /** 克隆后方案应采用的三元组（与服务端 ApplyVoiceClone 一致）。 */
 export const CLONE_TTS_APPLY = {
   ttsMode: 'qwen_tts' as const,
@@ -173,6 +366,8 @@ export interface VoiceCloneDeps {
   switchBack?: typeof switchBackVoiceClone;
   forget?: typeof forgetVoiceClone;
   toDataUri?: typeof fileToAudioDataUri;
+  /** 读参考音频时长（秒）；测试注入。默认 wav/mp4 读文件头 + <audio> 元数据。 */
+  audioDuration?: typeof readCloneAudioDuration;
 }
 
 export function useVoiceClone(deps: VoiceCloneDeps = {}) {
@@ -183,6 +378,7 @@ export function useVoiceClone(deps: VoiceCloneDeps = {}) {
     switchBack: deps.switchBack ?? switchBackVoiceClone,
     forget: deps.forget ?? forgetVoiceClone,
     toDataUri: deps.toDataUri ?? fileToAudioDataUri,
+    audioDuration: deps.audioDuration ?? readCloneAudioDuration,
   };
 
   const state = ref<CloneUiState>('idle');
@@ -218,11 +414,25 @@ export function useVoiceClone(deps: VoiceCloneDeps = {}) {
     profile?: ProviderDraft;
     name: string;
     file: Blob & { name?: string; type?: string };
+    /** 已知的参考音频时长（秒）；不传则 start 自己读（读不到按未知处理，不拦）。 */
+    durationSeconds?: number;
   }): Promise<CloneJobLike | null> {
     const nameErr = validateCloneName(input.name);
     if (nameErr) throw new Error(nameErr);
     const sizeErr = validateCloneAudio(input.file?.size ?? 0);
     if (sizeErr) throw new Error(sizeErr);
+    // 过短的参考音频千问会直接 400（Audio.AudioShortError）：已知时长 <10 秒时本地先拦下。
+    let seconds = input.durationSeconds ?? 0;
+    if (!(seconds > 0) && input.file) {
+      try {
+        seconds = await api.audioDuration(input.file);
+      } catch {
+        seconds = 0;
+      }
+    }
+    if (seconds > 0 && seconds < CLONE_AUDIO_MIN_SECONDS) {
+      throw new Error(cloneDurationHint(seconds) || '参考音频太短：请用 10–30 秒清晰人声');
+    }
     pollAbort?.abort();
     pollAbort = null;
     state.value = 'processing';

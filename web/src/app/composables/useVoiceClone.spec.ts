@@ -1,16 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  CLONE_AUDIO_MAX_SECONDS,
+  CLONE_AUDIO_MIN_SECONDS,
   CLONE_TTS_APPLY,
   applyCloneToDraft,
   cloneAudioFilename,
   cloneDisplayName,
+  cloneDurationHint,
   cloneKeyChangeWarning,
   draftUsesClonedVoice,
+  isCloneDurationInRange,
+  mp4DurationSeconds,
   profileCloneState,
+  readCloneAudioDuration,
   switchBackInDraft,
   useVoiceClone,
   validateCloneAudio,
   validateCloneName,
+  wavDurationSeconds,
 } from './useVoiceClone';
 import {
   QWEN_CLONE_TTS_MODEL,
@@ -130,6 +137,141 @@ describe('voice clone pure helpers', () => {
       inUse: false,
     });
     expect(profileCloneState({ ttsVoice: 'longanyang' })).toEqual({ state: 'idle', name: '', voiceId: '', inUse: false });
+  });
+
+  it('flags reference audio that is too short / too long, and ignores unknown durations', () => {
+    expect(CLONE_AUDIO_MIN_SECONDS).toBe(10);
+    expect(CLONE_AUDIO_MAX_SECONDS).toBe(30);
+    expect(cloneDurationHint(0)).toBe('');
+    expect(cloneDurationHint(Number.NaN)).toBe('');
+    expect(cloneDurationHint(-3)).toBe('');
+    expect(cloneDurationHint(2)).toContain('参考音频太短');
+    expect(cloneDurationHint(2)).toContain('10–30');
+    expect(cloneDurationHint(9.99)).toContain('太短');
+    expect(cloneDurationHint(10)).toBe('');
+    expect(cloneDurationHint(30)).toBe('');
+    expect(cloneDurationHint(30.5)).toContain('超过 30 秒');
+    expect(cloneDurationHint(34.56)).toContain('超过 30 秒');
+    expect(isCloneDurationInRange(2)).toBe(false);
+    expect(isCloneDurationInRange(10)).toBe(true);
+    expect(isCloneDurationInRange(30)).toBe(true);
+    expect(isCloneDurationInRange(30.5)).toBe(false);
+    expect(isCloneDurationInRange(0)).toBe(false);
+  });
+
+  it('reads WAV and MP4/M4A durations from the file header without decoding', () => {
+    // 2s mono 16-bit 16kHz PCM: byteRate = 32000, data = 64000 bytes.
+    const wav = (seconds: number, byteRate = 32000) => {
+      const dataSize = Math.round(seconds * byteRate);
+      const buf = new Uint8Array(44 + dataSize);
+      const dv = new DataView(buf.buffer);
+      const put = (off: number, str: string) => {
+        for (let i = 0; i < str.length; i++) buf[off + i] = str.charCodeAt(i);
+      };
+      put(0, 'RIFF');
+      dv.setUint32(4, 36 + dataSize, true);
+      put(8, 'WAVE');
+      put(12, 'fmt ');
+      dv.setUint32(16, 16, true);
+      dv.setUint16(20, 1, true);
+      dv.setUint16(22, 1, true);
+      dv.setUint32(24, 16000, true);
+      dv.setUint32(28, byteRate, true);
+      dv.setUint16(32, 2, true);
+      dv.setUint16(34, 16, true);
+      put(36, 'data');
+      dv.setUint32(40, dataSize, true);
+      return buf;
+    };
+    expect(wavDurationSeconds(wav(2))).toBeCloseTo(2, 5);
+    expect(wavDurationSeconds(wav(34.56))).toBeCloseTo(34.56, 2);
+    // Unknown chunk (LIST) before data is skipped by its size; data is then found.
+    {
+      const tenSec = wav(10);
+      const out: number[] = [];
+      const push = (bytes: ArrayLike<number>) => {
+        for (let i = 0; i < bytes.length; i++) out.push(bytes[i]);
+      };
+      const ascii = (a: string) => a.split('').map((c) => c.charCodeAt(0));
+      const u32le = (n: number) => [n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, (n >>> 24) & 0xff];
+      const fmtBody = Array.from(tenSec.slice(20, 36)).concat(new Array<number>(0));
+      push(ascii('RIFF'));
+      push(u32le(0));
+      push(ascii('WAVE'));
+      push(ascii('fmt '));
+      push(u32le(fmtBody.length));
+      push(fmtBody);
+      push(ascii('LIST'));
+      push(u32le(4));
+      push(ascii('INFO'));
+      push(ascii('data'));
+      push(u32le(32000 * 10));
+      push(new Array<number>(32000 * 10).fill(0));
+      expect(wavDurationSeconds(new Uint8Array(out))).toBeCloseTo(10, 5);
+    }
+    // Truncated data chunk size → falls back to the actual remaining bytes.
+    const truncated = wav(10).slice(0, 44 + 16000);
+    expect(wavDurationSeconds(truncated)).toBeCloseTo(0.5, 3);
+    // Not a wav.
+    expect(wavDurationSeconds(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]))).toBe(0);
+    expect(wavDurationSeconds(new Uint8Array(0))).toBe(0);
+
+    // MP4/M4A: ftyp + moov{ mvhd(version 0, timescale 1000, duration 15000) }.
+    const box = (id: string, body: number[]): number[] => {
+      const size = 8 + body.length;
+      return [size >>> 24, (size >>> 16) & 0xff, (size >>> 8) & 0xff, size & 0xff, ...id.split('').map((c) => c.charCodeAt(0)), ...body];
+    };
+    const u32 = (n: number): number[] => [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
+    const mvhd = box('mvhd', [0, 0, 0, 0, ...u32(0), ...u32(0), ...u32(1000), ...u32(15000), 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+    const m4a = new Uint8Array([...box('ftyp', [0x4d, 0x34, 0x41, 0x20, 0, 0, 0, 0]), ...box('moov', mvhd)]);
+    expect(mp4DurationSeconds(m4a)).toBeCloseTo(15, 5);
+    // m4a without moov (moov at end, not in the head): 0 → caller reads the whole file or uses <audio>.
+    expect(mp4DurationSeconds(new Uint8Array(box('ftyp', [0x4d, 0x34, 0x41, 0x20, 0, 0, 0, 0])))).toBe(0);
+    expect(mp4DurationSeconds(new Uint8Array(8))).toBe(0);
+  });
+
+  it('readCloneAudioDuration prefers the container header, then falls back to <audio> metadata', async () => {
+    // A 2.5s WAV header is enough: no <audio> call.
+    const wav = new Uint8Array(44 + 3200);
+    const dv = new DataView(wav.buffer);
+    const put = (off: number, str: string) => {
+      for (let i = 0; i < str.length; i++) wav[off + i] = str.charCodeAt(i);
+    };
+    put(0, 'RIFF');
+    put(8, 'WAVE');
+    put(12, 'fmt ');
+    dv.setUint32(16, 16, true);
+    dv.setUint32(28, 1280, true); // byteRate 1280 → 3200 bytes = 2.5s
+    put(36, 'data');
+    dv.setUint32(40, 3200, true);
+    let audioCalls = 0;
+    const sec = await readCloneAudioDuration(new Blob(['x'], { type: 'audio/wav' }), {
+      readBytes: async () => wav,
+      audioDuration: async () => {
+        audioCalls++;
+        return 99;
+      },
+    });
+    expect(sec).toBeCloseTo(2.5, 5);
+    expect(audioCalls).toBe(0);
+
+    // Unparseable header (mp3) → <audio> metadata.
+    const mp3Sec = await readCloneAudioDuration(new Blob(['x'], { type: 'audio/mpeg' }), {
+      readBytes: async () => new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0, 0xff, 0xfb]),
+      audioDuration: async () => 12,
+    });
+    expect(mp3Sec).toBe(12);
+
+    // Header read throws and <audio> rejects → 0 (unknown; never throws).
+    const unknown = await readCloneAudioDuration(new Blob(['x']), {
+      readBytes: async () => {
+        throw new Error('boom');
+      },
+      audioDuration: async () => {
+        throw new Error('decode failed');
+      },
+    });
+    expect(unknown).toBe(0);
   });
 
   it('validates audio and name, derives the filename and region', () => {
@@ -255,6 +397,17 @@ describe('useVoiceClone flow (mocked fetch)', () => {
     expect(job).toBeNull();
     expect(vc.state.value).toBe('failed');
     expect(vc.error.value).toContain('no permission');
+  });
+
+  it('blocks a clone whose reference audio is known to be too short before calling the API', async () => {
+    const vc = useVoiceClone({
+      toDataUri: async () => 'data:audio/wav;base64,dGVzdA==',
+      audioDuration: async () => 2,
+    });
+    const file = new Blob(['x'], { type: 'audio/wav' });
+    await expect(vc.start({ profileId: 'p-1', name: 'alice', file })).rejects.toThrow('参考音频太短');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(vc.state.value).toBe('idle');
   });
 
   it('rejects invalid input before calling the API', async () => {

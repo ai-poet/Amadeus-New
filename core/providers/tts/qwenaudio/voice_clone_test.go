@@ -321,7 +321,9 @@ func TestPollVoiceStateMachine(t *testing.T) {
 			t.Fatalf("res=%+v calls=%d", res, calls)
 		}
 		in := bodies[0]["input"].(map[string]any)
-		if bodies[0]["model"] != "voice-enrollment" || in["action"] != "query_voice" || in["voice_id"] != "voice-123" {
+		// query_voice is sent with the full voice id (target model prefix
+		// added to a short id), never the bare tail.
+		if bodies[0]["model"] != "voice-enrollment" || in["action"] != "query_voice" || in["voice_id"] != DefaultCloneTargetModel+"-voice-123" {
 			t.Fatalf("query body = %+v", bodies[0])
 		}
 	})
@@ -418,7 +420,145 @@ func TestDeleteVoiceBody(t *testing.T) {
 		t.Fatalf("DeleteVoice: %v", err)
 	}
 	in := body["input"].(map[string]any)
-	if body["model"] != "voice-enrollment" || in["action"] != "delete_voice" || in["voice_id"] != "voice-9" || auth != "Bearer sk-del" {
+	// A short id is canonicalized to the full "{target_model}-{prefix}-{…}"
+	// form: DashScope answers BadRequest.ResourceNotExist for the bare tail.
+	if body["model"] != "voice-enrollment" || in["action"] != "delete_voice" || in["voice_id"] != DefaultCloneTargetModel+"-voice-9" || auth != "Bearer sk-del" {
 		t.Fatalf("delete body = %+v auth=%q", body, auth)
+	}
+}
+
+func TestNormalizeVoiceID(t *testing.T) {
+	const tm = DefaultCloneTargetModel
+	cases := []struct {
+		id, model, want string
+	}{
+		// The real id that delete_voice/query_voice rejected with
+		// BadRequest.ResourceNotExist when only the tail was sent.
+		{"r3voice-fd09e00246b74c3281ffa6853f58de50", tm, tm + "-r3voice-fd09e00246b74c3281ffa6853f58de50"},
+		// Already full → unchanged.
+		{tm + "-r3voice-fd09e00246b74c3281ffa6853f58de50", tm, tm + "-r3voice-fd09e00246b74c3281ffa6853f58de50"},
+		// Model prefix casing is normalized, tail kept verbatim.
+		{"Qwen-Audio-3.1-TTS-Plus-r3voice-AbC", tm, tm + "-r3voice-AbC"},
+		// Bare prefix is a best-effort full id.
+		{"r3voice", tm, tm + "-r3voice"},
+		// Another target model's id is not rewritten.
+		{"cosyvoice-v3.5-plus-vd-announcer-xxxx", tm, "cosyvoice-v3.5-plus-vd-announcer-xxxx"},
+		{"cosyvoice-v3.5-plus-r3voice-abc", "cosyvoice-v3.5-plus", "cosyvoice-v3.5-plus-r3voice-abc"},
+		// Custom target model.
+		{"alice-123", "qwen-audio-3.0-tts-plus", "qwen-audio-3.0-tts-plus-alice-123"},
+		{"qwen-audio-3.0-tts-plus-alice-123", "qwen-audio-3.0-tts-plus", "qwen-audio-3.0-tts-plus-alice-123"},
+		// Empty target model: only Qwen-Audio / CosyVoice ids are touched.
+		{"r3voice-fd09", "", "r3voice-fd09"},
+		{"qwen-audio-3.1-tts-plus-r3voice-fd09", "", "qwen-audio-3.1-tts-plus-r3voice-fd09"},
+		{"cosyvoice-v3.5-plus-vd-x", "", "cosyvoice-v3.5-plus-vd-x"},
+		// Empty / whitespace ids.
+		{"", tm, ""},
+		{"  ", tm, ""},
+		{"  r3voice-fd09  ", tm, tm + "-r3voice-fd09"},
+		// Model name that is a prefix of the id without a separator → not ours.
+		{"qwen-audio-3.1-tts-plusx-r3voice", tm, "qwen-audio-3.1-tts-plusx-r3voice"},
+	}
+	for _, tc := range cases {
+		if got := NormalizeVoiceID(tc.id, tc.model); got != tc.want {
+			t.Errorf("NormalizeVoiceID(%q, %q) = %q, want %q", tc.id, tc.model, got, tc.want)
+		}
+	}
+}
+
+func TestCreateVoiceReturnsFullVoiceID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"output":{"voice_id":"r3voice-fd09e00246b74c3281ffa6853f58de50"},"request_id":"r1"}`))
+	}))
+	defer srv.Close()
+	c := &CloneClient{APIKey: "k", BaseURL: srv.URL}
+	got, err := c.CreateVoice(context.Background(), "r3voice", "ref.wav", tinyWAV(), nil)
+	if err != nil {
+		t.Fatalf("CreateVoice: %v", err)
+	}
+	if want := DefaultCloneTargetModel + "-r3voice-fd09e00246b74c3281ffa6853f58de50"; got != want {
+		t.Fatalf("CreateVoice = %q, want %q", got, want)
+	}
+}
+
+func TestDeleteVoiceFullIDAndResourceNotExist(t *testing.T) {
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodies = append(bodies, decodeBody(t, r))
+		_, _ = w.Write([]byte(`{"output":{},"request_id":"r"}`))
+	}))
+	defer srv.Close()
+	c := &CloneClient{APIKey: "k", BaseURL: srv.URL, Region: "beijing"}
+	full := DefaultCloneTargetModel + "-r3voice-fd09e00246b74c3281ffa6853f58de50"
+	if err := c.DeleteVoice(context.Background(), full); err != nil {
+		t.Fatalf("DeleteVoice full: %v", err)
+	}
+	// A full id is sent verbatim.
+	if in := bodies[0]["input"].(map[string]any); in["voice_id"] != full {
+		t.Fatalf("delete body = %+v", bodies[0])
+	}
+	// The region default is the documented Beijing customization endpoint
+	// (the same host the clone was created on).
+	if ep := (&CloneClient{Region: "beijing"}).Endpoint(); ep != CloneURLBeijing {
+		t.Fatalf("beijing endpoint = %q", ep)
+	}
+
+	// The upstream answer for "no such voice" (verbatim from the retest log)
+	// is classified as resource-not-exist.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"code":"BadRequest.ResourceNotExist","message":"The Required resource not exist","output":{},"usage":{"count":1},"request_id":"a6563f44-1fe1-9a61-84d5-d469fc1e1000"}`))
+	}))
+	defer errSrv.Close()
+	c2 := &CloneClient{APIKey: "k", BaseURL: errSrv.URL}
+	err := c2.DeleteVoice(context.Background(), full)
+	var ce *CloneError
+	if !errors.As(err, &ce) {
+		t.Fatalf("err = %v, want *CloneError", err)
+	}
+	if ce.StatusCode != http.StatusBadRequest || ce.Code != "BadRequest.ResourceNotExist" || !ce.IsResourceNotExist() {
+		t.Fatalf("err = %+v (code %q)", ce, ce.Code)
+	}
+	if !strings.Contains(ce.Error(), "BadRequest.ResourceNotExist: The Required resource not exist") {
+		t.Fatalf("err text = %q", ce.Error())
+	}
+	// Other 400 codes are not swallowed as "already deleted".
+	other := &CloneError{StatusCode: http.StatusBadRequest, Code: "InvalidParameter", Message: "prefix invalid"}
+	if other.IsResourceNotExist() {
+		t.Fatal("InvalidParameter must not be classified as resource-not-exist")
+	}
+	if (&CloneError{StatusCode: http.StatusForbidden, Code: "AccessDenied"}).IsResourceNotExist() {
+		t.Fatal("403 AccessDenied must not be classified as resource-not-exist")
+	}
+}
+
+func TestListVoicesShape(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body = decodeBody(t, r)
+		_, _ = w.Write([]byte(`{"output":{"voice_list":[{"voice_id":"qwen-audio-3.1-tts-plus-r3voice-fd09e00246b74c3281ffa6853f58de50","target_model":"qwen-audio-3.1-tts-plus","status":"OK","gmt_create":"2026-12-27 22:26:00"},{"voice_id":" qwen-audio-3.1-tts-plus-r3voice-deadbeef ","status":"DEPLOYING"},{"voice_id":""}],"page_index":0,"page_size":50,"total_count":2},"usage":{"count":1},"request_id":"r"}`))
+	}))
+	defer srv.Close()
+	c := &CloneClient{APIKey: "k", BaseURL: srv.URL}
+	got, err := c.ListVoices(context.Background(), " r3voice ")
+	if err != nil {
+		t.Fatalf("ListVoices: %v", err)
+	}
+	in := body["input"].(map[string]any)
+	if body["model"] != "voice-enrollment" || in["action"] != "list_voice" || in["prefix"] != "r3voice" || in["page_size"] != float64(50) || in["page_index"] != float64(0) {
+		t.Fatalf("list body = %+v", body)
+	}
+	if len(got) != 2 || got[0].VoiceID != "qwen-audio-3.1-tts-plus-r3voice-fd09e00246b74c3281ffa6853f58de50" ||
+		got[0].TargetModel != "qwen-audio-3.1-tts-plus" || got[0].Status != "OK" ||
+		got[1].VoiceID != "qwen-audio-3.1-tts-plus-r3voice-deadbeef" || got[1].Status != "DEPLOYING" {
+		t.Fatalf("ListVoices = %+v", got)
+	}
+	// HTTP errors surface as *CloneError.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"code":"InvalidParameter","message":"bad prefix"}`))
+	}))
+	defer errSrv.Close()
+	if _, err := (&CloneClient{APIKey: "k", BaseURL: errSrv.URL}).ListVoices(context.Background(), "x"); err == nil {
+		t.Fatal("ListVoices must surface HTTP errors")
 	}
 }
