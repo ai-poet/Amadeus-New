@@ -494,11 +494,22 @@ func (h *Handler) handleStatic(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) serveIndexHTML(w http.ResponseWriter, r *http.Request) {
+	// The pet widget's chat WebView loads /#/pet-chat (hash router: the path
+	// is always /). Its page gets the minimal pet bridge shim injected first;
+	// everything else gets the normal index.html.
+	petWindow := r.URL.Query().Get("pet") == "1"
 	data, err := fs.ReadFile(h.opts.WebFS, "index.html")
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
+	if petWindow {
+		data = injectPetChatBridge(data)
+	}
+	h.serveIndexData(w, r, data)
+}
+
+func (h *Handler) serveIndexData(w http.ResponseWriter, r *http.Request, data []byte) {
 	if !h.opts.DisableAutoLogin && h.ActiveBackendMode() == BackendModeLocal {
 		tag := []byte("<script>" + h.AutoLoginScript() + "</script>")
 		if idx := bytes.Index(bytes.ToLower(data), []byte("<head>")); idx >= 0 {
@@ -518,6 +529,52 @@ func (h *Handler) serveIndexHTML(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(data)
 	}
+}
+
+// PetChatBridgeTag returns the <script> tag injecting the pet-chat bridge
+// shim into the served index.html (the pet widget's WebView page). The NSGo
+// shell inserts it with injectPetChatBridge below.
+func PetChatBridgeTag() string {
+	return "<script>" + PetChatBridgeScript() + "</script>"
+}
+
+// PetChatBridgeScript is the minimal window.nsgo shim for the desktop pet's
+// chat WebView (the #/pet-chat page). The main window's bridge is injected by
+// the NSGo shell; the pet widget's chat WebView is a second WebView that
+// loads the same frontend, so its page needs just enough of the shim to let
+// nsgoCall('bridge.ready' / 'pet.control') work: window.nsgo.postMessage posts
+// the request back to the page (the shell evaluates
+// petChatBridgeReply(...) on the page to answer it).
+func PetChatBridgeScript() string {
+	// TODO(pet-chat): replace with the shell-injected bridge shim (cmd/amadeus-nsgo pet_window.go)
+	return `(function(){
+try{
+if(window.__AMADEUS_NATIVE__&&window.__AMADEUS_NATIVE__.host==="nsgo"&&window.__AMADEUS_NATIVE__.info&&window.__AMADEUS_NATIVE__.info.petWindow)return;
+window.__AMADEUS_NATIVE__={version:1,host:"nsgo",platform:"linux",token:"",
+  info:{platform:"linux",backendMode:"local",petWindow:true},
+  capabilities:{notify:false,clipboard:true,camera:false,filePicker:"",fileDrop:false,desktopPet:true,
+    screenCapture:false,inputControl:false,reminders:false,location:false,haptics:false,statusBar:false,
+    backButton:false,keyboard:false,apkUpdate:false,androidHost:false},
+  call:function(op,args){
+    if(op==="bridge.ready")return Promise.resolve({ok:true,replayed:0});
+    if(op!=="pet.control")return Promise.reject(new Error("bridge op not available in pet window: "+op));
+    return new Promise(function(resolve,reject){
+      var id="pet-"+(++seq);
+      var timer=setTimeout(function(){if(pending[id]){delete pending[id];reject(new Error("bridge timeout: "+op));}},20000);
+      pending[id]={resolve:resolve,reject:reject,timer:timer};
+      try{window.nsgo.postMessage(JSON.stringify({id:id,op:op,args:args||{}}));}catch(e){clearTimeout(timer);delete pending[id];reject(e);}
+    });
+  }};
+var seq=0;var pending=Object.create(null);
+window.nsgo={postMessage:function(raw){
+  var msg=raw;if(typeof msg==="string"){try{msg=JSON.parse(msg);}catch(_){return;}}
+  if(msg&&msg.amadeusPetReply){var d=msg.amadeusPetReply;var h=pending[d.id];if(!h)return;delete pending[d.id];clearTimeout(h.timer);
+    if(d.ok){h.resolve(d.result);}else{h.reject(new Error((d.error&&d.error.message)||"bridge error"));}return;}
+  // The page's own events (pet quick actions etc.) are not handled here: the
+  // pet-chat page only needs the Go calls above.
+}};
+}catch(_){}
+})();`
 }
 
 func (h *Handler) serveStaticFile(w http.ResponseWriter, r *http.Request, rel string) {
@@ -577,4 +634,25 @@ func decodeJSONBody(r *http.Request, dst any) error {
 	}
 	defer r.Body.Close()
 	return json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(dst)
+}
+
+// injectPetChatBridge returns data with the pet-chat bridge shim inserted as
+// the first script in its <head>, so window.nsgo exists before the page's
+// own scripts run. The insert is idempotent (an already-present shim is not
+// duplicated).
+func injectPetChatBridge(data []byte) []byte {
+	marker := []byte("petWindow")
+	if bytes.Contains(data, marker) {
+		return data
+	}
+	tag := []byte(PetChatBridgeTag())
+	if idx := bytes.Index(bytes.ToLower(data), []byte("<head>")); idx >= 0 {
+		insertAt := idx + len("<head>")
+		out := make([]byte, 0, len(data)+len(tag))
+		out = append(out, data[:insertAt]...)
+		out = append(out, tag...)
+		out = append(out, data[insertAt:]...)
+		return out
+	}
+	return append(tag, data...)
 }

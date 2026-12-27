@@ -122,6 +122,10 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 		return
 	}
 	petCtrl := newDesktopPetController(cx, rt.webFS, hub, showWindow, navigateTo, emitEvent)
+	if petCtrl != nil && rt.url != "" {
+		// 桌宠对话态（/pet-chat 专页）的 WebView 地址：同一套内嵌前端。
+		petCtrl.setChatPageURL(rt.url)
+	}
 	if rt.scopeHost != nil && petCtrl != nil {
 		rt.scopeHost.SetPetController(petCtrl.Control)
 	}

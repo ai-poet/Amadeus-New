@@ -32,7 +32,12 @@ type appOptions struct {
 	WebDir      string
 	ListenAddr  string
 	BackendMode string
-	NoTray      bool
+	// CloudManagerURL / CloudWSURL override the built-in cloud endpoints
+	// (D-01: -cloud-url / -cloud-ws flags or AMADEUS_CLOUD_MANAGER_URL /
+	// AMADEUS_CLOUD_WS_URL). Empty keeps the cyberspirit.io defaults.
+	CloudManagerURL string
+	CloudWSURL      string
+	NoTray          bool
 
 	// Pre-wired mode (used by unit/nsgotest tests that start their own server/host):
 	URL       string
@@ -110,18 +115,44 @@ func bootEmbeddedRuntime(
 	if strings.TrimSpace(dataRoot) != "" {
 		providersPath = filepath.Join(dataRoot, "providers.json")
 	}
-	fallbackSecretsPath := filepath.Join(filepath.Dir(providersPath), "secrets.json")
+	// P2: plaintext keys no longer sit next to an arbitrary -config file or
+	// in the mobile DataDir. On desktop the fallback store is always
+	// ~/.amadeus/secrets.json; the old locations (config/DataDir directory)
+	// are only consulted as read-only fallbacks so keys saved by older builds
+	// keep working until they are re-saved.
+	var legacySecretPaths []string
 	if providersPath == "" {
 		if resolvedCfg, rErr := provider.ResolvedPath(); rErr == nil && resolvedCfg != "" {
 			providersPath = filepath.Join(filepath.Dir(resolvedCfg), "providers.json")
-			fallbackSecretsPath = filepath.Join(filepath.Dir(resolvedCfg), "secrets.json")
+			legacySecretPaths = append(legacySecretPaths, filepath.Join(filepath.Dir(resolvedCfg), "secrets.json"))
 		}
 	}
-	var secretStore config.SecretStore = &config.FileSecretStore{Path: fallbackSecretsPath}
+	fallbackSecretsPath := homeAmadeusSecretsPath()
+	if dataRoot != "" {
+		fallbackSecretsPath = filepath.Join(dataRoot, "secrets.json")
+		legacySecretPaths = append(legacySecretPaths, filepath.Join(dataRoot, "secrets.json"))
+	}
+	if fallbackSecretsPath == "" {
+		fallbackSecretsPath = filepath.Join(filepath.Dir(providersPath), "secrets.json")
+	}
+	// Chain: keychain → ~/.amadeus/secrets.json → legacy locations (read-only
+	// fallbacks keep keys saved by older builds working until they are
+	// re-saved).
+	fileChain := config.SecretStore(&config.FileSecretStore{Path: fallbackSecretsPath})
+	for _, legacy := range legacySecretPaths {
+		if legacy == "" || legacy == fallbackSecretsPath {
+			continue
+		}
+		fileChain = &config.FallbackSecretStore{
+			Primary:   fileChain,
+			Secondary: &readOnlySecretStore{inner: &config.FileSecretStore{Path: legacy}},
+		}
+	}
+	var secretStore config.SecretStore = fileChain
 	if keychainStore != nil {
 		secretStore = &config.FallbackSecretStore{
 			Primary:   keychainStore,
-			Secondary: &config.FileSecretStore{Path: fallbackSecretsPath},
+			Secondary: fileChain,
 		}
 	}
 	mode := strings.TrimSpace(opts.BackendMode)
@@ -132,8 +163,8 @@ func bootEmbeddedRuntime(
 		ProvidersPath:          providersPath,
 		LegacyConfigPath:       cfgPath,
 		Secrets:                secretStore,
-		DefaultCloudManagerURL: appserver.DefaultCloudManagerURL,
-		DefaultCloudWSURL:      appserver.DefaultCloudWSURL,
+		DefaultCloudManagerURL: opts.cloudManagerOrDefault(),
+		DefaultCloudWSURL:      opts.cloudWSOrDefault(),
 		InitialMode:            mode,
 	})
 	if err != nil {
@@ -296,6 +327,8 @@ func bootEmbeddedRuntime(
 		SystemToken:     token,
 		PickedStore:     pickedStore,
 		BackendMode:     mode,
+		CloudManagerURL: opts.CloudManagerURL,
+		CloudWSURL:      opts.CloudWSURL,
 		SessionOptions:  session.Options{MCP: mcpClient},
 		Platform:        host.CurrentPlatform(),
 		OnBackendChanged: func(ev appserver.BackendChangedEvent) {

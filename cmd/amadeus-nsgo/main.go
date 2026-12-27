@@ -31,6 +31,8 @@ func main() {
 	webDir := flag.String("web", "", "optional directory overriding embedded web/dist")
 	listenAddr := flag.String("listen", defaultListenAddr, "local HTTP/WS listen address (loopback recommended; falls back to 127.0.0.1:0 if busy)")
 	backendMode := flag.String("mode", appserver.BackendModeAuto, "backend mode: auto (local when apiKey present else cloud), cloud, or local")
+	cloudURL := flag.String("cloud-url", "", "override the cloud manager URL (default "+appserver.DefaultCloudManagerURL+"; env AMADEUS_CLOUD_MANAGER_URL)")
+	cloudWS := flag.String("cloud-ws", "", "override the cloud WebSocket URL (default "+appserver.DefaultCloudWSURL+"; env AMADEUS_CLOUD_WS_URL)")
 	noTray := flag.Bool("no-tray", false, "disable desktop system tray hide-on-close")
 	screenFallback := flag.Bool("screen-fallback", false, "reserved for P4-2 screen capture fallback")
 	controlDryRun := flag.Bool("control-debug-dry-run", false, "reserved for P4-2 input control dry-run mode")
@@ -43,17 +45,31 @@ func main() {
 		log.Printf("amadeus-nsgo: -control-debug-dry-run ignored (P4-2 input control not yet delivered)")
 	}
 
+	// D-01：-cloud-url / -cloud-ws 或 AMADEUS_CLOUD_MANAGER_URL / AMADEUS_CLOUD_WS_URL。
+	cloudManagerURL, cloudWSURL, err := resolveCloudOverrides(*cloudURL, *cloudWS, os.Getenv)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "amadeus-nsgo: %v\n", err)
+		os.Exit(2)
+	}
+
 	if err := desktopLibsCheck(); err != nil {
 		fmt.Fprintf(os.Stderr, "amadeus-nsgo: %v\n", err)
 		os.Exit(1)
 	}
+	if cloudManagerURL != "" || cloudWSURL != "" {
+		log.Printf("amadeus-nsgo: cloud override: manager=%s ws=%s",
+			firstNonBlank(cloudManagerURL, appserver.DefaultCloudManagerURL),
+			firstNonBlank(cloudWSURL, appserver.DefaultCloudWSURL))
+	}
 
 	nsgo.Run(makeApp(appOptions{
-		ConfigPath:  *configPath,
-		WebDir:      *webDir,
-		ListenAddr:  *listenAddr,
-		BackendMode: *backendMode,
-		NoTray:      *noTray,
+		ConfigPath:      *configPath,
+		WebDir:          *webDir,
+		ListenAddr:      *listenAddr,
+		BackendMode:     *backendMode,
+		CloudManagerURL: cloudManagerURL,
+		CloudWSURL:      cloudWSURL,
+		NoTray:          *noTray,
 	}), platformWindowOptions()...)
 }
 

@@ -7,8 +7,10 @@ import (
 	"errors"
 	"io/fs"
 	"log"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -51,6 +53,25 @@ type desktopPetController struct {
 
 	quickInputSig   *core.Signal[bool]
 	skinOverrideSig *core.Signal[string]
+	// chatOpenSig toggles the widget between the sprite state (立绘态) and the
+	// expanded RINE chat state (对话态, a WebView on /pet-chat inside the same
+	// transparent window). Driven by the right-hand switch button and the
+	// context menu's 「打开对话」.
+	chatOpenSig *core.Signal[bool]
+	// chatVisibleSig mirrors "chatOpenSig && the /pet-chat URL is known": the
+	// chat Web is actually on screen. The switch button reacts to it.
+	chatVisibleSig *core.Signal[bool]
+	// chatVisible is the goroutine-safe mirror of chatVisibleSig.
+	chatVisible atomic.Bool
+	// chatURL is the full URL of the /pet-chat page the chat state loads in
+	// the widget's WebView. Empty before the embedded runtime booted (tests,
+	// standalone render): the chat state then shows a native explanation
+	// instead and the switch button opens the main window.
+	chatURL atomic.Pointer[string]
+	// chatBridgeJS is the window.nsgo shim injected into the chat WebView so
+	// its Go calls (bridge.ready, pet.control) reach this controller; nil until
+	// the runtime URL is known.
+	chatBridgeJS    atomic.Pointer[string]
 	localBubbleSig  *core.Signal[string]
 	localEmotionSig *core.Signal[string]
 	localBubbleAt   *core.Signal[time.Time]
@@ -84,6 +105,8 @@ func newDesktopPetController(
 		prefs:           prefs,
 		quickInputSig:   core.NewSignal(cx, false),
 		skinOverrideSig: core.NewSignal(cx, prefs.Skin),
+		chatOpenSig:     core.NewSignal(cx, false),
+		chatVisibleSig:  core.NewSignal(cx, false),
 		localBubbleSig:  core.NewSignal(cx, ""),
 		localEmotionSig: core.NewSignal(cx, ""),
 		localBubbleAt:   core.NewSignal(cx, time.Time{}),
@@ -203,6 +226,158 @@ func (c *desktopPetController) defaultPetFrame(w, h core.Points) desktop.WindowF
 	return desktop.WindowFrame{Width: w, Height: h}
 }
 
+const (
+	// 手机竖屏小组件：立绘态 260×356；对话态加宽加高到 380×520，
+	// 右边另有一列 44pt 的原生切换按钮（立绘态 ↔ 对话态）。
+	petChatWidth  = core.Points(380)
+	petChatHeight = core.Points(520)
+)
+
+// chatExpanded reports whether the widget is actually in the chat state
+// (对话态 with the chat page known). Safe from any goroutine.
+func (c *desktopPetController) chatExpanded() bool {
+	if c == nil {
+		return false
+	}
+	if c.chatVisibleSig != nil {
+		return c.chatVisibleSig.GetUntracked()
+	}
+	return c.chatOpenSig.GetUntracked() && c.chatPageURL() != ""
+}
+
+// chatPageURL returns the /pet-chat URL for the WebView, or "" when the
+// runtime hasn't booted yet.
+func (c *desktopPetController) chatPageURL() string {
+	if p := c.chatURL.Load(); p != nil {
+		return strings.TrimSpace(*p)
+	}
+	return ""
+}
+
+// setChatPageURL is called once by the app after the embedded runtime boots.
+// It also builds the bridge shim that gives the chat page a minimal
+// window.nsgo (bridge.ready + pet.control).
+func (c *desktopPetController) setChatPageURL(base string) {
+	if c == nil {
+		return
+	}
+	u := strings.TrimRight(strings.TrimSpace(base), "/") + "/?pet=1#/pet-chat"
+	c.chatURL.Store(&u)
+	shim := petChatBridgeScript(u)
+	c.chatBridgeJS.Store(&shim)
+	// The chat state may have been requested before the runtime booted (the
+	// switch then fell back to the main window); re-sync the visible mirror.
+	c.syncChatVisible()
+}
+
+// refreshChatVisibleOnEngine recomputes the visible flag (engine goroutine).
+func (c *desktopPetController) refreshChatVisibleOnEngine() {
+	open := c.chatOpenSig.GetUntracked() && c.chatPageURL() != ""
+	c.chatVisible.Store(open)
+	if c.chatVisibleSig.GetUntracked() != open {
+		c.chatVisibleSig.Set(open)
+	}
+}
+
+// syncChatVisible recomputes the visible flag from any goroutine.
+func (c *desktopPetController) syncChatVisible() {
+	if c == nil || c.cx == nil {
+		return
+	}
+	c.cx.Post(func() {
+		if c.cx.Disposed() {
+			return
+		}
+		c.refreshChatVisibleOnEngine()
+	})
+}
+
+// applyShapeOnEngine resizes the pet window to match the current chat state.
+func (c *desktopPetController) applyShapeOnEngine(win *desktop.Window) {
+	if win == nil || win.Closed() {
+		return
+	}
+	w, h := petBaseWidth, petBaseHeight
+	if c.chatVisible.Load() {
+		w, h = petChatWidth, petChatHeight
+	}
+	cur := win.Frame()
+	if cur.Width == w && cur.Height == h {
+		return
+	}
+	win.SetFrame(c.petFrameForSize(cur, w, h))
+}
+
+// petFrameForSize keeps the widget's bottom-right corner anchored when w/h
+// differ from the current frame (the chat state grows up and to the left).
+func (c *desktopPetController) petFrameForSize(cur desktop.WindowFrame, w, h core.Points) desktop.WindowFrame {
+	if cur.Width <= 0 || cur.Height <= 0 {
+		frame := c.defaultPetFrame(w, h)
+		frame.Width, frame.Height = w, h
+		return frame
+	}
+	right := cur.X + cur.Width
+	bottom := cur.Y + cur.Height
+	x, y := right-w, bottom-h
+	if x < 0 {
+		x = 0
+	}
+	if y < 0 {
+		y = 0
+	}
+	f := desktop.WindowFrame{X: x, Y: y, Width: w, Height: h}
+	if cur.Move {
+		f.Move = true
+	}
+	return f
+}
+
+// SetChatOpen flips (or pins, when open != nil) the chat state on the engine
+// goroutine. The switch button and 「打开对话」 both call this; keeping the
+// state change on the engine goroutine lets the window resize and the layer
+// swap land in the same commit.
+func (c *desktopPetController) SetChatOpen(open *bool) {
+	if c == nil || c.cx == nil || c.cx.Disposed() {
+		return
+	}
+	c.cx.Post(func() {
+		if c.cx.Disposed() {
+			return
+		}
+		next := !c.chatOpenSig.GetUntracked()
+		if open != nil {
+			next = *open
+		}
+		if next && c.chatPageURL() == "" {
+			// No /pet-chat page known yet (runtime not booted): remember the
+			// intent — the shape and the chat state follow once the URL
+			// arrives — and when even that is unavailable (standalone render)
+			// the switch falls back to the main window at press time.
+			if c.showMain != nil && c.cx != nil && c.win == nil {
+				c.showMain()
+			}
+		}
+		if next {
+			// 对话态收起快捷输入胶囊，避免两层输入。
+			c.quickInputSig.Set(false)
+		}
+		c.chatOpenSig.Set(next)
+		c.refreshChatVisibleOnEngine()
+		c.mu.RLock()
+		win := c.win
+		c.mu.RUnlock()
+		if win != nil && !win.Closed() {
+			c.applyShapeOnEngine(win)
+			if next {
+				win.Focus()
+			}
+		}
+	})
+}
+
+// ToggleChat flips the widget between sprite and chat states (menu item).
+func (c *desktopPetController) ToggleChat() { c.SetChatOpen(nil) }
+
 func (c *desktopPetController) openWindowOnEngine() {
 	if c.cx == nil || c.cx.Disposed() {
 		return
@@ -221,6 +396,7 @@ func (c *desktopPetController) openWindowOnEngine() {
 	if existing != nil && !existing.Closed() {
 		existing.Show()
 		c.applyWindowFlagsOnEngine(existing)
+		c.applyShapeOnEngine(existing)
 		return
 	}
 
@@ -234,6 +410,9 @@ func (c *desktopPetController) openWindowOnEngine() {
 			Height: petBaseHeight,
 		}
 	}
+	if c.chatExpanded() {
+		frame = c.petFrameForSize(frame, petChatWidth, petChatHeight)
+	}
 
 	ws := desktop.WindowWorkspacesCurrent
 	if prefs.AllWorkspaces && check.caps.Workspaces {
@@ -244,11 +423,15 @@ func (c *desktopPetController) openWindowOnEngine() {
 		ptrMode = desktop.WindowPointerNone
 	}
 
+	winW, winH := petBaseWidth, petBaseHeight
+	if c.chatExpanded() {
+		winW, winH = petChatWidth, petChatHeight
+	}
 	win := desktop.OpenWindow(c.cx, desktop.WindowOptions{
 		Key:           "amadeus-desktop-pet",
 		Title:         "Amadeus Pet",
-		Width:         petBaseWidth,
-		Height:        petBaseHeight,
+		Width:         winW,
+		Height:        winH,
 		Frame:         frame,
 		Transparent:   true,
 		NoShadow:      true,
@@ -383,6 +566,8 @@ func (c *desktopPetController) Hide() error {
 		c.win = nil
 		c.mu.Unlock()
 		c.quickInputSig.Set(false)
+		c.chatOpenSig.Set(false)
+		c.refreshChatVisibleOnEngine()
 		if win != nil && !win.Closed() {
 			win.Close()
 		}
@@ -500,6 +685,7 @@ func (c *desktopPetController) Status() host.PetStatus {
 		ClickThroughLocked: prefs.ClickThroughLocked,
 		Skin:               prefs.Skin,
 		Scale:              prefs.Scale,
+		ChatOpen:           visible && c.chatExpanded(),
 		Reason:             cached.reason,
 	}
 }
@@ -567,6 +753,8 @@ func (c *desktopPetController) Control(req host.PetControlRequest) (host.PetStat
 			c.win = nil
 			c.mu.Unlock()
 			c.quickInputSig.Set(false)
+			c.chatOpenSig.Set(false)
+			c.refreshChatVisibleOnEngine()
 			if win != nil && !win.Closed() {
 				win.Close()
 			}
@@ -578,6 +766,8 @@ func (c *desktopPetController) Control(req host.PetControlRequest) (host.PetStat
 				c.win = nil
 				c.mu.Unlock()
 				c.quickInputSig.Set(false)
+				c.chatOpenSig.Set(false)
+				c.refreshChatVisibleOnEngine()
 				win.Close()
 			} else if check.supported {
 				c.mu.Lock()
@@ -589,6 +779,31 @@ func (c *desktopPetController) Control(req host.PetControlRequest) (host.PetStat
 		case "update":
 			if win != nil && !win.Closed() {
 				c.applyWindowFlagsOnEngine(win)
+			}
+		case "chaturl":
+			// Internal hook used by integration tests / harnesses that render
+			// the pet window in a pre-wired runtime without a running appserver.
+			if req.ChatURL != nil {
+				c.setChatPageURL(*req.ChatURL)
+			}
+		case "togglechat":
+			next := !c.chatOpenSig.GetUntracked()
+			if req.ChatOpen != nil {
+				next = *req.ChatOpen
+			}
+			if next {
+				c.quickInputSig.Set(false)
+			}
+			c.chatOpenSig.Set(next)
+			c.refreshChatVisibleOnEngine()
+			c.mu.RLock()
+			curWin := c.win
+			c.mu.RUnlock()
+			if curWin != nil && !curWin.Closed() {
+				c.applyShapeOnEngine(curWin)
+				if next {
+					curWin.Focus()
+				}
 			}
 		}
 
@@ -606,8 +821,64 @@ func (c *desktopPetController) Control(req host.PetControlRequest) (host.PetStat
 			ClickThroughLocked: prefs.ClickThroughLocked,
 			Skin:               prefs.Skin,
 			Scale:              prefs.Scale,
+			ChatOpen:           curWin != nil && !curWin.Closed() && c.chatExpanded(),
 			Reason:             check.reason,
 		}
 	})
 	return <-ch, nil
+}
+
+// petChatBridgeScript builds the window.nsgo shim injected into the chat
+// WebView (#/pet-chat). It is the minimal counterpart of the main window's
+// bridge_script.go: window.nsgo.postMessage({id, op, args}) posts an
+// "amadeus:pet-op" event; the helper below forwards the op to Go through the
+// injected Windows/postMessage channel, and replies come back as
+// "amadeus:pet-reply" events dispatched by deliverPetChatBridgeReply.
+func petChatBridgeScript(pageURL string) string {
+	origin := strings.TrimSuffix(strings.TrimSuffix(pageURL, "/#/pet-chat"), "/?pet=1")
+	return `(function(){
+try{
+if(window.__AMADEUS_NATIVE__&&window.__AMADEUS_NATIVE__.host==="nsgo")return;
+var seq=0;var pending=Object.create(null);
+function post(op,args){
+  return new Promise(function(resolve,reject){
+    var id="pet-"+(++seq);
+    var timer=setTimeout(function(){if(pending[id]){delete pending[id];reject(new Error("bridge timeout: "+op));}},20000);
+    pending[id]={resolve:resolve,reject:reject,timer:timer};
+    try{
+      if(window.nsgo&&typeof window.nsgo.postMessage==="function"){window.nsgo.postMessage(JSON.stringify({id:id,op:op,args:args||{}}));}
+      else{throw new Error("bridge unavailable");}
+    }catch(_e){clearTimeout(timer);delete pending[id];reject(_e);}
+  });
+}
+window.addEventListener("amadeus:pet-reply",function(e){
+  var d=e&&e.detail;if(!d||!d.id)return;var h=pending[d.id];if(!h)return;delete pending[d.id];clearTimeout(h.timer);
+  if(d.ok){h.resolve(d.result);}else{var err=new Error((d.error&&d.error.message)||"bridge error");h.reject(err);}
+});
+window.addEventListener("amadeus:pet-op",function(e){
+  var d=e&&e.detail;if(!d||!d.id)return;
+  try{window.nsgo.postMessage(JSON.stringify({id:d.id,op:d.op,args:d.args||{}}));}catch(_e){}
+});
+window.addEventListener("message",function(e){
+  // The bridge reply channel: Go evaluates deliverPetChatBridgeReply in this page.
+  var msg=e&&e.data;if(typeof msg!=="string"){return;}
+  try{msg=JSON.parse(msg);}catch(_){return;}
+  if(msg&&msg.amadeusPetReply){window.dispatchEvent(new CustomEvent("amadeus:pet-reply",{detail:msg.amadeusPetReply}));}
+});
+window.nsgo={postMessage:function(raw){window.dispatchEvent(new MessageEvent("message",{data:raw}));}};
+window.__AMADEUS_NATIVE__={version:1,host:"nsgo",platform:"linux",token:"",info:{platform:"linux",backendMode:"local",petWindow:true},
+  call:function(op,args){
+    if(op==="bridge.ready")return Promise.resolve({ok:true,replayed:0});
+    if(op==="pet.control")return post(op,args);
+    return Promise.reject(new Error("bridge op not available in pet window: "+op));
+  }};
+}catch(_){}
+})(); /* origin: ` + origin + ` */`
+}
+
+// deliverPetChatBridgeReply wraps a reply for the chat page's
+// "message" listener (see petChatBridgeScript) so Ref.Evaluate can dispatch it.
+func deliverPetChatBridgeReply(reply map[string]any) string {
+	raw, _ := json.Marshal(map[string]any{"amadeusPetReply": reply})
+	return "window.dispatchEvent(new MessageEvent('message',{data:" + strconv.Quote(string(raw)) + "}));true"
 }
