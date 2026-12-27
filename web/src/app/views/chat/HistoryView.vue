@@ -475,6 +475,22 @@ function onFieldPointer(e: Event) {
   focusTextField(e.currentTarget);
 }
 
+/** 运行期错误（omni 上游错误等）在时间线页也弹一次 toast，红条之外有可见反馈。 */
+let lastErrorToast = '';
+watch(
+  () => chat.error,
+  (err) => {
+    const text = (err ?? '').trim();
+    if (!text) {
+      lastErrorToast = '';
+      return;
+    }
+    if (text === lastErrorToast) return;
+    lastErrorToast = text;
+    toast(text, 'error', 6000);
+  },
+);
+
 /** 纯文字轮首句后不再等待也不会进入 speaking，流式气泡仍可打断。 */
 const busy = computed(() => chat.awaitingReply || chat.speaking || !!typing.value);
 
@@ -878,7 +894,12 @@ async function clearAll() {
   padding: 9px 12px;
   border-top: 1px solid var(--line);
   background: var(--bg-bar);
+  /* 命中兜底：整个输入条整块吃掉指针事件，圆角/边框处由 inputFocus 几何解析聚焦输入框 */
+  position: relative;
+  z-index: 1;
+  cursor: text;
 }
+.rine__input .rine__attach, .rine__input .rine__send { cursor: pointer; }
 .rine__field {
   flex: 1;
   min-width: 0;

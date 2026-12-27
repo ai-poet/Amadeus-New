@@ -3,6 +3,8 @@ import { firstPastedImage } from '@/app/platform/clipboard';
 import { toast } from '@/app/platform/feedback';
 import { pickNsgoImage, useNsgoFilePicker } from '@/app/platform/filePicker';
 import { prepareChatImage } from '@/app/platform/image';
+import { isPickerUnavailableError } from '@/app/platform/filePicker';
+
 
 /**
  * 聊天发图的两条入口共用同一套校验与压缩：
@@ -46,7 +48,17 @@ export function useChatImage(onReady: (dataUrl: string) => void | Promise<void>)
         const file = await pickNsgoImage();
         if (file && !disposed) await ingest(file);
       } catch (error) {
-        if (!disposed) toast(error instanceof Error ? error.message : '选图失败', 'error');
+        if (disposed) return;
+        if (isPickerUnavailableError(error)) {
+          toast('当前桌面会话没有可用的系统文件选择器（缺少 xdg-desktop-portal 或 GTK schema），已改用页面内选图；也可以用 Ctrl+V 直接粘贴截图', 'info', 6000);
+          try {
+            fileInput.value?.click();
+          } catch {
+            // 页面自己的 file input 也打不开时只能给上面的提示
+          }
+        } else {
+          toast(error instanceof Error ? error.message : '选图失败', 'error');
+        }
       }
       return;
     }

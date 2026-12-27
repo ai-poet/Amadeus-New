@@ -22,6 +22,27 @@ export async function fetchPickedAsFile(info: NsgoPickedFile): Promise<File> {
   return new File([blob], info.name || 'file', { type: mime });
 }
 
+/**
+ * 系统文件选择器弹不出来（Linux 无 xdg-desktop-portal / 无 GTK GSettings
+ * schema）时的报错特征：NSGo 的 pickImages/PickFiles 会返回
+ * "no file chooser: ..."、`* picker unavailable`、`* timed out` 或 bridge
+ * 超时。命中时不应该只在红字里报一句英文，而是提示原因并降级到页面自身的
+ * <input type="file">（用户至少还能用它在 WebView 里选图）。
+ */
+export function isPickerUnavailableError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  const msg = raw.toLowerCase();
+  if (!msg) return false;
+  return (
+    msg.includes('no file chooser') ||
+    msg.includes('picker unavailable') ||
+    msg.includes('pickimages timed out') ||
+    msg.includes('pickfiles timed out') ||
+    msg.includes('bridge timeout: file.') ||
+    msg.includes('bridge timeout: camera.')
+  );
+}
+
 export function useNsgoFilePicker(): boolean {
   return isNsgoHost();
 }

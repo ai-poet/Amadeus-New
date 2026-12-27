@@ -7,6 +7,15 @@ import { tapFeedback } from '@/app/platform/feedback';
  */
 const model = defineModel<boolean>({ default: false });
 defineProps<{ disabled?: boolean; label?: string }>();
+/**
+ * 禁用态（或受限态）：开关本身 disabled 不响应点击，外层包裹层拦下 click
+ * 并发出 disabledClick，调用方据此弹 toast 说明原因（如桌宠受限原因）。
+ */
+const emit = defineEmits<{ disabledClick: [] }>();
+
+function onDisabledClick() {
+  emit('disabledClick');
+}
 
 function toggle() {
   model.value = !model.value;
@@ -17,21 +26,41 @@ function toggle() {
 </script>
 
 <template>
-  <button
-    type="button"
-    class="sw"
-    :class="{ 'sw--on': model, 'sw--disabled': disabled }"
-    role="switch"
-    :aria-checked="model"
-    :aria-label="label"
-    :disabled="disabled"
-    @click="toggle"
+  <span
+    class="sw-wrap"
+    :class="{ 'sw-wrap--disabled': disabled, 'sw-wrap--on': model }"
+    :title="disabled ? label : undefined"
+    @click="onDisabledClick"
   >
-    <span class="sw__knob" />
-  </button>
+    <button
+      type="button"
+      class="sw"
+      :class="{ 'sw--on': model, 'sw--disabled': disabled }"
+      role="switch"
+      :aria-checked="model"
+      :aria-label="label"
+      :disabled="disabled"
+      @click.stop="toggle"
+    >
+      <span class="sw__knob" />
+    </button>
+  </span>
 </template>
 
 <style scoped>
+.sw-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  line-height: 0;
+}
+.sw-wrap--disabled {
+  cursor: not-allowed;
+  /* 禁用态的点击兜底：原生 disabled 按钮不派发 click（WebKit 亦然），
+     由包裹层接住 click 并发出 disabledClick 说明原因；不影响按钮上的
+     role=switch / aria-checked。 */
+  pointer-events: auto;
+}
 .sw {
   width: 40px;
   height: var(--h-switch);

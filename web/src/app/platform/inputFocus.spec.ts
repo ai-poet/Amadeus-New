@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { attachFieldFocusRepair, focusTextField, pointInside } from './inputFocus';
+import { attachFieldFocusRepair, focusTextField, pointInside, resolveClickTarget } from './inputFocus';
 
 /**
  * The vitest environment is `node` (no DOM), so a tiny fake element stands in
@@ -14,12 +14,20 @@ class FakeElement {
   disabled = false;
   readOnly = false;
   focused = false;
+  type = '';
+  parentElement: FakeElement | null = null;
+  children: FakeElement[] = [];
   listeners = new Map<string, Listener[]>();
   ownerDocument: { activeElement: FakeElement | null } = { activeElement: null };
   rect: { left: number; top: number; right: number; bottom: number; width: number; height: number } | null = null;
 
   constructor(tag: string) {
     this.tagName = tag.toUpperCase();
+  }
+  append(child: FakeElement): FakeElement {
+    child.parentElement = this;
+    this.children.push(child);
+    return child;
   }
   focus(): void {
     const doc = this.ownerDocument;
@@ -40,8 +48,14 @@ class FakeElement {
     const list = this.listeners.get(type) ?? [];
     this.listeners.set(type, list.filter((f) => f !== fn));
   }
-  dispatch(type: string, init: { button?: number; target?: FakeElement } = {}): void {
-    const ev = { type, target: init.target ?? this, button: init.button ?? 0 } as unknown as Event;
+  dispatch(type: string, init: { button?: number; target?: FakeElement; clientX?: number; clientY?: number } = {}): void {
+    const ev = {
+      type,
+      target: init.target ?? this,
+      button: init.button ?? 0,
+      clientX: init.clientX,
+      clientY: init.clientY,
+    } as unknown as Event;
     for (const fn of this.listeners.get(type) ?? []) fn(ev);
   }
   getBoundingClientRect() {
@@ -135,5 +149,94 @@ describe('inputFocus (P1-1 鼠标点输入框聚焦修复)', () => {
     expect(pointInside(null, 150, 70)).toBe(false);
     const empty = new FakeElement('button');
     expect(pointInside(empty as unknown as HTMLElement, 0, 0)).toBe(false);
+  });
+});
+
+describe('inputFocus border / rounded-corner hit repair (R-01 鼠标点输入框)', () => {
+  function boxed(el: FakeElement, r: { left: number; top: number; right: number; bottom: number }) {
+    el.rect = { ...r, width: r.right - r.left, height: r.bottom - r.top };
+  }
+
+  it('resolveClickTarget picks the smallest box under the pointer', () => {
+    const input = new FakeElement('div');
+    boxed(input, { left: 80, top: 655, right: 960, bottom: 710 });
+    const field = input.append(new FakeElement('textarea'));
+    field.ownerDocument = input.ownerDocument;
+    boxed(field, { left: 96, top: 665, right: 890, bottom: 705 });
+
+    // Pointer on the field's top border: WebKitGTK reports the container as target.
+    expect(resolveClickTarget(input as unknown as EventTarget, 400, 666)).toBe(field);
+    // Pointer in the container's padding (outside the field): stays on the container.
+    expect(resolveClickTarget(input as unknown as EventTarget, 400, 658)).toBe(input);
+    // Pointer right of the field, on the icon button: not the field.
+    const btn = input.append(new FakeElement('button'));
+    boxed(btn, { left: 900, top: 665, right: 940, bottom: 705 });
+    expect(resolveClickTarget(btn as unknown as EventTarget, 920, 685)).toBe(btn);
+  });
+
+  it('clicking the field border/corner (target = container) still focuses the field', () => {
+    const root = new FakeElement('div');
+    const doc = { activeElement: null as FakeElement | null };
+    root.ownerDocument = doc;
+    const input = root.append(new FakeElement('div'));
+    input.ownerDocument = doc;
+    boxed(input, { left: 80, top: 655, right: 960, bottom: 710 });
+    const field = input.append(new FakeElement('textarea'));
+    field.ownerDocument = doc;
+    boxed(field, { left: 96, top: 665, right: 890, bottom: 705 });
+
+    const off = attachFieldFocusRepair(root as unknown as HTMLElement);
+    // Border pixel: y=665 is the field's top edge, outside its padding.
+    root.dispatch('pointerdown', { target: input, clientX: 400, clientY: 665 });
+    expect(doc.activeElement).toBe(field);
+    // Slightly below the edge too (rounded corner region).
+    field.blur();
+    root.dispatch('click', { target: input, clientX: 98, clientY: 667 });
+    expect(doc.activeElement).toBe(field);
+    // Padding of the container (not the field) must not steal focus.
+    field.blur();
+    root.dispatch('pointerdown', { target: input, clientX: 400, clientY: 657 });
+    expect(doc.activeElement).not.toBe(field);
+    // Right button never focuses.
+    field.blur();
+    root.dispatch('pointerdown', { button: 2, target: input, clientX: 400, clientY: 680 });
+    expect(doc.activeElement).not.toBe(field);
+    off();
+  });
+
+  it('clicking a button nested inside a rounded container does not focus the sibling input', () => {
+    const root = new FakeElement('div');
+    const doc = { activeElement: null as FakeElement | null };
+    const wrap = root.append(new FakeElement('div'));
+    wrap.ownerDocument = doc;
+    boxed(wrap, { left: 0, top: 100, right: 800, bottom: 160 });
+    const field = wrap.append(new FakeElement('input'));
+    field.ownerDocument = doc;
+    boxed(field, { left: 10, top: 110, right: 700, bottom: 150 });
+    const clear = wrap.append(new FakeElement('button'));
+    clear.ownerDocument = doc;
+    boxed(clear, { left: 710, top: 115, right: 750, bottom: 145 });
+
+    const off = attachFieldFocusRepair(root as unknown as HTMLElement);
+    root.dispatch('pointerdown', { target: wrap, clientX: 730, clientY: 130 });
+    expect(doc.activeElement).not.toBe(field);
+    // But clicking the field's border (wrap is the target, inside the field box) focuses it.
+    root.dispatch('pointerdown', { target: wrap, clientX: 12, clientY: 112 });
+    expect(doc.activeElement).toBe(field);
+    off();
+  });
+
+  it('non-text inputs (checkbox/button) are never focused', () => {
+    const root = new FakeElement('div');
+    const doc = { activeElement: null as FakeElement | null };
+    const cb = root.append(new FakeElement('input'));
+    cb.ownerDocument = doc;
+    cb.type = 'checkbox';
+    boxed(cb, { left: 0, top: 0, right: 20, bottom: 20 });
+    const off = attachFieldFocusRepair(root as unknown as HTMLElement);
+    root.dispatch('pointerdown', { target: cb, clientX: 10, clientY: 10 });
+    expect(doc.activeElement).not.toBe(cb);
+    off();
+    expect(focusTextField(cb as unknown as EventTarget)).toBe(false);
   });
 });

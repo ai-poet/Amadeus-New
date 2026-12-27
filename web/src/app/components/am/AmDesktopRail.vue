@@ -45,6 +45,8 @@ const inNsgo = isNsgoHost();
 const isDesktop = isNsgoDesktop();
 const petVisible = ref(false);
 const petBusy = ref(false);
+/** 桌宠受限时的原因（launcher Sparkles 点击直接 toast 它）。 */
+const petUnavailableReason = ref('');
 
 const connectionTone = computed(() => {
   if (chat.isConnected) return 'teal';
@@ -75,14 +77,31 @@ function goSecondary(name: string) {
   void router.push({ name });
 }
 
+function reportPetRestricted(reason: string) {
+  petUnavailableReason.value = reason;
+  toast(`透明桌宠不可用：${reason}`, 'info', 5000);
+}
+
+/** 点击受限的 Sparkles：每次都提示原因（即使启动时已经主动提示过）。 */
+function explainPetRestricted() {
+  const reason =
+    petUnavailableReason.value ||
+    '当前桌面会话不支持透明桌宠（如无合成器 X11）';
+  toast(`透明桌宠不可用：${reason}`, 'info', 5000);
+}
+
 async function togglePet() {
   if (!isDesktop || petBusy.value) return;
   petBusy.value = true;
   try {
     const st = await controlDesktopPet({ action: 'toggle' });
     petVisible.value = st.visible;
-    if (!st.supported && st.reason) {
-      toast(st.reason, 'info', 4000);
+    if (!st.supported) {
+      reportPetRestricted(
+        st.reason || '当前桌面会话不支持透明桌宠（如无合成器 X11）',
+      );
+    } else {
+      petUnavailableReason.value = '';
     }
   } catch (e) {
     toast(e instanceof Error ? e.message : '切换桌宠失败', 'error');
@@ -91,11 +110,26 @@ async function togglePet() {
   }
 }
 
+/** 本次启动是否已因「首次发现桌宠受限」主动提示过原因（Sparkles 点击也会提示）。 */
+let petRestrictedAnnounced = false;
+
+function announcePetRestricted(reason: string) {
+  if (petRestrictedAnnounced || !reason) return;
+  petRestrictedAnnounced = true;
+  toast(`透明桌宠不可用：${reason}`, 'info', 5000);
+}
+
 onMounted(async () => {
   if (!isDesktop) return;
   try {
     const st = await controlDesktopPet({ action: 'status' });
     petVisible.value = st.visible;
+    petUnavailableReason.value = st.supported ? '' : (st.reason || '');
+    if (!st.supported) {
+      announcePetRestricted(
+        st.reason || '当前桌面会话不支持透明桌宠（如无合成器 X11）',
+      );
+    }
   } catch {
     // ignore
   }
@@ -185,13 +219,13 @@ onMounted(async () => {
         :class="{ 'rail__item--pet-on': petVisible }"
         :disabled="petBusy"
         :aria-pressed="petVisible"
-        :aria-label="petVisible ? '隐藏透明桌宠' : '开启透明桌宠'"
-        :title="petVisible ? '隐藏透明桌宠' : '开启透明桌宠'"
+        :aria-label="petUnavailableReason ? `透明桌宠不可用：${petUnavailableReason}` : (petVisible ? '隐藏透明桌宠' : '开启透明桌宠')"
+        :title="petUnavailableReason ? `透明桌宠不可用（点击查看原因）` : (petVisible ? '隐藏透明桌宠' : '开启透明桌宠')"
         @mouseenter="hoveredTip = 'pet'"
         @mouseleave="hoveredTip = ''"
         @focus="hoveredTip = 'pet'"
         @blur="hoveredTip = ''"
-        @click="togglePet"
+        @click="petUnavailableReason ? explainPetRestricted() : togglePet()"
       >
         <Sparkles :size="17" class="rail__icon" aria-hidden="true" />
         <span v-if="expanded" class="rail__label">
@@ -199,7 +233,7 @@ onMounted(async () => {
           <small>DESKTOP PET</small>
         </span>
         <span v-if="!expanded && hoveredTip === 'pet'" class="rail__tip" aria-hidden="true">
-          {{ petVisible ? '隐藏透明桌宠' : '开启透明桌宠' }}
+          {{ petUnavailableReason ? '透明桌宠不可用' : (petVisible ? '隐藏透明桌宠' : '开启透明桌宠') }}
         </span>
       </button>
 

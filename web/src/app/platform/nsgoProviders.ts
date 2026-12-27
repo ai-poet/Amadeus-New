@@ -46,6 +46,8 @@ export interface ProviderProfileView {
   ttsEndpointURL?: string;
   ttsModel?: string;
   ttsVoice?: string;
+  /** 实时会话自身的音色（session.update 的 voice），与外部 TTS 的 ttsVoice 无关。 */
+  sessionVoice?: string;
   hasTtsApiKey: boolean;
   ttsApiKeyMasked?: string;
   sttModel?: string;
@@ -94,6 +96,7 @@ export interface ProviderDraft {
   ttsEndpointURL?: string;
   ttsModel?: string;
   ttsVoice?: string;
+  sessionVoice?: string;
   ttsApiKey?: string;
   clearTtsApiKey?: boolean;
   sttModel?: string;

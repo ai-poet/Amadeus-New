@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import {
   AmBadge,
@@ -107,6 +107,21 @@ async function refreshPetStatus() {
   } catch {
     petStatus.value = null;
   }
+}
+
+/** 桌宠受限原因（如无合成器 X11）；受限时点开关/点说明都提示它。 */
+function petUnsupportedReason(): string {
+  if (!petStatus.value || petStatus.value.supported) return '';
+  return (
+    petStatus.value.reason ||
+    '当前桌面会话不支持透明桌宠（如无合成器 X11），已跳过桌宠以免出现白底方框'
+  );
+}
+
+/** 受限时点桌宠开关/说明：toast 原因，而不是静默无反应。 */
+function explainPetRestricted() {
+  const reason = petUnsupportedReason();
+  if (reason) toast(`透明桌宠不可用：${reason}`, 'info', 5000);
 }
 
 async function updatePet(patch: {
@@ -237,6 +252,32 @@ const permissionRows = computed(() => {
     statusText: permissionLabel(perms[name]),
   }));
 });
+
+/** 上一轮加载时桌宠开关是否可用，用于捕获「首次报告受限」（受限期点开关无反应，直接弹原因）。 */
+let petUsableLastLoad = true;
+const petCardEl = ref<HTMLElement | null>(null);
+
+/** 受限原因在卡片里：第一次发现受限时（如无合成器 X11）主动说明并让卡片可见。 */
+function announcePetRestricted() {
+  explainPetRestricted();
+  void nextTick(() => {
+    try {
+      petCardEl.value?.scrollIntoView?.({ block: 'center' });
+    } catch {
+      // scrollIntoView 在某些 webview 缺失，忽略
+    }
+  });
+}
+
+watch(
+  () => petStatus.value?.supported,
+  (supported) => {
+    if (supported === undefined) return;
+    const usable = Boolean(supported);
+    if (petUsableLastLoad && !usable) announcePetRestricted();
+    petUsableLastLoad = usable;
+  },
+);
 
 let loadSeq = 0;
 async function load() {
@@ -375,15 +416,21 @@ onUnmounted(() => {
           </AmListRow>
         </AmCard>
 
-        <AmCard v-if="isDesktop" class="card">
+        <AmCard v-if="isDesktop" ref="petCardEl" class="card pet-card">
           <div class="meta-row">
             <h2 class="section__title" style="margin: 0">桌面透明桌宠</h2>
             <AmBadge :tone="petStatus?.supported ? (petStatus.visible ? 'success' : 'neutral') : 'amber'">
               {{ !petStatus?.supported ? '受限' : (petStatus.visible ? '显示中' : '已隐藏') }}
             </AmBadge>
           </div>
-          <p v-if="petStatus && !petStatus.supported && petStatus.reason" class="meta-sub">
-            {{ petStatus.reason }}
+          <p
+            v-if="petStatus && !petStatus.supported"
+            class="pet-restricted"
+            role="status"
+            title="点击查看原因"
+            @click="explainPetRestricted"
+          >
+            <span class="pet-restricted__lead">受限原因：</span>{{ petUnsupportedReason() }}
           </p>
           <AmListRow bare title="显示透明桌宠" desc="像素级透明穿透、呼吸眨眼与口型同步">
             <AmSwitch
@@ -391,6 +438,7 @@ onUnmounted(() => {
               label="显示透明桌宠"
               :disabled="petSaving || !petStatus?.supported"
               @update:model-value="(v) => updatePet({ action: v ? 'show' : 'hide' })"
+              @disabled-click="explainPetRestricted"
             />
           </AmListRow>
           <AmListRow bare title="始终置顶">
@@ -399,6 +447,7 @@ onUnmounted(() => {
               label="桌宠始终置顶"
               :disabled="petSaving || !petStatus?.supported"
               @update:model-value="(v) => updatePet({ alwaysOnTop: v })"
+              @disabled-click="explainPetRestricted"
             />
           </AmListRow>
           <AmListRow bare title="全桌面空间跟随">
@@ -407,6 +456,7 @@ onUnmounted(() => {
               label="全桌面跟随"
               :disabled="petSaving || !petStatus?.supported"
               @update:model-value="(v) => updatePet({ allWorkspaces: v })"
+              @disabled-click="explainPetRestricted"
             />
           </AmListRow>
           <AmListRow bare title="锁定鼠标穿透" desc="防误触，锁定时可在此处或托盘解锁">
@@ -415,6 +465,7 @@ onUnmounted(() => {
               label="锁定鼠标穿透"
               :disabled="petSaving || !petStatus?.supported"
               @update:model-value="(v) => updatePet({ clickThroughLocked: v })"
+              @disabled-click="explainPetRestricted"
             />
           </AmListRow>
           <template v-if="snapshot.capabilities.fun">
@@ -649,6 +700,20 @@ onUnmounted(() => {
 .meta-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .meta__label { font-size: 13.5px; font-weight: 500; color: var(--text); }
 .meta-sub { font-size: 11.5px; line-height: 1.5; color: var(--text-2); margin: 0 0 10px; word-break: break-word; }
+/* 桌宠受限原因：显眼一行（琥珀色告警），不再挤在徽章下被裁掉 */
+.pet-restricted {
+  margin: 0 0 10px;
+  padding: 7px 10px;
+  border: 1px solid rgba(255, 196, 18, 0.38);
+  border-radius: var(--r-badge);
+  background: rgba(255, 196, 18, 0.08);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--amber);
+  word-break: break-word;
+  cursor: help;
+}
+.pet-restricted__lead { font-weight: 600; }
 .perm-item {
   display: flex;
   align-items: center;

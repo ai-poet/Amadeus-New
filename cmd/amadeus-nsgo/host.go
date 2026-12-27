@@ -35,6 +35,18 @@ const (
 	locationCallTimeout    = 15 * time.Second
 )
 
+// hostPickAnswerWait: how long a pick may go without any answer before we
+// assume the chooser never opened (Linux session with no xdg-desktop-portal
+// and no GTK GSettings schema: GtkFileDialog builds nothing and nobody
+// cancels). A real picker either answers at once (cancel) or keeps a human
+// in front of it — never minutes of silence. Kept small so the UI can fall
+// back to its own file input quickly. Variable so tests can shrink it.
+var hostPickAnswerWait = 4 * time.Second
+
+// noFileChooserMessage matches NSGo's core.ErrNoFileChooser wording so the
+// frontend can tell "no chooser on this session" from a real failure.
+const noFileChooserMessage = "no file chooser: no desktop portal and GTK's GSettings schemas are not installed"
+
 type capabilitiesState struct {
 	revision uint64
 	caps     config.SystemCapabilities
@@ -135,14 +147,29 @@ type scopeOps struct {
 	pickImages          func(opts core.PickOptions, done func([]core.PickedFile))
 	pickFiles           func(opts core.PickFilesOptions, done func([]core.File, error))
 	takePhoto           func(opts core.PhotoOptions, done func(*core.PickedFile, error))
+	pickImagesSilent    func() bool
+	notePickSilent      func()
 	canInstallPackages  func(done func(bool))
 	openInstallSettings func(done func(bool))
 	installPackage      func(path string, done func(bool, error))
 	cacheDir            func() string
 }
 
+// pickSilence is the per-hostscope memory of a pick that never answered.
+type pickSilence struct{ flag atomic.Bool }
+
+func (p *pickSilence) silent() bool { return p != nil && p.flag.Load() }
+func (p *pickSilence) note() {
+	if p != nil {
+		p.flag.Store(true)
+	}
+}
+
 func opsFromScope(cx *core.Scope, trayVisible func() bool) scopeOps {
+	silence := &pickSilence{}
 	return scopeOps{
+		pickImagesSilent: silence.silent,
+		notePickSilent:   silence.note,
 		post: func(fn func()) bool {
 			if cx == nil || cx.Disposed() {
 				return false
@@ -947,6 +974,9 @@ func (h *ScopeHost) PickImages(req host.PickImagesRequest) ([]host.PickedFileInf
 	if ops.pickImages == nil {
 		return nil, errors.New("image picker unavailable")
 	}
+	if ops.pickImagesSilent != nil && ops.pickImagesSilent() {
+		return nil, errors.New(noFileChooserMessage)
+	}
 	store, err := h.getPickedStore()
 	if err != nil {
 		return nil, err
@@ -985,8 +1015,12 @@ func (h *ScopeHost) PickImages(req host.PickImagesRequest) ([]host.PickedFileInf
 			out = append(out, info)
 		}
 		return out, nil
-	case <-time.After(interactiveCallTimeout):
-		return nil, errors.New("pickImages timed out")
+	case <-time.After(hostPickAnswerWait):
+		// 没有任何回应：选择器没打开（缺 portal/GTK schema）或引擎卡死。
+		if ops.notePickSilent != nil {
+			ops.notePickSilent()
+		}
+		return nil, errors.New(noFileChooserMessage)
 	}
 }
 
@@ -997,6 +1031,9 @@ func (h *ScopeHost) PickFiles(req host.PickFilesRequest) ([]host.PickedFileInfo,
 	}
 	if ops.pickFiles == nil {
 		return nil, errors.New("file picker unavailable")
+	}
+	if ops.pickImagesSilent != nil && ops.pickImagesSilent() {
+		return nil, errors.New(noFileChooserMessage)
 	}
 	store, err := h.getPickedStore()
 	if err != nil {
@@ -1052,8 +1089,11 @@ func (h *ScopeHost) PickFiles(req host.PickFilesRequest) ([]host.PickedFileInfo,
 			out = append(out, info)
 		}
 		return out, nil
-	case <-time.After(interactiveCallTimeout):
-		return nil, errors.New("pickFiles timed out")
+	case <-time.After(hostPickAnswerWait):
+		if ops.notePickSilent != nil {
+			ops.notePickSilent()
+		}
+		return nil, errors.New(noFileChooserMessage)
 	}
 }
 

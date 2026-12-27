@@ -19,7 +19,7 @@ import {
   Wifi,
   X,
 } from 'lucide-vue-next';
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import {
   AmBadge,
@@ -98,6 +98,7 @@ function draftSigOf(d: ProviderDraft): string {
     d.apiKey || '',
     d.ttsMode || '',
     d.ttsEndpointURL || '',
+    d.sessionVoice || '',
   ]);
 }
 const currentTestFresh = computed(
@@ -317,6 +318,7 @@ function editProfile(p: ProviderProfileView, duplicate = false) {
       p.ttsModel || (isQwen && effectiveTtsMode === 'qwen_tts' ? QWEN_DEFAULTS.ttsModel : ''),
     ttsVoice:
       p.ttsVoice || (isQwen && effectiveTtsMode === 'qwen_tts' ? QWEN_DEFAULTS.ttsVoice : ''),
+    sessionVoice: p.sessionVoice || '',
     ttsApiKey: '',
     sttEndpointURL: p.sttEndpointURL || '',
     sttModel: p.sttModel || '',
@@ -450,6 +452,18 @@ async function onSave(andActivate: boolean) {
   }
 }
 
+/**
+ * 收起编辑器（顶部「收起」与底栏「收起」共用）。先让被移除的按钮失焦，
+ * 避免焦点留在看不见的元素上导致后续 Tab 从文档头重来；视图瞬间变化时
+ * 按钮可能被重复点击，这里不重复触发。
+ */
+function closeEditor() {
+  if (saving.value) return;
+  const active = document.activeElement as HTMLElement | null;
+  if (active && editing.value) active.blur?.();
+  editing.value = false;
+}
+
 async function onActivate(id: string) {
   if (activatingId.value || id === activeId.value) return;
   activatingId.value = id;
@@ -465,6 +479,30 @@ async function onActivate(id: string) {
   } finally {
     activatingId.value = '';
   }
+}
+
+/**
+ * 打开删除确认。记录触发按钮（焦点归还目标）：AmDialog 关窗时会把焦点还给
+ * 打开前的 activeElement，但如果那时它已被重渲染移出文档（方案列表刷新 /
+ * 列表 key 变化），焦点会掉进 body，后续 Tab 从文档头重来。这里显式记下
+ * 按钮，弹窗关闭后（cancel 或 confirm）把焦点还给它（还在文档里时）。
+ */
+let deleteTriggerEl: HTMLElement | null = null;
+
+function openDeleteConfirm(p: ProviderProfileView, _e?: MouseEvent) {
+  const active = document.activeElement as HTMLElement | null;
+  deleteTriggerEl =
+    active && active.getAttribute('aria-label') === '删除' ? active : null;
+  pendingDelete.value = p;
+}
+
+function closeDeleteConfirm() {
+  pendingDelete.value = null;
+  const el = deleteTriggerEl;
+  deleteTriggerEl = null;
+  void nextTick(() => {
+    if (el && el.isConnected) el.focus({ preventScroll: true });
+  });
 }
 
 async function confirmDelete() {
@@ -592,7 +630,7 @@ function kindIcon(kind: ProviderKind) {
                 直接选择千问并填入 API Key 即可使用；如需切换赛灵云端请在下方列表启用。
               </p>
             </div>
-            <button type="button" class="editor__close" @click="editing = false">收起</button>
+            <button type="button" class="editor__close" @click="closeEditor()">收起</button>
           </div>
 
           <!-- 新建协议选择：千问主选卡 + 收起的「更多协议」 -->
@@ -819,6 +857,13 @@ function kindIcon(kind: ProviderKind) {
                 </AmInput>
               </template>
 
+              <AmInput
+                v-if="isRealtimeDraft"
+                v-model="draft.sessionVoice"
+                label="实时会话音色（可选，模型原生语音时生效）"
+                :placeholder="isQwenDraft ? '留空默认 Tina（不要填 CosyVoice 音色，如 longanyang 会被拒）' : '留空默认 alloy'"
+              />
+
               <template v-if="isChatDraft">
                 <div class="adv-note">
                   通用文本模型默认仅支持文字/图片对话；如需语音输入，可填写 Whisper 兼容转写地址（`/v1/audio/transcriptions`）：
@@ -865,8 +910,24 @@ function kindIcon(kind: ProviderKind) {
               <span v-if="freshTestResult.latencyMs > 0" class="num">{{ freshTestResult.latencyMs }}ms</span>
             </div>
 
+            <!-- 底部操作条：sticky 贴住滚动容器底边，默认位置就能看到/点到
+                 「保存并启用」；「收起」也放一个在这里，顶部标题旁那个在
+                 滚下去以后不方便（复测「收起」多次点不中）。 -->
             <div class="editor__footer">
-              <AmButton size="md" variant="outline" :disabled="testing || saving" @click="runTest()">
+              <button
+                type="button"
+                class="editor__footer-close"
+                :disabled="saving"
+                @click="closeEditor()"
+              >
+                收起
+              </button>
+              <AmButton
+                size="md"
+                variant="outline"
+                :disabled="testing || saving"
+                @click="runTest()"
+              >
                 <span v-if="testing" class="btn__spinner" aria-hidden="true" />
                 <Wifi v-else :size="13" aria-hidden="true" />
                 {{ testing ? '测试中…' : '测试连接' }}
@@ -956,7 +1017,8 @@ function kindIcon(kind: ProviderKind) {
                   class="icon-act icon-act--danger"
                   title="删除"
                   aria-label="删除"
-                  @click="pendingDelete = p"
+                  :data-profile-id="p.id"
+                  @click="openDeleteConfirm(p, $event)"
                 >
                   <Trash2 :size="13" />
                 </button>
@@ -977,13 +1039,18 @@ function kindIcon(kind: ProviderKind) {
       confirm-text="删除方案"
       :loading="deleting"
       @confirm="confirmDelete"
-      @cancel="pendingDelete = null"
+      @cancel="closeDeleteConfirm"
     />
   </div>
 </template>
 
 <style scoped>
 .card, .active-card, .editor-card { margin-bottom: 22px; }
+/* 编辑器卡片不能被 AmCard 的 overflow:hidden 裁掉，底栏在 .page__body 滚动容器里
+   sticky 贴底，默认滚动位置就能看到/点到「保存并启用」「收起」。
+   这里给整个编辑器卡片放开裁剪（圆角由卡片自身背景保留）。 */
+.editor-card { overflow: visible; }
+.editor-card :deep(.card__body) { overflow: visible; }
 
 .active-card__top {
   display: flex;
@@ -1384,12 +1451,34 @@ function kindIcon(kind: ProviderKind) {
 }
 
 .editor__footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
   gap: 10px;
-  padding-top: 8px;
+  /* 贴底悬浮在滚动区：底色与卡片同色，外扩边距让按钮区满宽贴住卡片底部 */
+  margin: 4px -14px -14px;
+  padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--line);
+  border-radius: 0 0 var(--r-card) var(--r-card);
+  background: var(--surface-card);
+  box-shadow: 0 -10px 18px rgba(0, 0, 0, 0.45);
+}
+.editor__footer-close {
+  margin-right: auto;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-badge);
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: color var(--t-fast) ease-out, border-color var(--t-fast) ease-out;
+}
+@media (hover: hover) {
+  .editor__footer-close:hover { color: var(--text-hi); border-color: var(--gold-dim); }
 }
 
 .profile-grid {

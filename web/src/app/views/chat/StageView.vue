@@ -532,6 +532,26 @@ watch(draft, async () => {
  * 回车发送、Shift+Enter 换行。输入法组字中的回车是「选字确认」，必须放行给输入法，
  * 否则打拼音按回车选词就把半截草稿发出去了。
  */
+/**
+ * 红条上的运行期错误（omni 上游错误带 message/param、provider 占位符等）
+ * 同时用 toast 再提示一次：舞台红条在字幕/立绘下常被忽略，toast 短暂出现
+ * 更容易被看到。同一段错误内容只弹一次，直到错误清掉。
+ */
+let lastErrorToast = '';
+watch(
+  () => chat.error,
+  (err) => {
+    const text = (err ?? '').trim();
+    if (!text) {
+      lastErrorToast = '';
+      return;
+    }
+    if (text === lastErrorToast) return;
+    lastErrorToast = text;
+    toast(text, 'error', 6000);
+  },
+);
+
 function onFieldEnter(e: KeyboardEvent) {
   if (e.isComposing || e.keyCode === 229) return;
   e.preventDefault();
@@ -1430,6 +1450,10 @@ function cancelLonerPress(e?: PointerEvent) {
 .stage__field::placeholder { color: var(--text-3); }
 .stage__field:focus { border-color: var(--gold-dim); }
 .stage__field:disabled { opacity: 0.5; }
+/* 点击命中兜底：输入框上沿/圆角被 WebKitGTK 报成容器背景时，root 上的
+   inputFocus 几何解析会聚焦它；这里括号/圆角区域也吃指针事件，不穿透到下层 */
+.stage__input { cursor: text; }
+.stage__input .stage__icon, .stage__input .stage__input-gate { cursor: pointer; }
 
 .stage__icon {
   width: 40px;

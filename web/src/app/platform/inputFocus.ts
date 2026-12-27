@@ -17,10 +17,31 @@
 
 type FocusableField = HTMLInputElement | HTMLTextAreaElement;
 
+/** Text-entry input types; checkbox/radio/button/file inputs are not fields. */
+const TEXT_INPUT_TYPES = new Set([
+  '',
+  'text',
+  'search',
+  'email',
+  'url',
+  'tel',
+  'password',
+  'number',
+  'date',
+  'datetime-local',
+  'month',
+  'time',
+  'week',
+]);
+
 function isTextField(el: EventTarget | null): el is FocusableField {
   if (!el || typeof el !== 'object') return false;
   const tag = (el as HTMLElement).tagName;
   if (tag !== 'INPUT' && tag !== 'TEXTAREA') return false;
+  if (tag === 'INPUT') {
+    const type = ((el as HTMLInputElement).type ?? '').toLowerCase();
+    if (!TEXT_INPUT_TYPES.has(type)) return false;
+  }
   const disabled = (el as FocusableField).disabled;
   const readOnly = (el as FocusableField).readOnly;
   return !disabled && !readOnly;
@@ -40,16 +61,173 @@ export function focusTextField(el: EventTarget | null): boolean {
   }
 }
 
+/** A measured element box in viewport (client) coordinates. */
+interface Box {
+  el: HTMLElement;
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+function areaOf(box: Box): number {
+  return (box.right - box.left) * (box.bottom - box.top);
+}
+
+function contains(box: Box, x: number, y: number): boolean {
+  return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+}
+
+function measureBox(el: HTMLElement | null | undefined): Box | null {
+  if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+  try {
+    const rect = el.getBoundingClientRect();
+    if (!rect) return null;
+    const left = rect.left;
+    const top = rect.top;
+    const right = typeof rect.right === 'number' ? rect.right : rect.left + rect.width;
+    const bottom = typeof rect.bottom === 'number' ? rect.bottom : rect.top + rect.height;
+    if (!(typeof left === 'number' && typeof top === 'number' && typeof right === 'number' && typeof bottom === 'number')) {
+      return null;
+    }
+    if (right - left <= 0 || bottom - top <= 0) return null;
+    return { el, left, top, right, bottom };
+  } catch {
+    return null;
+  }
+}
+
+function isFieldTag(el: HTMLElement | null | undefined): boolean {
+  const tag = el?.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA';
+}
+
 /**
- * Attach primary-button pointerdown/click focus repair to a root element.
- * Returns a cleanup function.
+ * Nearest ancestor element (null for roots). Uses parentElement, falling back
+ * to a parent that is not itself an element (Text / DocumentFragment).
  */
+function nextAncestorElement(el: HTMLElement): HTMLElement | null {
+  const direct = el.parentElement as HTMLElement | null | undefined;
+  if (direct) return direct;
+  const node = (el as unknown as Node).parentNode as Node | null | undefined;
+  if (node && typeof (node as unknown as HTMLElement).tagName === 'string' && (node as unknown as HTMLElement).tagName !== '') {
+    return node as unknown as HTMLElement;
+  }
+  return null;
+}
+
+function elementChildren(el: HTMLElement | null | undefined): HTMLElement[] {
+  const kids = el?.children as ArrayLike<HTMLElement> | HTMLElement[] | undefined;
+  if (!kids) return [];
+  const out: HTMLElement[] = [];
+  if (Array.isArray(kids)) {
+    for (const kid of kids) {
+      if (kid && typeof kid === 'object') out.push(kid);
+    }
+    return out;
+  }
+  const list = kids as ArrayLike<HTMLElement> & { item?: (i: number) => HTMLElement | null };
+  if (typeof list.length !== 'number') return [];
+  for (let i = 0; i < list.length; i += 1) {
+    const kid = typeof list.item === 'function' ? list.item(i) : list[i];
+    if (kid && typeof kid === 'object') out.push(kid);
+  }
+  return out;
+}
+
+/** Smallest element in `start`'s subtree whose box covers (x, y). */
+function smallestBoxUnder(start: HTMLElement, clientX: number, clientY: number, maxDepth: number): Box | null {
+  let best: Box | null = null;
+  let level: HTMLElement[] = [start];
+  for (let depth = 0; depth <= maxDepth && level.length; depth += 1) {
+    const next: HTMLElement[] = [];
+    for (const el of level) {
+      for (const child of elementChildren(el)) {
+        const box = measureBox(child);
+        if (box && contains(box, clientX, clientY)) {
+          if (!best || areaOf(box) < areaOf(best)) best = box;
+        }
+        next.push(child);
+      }
+    }
+    level = next;
+  }
+  return best;
+}
+
+/**
+ * The element the pointer actually landed on.
+ *
+ * WebKitGTK hit-tests rounded corners and borders to the box underneath: a
+ * rounded textarea's corner pixels and its border report the parent container
+ * (`.stage__input`) as `event.target`, so a click on the field's edge never
+ * reaches the textarea's own pointerdown/click handlers. Given the client
+ * point, return the smallest text field whose rectangle contains it — the
+ * target itself, an ancestor field (pointer landed on a child of the field),
+ * or a nested field (target was the wrapping container).
+ */
+export function resolveClickTarget(target: EventTarget | null, clientX: number, clientY: number): HTMLElement | null {
+  if (!target || typeof target !== 'object') return null;
+  const origin = target as HTMLElement;
+  if (isFieldTag(origin) && measureBox(origin) && contains(measureBox(origin) as Box, clientX, clientY)) {
+    return origin;
+  }
+  const maxDepth = 10;
+  // 1) Ancestors: the smallest covering box is the field when the pointer is
+  //    inside its rectangle (e.g. a click on a clear button inside a field).
+  let best: Box | null = null;
+  let cur: HTMLElement | null = origin;
+  for (let depth = 0; cur && depth <= maxDepth; depth += 1) {
+    const box = measureBox(cur);
+    if (box && contains(box, clientX, clientY)) {
+      if (!best || areaOf(box) < areaOf(best)) best = box;
+    }
+    cur = nextAncestorElement(cur);
+  }
+  if (best && isFieldTag(best.el)) return best.el;
+  // 2) Nested fields: the target is the wrapping container of a rounded field.
+  const nested = smallestBoxUnder(origin, clientX, clientY, maxDepth);
+  if (nested && isFieldTag(nested.el)) return nested.el;
+  if (best) return best.el;
+  return origin.tagName ? origin : null;
+}
+
+/**
+ * Whether the click landed on a real control nested inside the box that owns
+ * the coordinate (a clear button pill inside a rounded field, a rule before a
+ * toggle switch). Those must keep their own activation instead of focusing.
+ */
+function clickedInteractiveControl(start: HTMLElement | null, box: HTMLElement): boolean {
+  let cur: HTMLElement | null = start;
+  for (let depth = 0; cur && depth <= 6; depth += 1) {
+    if (cur === box) return false;
+    const tag = cur.tagName;
+    if (tag === 'BUTTON' || tag === 'A' || tag === 'SELECT' || tag === 'LABEL') return true;
+    if (tag === 'INPUT') {
+      const type = ((cur as unknown as HTMLInputElement).type ?? '').toLowerCase();
+      if (type === 'button' || type === 'submit' || type === 'reset' || type === 'image') return true;
+    }
+    cur = nextAncestorElement(cur);
+  }
+  return false;
+}
+
 export function attachFieldFocusRepair(root: HTMLElement | null | undefined): () => void {
   if (!root) return () => {};
   const repair = (event: Event) => {
     const mouse = event as MouseEvent;
     if (typeof mouse.button === 'number' && mouse.button !== 0) return;
-    focusTextField(event.target);
+    const target = event.target as HTMLElement | null;
+    // Direct hit on the field (or an element inside a fieldset-like wrapper).
+    if (focusTextField(event.target)) return;
+    // Border / rounded-corner / padding-box hits land on the field's parent
+    // box in WebKitGTK: resolve the smallest box under the pointer instead.
+    if (typeof mouse.clientX !== 'number' || typeof mouse.clientY !== 'number') return;
+    const hit = resolveClickTarget(target, mouse.clientX, mouse.clientY);
+    if (!hit || hit === target) return;
+    if (!isTextField(hit)) return;
+    if (clickedInteractiveControl(target, hit)) return;
+    focusTextField(hit);
   };
   root.addEventListener('pointerdown', repair, true);
   root.addEventListener('click', repair, true);
