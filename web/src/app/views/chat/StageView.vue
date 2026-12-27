@@ -28,7 +28,7 @@ import { useTypewriter } from '@/app/composables/useTypewriter';
 import { isSingingEmotion, prefersReducedMotion, type SkinId, type StageEngine } from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
 import { tapFeedback, toast } from '@/app/platform/feedback';
-import { attachFieldFocusRepair, focusTextField } from '@/app/platform/inputFocus';
+import { attachFieldFocusRepair, focusTextField, resolveClickTarget } from '@/app/platform/inputFocus';
 import { prepareChatImage } from '@/app/platform/image';
 import { MEDIA_UNAVAILABLE, mediaEntryDisabled, mediaInputsAvailable } from '@/app/platform/media';
 import { onBackButton } from '@/app/platform/navigation';
@@ -523,6 +523,27 @@ function onFieldPointerDown(e: Event) {
   focusTextField(e.currentTarget);
 }
 
+/**
+ * 输入条按下：事件目标不是输入框本身时（点在上沿/圆角/条带内边距，WebKitGTK
+ * 会报成容器或图标以外的元素），按指针位置解析最内层输入框并聚焦，免得
+ * 「只有里面能点、边框点不中」。右键、点在按钮/访客栅栏上都不处理。
+ */
+function onInputStripPointerDown(e: PointerEvent) {
+  const mouse = e;
+  if (typeof mouse.button === 'number' && mouse.button !== 0) return;
+  const target = e.target as HTMLElement | null;
+  if (target && target.closest && target.closest('button, input, textarea')) {
+    // 按钮自身会聚焦/处理；textarea 已由 onFieldPointerDown 聚焦
+    return;
+  }
+  const hit = resolveClickTarget(target, mouse.clientX, mouse.clientY);
+  if (hit && hit.tagName === 'TEXTAREA') {
+    focusTextField(hit);
+  } else if (fieldEl.value) {
+    focusTextField(fieldEl.value);
+  }
+}
+
 watch(draft, async () => {
   await nextTick();
   if (fieldEl.value) autoGrowField(fieldEl.value);
@@ -808,8 +829,9 @@ function cancelLonerPress(e?: PointerEvent) {
       <ChatMarkdown v-else class="stage__say" :text="subtitle" @preview="previewSrc = $event" />
     </div>
 
-    <!-- 输入区：舞台单屏常显 -->
-    <div class="stage__input" :class="{ 'stage__input--guest': isGuest }">
+    <!-- 输入区：舞台单屏常显。整条（含输入框边框/圆角）按下都聚焦输入框：
+         WebKitGTK 把圆角/上沿的命中报成容器本身，几何解析后聚焦内部 textarea -->
+    <div class="stage__input" :class="{ 'stage__input--guest': isGuest }" @pointerdown="onInputStripPointerDown">
       <textarea
         ref="fieldEl"
         aria-label="消息内容"

@@ -12,7 +12,7 @@ import SessionSheet from '@/app/components/chat/SessionSheet.vue';
 import { useChatImage } from '@/app/composables/useChatImage';
 import { useTypewriter } from '@/app/composables/useTypewriter';
 import { toast } from '@/app/platform/feedback';
-import { attachFieldFocusRepair, focusTextField } from '@/app/platform/inputFocus';
+import { attachFieldFocusRepair, focusTextField, resolveClickTarget } from '@/app/platform/inputFocus';
 import { clockOf, dayOf } from '@/app/platform/format';
 import { unwrapPaged } from '@/app/platform/http';
 import { prepareChatImage } from '@/app/platform/image';
@@ -475,6 +475,20 @@ function onFieldPointer(e: Event) {
   focusTextField(e.currentTarget);
 }
 
+/**
+ * 输入条按下：点在输入框边框/圆角或条带内边距（事件目标是容器）时也聚焦
+ * 输入框——历史页底部输入框此前鼠标点不进去只能 Tab（复测项）。
+ * 按钮/图片预览/访客栅栏不处理。
+ */
+function onInputStripPointerDown(e: PointerEvent) {
+  if (typeof e.button === 'number' && e.button !== 0) return;
+  const target = e.target as HTMLElement | null;
+  if (target && target.closest && target.closest('button, input, textarea')) return;
+  const hit = resolveClickTarget(target, e.clientX, e.clientY);
+  const field = hit && hit.tagName === 'INPUT' ? hit : rootEl.value?.querySelector<HTMLInputElement>('.rine__field');
+  if (field) focusTextField(field);
+}
+
 /** 运行期错误（omni 上游错误等）在时间线页也弹一次 toast，红条之外有可见反馈。 */
 let lastErrorToast = '';
 watch(
@@ -638,7 +652,7 @@ async function clearAll() {
         <X :size="15" aria-hidden="true" />
       </button>
     </div>
-    <div class="rine__input">
+    <div class="rine__input" @pointerdown="onInputStripPointerDown">
       <input
         ref="fileInput"
         type="file"

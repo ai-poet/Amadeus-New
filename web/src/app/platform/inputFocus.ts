@@ -97,9 +97,9 @@ function measureBox(el: HTMLElement | null | undefined): Box | null {
   }
 }
 
-function isFieldTag(el: HTMLElement | null | undefined): boolean {
-  const tag = el?.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA';
+/** True when the element is an enabled text-entry field (not a checkbox/file/etc). */
+function isTextFieldElement(el: HTMLElement | null | undefined): el is FocusableField {
+  return isTextField(el ?? null);
 }
 
 /**
@@ -135,20 +135,38 @@ function elementChildren(el: HTMLElement | null | undefined): HTMLElement[] {
   return out;
 }
 
-/** Smallest element in `start`'s subtree whose box covers (x, y). */
-function smallestBoxUnder(start: HTMLElement, clientX: number, clientY: number, maxDepth: number): Box | null {
-  let best: Box | null = null;
+/** First text field in `start`'s subtree (depth-first, document order). */
+function firstFieldDescendant(start: HTMLElement, maxDepth: number): HTMLElement | null {
   let level: HTMLElement[] = [start];
   for (let depth = 0; depth <= maxDepth && level.length; depth += 1) {
     const next: HTMLElement[] = [];
     for (const el of level) {
       for (const child of elementChildren(el)) {
-        const box = measureBox(child);
+        if (isTextFieldElement(child)) return child;
+        next.push(child);
+      }
+    }
+    level = next;
+  }
+  return null;
+}
+
+/** Smallest leaf element in `start`'s subtree whose box covers (x, y). */
+function smallestLeafUnder(start: HTMLElement, clientX: number, clientY: number, maxDepth: number): Box | null {
+  let best: Box | null = null;
+  let level: HTMLElement[] = [start];
+  for (let depth = 0; depth <= maxDepth && level.length; depth += 1) {
+    const next: HTMLElement[] = [];
+    for (const el of level) {
+      const kids = elementChildren(el);
+      if (kids.length === 0) {
+        const box = measureBox(el);
         if (box && contains(box, clientX, clientY)) {
           if (!best || areaOf(box) < areaOf(best)) best = box;
         }
-        next.push(child);
+        continue;
       }
+      for (const child of kids) next.push(child);
     }
     level = next;
   }
@@ -169,7 +187,7 @@ function smallestBoxUnder(start: HTMLElement, clientX: number, clientY: number, 
 export function resolveClickTarget(target: EventTarget | null, clientX: number, clientY: number): HTMLElement | null {
   if (!target || typeof target !== 'object') return null;
   const origin = target as HTMLElement;
-  if (isFieldTag(origin) && measureBox(origin) && contains(measureBox(origin) as Box, clientX, clientY)) {
+  if (isTextFieldElement(origin) && measureBox(origin) && contains(measureBox(origin) as Box, clientX, clientY)) {
     return origin;
   }
   const maxDepth = 10;
@@ -184,10 +202,19 @@ export function resolveClickTarget(target: EventTarget | null, clientX: number, 
     }
     cur = nextAncestorElement(cur);
   }
-  if (best && isFieldTag(best.el)) return best.el;
+  if (best && isTextFieldElement(best.el)) return best.el;
   // 2) Nested fields: the target is the wrapping container of a rounded field.
-  const nested = smallestBoxUnder(origin, clientX, clientY, maxDepth);
-  if (nested && isFieldTag(nested.el)) return nested.el;
+  //    The pointer may sit exactly on the field's border, where WebKitGTK
+  //    hit-tests the clipping container and the point test can miss by a
+  //    pixel. If the pointer is over a leaf control inside the container (a
+  //    clear button, an icon), that control keeps the hit; otherwise the
+  //    container's single field is the intended target.
+  const leaf = smallestLeafUnder(origin, clientX, clientY, maxDepth);
+  if (leaf && isTextFieldElement(leaf.el)) return leaf.el;
+  if (!leaf || leaf.el === origin) {
+    const field = firstFieldDescendant(origin, maxDepth);
+    if (field) return field;
+  }
   if (best) return best.el;
   return origin.tagName ? origin : null;
 }

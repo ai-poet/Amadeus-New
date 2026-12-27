@@ -166,8 +166,9 @@ describe('inputFocus border / rounded-corner hit repair (R-01 鼠标点输入框
 
     // Pointer on the field's top border: WebKitGTK reports the container as target.
     expect(resolveClickTarget(input as unknown as EventTarget, 400, 666)).toBe(field);
-    // Pointer in the container's padding (outside the field): stays on the container.
-    expect(resolveClickTarget(input as unknown as EventTarget, 400, 658)).toBe(input);
+    // Pointer in the container's padding above the field: the container holds
+    // one field, so a click on the container itself is still meant for it.
+    expect(resolveClickTarget(input as unknown as EventTarget, 400, 658)).toBe(field);
     // Pointer right of the field, on the icon button: not the field.
     const btn = input.append(new FakeElement('button'));
     boxed(btn, { left: 900, top: 665, right: 940, bottom: 705 });
@@ -193,10 +194,11 @@ describe('inputFocus border / rounded-corner hit repair (R-01 鼠标点输入框
     field.blur();
     root.dispatch('click', { target: input, clientX: 98, clientY: 667 });
     expect(doc.activeElement).toBe(field);
-    // Padding of the container (not the field) must not steal focus.
+    // A click on the container's padding above the field focuses it too (the
+    // container only holds the one field): the whole strip is clickable.
     field.blur();
     root.dispatch('pointerdown', { target: input, clientX: 400, clientY: 657 });
-    expect(doc.activeElement).not.toBe(field);
+    expect(doc.activeElement).toBe(field);
     // Right button never focuses.
     field.blur();
     root.dispatch('pointerdown', { button: 2, target: input, clientX: 400, clientY: 680 });
