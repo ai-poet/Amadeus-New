@@ -215,12 +215,20 @@ type StageSyncBackend interface {
 
 // PetControlRequest queries or mutates desktop pet window settings.
 type PetControlRequest struct {
-	Action             string   `json:"action"` // "status" | "show" | "hide" | "toggle" | "update"
+	// Action: "status" | "show" | "hide" | "toggle" | "update" | "toggleChat".
+	// "toggleChat" flips the pet widget between the sprite state and the
+	// expanded chat state; ChatOpen (when set) pins the state instead.
+	Action             string   `json:"action"`
 	AlwaysOnTop        *bool    `json:"alwaysOnTop,omitempty"`
 	AllWorkspaces      *bool    `json:"allWorkspaces,omitempty"`
 	ClickThroughLocked *bool    `json:"clickThroughLocked,omitempty"`
 	Skin               *string  `json:"skin,omitempty"`
 	Scale              *float32 `json:"scale,omitempty"`
+	ChatOpen           *bool    `json:"chatOpen,omitempty"`
+	// ChatURL is only used by the internal "chaturl" action: it tells the pet
+	// widget where the #/pet-chat page lives (the shell sets it itself after
+	// the embedded runtime boots; test harnesses pass it through here).
+	ChatURL *string `json:"chatUrl,omitempty"`
 }
 
 // PetStatus reports desktop pet availability and live preferences.
@@ -233,7 +241,9 @@ type PetStatus struct {
 	ClickThroughLocked bool    `json:"clickThroughLocked"`
 	Skin               string  `json:"skin"`
 	Scale              float32 `json:"scale"`
-	Reason             string  `json:"reason,omitempty"`
+	// ChatOpen is true while the pet widget shows the RINE chat state.
+	ChatOpen bool   `json:"chatOpen"`
+	Reason   string `json:"reason,omitempty"`
 }
 
 // PetControlBackend is an optional Backend extension controlling the desktop pet.

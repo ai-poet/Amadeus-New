@@ -108,6 +108,15 @@ type wsClient struct {
 	// debugf, when set, receives low-volume diagnostics (e.g. dropped frames).
 	// Defaults to diag.Debugf (no-op unless slog debug logging is enabled).
 	debugf func(format string, args ...any)
+
+	// sessionEndedAt marks the last time the upstream session ended (idle
+	// close, backend switch, fatal error). A server socket that dies while
+	// no session is running is the app closing or reloading the page, not a
+	// failed handshake; lateSessionClose suppresses the noisy handshake
+	// error the browser would otherwise show as 401 / bad handshake.
+	sessMetaMu      sync.Mutex
+	sessionEndedAt  time.Time
+	sessionEndedWhy string
 }
 
 type wsAudioParams struct {
@@ -214,6 +223,25 @@ func (h *Handler) handleWS(w http.ResponseWriter, r *http.Request) {
 	client.readLoop()
 }
 
+// lateSessionClose reports whether a write error means the peer simply left
+// or the session had already ended (idle close, backend switch, restart)
+// rather than a failed handshake. Only that short window after an upstream
+// session ended qualifies: a write error with a healthy session running must
+// still surface so the page reconnects.
+func (c *wsClient) lateSessionClose() bool {
+	c.sessMetaMu.Lock()
+	endedAt := c.sessionEndedAt
+	c.sessMetaMu.Unlock()
+	return !endedAt.IsZero() && time.Since(endedAt) < 30*time.Second
+}
+
+func (c *wsClient) markSessionEnded(reason string) {
+	c.sessMetaMu.Lock()
+	c.sessionEndedAt = time.Now()
+	c.sessionEndedWhy = reason
+	c.sessMetaMu.Unlock()
+}
+
 func (c *wsClient) shutdown() {
 	c.closeOnce.Do(func() {
 		c.cancel()
@@ -247,6 +275,14 @@ func (c *wsClient) writeLoop() {
 				close(frame.done)
 			}
 			if err != nil {
+				// A harmless close must not surface as a handshake failure:
+				// the client already went away (page reload, app quit, or a
+				// session that ended and is being recreated).
+				if c.lateSessionClose() {
+					_ = c.conn.WriteControl(websocket.CloseMessage,
+						websocket.FormatCloseMessage(websocket.CloseNormalClosure, "session ended"),
+						time.Now().Add(time.Second))
+				}
 				c.cancel()
 				_ = c.conn.Close()
 				return
@@ -501,9 +537,17 @@ func (c *wsClient) handleHello(msg wsInbound) {
 	c.sessMu.Unlock()
 
 	if err := c.startFreshSession(); err != nil {
+		// Tell the page whether this is an auth problem (the key was refused
+		// upstream) so it shows the actionable message right away instead of
+		// reconnecting into another 401.
+		code := "session_start_failed"
+		if isAuthStatusError(err) {
+			code = "session_auth_failed"
+		}
+		c.markSessionEnded(code)
 		_ = c.sendJSON(map[string]any{
 			"type":       "error",
-			"code":       "session_start_failed",
+			"code":       code,
 			"message":    err.Error(),
 			"session_id": sid,
 		})
@@ -733,6 +777,7 @@ func (c *wsClient) watchSession(sess Session) {
 	if !stillCurrent || c.ctx.Err() != nil {
 		return
 	}
+	c.markSessionEnded("ended")
 	msg := "realtime session ended"
 	if err := sess.Err(); err != nil && !errors.Is(err, context.Canceled) {
 		msg = err.Error()
@@ -775,8 +820,19 @@ func (c *wsClient) closeSession() {
 	c.sess = nil
 	c.sessMu.Unlock()
 	if sess != nil {
+		c.markSessionEnded("closed")
 		_ = sess.Close()
 	}
+}
+
+// isAuthStatusError reports whether an upstream handshake error mentions an
+// HTTP 401/403 refusal (the upstream key or cloud token was rejected).
+func isAuthStatusError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "HTTP 401") || strings.Contains(msg, "HTTP 403")
 }
 
 // hangupError is returned to session callbacks once the client is going away;

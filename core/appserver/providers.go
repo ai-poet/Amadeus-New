@@ -2,6 +2,8 @@ package appserver
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +40,73 @@ type ProviderTestResult struct {
 	StatusCode int      `json:"statusCode,omitempty"`
 	Version    string   `json:"version,omitempty"`
 	Models     []string `json:"models,omitempty"`
+	// KeyHash fingerprints the API key the probe actually used (never the key
+	// itself). The editor echoes it back as draft.expectedKeyHash on save so
+	// the server can tell whether the saved key is the untested draft the
+	// user just saw rejected (R-03: a 401 placeholder key must not be saved
+	// and activated).
+	KeyHash string `json:"keyHash,omitempty"`
+}
+
+// keyFingerprint returns a short, non-reversible fingerprint of an API key.
+// Empty keys return "". It is safe to expose to the local WebView.
+func keyFingerprint(key string) string {
+	k := strings.TrimSpace(key)
+	if k == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("amadeus-provider-key-fingerprint:" + k))
+	return hex.EncodeToString(sum[:8])
+}
+
+// providerAuthFailure records the latest confirmed authentication failure of
+// a profile's key. It is keyed by profile ID + key fingerprint + endpoint so
+// that editing the key or endpoint clears the block implicitly.
+type providerAuthFailure struct {
+	keyHash    string
+	endpoint   string
+	statusCode int
+	message    string
+	at         time.Time
+}
+
+func (h *Handler) recordAuthFailure(profileID, key, endpoint string, status int, msg string) {
+	fp := keyFingerprint(key)
+	if profileID == "" || fp == "" || !isAuthFailureStatus(status) {
+		return
+	}
+	h.mu.Lock()
+	if h.authFailures == nil {
+		h.authFailures = make(map[string]providerAuthFailure)
+	}
+	h.authFailures[profileID] = providerAuthFailure{
+		keyHash:    fp,
+		endpoint:   strings.TrimSpace(endpoint),
+		statusCode: status,
+		message:    msg,
+		at:         time.Now(),
+	}
+	h.mu.Unlock()
+}
+
+func (h *Handler) clearAuthFailure(profileID string) {
+	h.mu.Lock()
+	delete(h.authFailures, profileID)
+	h.mu.Unlock()
+}
+
+func isAuthFailureStatus(status int) bool {
+	return status == http.StatusUnauthorized || status == http.StatusForbidden
+}
+
+// authFailureMessage explains why a profile with a rejected key cannot be
+// saved or activated, naming the endpoint so the user can see which service
+// rejected the key.
+func authFailureMessage(f providerAuthFailure, endpoint string) string {
+	if f.statusCode == http.StatusForbidden {
+		return "该 API Key 未通过鉴权（HTTP 403），无法保存启用：" + strings.TrimSpace(f.message)
+	}
+	return "该 API Key 未通过鉴权（HTTP 401），无法保存启用：请检查 API Key、接口地址（" + endpoint + "）与模型名"
 }
 
 type providersListResponse struct {
@@ -49,6 +118,13 @@ type providersListResponse struct {
 }
 
 func (h *Handler) syncFromActiveProfile(emit bool) BackendChangedEvent {
+	return h.syncFromActiveProfileWith(emit, true)
+}
+
+// syncFromActiveProfileWith refreshes the handler's view of the active
+// profile. closeConns=false is used when the caller has already closed the
+// active sockets (or when nothing that affects an open socket changed).
+func (h *Handler) syncFromActiveProfileWith(emit, closeConns bool) BackendChangedEvent {
 	if h.providers == nil {
 		mode := h.ActiveBackendMode()
 		return BackendChangedEvent{
@@ -73,12 +149,18 @@ func (h *Handler) syncFromActiveProfile(emit bool) BackendChangedEvent {
 	prevProfileID := h.activeProfileID
 	prevMgr := h.cloudManagerURL
 	prevWS := h.cloudWSURL
+	prevKeyHash := h.activeKeyHash
+	prevEndpoint := h.activeEndpoint
+	prevTTSHash := h.activeTTSKeyHash
 
 	h.configuredMode = nextMode
 	h.activeMode = nextMode
 	h.activeProfileID = active.ID
 	h.activeProfileName = active.Name
 	h.activeProfileKind = active.Kind
+	h.activeKeyHash = keyFingerprint(active.APIKey)
+	h.activeTTSKeyHash = keyFingerprint(firstNonEmpty(active.TTSAPIKey, active.APIKey))
+	h.activeEndpoint = active.EndpointURL
 	h.supportsVoiceInput = active.SupportsVoiceInput()
 	h.supportsTTS = active.SupportsTTS()
 	h.activeTTSMode = active.EffectiveTTSMode()
@@ -119,8 +201,15 @@ func (h *Handler) syncFromActiveProfile(emit bool) BackendChangedEvent {
 		}
 	}
 
+	// Only a change that alters what an open upstream socket would be
+	// handshaking with warrants tearing sockets down. Renaming a profile or
+	// re-saving the same key/endpoint must leave the live session alone (R-02:
+	// the black stage after saving a provider came from cutting every socket
+	// and re-handshaking with a half-applied profile).
 	changed := prevMode != h.activeMode || prevProfileID != h.activeProfileID ||
-		prevMgr != h.cloudManagerURL || prevWS != h.cloudWSURL
+		prevMgr != h.cloudManagerURL || prevWS != h.cloudWSURL ||
+		prevKeyHash != h.activeKeyHash || prevEndpoint != h.activeEndpoint ||
+		prevTTSHash != h.activeTTSKeyHash
 	cb := h.onBackendChanged
 	ev := BackendChangedEvent{
 		Mode:               h.activeMode,
@@ -134,7 +223,7 @@ func (h *Handler) syncFromActiveProfile(emit bool) BackendChangedEvent {
 	}
 	h.mu.Unlock()
 
-	if emit || changed {
+	if closeConns && (emit || changed) {
 		h.closeActiveWSConns()
 	}
 	if emit && cb != nil {
@@ -186,9 +275,19 @@ func (h *Handler) handleProviders(w http.ResponseWriter, r *http.Request, sub st
 			ClearTTSAPIKey bool `json:"clearTtsApiKey"`
 			ClearSTTAPIKey bool `json:"clearSttApiKey"`
 			Activate       bool `json:"activate"`
+			// ExpectedKeyHash is the fingerprint of the key the editor tested
+			// (echoed from ProviderTestResult.KeyHash). A non-empty value that
+			// disagrees with the key actually being saved means the draft has
+			// an untested key; combined with a rejected tested key this is how
+			// the 401 placeholder key is refused before it is persisted.
+			ExpectedKeyHash string `json:"expectedKeyHash,omitempty"`
 		}
 		if err := decodeJSONBody(r, &req); err != nil {
 			writeSystemError(w, http.StatusBadRequest, "invalid provider payload")
+			return
+		}
+		if msg := h.draftAuthBlockMessage(req.ProviderProfile, req.ExpectedKeyHash); msg != "" {
+			writeSystemError(w, http.StatusBadRequest, msg)
 			return
 		}
 		view, err := h.providers.Upsert(req.ProviderProfile, config.UpsertOptions{
@@ -201,16 +300,28 @@ func (h *Handler) handleProviders(w http.ResponseWriter, r *http.Request, sub st
 			return
 		}
 		wasActive := h.providers.ActiveID() == view.ID
-		var ev *BackendChangedEvent
 		if req.Activate {
+			// R-03: a profile whose key is known to be rejected cannot be
+			// switched to. The profile itself was saved above (so the user's
+			// draft is not lost) but stays inactive with a clear reason.
+			if msg := h.activationBlockMessage(view.ID, view.APIKeyMasked, ""); msg != "" {
+				writeSystemError(w, http.StatusBadRequest, msg)
+				return
+			}
+		}
+		var ev *BackendChangedEvent
+		switch {
+		case req.Activate:
 			if _, err := h.providers.Activate(view.ID); err != nil {
 				writeSystemError(w, http.StatusInternalServerError, err.Error())
 				return
 			}
 			e := h.syncFromActiveProfile(true)
 			ev = &e
-		} else if wasActive {
-			e := h.syncFromActiveProfile(true)
+		case wasActive:
+			// Re-saving the active profile: only cut live sockets when the
+			// handshake-relevant parts (key, endpoint) actually changed.
+			e := h.syncFromActiveProfileWith(true, false)
 			ev = &e
 		}
 		resp := h.buildProvidersListResponse()
@@ -230,6 +341,10 @@ func (h *Handler) handleProviders(w http.ResponseWriter, r *http.Request, sub st
 		}
 		if err := decodeJSONBody(r, &req); err != nil || strings.TrimSpace(req.ID) == "" {
 			writeSystemError(w, http.StatusBadRequest, "id is required")
+			return
+		}
+		if msg := h.activationBlockMessage(req.ID, "", ""); msg != "" {
+			writeSystemError(w, http.StatusBadRequest, msg)
 			return
 		}
 		if _, err := h.providers.Activate(req.ID); err != nil {
@@ -307,8 +422,10 @@ func (h *Handler) testProviderConnectivity(parentCtx context.Context, draft conf
 	// If testing an existing saved profile (or a draft with an existing ID and
 	// blank apiKey), hydrate its stored fields/keys so users can test without
 	// re-entering their API key.
+	storedKey := ""
 	if id := strings.TrimSpace(draft.ID); id != "" && h.providers != nil {
 		if stored, ok := h.providers.GetResolved(id); ok {
+			storedKey = stored.APIKey
 			if draft.Kind == "" {
 				draft = stored
 			} else {
@@ -343,33 +460,198 @@ func (h *Handler) testProviderConnectivity(parentCtx context.Context, draft conf
 		draft.Name = "test-draft"
 	}
 	draft = config.ApplyProviderDefaults(draft)
-	if draft.Kind == config.ProviderCloudOfficial {
-		if strings.TrimSpace(draft.ManagerURL) == "" {
-			h.mu.RLock()
-			draft.ManagerURL = DefaultCloudManagerURL
-			h.mu.RUnlock()
-		}
-		if strings.TrimSpace(draft.WSURL) == "" {
-			draft.WSURL = DefaultCloudWSURL
-		}
-	}
+	var res ProviderTestResult
+	probedKey := strings.TrimSpace(draft.APIKey)
 	if err := draft.Validate(true); err != nil {
-		return ProviderTestResult{OK: false, Message: err.Error()}
+		res = ProviderTestResult{OK: false, Message: err.Error()}
+	} else {
+		if draft.Kind == config.ProviderCloudOfficial {
+			if strings.TrimSpace(draft.ManagerURL) == "" {
+				draft.ManagerURL = h.cloudManagerURLForTest()
+			}
+			if strings.TrimSpace(draft.WSURL) == "" {
+				draft.WSURL = DefaultCloudWSURL
+			}
+		}
+		ctx, cancel := context.WithTimeout(parentCtx, 8*time.Second)
+		switch draft.Kind {
+		case config.ProviderCloudOfficial:
+			res = h.probeCloud(ctx, draft.ManagerURL)
+		case config.ProviderRealtimeQwen, config.ProviderRealtimeOpenAI:
+			res = h.probeRealtime(ctx, draft)
+		case config.ProviderChatOpenAI:
+			res = h.probeChatOpenAI(ctx, draft)
+		default:
+			res = ProviderTestResult{OK: false, Message: fmt.Sprintf("不支持的 Provider 类型: %s", draft.Kind)}
+		}
+		cancel()
 	}
+	// Fingerprint exactly what the user is looking at: the key the probe
+	// actually used (possibly the stored one when the form left it blank).
+	res.KeyHash = keyFingerprint(probedKey)
 
-	ctx, cancel := context.WithTimeout(parentCtx, 8*time.Second)
-	defer cancel()
-
-	switch draft.Kind {
-	case config.ProviderCloudOfficial:
-		return h.probeCloud(ctx, draft.ManagerURL)
-	case config.ProviderRealtimeQwen, config.ProviderRealtimeOpenAI:
-		return h.probeRealtime(ctx, draft)
-	case config.ProviderChatOpenAI:
-		return h.probeChatOpenAI(ctx, draft)
-	default:
-		return ProviderTestResult{OK: false, Message: fmt.Sprintf("不支持的 Provider 类型: %s", draft.Kind)}
+	// R-03: remember a rejected key and forget one that just worked, so a
+	// profile whose key answered 401 can neither be saved nor activated until
+	// the key (or endpoint) changes.
+	profileID := strings.TrimSpace(draft.ID)
+	endpoint := strings.TrimSpace(draft.EndpointURL)
+	if profileID != "" {
+		if !res.OK && isAuthFailureStatus(res.StatusCode) && res.KeyHash != "" {
+			h.recordAuthFailure(profileID, probedKey, endpoint, res.StatusCode, res.Message)
+		} else if res.OK {
+			h.clearAuthFailure(profileID)
+		}
+		_ = storedKey
 	}
+	return res
+}
+
+// recordCloudAuthFailure remembers a 401/403 answer to a cloud WebSocket dial
+// (the cloud token is rejected by the manager/WS host), so the status
+// endpoint can explain the failure instead of singing it as a transient
+// handshake error (R-02).
+func (h *Handler) recordCloudAuthFailure(authorization, wsURL string, status int, msg string) {
+	if !isAuthFailureStatus(status) {
+		return
+	}
+	token := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(authorization), "Bearer"))
+	h.cloudAuthMu.Lock()
+	h.cloudAuthFailure = providerAuthFailure{
+		keyHash:    keyFingerprint(token),
+		endpoint:   strings.TrimSpace(wsURL),
+		statusCode: status,
+		message:    msg,
+		at:         time.Now(),
+	}
+	h.cloudAuthMu.Unlock()
+}
+
+// LastCloudAuthFailure reports the latest rejected cloud WebSocket dial, if any.
+func (h *Handler) LastCloudAuthFailure() (status int, endpoint string, ok bool) {
+	h.cloudAuthMu.RLock()
+	defer h.cloudAuthMu.RUnlock()
+	if h.cloudAuthFailure.statusCode == 0 {
+		return 0, "", false
+	}
+	return h.cloudAuthFailure.statusCode, h.cloudAuthFailure.endpoint, true
+}
+
+// LastAuthFailure reports whether the active profile's current key was
+// confirmed rejected (HTTP 401/403) and why. The frontend uses it to stop
+// singing a handshake 401 as a transient error while an editor is still
+// fixing the key (R-02).
+func (h *Handler) LastAuthFailure() (status int, message string, ok bool) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	f, has := h.authFailures[h.activeProfileID]
+	if !has || (h.activeKeyHash != "" && f.keyHash != h.activeKeyHash) {
+		return 0, "", false
+	}
+	return f.statusCode, authFailureMessage(f, h.activeEndpoint), true
+}
+
+// draftAuthBlockMessage refuses to persist a draft whose key is known to be
+// rejected: either the probe for the key being saved answered 401/403
+// (tracked per profile ID), or the editor reports a rejected test for the
+// very key it is submitting (expectedKeyHash == fingerprint(key)). Returns ""
+// when saving is allowed.
+func (h *Handler) draftAuthBlockMessage(draft config.ProviderProfile, expectedKeyHash string) string {
+	key := strings.TrimSpace(draft.APIKey)
+	keyHash := keyFingerprint(key)
+	if keyHash == "" {
+		// Editing a saved profile without re-entering the key: the stored
+		// key is what will be kept, so evaluate the block against it.
+		if stored, ok := h.providers.GetResolved(strings.TrimSpace(draft.ID)); ok && draft.ID != "" {
+			key = strings.TrimSpace(stored.APIKey)
+			keyHash = keyFingerprint(key)
+		}
+	}
+	if keyHash == "" {
+		return ""
+	}
+	// The draft may leave the endpoint blank (qwen defaults fill it in when
+	// saved). Resolve the endpoint the profile will actually use.
+	resolvedDraft := config.ApplyProviderDefaults(draft)
+	endpoint := strings.TrimSpace(resolvedDraft.EndpointURL)
+	expected := strings.TrimSpace(expectedKeyHash)
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, f := range h.authFailures {
+		if f.keyHash != keyHash {
+			continue
+		}
+		// The key was confirmed rejected for this very endpoint (or the
+		// editor explicitly reports the rejected test these bytes belong
+		// to): refuse to persist it.
+		if f.endpoint == endpoint || (expected != "" && expected == keyHash) {
+			return authFailureMessage(f, endpoint)
+		}
+	}
+	return ""
+}
+
+// activationBlockMessage refuses to activate a profile whose stored key was
+// confirmed rejected (401/403) and has not changed since. The identity
+// comparison against the live key is what lets an edit that replaces the key
+// clear the block implicitly.
+func (h *Handler) activationBlockMessage(profileID, maskedOverride, endpointOverride string) string {
+	id := strings.TrimSpace(profileID)
+	if id == "" || h.providers == nil {
+		return ""
+	}
+	resolved, ok := h.providers.GetResolved(id)
+	if !ok {
+		return ""
+	}
+	h.mu.RLock()
+	f, has := h.authFailures[id]
+	h.mu.RUnlock()
+	if !has {
+		return ""
+	}
+	if f.keyHash != keyFingerprint(resolved.APIKey) {
+		return ""
+	}
+	endpoint := strings.TrimSpace(resolved.EndpointURL)
+	if endpointOverride != "" {
+		endpoint = strings.TrimSpace(endpointOverride)
+	}
+	if f.endpoint != "" && endpoint != f.endpoint {
+		// The endpoint changed since the failure was recorded; let the user
+		// try (the probe or the first handshake will record a fresh result).
+		return ""
+	}
+	msg := authFailureMessage(f, endpoint)
+	if masked := strings.TrimSpace(maskedOverride); masked != "" {
+		msg += "（当前密钥 " + masked + "）"
+	}
+	return msg
+}
+
+func (h *Handler) cloudManagerURLForTest() string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if strings.TrimSpace(h.cloudManagerURL) != "" {
+		return h.cloudManagerURL
+	}
+	return DefaultCloudManagerURL
+}
+
+func (h *Handler) profileIDByKey(pm *config.ProviderManager, key string) string {
+	if pm == nil || strings.TrimSpace(key) == "" {
+		return ""
+	}
+	_, views := pm.ListViews()
+	for _, v := range views {
+		if v.IsCloud || v.ReadOnly {
+			continue
+		}
+		resolved, ok := pm.GetResolved(v.ID)
+		if ok && strings.TrimSpace(resolved.APIKey) == strings.TrimSpace(key) {
+			return v.ID
+		}
+	}
+	return ""
 }
 
 func (h *Handler) probeHTTPClient() *http.Client {

@@ -3014,8 +3014,13 @@ func (s *OmniSession) handleEvent(event any) {
 			s.noteActivity()
 		}
 	case *omni.ErrorEvent:
-		log.Warnf("omni: 收到上游错误事件: type=%s code=%s",
-			safeOmniErrorCode(value.Error.Type), safeOmniErrorCode(value.Error.Code))
+		param := ""
+		if strings.TrimSpace(value.Error.Param) != "" {
+			param = " param=" + safeOmniErrorCode(value.Error.Param)
+		}
+		log.Warnf("omni: 收到上游错误事件: type=%s code=%s%s message=%q",
+			safeOmniErrorCode(value.Error.Type), safeOmniErrorCode(value.Error.Code),
+			param, truncateForLog(value.Error.Message, 200))
 		// cancel 与自然结束交错时，上游可能只返回 code。它不是新一轮的
 		// session.update 拒绝，也不是连接级故障。
 		if value.Error.Code == "response_cancel_not_active" {
@@ -3109,6 +3114,17 @@ func (s *OmniSession) reportRequestError(code string, textOnly bool) {
 	} else if s.callbacks.RequestError != nil {
 		s.callbacks.RequestError(code)
 	}
+}
+
+// truncateForLog keeps upstream error messages short enough for a log line
+// while still naming the field or value that was rejected.
+func truncateForLog(msg string, max int) string {
+	msg = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(msg, "\n", " "), "\r", " "))
+	runes := []rune(msg)
+	if len(runes) <= max {
+		return msg
+	}
+	return string(runes[:max]) + "…"
 }
 
 func safeOmniErrorCode(code string) string {

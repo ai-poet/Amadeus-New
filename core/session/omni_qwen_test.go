@@ -222,3 +222,127 @@ func TestOmniSessionQwenExternalTTSHandshakeAndManualTurn(t *testing.T) {
 		t.Fatalf("助手历史文本 = %v", assistantTexts)
 	}
 }
+
+// R-01: the qwen session config that appserver assembles for a fresh
+// realtime_qwen profile (text-only modalities + the public longanyang voice
+// pair -> cosyvoice-v3-flash external TTS) must handshake like the cyber-spirit
+// reference and drive a text turn to a transcript. Guards against regressions in
+// the fields that differ between the legacy config.json path and a Provider.
+func TestQwenProfileTextTurnEndToEnd(t *testing.T) {
+	var gotUpdate map[string]any
+	events := make(chan map[string]json.RawMessage, 32)
+	connCh := make(chan *websocket.Conn, 1)
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("model") != "qwen3.8-omni-flash-realtime" {
+			http.Error(w, "bad model", http.StatusBadRequest)
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		connCh <- conn
+		// Qwen sends session.created first; the client answers with session.update.
+		_ = conn.WriteJSON(map[string]any{"type": omni.EventSessionCreated, "session": map[string]any{"id": "sess_profile"}})
+		for {
+			_, payload, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var ev map[string]json.RawMessage
+			if json.Unmarshal(payload, &ev) == nil {
+				events <- ev
+			}
+		}
+	}))
+	defer srv.Close()
+
+	// Build the session config exactly like startOmniSession does for a
+	// realtime_qwen Provider with external (qwen_audio) TTS.
+	sc := omni.DefaultQwenSessionConfig(true, "longanyang", "")
+	sc.TurnDetection = qwenTurnDetectionForConfig(map[string]any{"threshold": "0.5", "prefix_padding_ms": "300", "silence_duration_ms": "800"})
+	sc.Instructions = "你是牧濑红莉栖，聪明理性，偶尔会傲娇或开个玩笑。用中文简短自然地回应。"
+
+	extTTS := &recordingExternalTTS{flushCh: make(chan string, 2)}
+	var assistantTexts []string
+	sess, err := NewOmniSession(OmniSessionConfig{
+		Upstream: omni.ClientConfig{
+			URL:     "ws" + strings.TrimPrefix(srv.URL, "http") + "/api-ws/v1/realtime",
+			Model:   "qwen3.8-omni-flash-realtime",
+			Dialect: omni.DialectQwen,
+			APIKey:  "sk-ws-test-key",
+		},
+		Session:          sc,
+		TTSMode:          OmniTTSModeExternalTTS,
+		ExternalTTS:      extTTS,
+		InputFormat:      AudioFormat{Format: "pcm", SampleRate: 16000, Channels: 1},
+		HandshakeTimeout: 2 * time.Second,
+		TurnTimeout:      5 * time.Second,
+		Callbacks: OmniCallbacks{
+			AssistantTranscript: func(text string) { assistantTexts = append(assistantTexts, text) },
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	startErr := make(chan error, 1)
+	go func() { startErr <- sess.Start(context.Background()) }()
+
+	var conn *websocket.Conn
+	select {
+	case conn = <-connCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待上游建连超时")
+	}
+	upd := readRealtimeEvent(t, events, omni.EventSessionUpdate)
+	if err := json.Unmarshal(upd["session"], &gotUpdate); err != nil {
+		t.Fatal(err)
+	}
+	mods := gotUpdate["modalities"].([]any)
+	if len(mods) != 1 || mods[0] != "text" {
+		t.Fatalf("modalities = %v, want [text]", mods)
+	}
+	td := gotUpdate["turn_detection"].(map[string]any)
+	if td["type"] != "server_vad" || td["create_response"] != false {
+		t.Fatalf("turn_detection = %v", td)
+	}
+	if gotUpdate["input_audio_transcription"].(map[string]any)["model"] != "qwen3-asr-flash-realtime" {
+		t.Fatalf("transcription = %v", gotUpdate["input_audio_transcription"])
+	}
+	writeRealtimeEvent(t, conn, map[string]any{"type": omni.EventSessionUpdated, "session": map[string]any{"id": "sess_profile"}})
+	if err := <-startErr; err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// A text turn: conversation.item.create + response.create, then the model
+	// answers with text deltas and response.done.
+	if err := sess.CreateUserMessage([]omni.ConversationContent{{Type: "input_text", Text: "hello who are you"}}); err != nil {
+		t.Fatalf("CreateUserMessage: %v", err)
+	}
+	itemEv := readRealtimeEvent(t, events, omni.EventConversationItemCreate)
+	if !strings.Contains(string(itemEv["item"]), "hello who are you") {
+		t.Fatalf("item = %s", itemEv["item"])
+	}
+	readRealtimeEvent(t, events, omni.EventResponseCreate)
+
+	writeRealtimeEvent(t, conn, map[string]any{"type": omni.EventResponseCreated, "response": map[string]any{"id": "resp_1"}})
+	writeRealtimeEvent(t, conn, map[string]any{"type": omni.EventResponseTextDelta, "response_id": "resp_1", "item_id": "a1", "delta": "我是牧濑红莉栖。"})
+	writeRealtimeEvent(t, conn, map[string]any{
+		"type":     omni.EventResponseDone,
+		"response": map[string]any{"id": "resp_1", "status": "completed"},
+	})
+	select {
+	case id := <-extTTS.flushCh:
+		if id != "resp_1" {
+			t.Fatalf("flushed responseID = %q", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待 external TTS Flush 超时")
+	}
+	if len(assistantTexts) != 1 || assistantTexts[0] != "我是牧濑红莉栖。" {
+		t.Fatalf("assistant texts = %v", assistantTexts)
+	}
+}

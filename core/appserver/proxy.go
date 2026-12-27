@@ -359,6 +359,7 @@ func (h *Handler) handleCloudWS(w http.ResponseWriter, r *http.Request) {
 		if resp != nil && resp.StatusCode >= 400 {
 			status = resp.StatusCode
 		}
+		h.recordCloudAuthFailure(r.Header.Get("Authorization"), wsRaw, status, err.Error())
 		http.Error(w, "upstream cloud websocket dial failed: "+err.Error(), status)
 		return
 	}

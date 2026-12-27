@@ -133,18 +133,28 @@ type Handler struct {
 	supportsVoiceInput bool
 	supportsTTS        bool
 	activeTTSMode      config.TTSMode
-	cloudManagerURL    string
-	cloudWSURL         string
-	user               userInfoDTO
-	agentName          string
-	sysPrompt          string
-	llmModel           string
-	ttsModel           string
-	ttsVoice           string
-	skin               string
-	skinVersion        int
-	devices            []deviceDTO
-	pendingMACs        map[string]string // activationCode -> macAddress
+	// Handshake-relevant parts of the active profile, used to decide whether
+	// an active switch actually changes what an upstream socket would use.
+	activeKeyHash    string
+	activeTTSKeyHash string
+	activeEndpoint   string
+	// authFailures remembers keys confirmed rejected (401/403) so saving or
+	// activating them is refused (R-03). Keyed by profile ID.
+	authFailures     map[string]providerAuthFailure
+	cloudAuthMu      sync.RWMutex
+	cloudAuthFailure providerAuthFailure
+	cloudManagerURL  string
+	cloudWSURL       string
+	user             userInfoDTO
+	agentName        string
+	sysPrompt        string
+	llmModel         string
+	ttsModel         string
+	ttsVoice         string
+	skin             string
+	skinVersion      int
+	devices          []deviceDTO
+	pendingMACs      map[string]string // activationCode -> macAddress
 
 	connMu     sync.Mutex
 	conns      map[*wsClient]struct{}
@@ -240,7 +250,7 @@ func NewHandler(opts Options) (*Handler, error) {
 	h.devices = []deviceDTO{h.defaultDeviceLocked()}
 
 	if opts.ProviderManager != nil {
-		h.syncFromActiveProfile(false)
+		h.syncFromActiveProfileWith(false, false)
 	} else {
 		h.mu.Lock()
 		active, _, _ := h.resolveActiveModeLocked()
@@ -277,6 +287,7 @@ func (h *Handler) loadInitialMetadata() {
 	}
 	h.sysPrompt = cfg.SystemPrompt
 	h.llmModel = cfg.Llm.Model
+	h.activeEndpoint, _ = cfg.Llm.Config["url"].(string)
 	if cfg.Tts.Config != nil {
 		if m, ok := cfg.Tts.Config["model"].(string); ok {
 			h.ttsModel = m

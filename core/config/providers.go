@@ -48,6 +48,10 @@ const (
 	ProvidersVersion       = 1
 )
 
+// ErrPlaceholderAPIKey is returned when a profile carries an obvious example
+// key (e.g. sk-ws-INVALID-TEST-KEY) instead of a real credential.
+var ErrPlaceholderAPIKey = errors.New(PlaceholderAPIKeyMessage)
+
 // SecretStore abstracts platform credential storage (NSGo cx.Secrets() in
 // production, memory/file fallback in CLI and tests).
 type SecretStore interface {
@@ -338,7 +342,14 @@ func ApplyProviderDefaults(p ProviderProfile) ProviderProfile {
 			p.TTSMode = TTSModeQwen
 		}
 		if p.EffectiveTTSMode() == TTSModeQwen {
-			if strings.TrimSpace(p.TTSModel) == "" {
+			// The form's placeholder is cosyvoice-v3-flash, but an untouched
+			// placeholder or a legacy prefill may still carry
+			// cosyvoice-v3.5-flash. That model only synthesizes cloned or
+			// designed voices and rejects the public TTSVoice with
+			// "Invalid voice, SetVoice failed", so a qwen profile that uses
+			// the public system voice must fall back to TTSModel.
+			ttsModel := strings.TrimSpace(p.TTSModel)
+			if ttsModel == "" || (strings.EqualFold(ttsModel, legacyCloneOnlyTTSModel) && isPublicQwenSystemVoice(p.TTSVoice)) {
 				p.TTSModel = TTSModel
 			}
 			if strings.TrimSpace(p.TTSVoice) == "" {
@@ -528,6 +539,9 @@ func (p ProviderProfile) Validate(requireKey bool) error {
 		if requireKey && strings.TrimSpace(p.APIKey) == "" && strings.TrimSpace(p.SecretRef) == "" {
 			return errors.New("请填写 API Key")
 		}
+		if LooksLikePlaceholderAPIKey(p.APIKey) {
+			return ErrPlaceholderAPIKey
+		}
 		mode := p.EffectiveTTSMode()
 		if mode == TTSModeQwen && strings.TrimSpace(p.TTSEndpointURL) != "" {
 			if err := ValidateProviderURL(p.TTSEndpointURL, "wss"); err != nil {
@@ -550,6 +564,9 @@ func (p ProviderProfile) Validate(requireKey bool) error {
 		// Local Ollama / LM Studio on loopback/LAN may run without an API key.
 		if requireKey && !endpointIsLocal(p.EndpointURL) && strings.TrimSpace(p.APIKey) == "" && strings.TrimSpace(p.SecretRef) == "" {
 			return errors.New("公网接口需要填写 API Key")
+		}
+		if LooksLikePlaceholderAPIKey(p.APIKey) {
+			return ErrPlaceholderAPIKey
 		}
 		mode := p.EffectiveTTSMode()
 		if mode == TTSModeQwen && strings.TrimSpace(p.TTSEndpointURL) != "" {
@@ -712,6 +729,62 @@ func (p ProviderProfile) ToUserConfig() (UConfig, error) {
 	return u, nil
 }
 
+// legacyCloneOnlyTTSModel is the CosyVoice model that only synthesizes cloned
+// or designed voices. Longanyang and the other public system voices fail on
+// it with "Invalid voice, SetVoice failed".
+const legacyCloneOnlyTTSModel = "cosyvoice-v3.5-flash"
+
+// isPublicQwenSystemVoice reports whether voice likely refers to one of the
+// public Qwen system voices (short pinyin-style names such as "longanyang")
+// rather than a cloned/designed voice id (those start with the model prefix
+// such as "cosyvoice-v3-flash-xxx" or contain a timestamp suffix).
+func isPublicQwenSystemVoice(voice string) bool {
+	v := strings.ToLower(strings.TrimSpace(voice))
+	if v == "" || v == TTSVoice {
+		return true
+	}
+	if strings.HasPrefix(v, "cosyvoice-") || strings.Contains(v, "-clone-") || strings.Contains(v, "clone") {
+		return false
+	}
+	return true
+}
+
+// qwenTTSModelForVoice picks the TTS model for a Qwen CosyVoice profile. A
+// blank model or the clone-only v3.5 name paired with a public system voice
+// falls back to TTSModel (cosyvoice-v3-flash), which lists those voices.
+func qwenTTSModelForVoice(model, voice string) string {
+	m := strings.TrimSpace(model)
+	if m == "" {
+		return TTSModel
+	}
+	if strings.EqualFold(m, legacyCloneOnlyTTSModel) && isPublicQwenSystemVoice(voice) {
+		return TTSModel
+	}
+	return m
+}
+
+// PlaceholderAPIKeyMessage is shown when someone pastes an example or
+// placeholder key (like sk-ws-INVALID-TEST-KEY) and tries to save it.
+const PlaceholderAPIKeyMessage = "这个 API Key 看起来是测试用的占位值（如 INVALID-TEST-KEY），请填写真实有效的 API Key"
+
+// LooksLikePlaceholderAPIKey reports whether raw looks like an obviously fake
+// example key rather than a real credential.
+func LooksLikePlaceholderAPIKey(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if len(s) < 8 {
+		return false
+	}
+	// Only unmistakably fake values: real keys are sk-<random> and may
+	// contain "test" by chance (e.g. sk-qwen-test-key-1234), so plain
+	// "test-key" is not treated as a placeholder.
+	for _, marker := range []string{"invalid-test", "invalid_key", "invalid-key", "your-api-key", "your_api_key", "placeholder", "<your", "changeme", "sk-xxx", "sk-...", "dummy-key", "test-invalid"} {
+		if strings.Contains(s, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func buildOpenAITTSConfig(p ProviderProfile, ttsKey string) TtsConfig {
 	endpoint := strings.TrimSpace(p.TTSEndpointURL)
 	if endpoint == "" {
@@ -749,7 +822,7 @@ func applyQwenTTSConfig(u *UConfig, p ProviderProfile, ttsKey string) {
 		Config: map[string]any{
 			"api_key":        ttsKey,
 			"voice":          fallback(p.TTSVoice, TTSVoice),
-			"model":          fallback(p.TTSModel, TTSModel),
+			"model":          qwenTTSModelForVoice(p.TTSModel, p.TTSVoice),
 			"ws_url":         fallback(p.TTSEndpointURL, TTSInferenceURL),
 			"sample_rate":    TTSSampleRate,
 			"language_hints": hints,
@@ -894,6 +967,13 @@ func (m *ProviderManager) load(initialMode string) error {
 			continue
 		}
 		if !p.Kind.IsLocalKind() {
+			continue
+		}
+		// R-03: an example/placeholder key saved by an older build (for
+		// example sk-ws-INVALID-TEST-KEY) must not come back as a selectable
+		// profile. Validate only the key shape here so a real key that merely
+		// went stale in the keychain is still listed.
+		if LooksLikePlaceholderAPIKey(p.APIKey) {
 			continue
 		}
 		p.Builtin = false
@@ -1132,10 +1212,10 @@ func (m *ProviderManager) Upsert(in ProviderProfile, opts UpsertOptions) (Provid
 	if !in.Kind.IsLocalKind() {
 		return ProviderProfileView{}, fmt.Errorf("不支持的本地模型协议类型: %s", in.Kind)
 	}
-	if id == "" {
-		id = newProfileID()
-	}
-	in.ID = id
+	// Remember whether the caller supplied an ID: a keyless save without one
+	// may update an existing same-name profile below instead of creating a
+	// duplicate.
+	idGiven := id != ""
 	in.Name = strings.TrimSpace(in.Name)
 	in.ManagerURL = strings.TrimRight(strings.TrimSpace(in.ManagerURL), "/")
 	in.WSURL = strings.TrimSpace(in.WSURL)
@@ -1164,6 +1244,27 @@ func (m *ProviderManager) Upsert(in ProviderProfile, opts UpsertOptions) (Provid
 			existing = p
 			break
 		}
+	}
+	if !idGiven {
+		// Saving a draft whose key came back without an ID (e.g. the page
+		// re-rendered after "保存并启用" + hot-switch reload, or a double
+		// click) must update the profile it created instead of piling up a
+		// second copy with the same name and kind. An explicit ID (including
+		// one that matches nothing, as "复制为新方案" does) still creates a
+		// fresh profile.
+		for i, p := range m.profiles {
+			if p.Kind == in.Kind && strings.EqualFold(strings.TrimSpace(p.Name), in.Name) {
+				existingIdx = i
+				existing = p
+				id = p.ID
+				in.ID = p.ID
+				break
+			}
+		}
+	}
+	if id == "" {
+		id = newProfileID()
+		in.ID = id
 	}
 
 	// Preserve existing secret refs unless cleared or replaced.
