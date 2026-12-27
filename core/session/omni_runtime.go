@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -81,6 +82,20 @@ func qwenTurnDetectionForConfig(modelConfig map[string]interface{}) *omni.TurnDe
 	return detection
 }
 
+// qwenSessionConfig builds the Qwen-Omni-Realtime session.update payload.
+// The session voice comes only from the explicit "voice" entry (a session
+// voice, see config.ProviderProfile.SessionVoice). The external TTS voice
+// (CosyVoice "longanyang" etc.) lives in cfg.Tts.Config and is never copied
+// here: the realtime endpoint rejects those names with
+// "Voice 'longanyang' is not supported" and the turn ends with no reply.
+// With no session voice, native audio falls back to the dialect default
+// (Tina) and text-only turns omit the voice.
+func qwenSessionConfig(modelCfg map[string]interface{}, textOnly bool) omni.SessionConfig {
+	return omni.DefaultQwenSessionConfig(textOnly,
+		omniConfigString(modelCfg, "voice", ""),
+		omniConfigString(modelCfg, "transcription_model", ""))
+}
+
 func (s *ChatSession) effectiveInstructions() string {
 	cfg := s.clientState.DeviceConfig
 	prompt := EffectiveSystemPrompt(cfg.SystemPrompt, cfg.UserPersona, cfg.UserProfile, cfg.MemoryContext)
@@ -135,8 +150,7 @@ func (s *ChatSession) startOmniSession(o Options) error {
 	}
 	var sc omni.SessionConfig
 	if dialect == omni.DialectQwen {
-		sc = omni.DefaultQwenSessionConfig(!o.NativeAudio,
-			omniConfigString(modelCfg, "voice", ""), omniConfigString(modelCfg, "transcription_model", ""))
+		sc = qwenSessionConfig(modelCfg, !o.NativeAudio)
 		sc.TurnDetection = qwenTurnDetectionForConfig(modelCfg)
 	} else {
 		sc = omni.DefaultSessionConfig()
@@ -207,6 +221,9 @@ func (s *ChatSession) startOmniSession(o Options) error {
 		},
 		RequestError: func(code string) {
 			s.emit(transport.Event{Kind: transport.ServerError, Text: personaErrorText(&state, ""), Err: fmt.Errorf("omni request error: %s", code)})
+		},
+		UpstreamError: func(summary string) {
+			s.emit(transport.Event{Kind: transport.ServerError, Text: personaErrorText(&state, ""), Err: errors.New(summary)})
 		},
 		TurnEnded: func(ended TurnEnded) {
 			err := ended.Err

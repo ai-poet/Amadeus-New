@@ -252,6 +252,14 @@ type ProviderProfile struct {
 	TranslateTo    string   `json:"translateTo,omitempty"`
 	LanguageHints  []string `json:"languageHints,omitempty"`
 
+	// SessionVoice is the voice of the realtime session itself (sent as the
+	// session.update "voice"). It is separate from TTSVoice on purpose:
+	// TTSVoice names an external TTS voice (e.g. CosyVoice "longanyang"),
+	// which the qwen realtime endpoint rejects with "Voice ... is not
+	// supported". Blank means "let the dialect default decide" (Tina for
+	// qwen native audio; "alloy" for openai realtime).
+	SessionVoice string `json:"sessionVoice,omitempty"`
+
 	// Optional persona override (falls back to DefaultRole when blank)
 	Role         Role              `json:"role,omitempty"`
 	ExtraHeaders map[string]string `json:"extraHeaders,omitempty"`
@@ -656,7 +664,12 @@ func (p ProviderProfile) ToUserConfig() (UConfig, error) {
 			"api_key": apiKey,
 			"dialect": dialect,
 		}
-		if v := strings.TrimSpace(p.TTSVoice); v != "" {
+		// Only an explicitly configured session voice goes into the realtime
+		// session. TTSVoice belongs to the external TTS channel (CosyVoice /
+		// OpenAI /audio/speech) and must never leak into session.update: the
+		// qwen realtime endpoint answers "Voice 'longanyang' is not supported"
+		// and the whole turn fails with no reply (R-01, 2026-12-27 retest).
+		if v := strings.TrimSpace(p.SessionVoice); v != "" {
 			llmCfg["voice"] = v
 		}
 		if stt := strings.TrimSpace(p.STTModel); stt != "" {
@@ -971,9 +984,11 @@ func (m *ProviderManager) load(initialMode string) error {
 		}
 		// R-03: an example/placeholder key saved by an older build (for
 		// example sk-ws-INVALID-TEST-KEY) must not come back as a selectable
-		// profile. Validate only the key shape here so a real key that merely
-		// went stale in the keychain is still listed.
-		if LooksLikePlaceholderAPIKey(p.APIKey) {
+		// profile. Older builds persisted the key in secrets.json under
+		// SecretRef and left APIKey empty, so the check has to look at the
+		// stored secret too. Validate only the key shape here so a real key
+		// that merely went stale in the keychain is still listed.
+		if p.LooksLikePlaceholder(m.secrets) {
 			continue
 		}
 		p.Builtin = false
@@ -1103,6 +1118,23 @@ func (m *ProviderManager) resolveSecrets(p ProviderProfile) ProviderProfile {
 		}
 	}
 	return p
+}
+
+// LooksLikePlaceholder reports whether the profile's API key — the inline
+// APIKey or, when that is empty, the value stored under SecretRef — looks
+// like an example/placeholder credential. R-03: profiles persisted by older
+// builds keep the key only in secrets.json, so load/Activate must resolve the
+// reference before deciding.
+func (p ProviderProfile) LooksLikePlaceholder(secrets SecretStore) bool {
+	if LooksLikePlaceholderAPIKey(p.APIKey) {
+		return true
+	}
+	if strings.TrimSpace(p.APIKey) == "" && strings.TrimSpace(p.SecretRef) != "" && secrets != nil {
+		if val, ok, err := secrets.Get(p.SecretRef); err == nil && ok {
+			return LooksLikePlaceholderAPIKey(val)
+		}
+	}
+	return false
 }
 
 // ToView builds a secret-safe view of a resolved profile.
@@ -1453,6 +1485,12 @@ func (m *ProviderManager) Activate(id string) (ProviderProfile, error) {
 	if !ok {
 		m.mu.Unlock()
 		return ProviderProfile{}, fmt.Errorf("未找到方案 %q", id)
+	}
+	// R-03: a profile whose stored key is an example/placeholder value must
+	// not be activatable, even if it was loaded before the secret existed.
+	if p.LooksLikePlaceholder(m.secrets) {
+		m.mu.Unlock()
+		return ProviderProfile{}, ErrPlaceholderAPIKey
 	}
 	prev := m.activeID
 	m.activeID = id

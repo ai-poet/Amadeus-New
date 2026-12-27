@@ -51,7 +51,12 @@ type TurnEnded struct {
 }
 
 type OmniCallbacks struct {
-	RequestError        func(code string)
+	RequestError func(code string)
+	// UpstreamError reports an unrecoverable upstream error together with a
+	// one-line summary that carries the upstream message/param, e.g.
+	// "omni: upstream error: request_error (Voice 'longanyang' is not supported.)".
+	// When nil, the session falls back to RequestError / TurnEnded.
+	UpstreamError       func(summary string)
 	Audio               func(pcm24k []byte)
 	Text                func(delta string)
 	TextOnly            func(text string, done bool) error // 纯文字轮不能走会启动音频的原生 Text 回调
@@ -586,7 +591,7 @@ func (s *OmniSession) awaitSessionEvent(client *omni.Client, wantType string) er
 					return nil
 				}
 			case *omni.ErrorEvent:
-				return fmt.Errorf("omni: %s rejected: %s", wantType, safeOmniErrorCode(e.Error.Code))
+				return fmt.Errorf("omni: %s rejected: %s", wantType, omniUpstreamErrorSummary(e.Error))
 			}
 		}
 	}
@@ -3056,15 +3061,23 @@ func (s *OmniSession) handleEvent(event any) {
 			}
 			// 仅对未匹配的无关错误或不可恢复失败回调 RequestError；
 			// 已静默清理旧 cancelled pending 或已恢复自动 VAD 重试时不触发 persona 错误播报。
-			if result == omniRejectUnmatched || result == omniRejectUnrecoverable || result == omniRejectTextOnly {
-				s.reportRequestError(safeOmniErrorCode(value.Error.Code), result == omniRejectTextOnly)
+			if result == omniRejectUnmatched || result == omniRejectUnrecoverable {
+				s.reportUpstreamError(omniUpstreamErrorSummary(value.Error), safeOmniErrorCode(value.Error.Code))
+			} else if result == omniRejectTextOnly {
+				s.reportRequestError(safeOmniErrorCode(value.Error.Code), true)
 			}
 		default:
 			reason := TurnEndedUpstreamError
 			if omni.IsIdleCloseReason(value.Error.Message) || omni.IsIdleCloseReason(value.Error.Code) {
 				reason = TurnEndedUpstreamIdle
 			}
-			s.endTurn(reason, fmt.Errorf("omni: upstream error: %s", safeOmniErrorCode(value.Error.Code)))
+			summary := omniUpstreamErrorSummary(value.Error)
+			// 红条要带上游 message/param：只报 request_error 时用户看不出哪项
+			// 配置被拒（如 Voice 'longanyang' is not supported）。
+			if reason == TurnEndedUpstreamError && s.callbacks.UpstreamError != nil {
+				s.callbacks.UpstreamError(summary)
+			}
+			s.endTurn(reason, errors.New(summary))
 		}
 	case *omni.ResponseEvent:
 		if value.Type == omni.EventResponseCreated {
@@ -3116,6 +3129,19 @@ func (s *OmniSession) reportRequestError(code string, textOnly bool) {
 	}
 }
 
+// reportUpstreamError surfaces an unrecoverable upstream error to the caller.
+// UpstreamError carries the full summary (code + upstream message/param);
+// RequestError keeps firing with the bare code first for callers that only
+// track it.
+func (s *OmniSession) reportUpstreamError(summary, code string) {
+	if s.callbacks.RequestError != nil {
+		s.callbacks.RequestError(code)
+	}
+	if s.callbacks.UpstreamError != nil {
+		s.callbacks.UpstreamError(summary)
+	}
+}
+
 // truncateForLog keeps upstream error messages short enough for a log line
 // while still naming the field or value that was rejected.
 func truncateForLog(msg string, max int) string {
@@ -3125,6 +3151,28 @@ func truncateForLog(msg string, max int) string {
 		return msg
 	}
 	return string(runes[:max]) + "…"
+}
+
+// omniUpstreamErrorSummary renders an upstream ErrorDetail as one line:
+// "omni: upstream error: <code> (<message>; param=<param>)". The code goes
+// through safeOmniErrorCode; message/param are flattened to a single line and
+// bounded so a hostile or chatty upstream cannot flood the UI.
+func omniUpstreamErrorSummary(detail omni.ErrorDetail) string {
+	code := safeOmniErrorCode(detail.Code)
+	msg := truncateForLog(detail.Message, 200)
+	// param is a field path like "session.voice" (not a [a-z0-9_] code);
+	// flatten and bound it rather than forcing it through safeOmniErrorCode.
+	param := truncateForLog(detail.Param, 64)
+	switch {
+	case msg != "" && param != "":
+		return fmt.Sprintf("omni: upstream error: %s (%s; param=%s)", code, msg, param)
+	case msg != "":
+		return fmt.Sprintf("omni: upstream error: %s (%s)", code, msg)
+	case param != "":
+		return fmt.Sprintf("omni: upstream error: %s (param=%s)", code, param)
+	default:
+		return fmt.Sprintf("omni: upstream error: %s", code)
+	}
 }
 
 func safeOmniErrorCode(code string) string {
@@ -3355,8 +3403,8 @@ func (s *OmniSession) scheduleVADRateProbeLocked(detail omni.ErrorDetail) {
 	s.vadRateProbe = time.AfterFunc(delay, func() {
 		detail.EventID = eventID
 		result := s.rejectPendingRequest(detail, "", false, rejectRateProbe)
-		if result == omniRejectUnrecoverable && s.callbacks.RequestError != nil {
-			s.callbacks.RequestError(safeOmniErrorCode(detail.Code))
+		if result == omniRejectUnrecoverable {
+			s.reportUpstreamError(omniUpstreamErrorSummary(detail), safeOmniErrorCode(detail.Code))
 		}
 	})
 }

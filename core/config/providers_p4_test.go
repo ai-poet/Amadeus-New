@@ -177,3 +177,163 @@ func TestUpsertWithoutIDUpdatesSameNameProfile(t *testing.T) {
 		t.Fatalf("custom profiles = %d, want 2", n)
 	}
 }
+
+// R-01 (2026-12-27 retest): the realtime session voice must not reuse the
+// CosyVoice TTS voice. ttsVoice=longanyang stays on the external TTS config,
+// while the omni/realtime llmCfg carries no "voice" unless a dedicated
+// SessionVoice is set.
+func TestRealtimeProfileDoesNotLeakTTSVoiceIntoSession(t *testing.T) {
+	for _, mode := range []TTSMode{TTSModeQwen, TTSModeOpenAI, TTSModeNative, TTSModeOff} {
+		p := ApplyProviderDefaults(ProviderProfile{
+			Kind:     ProviderRealtimeQwen,
+			APIKey:   "sk-ws-real-key-0000",
+			TTSMode:  mode,
+			TTSVoice: "longanyang",
+		})
+		u, err := p.ToUserConfig()
+		if err != nil {
+			t.Fatalf("mode %s: ToUserConfig: %v", mode, err)
+		}
+		if v, ok := u.Llm.Config["voice"]; ok {
+			t.Fatalf("mode %s: llmCfg[voice] = %v, want absent (TTSVoice is an external TTS voice)", mode, v)
+		}
+		if mode == TTSModeQwen {
+			if u.Tts.Provider != "qwen_audio_tts" || u.Tts.Config["voice"] != "longanyang" {
+				t.Fatalf("external CosyVoice TTS must still use longanyang: %+v", u.Tts)
+			}
+		}
+		if mode == TTSModeOpenAI {
+			if u.Tts.Provider != "openai_tts" || u.Tts.Config["voice"] != "longanyang" {
+				t.Fatalf("external OpenAI TTS must still use the configured voice: %+v", u.Tts)
+			}
+		}
+	}
+	// OpenAI realtime kind follows the same rule.
+	p := ApplyProviderDefaults(ProviderProfile{
+		Kind:     ProviderRealtimeOpenAI,
+		APIKey:   "sk-real-openai-key-0000",
+		TTSVoice: "alloy",
+	})
+	u, err := p.ToUserConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := u.Llm.Config["voice"]; ok {
+		t.Fatalf("openai realtime llmCfg[voice] = %v, want absent", v)
+	}
+	// An explicit SessionVoice is the only thing that reaches the session.
+	p.SessionVoice = "marin"
+	u, err = p.ToUserConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Llm.Config["voice"] != "marin" {
+		t.Fatalf("llmCfg[voice] = %v, want marin", u.Llm.Config["voice"])
+	}
+}
+
+// R-03 residual: an older build stored the placeholder key only in the
+// secret store (providers.json has secretRef, apiKey empty). Loading and
+// activating must resolve the reference before deciding.
+func TestSecretRefPlaceholderProfileDroppedOnLoadAndActivate(t *testing.T) {
+	dir := t.TempDir()
+	provPath := filepath.Join(dir, "providers.json")
+	raw := `{"version":1,"activeId":"p-good","profiles":[
+		{"id":"p-fake","name":"千问（Qwen）","kind":"realtime_qwen","endpointURL":"` + RealtimeURL + `","model":"` + RealtimeModel + `","secretRef":"provider:p-fake:apiKey"},
+		{"id":"p-good","name":"Qwen Real Key 2","kind":"realtime_qwen","endpointURL":"` + RealtimeURL + `","model":"` + RealtimeModel + `","secretRef":"provider:p-good:apiKey"}
+	]}`
+	if err := os.WriteFile(provPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secrets := NewMemorySecretStore()
+	if err := secrets.Set("provider:p-fake:apiKey", "sk-ws-INVALID-TEST-KEY"); err != nil {
+		t.Fatal(err)
+	}
+	if err := secrets.Set("provider:p-good:apiKey", "sk-ws-real-key-0000"); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := NewProviderManager(ProviderManagerOptions{
+		ProvidersPath:    provPath,
+		LegacyConfigPath: filepath.Join(dir, "missing.json"),
+		Secrets:          secrets,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, views := mgr.ListViews()
+	if active != "p-good" {
+		t.Fatalf("activeId = %q, want p-good", active)
+	}
+	for _, v := range views {
+		if v.ID == "p-fake" {
+			t.Fatal("placeholder profile stored via secretRef must be dropped on load")
+		}
+	}
+	// The dropped profile is unknown to Activate.
+	if _, err := mgr.Activate("p-fake"); err == nil {
+		t.Fatal("Activate(p-fake) must fail for a dropped placeholder profile")
+	}
+	if got := mgr.ActiveID(); got != "p-good" {
+		t.Fatalf("activeId changed to %q after refused activate", got)
+	}
+	// A secret that merely looks real (or is missing) keeps the profile listed.
+	secrets2 := NewMemorySecretStore()
+	if err := secrets2.Set("provider:p-fake:apiKey", "sk-ws-real-key-0000"); err != nil {
+		t.Fatal(err)
+	}
+	mgr2, err := NewProviderManager(ProviderManagerOptions{
+		ProvidersPath:    provPath,
+		LegacyConfigPath: filepath.Join(dir, "missing.json"),
+		Secrets:          secrets2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, views2 := mgr2.ListViews()
+	found := false
+	for _, v := range views2 {
+		if v.ID == "p-fake" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("profile with a real-looking stored secret must stay listed")
+	}
+}
+
+// Activate re-checks the resolved secret: a profile whose placeholder key
+// only lands in the secret store after load (or whose secret store is swapped
+// in later) is refused and the active profile never changes.
+func TestActivateRefusesPlaceholderResolvedFromSecretRef(t *testing.T) {
+	dir := t.TempDir()
+	provPath := filepath.Join(dir, "providers.json")
+	raw := `{"version":1,"activeId":"p-good","profiles":[
+		{"id":"p-late","name":"千问（Qwen）","kind":"realtime_qwen","endpointURL":"` + RealtimeURL + `","model":"` + RealtimeModel + `","secretRef":"provider:p-late:apiKey"},
+		{"id":"p-good","name":"Qwen Real Key 2","kind":"realtime_qwen","endpointURL":"` + RealtimeURL + `","model":"` + RealtimeModel + `","secretRef":"provider:p-good:apiKey"}
+	]}`
+	if err := os.WriteFile(provPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secrets := NewMemorySecretStore()
+	if err := secrets.Set("provider:p-good:apiKey", "sk-ws-real-key-0000"); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := NewProviderManager(ProviderManagerOptions{
+		ProvidersPath:    provPath,
+		LegacyConfigPath: filepath.Join(dir, "missing.json"),
+		Secrets:          secrets,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The placeholder secret appears after load.
+	if err := secrets.Set("provider:p-late:apiKey", "sk-ws-INVALID-TEST-KEY"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Activate("p-late"); !errors.Is(err, ErrPlaceholderAPIKey) {
+		t.Fatalf("Activate(p-late) error = %v, want ErrPlaceholderAPIKey", err)
+	}
+	if got := mgr.ActiveID(); got != "p-good" {
+		t.Fatalf("activeId changed to %q after refused activate", got)
+	}
+}

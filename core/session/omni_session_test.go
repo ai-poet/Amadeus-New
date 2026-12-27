@@ -669,6 +669,67 @@ func TestOmniRequestErrorAndFailedDoneKeepSession(t *testing.T) {
 	}
 }
 
+// R-01 (2026-12-27 retest): the UI red bar must carry the upstream message,
+// not just the normalized "request_error" code. The upstream error event goes
+// out through the UpstreamError callback with code + message, and the turn
+// ends with the same summary as its error.
+func TestOmniUpstreamErrorReportsMessageToCaller(t *testing.T) {
+	up := newFakeRealtimeUpstream(t)
+	rec := newOmniRecording()
+	cb := rec.callbacks()
+	summaries := make(chan string, 2)
+	cb.UpstreamError = func(summary string) { summaries <- summary }
+	_, conn := startFakeOmniSession(t, up, cb)
+	writeRealtimeEvent(t, conn, omni.ErrorEvent{Type: omni.EventError, Error: omni.ErrorDetail{
+		Type:    "request_error",
+		Code:    "INVALID_PARAMETER",
+		Message: "<400> InternalError.Algo.InvalidParameter: Voice 'longanyang' is not supported.",
+		Param:   "session.voice",
+	}})
+	want := "omni: upstream error: request_error (<400> InternalError.Algo.InvalidParameter: Voice 'longanyang' is not supported.; param=session.voice)"
+	select {
+	case got := <-summaries:
+		if got != want {
+			t.Fatalf("UpstreamError summary = %q, want %q", got, want)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing UpstreamError summary")
+	}
+	select {
+	case ended := <-rec.endedCh:
+		if ended.Reason != TurnEndedUpstreamError || ended.Err == nil || ended.Err.Error() != want {
+			t.Fatalf("TurnEnded = %+v, want upstream error %q", ended, want)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing TurnEnded")
+	}
+}
+
+// invalid_request_error that hits no pending create (e.g. a rejected
+// session.update) is surfaced the same way: with the upstream message.
+func TestOmniInvalidRequestErrorReportsUpstreamMessage(t *testing.T) {
+	up := newFakeRealtimeUpstream(t)
+	rec := newOmniRecording()
+	cb := rec.callbacks()
+	summaries := make(chan string, 2)
+	cb.UpstreamError = func(summary string) { summaries <- summary }
+	_, conn := startFakeOmniSession(t, up, cb)
+	writeRealtimeEvent(t, conn, omni.ErrorEvent{Type: omni.EventError, Error: omni.ErrorDetail{
+		Type:    "invalid_request_error",
+		Code:    "invalid_value",
+		Message: "session.voice must be one of Tina, Cherry",
+		Param:   "session.voice",
+	}})
+	select {
+	case got := <-summaries:
+		if want := "omni: upstream error: invalid_value (session.voice must be one of Tina, Cherry; param=session.voice)"; got != want {
+			t.Fatalf("UpstreamError summary = %q, want %q", got, want)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing UpstreamError summary")
+	}
+}
+
 func testPCMBytes(samples []int16) []byte {
 	buf := make([]byte, len(samples)*2)
 	for offset, sample := range samples {

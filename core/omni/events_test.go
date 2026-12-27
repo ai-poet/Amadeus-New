@@ -315,3 +315,25 @@ func TestDeleteConversationItemWireAndDeletedEvent(t *testing.T) {
 		t.Fatal("等待 conversation.item.deleted 回执超时")
 	}
 }
+
+// R-01 (2026-12-27 retest): a realtime session without an explicit session
+// voice must not invent one; native audio falls back to the Qwen dialect
+// default "Tina" and text-only turns omit voice entirely. External TTS
+// voices (CosyVoice "longanyang") are never passed here.
+func TestDefaultQwenSessionConfigEmptyVoiceFallsBackToTina(t *testing.T) {
+	native := DefaultQwenSessionConfig(false, "", "")
+	if native.Voice != "Tina" || native.Audio == nil || native.Audio.Output == nil || native.Audio.Output.Voice != "Tina" {
+		t.Fatalf("native audio with empty voice should fall back to Tina, got %+v", native)
+	}
+	textOnly := DefaultQwenSessionConfig(true, "", "")
+	if textOnly.Voice != "" {
+		t.Fatalf("text-only session should omit voice, got %q", textOnly.Voice)
+	}
+	if textOnly.Audio == nil || textOnly.Audio.Output != nil {
+		t.Fatalf("text-only session should not request audio output: %+v", textOnly.Audio)
+	}
+	explicit := DefaultQwenSessionConfig(false, "Cherry", "")
+	if explicit.Voice != "Cherry" || explicit.Audio.Output.Voice != "Cherry" {
+		t.Fatalf("explicit session voice lost: %+v", explicit)
+	}
+}
