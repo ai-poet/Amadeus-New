@@ -234,10 +234,12 @@ const cloneStatusLabel = computed(() => {
 /** 把克隆音色（voice_id / 模型 / TTS 模式）写进草稿；绝不碰 sessionVoice。 */
 function syncDraftWithClone(job: { id: string; profileId: string; voiceId: string; name?: string; status?: string }) {
   const region = cloneRegionOf({ voiceCloneRegion: cloneRegion.value });
+  // profileId 非空 = 已保存方案克隆（写回 providers.json）；空 = 草稿克隆（记住 jobId/source/audioFilename，
+  // 删除时要靠它找上游音色）。
   draft.value = applyCloneToDraft(
     draft.value,
     { ...job, status: job.status || 'ready', name: job.name || cloneName.value },
-    { region },
+    { region, profileId: job.profileId || undefined, audioName: cloneFile.value?.name || undefined },
   );
 }
 
@@ -396,6 +398,7 @@ async function runClone() {
     profile: saved ? undefined : payloadProfile,
     name: cloneName.value.trim(),
     file: cloneFile.value,
+    source: saved ? 'profile' : 'draft',
   });
   if (!job || clone.state.value !== 'ready') {
     if (clone.error.value) toast(clone.error.value, 'error', 5000);
@@ -409,11 +412,19 @@ async function runClone() {
   else cloneStep.value = '克隆成功：点「保存」后该音色才会写入本机方案';
 }
 
-/** 删除克隆音色：已保存方案调 DashScope delete_voice 并换回原音色；草稿只恢复字段。 */
+/**
+ * 删除克隆音色：已保存方案调 DashScope delete_voice 并换回原音色。
+ * 草稿（未保存方案）克隆时上游也已经建了音色（POST /api/system/voice-clone 带草稿 key），
+ * 所以同样调 POST /api/system/voice-clone/{jobId}/delete：服务端按草稿任务的 key/地区删上游
+ * 音色并校验；只有拿不到任何任务/音色记录（草稿还没克隆过）时才仅本地换回。
+ * 上游删除失败时本地仍换回原音色并 toast 错误；任务过期/找不到上游音色时明确提示
+ * 「仅本地移除，上游音色可能仍在」。
+ */
 async function removeCloneVoice() {
   const saved = draft.value.id ? savedProfileForDraft.value : null;
+  const vc = draft.value.voiceClone;
   const voiceId =
-    draft.value.voiceClone?.voiceId || (isClonedQwenVoice(draft.value.ttsVoice) ? draft.value.ttsVoice : '');
+    vc?.voiceId || (isClonedQwenVoice(draft.value.ttsVoice) ? draft.value.ttsVoice : '');
   if (saved) {
     const res = await clone.remove({
       profileId: saved.id,
@@ -431,11 +442,46 @@ async function removeCloneVoice() {
     toast('已删除克隆音色并换回默认音色', 'success');
     return;
   }
-  // 草稿（未保存）：没有可删除的上游记录，只换回默认。
+  // 草稿（未保存方案）：只能删草稿上记住的克隆音色。
+  // 注意：clone.jobId 可能为空，记住的 jobId 在 draft.voiceClone.jobId 里——用 `||` 不要 `??`。
+  const draftJobId = clone.jobId.value || (!clone.jobGone.value ? vc?.jobId || '' : '');
+  if (!vc && !voiceId && !draftJobId) {
+    // 草稿上没有任何克隆记录（还没克隆过）：只本地换回默认。
+    draft.value = switchBackInDraft(draft.value);
+    clone.reset();
+    toast('已换回默认音色', 'success');
+    return;
+  }
+  const res = await clone.remove({
+    jobId: draftJobId || undefined,
+    voiceId: voiceId || undefined,
+    // 服务端找不到草稿任务（已过期）时，用界面里填的 key / 地区 / 克隆源兜底。
+    apiKey: draft.value.apiKey?.trim() || undefined,
+    ttsApiKey: draft.value.ttsApiKey?.trim() || undefined,
+    region: cloneRegion.value,
+    filename: vc?.audioFilename || cloneFile.value?.name || undefined,
+  });
+  const errMsg = clone.error.value;
+  const jobGone = clone.jobGone.value;
   draft.value = switchBackInDraft(draft.value);
   draft.value.voiceClone = null;
   clone.reset();
-  toast('已换回默认音色', 'success');
+  if (!res) {
+    if (jobGone) {
+      cloneStep.value = '克隆任务已过期：仅本地移除，上游音色可能仍在';
+      toast('克隆任务已过期：仅本地移除，上游音色可能仍在', 'error', 6000);
+      return;
+    }
+    // 上游删除失败：本地已换回原音色，按服务端返回的明确错误 toast。
+    toast(errMsg || '千问账号侧删除音色失败', 'error', 5000);
+    return;
+  }
+  if (!res.deleted) {
+    cloneStep.value = '仅本地移除，上游音色可能仍在（千问账号里没找到该音色）';
+    toast('仅本地移除，上游音色可能仍在', 'error', 6000);
+    return;
+  }
+  toast('已删除克隆音色并换回默认音色', 'success');
 }
 
 /** 换回默认音色（保留记住的克隆音色，可随时再切回）。 */
@@ -460,7 +506,11 @@ async function switchBackToDefaultVoice() {
 function reuseClonedVoice() {
   const vc = draft.value.voiceClone;
   if (!vc?.voiceId) return;
-  syncDraftWithClone({ id: clone.jobId.value, profileId: draft.value.id || '', voiceId: vc.voiceId, name: vc.name });
+  // 沿用记住的 jobId（草稿克隆）：clone.jobId 可能已清空，不能覆盖回空值。
+  const jobId = clone.jobId.value || vc.jobId || '';
+  const savedId = draft.value.id || '';
+  const saved = !!savedId && profiles.value.some((p) => p.id === savedId);
+  syncDraftWithClone({ id: jobId, profileId: saved ? savedId : '', voiceId: vc.voiceId, name: vc.name });
   toast(`已切换到${cloneDisplayName(vc)}`, 'success');
 }
 

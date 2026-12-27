@@ -10,6 +10,7 @@ import {
   pollVoiceCloneJob,
   startVoiceClone,
   switchBackVoiceClone,
+  type DeleteVoiceCloneTarget,
   type ProviderDraft,
   type ProviderProfileView,
   type VoiceCloneInfo,
@@ -37,6 +38,10 @@ export interface CloneJobLike {
   applied?: boolean;
   error?: string;
   name?: string;
+  /** 克隆源（draft = 未保存方案克隆，还没写进本机方案）。 */
+  source?: 'draft' | 'profile' | string;
+  /** 参考音频文件名（草稿删除时任务已过期，用它按音色前缀在千问账号里找回上游音色）。 */
+  audioFilename?: string;
 }
 
 /** 克隆音色参考音频文件名（决定 data URI mime 的扩展名兜底）。 */
@@ -85,18 +90,40 @@ export function cloneDurationHint(seconds: number): string {
   return '';
 }
 
+interface WavDurationInfo {
+  /** 时长（秒）；拿不到返回 0。 */
+  seconds: number;
+  /** data 头声明的数据大小（字节）；data 头没找到 / size 为 0 时为 0（此时 seconds 只是按字节估算）。 */
+  dataSize: number;
+  /** data 数据起始偏移（data chunk 头之后）；没找到 data 头为 0。 */
+  dataOffset: number;
+  /** 头部是否完整（fmt 找到了；data 头找到了且 data 的 size 完整落在 bytes 里）。 */
+  complete: boolean;
+  /** data 头没找到 / size 为 0 / data 超出 bytes（流式 wav，或文件/头部被截断）。 */
+  truncated: boolean;
+  /** 没拿到有效声明时，按实际剩余字节估的时长（秒）；否则为 0。 */
+  fallbackSeconds: number;
+}
+
 /**
- * 从 WAV 文件头读取时长（秒）：RIFF/WAVE，支持 fmt(16+字节 PCM/float) 与 data chunk，
- * 遇到未知 chunk 按 size 跳过。非法/截断的文件返回 0。
+ * 解析 WAV 头（RIFF/WAVE）：fmt(16+字节 PCM/float) 的 byteRate + data chunk 的 size，
+ * 遇到未知 chunk（LIST 等）按 size 跳过（奇数 size 补 1 字节对齐）。
+ * - data 头声明了 size 且数据完整在 bytes 里 → complete（声明的 size 即准确时长）；
+ * - data 头声明了 size 但 bytes 里只有部分数据（文件截断 / 只读了前 1MB 的文件头）→
+ *   seconds/fallbackSeconds 按实际剩余字节的旧估算，dataSize 保留声明值（调用方整文件
+ *   重读后会拿到 complete 的声明时长）；
+ * - data 头缺失 / size 为 0（流式 wav）→ 按实际剩余字节估算。
  */
-export function wavDurationSeconds(bytes: Uint8Array | ArrayBuffer): number {
+function parseWavDuration(bytes: Uint8Array | ArrayBuffer): WavDurationInfo {
+  const none: WavDurationInfo = { seconds: 0, dataSize: 0, dataOffset: 0, complete: false, truncated: false, fallbackSeconds: 0 };
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  if (u8.length < 12) return 0;
+  if (u8.length < 12) return none;
   const tag = (offset: number): string =>
     String.fromCharCode(u8[offset], u8[offset + 1], u8[offset + 2], u8[offset + 3]);
-  if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return 0;
+  if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return none;
   const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
   let byteRate = 0;
+  let dataOffset = 0;
   let dataSize = 0;
   let offset = 12;
   while (offset + 8 <= u8.length) {
@@ -106,14 +133,46 @@ export function wavDurationSeconds(bytes: Uint8Array | ArrayBuffer): number {
     if (id === 'fmt ' && body + 16 <= u8.length) {
       byteRate = view.getUint32(body + 8, true);
     } else if (id === 'data') {
-      // 流式/截断的 wav 可能把 data size 写成 0 或超出文件长度：用文件实际剩余长度兜底。
-      dataSize = size === 0 || body + size > u8.length ? u8.length - body : size;
+      dataOffset = body;
+      dataSize = size;
       break;
     }
+    // 下一个 chunk 从偶数字节开始（RIFF 规范：chunk 数据长度 + 补位 1 字节）。
     offset = body + size + (size % 2);
   }
-  if (byteRate <= 0 || dataSize <= 0) return 0;
-  return dataSize / byteRate;
+  if (byteRate <= 0) return none;
+  // 一直没找到 data 头（data 头在前 1MB 之后，或 chunk 列表坏了）：没有声明的长度，
+  // 只能按「剩下的都是数据」估算（complete=false，调用方会整文件重读）。
+  if (dataOffset === 0) {
+    if (u8.length <= 12) return none;
+    const fallback = (u8.length - 12) / byteRate;
+    return { seconds: fallback, dataSize: 0, dataOffset: 0, complete: false, truncated: true, fallbackSeconds: fallback };
+  }
+  if (dataSize === 0) {
+    // 流式 wav（data size 写成 0）：按实际剩余字节估算（调用方还会整文件重读 / 试 <audio>）。
+    if (u8.length <= dataOffset) return none;
+    const fallback = (u8.length - dataOffset) / byteRate;
+    return { seconds: fallback, dataSize: 0, dataOffset, complete: false, truncated: true, fallbackSeconds: fallback };
+  }
+  // data 头声明了长度：以声明的 size 为准。
+  if (u8.length >= dataOffset + dataSize) {
+    // data 完整在 bytes 里：声明的 size = 准确时长。
+    return { seconds: dataSize / byteRate, dataSize, dataOffset, complete: true, truncated: false, fallbackSeconds: 0 };
+  }
+  // data 头里的 size 超出 bytes（文件被截断，或 bytes 只是前 1MB 的文件头）：
+  // 旧行为是按实际剩余字节估；同时把声明值挂在 dataSize 上（dataSize/byteRate 即完整时长），
+  // readCloneAudioDuration 整文件重读拿到完整数据后就用它（34.56s 而不是 21.8s）。
+  const fallback = u8.length > dataOffset ? (u8.length - dataOffset) / byteRate : 0;
+  return { seconds: fallback, dataSize, dataOffset, complete: false, truncated: true, fallbackSeconds: fallback };
+}
+
+/**
+ * 从 WAV 文件头读取时长（秒）：RIFF/WAVE，支持 fmt(16+字节 PCM/float) 与 data chunk，
+ * 遇到未知 chunk 按 size 跳过。时长以 data 头声明的 size 为准；data size 为 0 / 没找到
+ * data 头时按实际剩余字节估算。非法文件返回 0。
+ */
+export function wavDurationSeconds(bytes: Uint8Array | ArrayBuffer): number {
+  return parseWavDuration(bytes).seconds;
 }
 
 /** 从 MP4/M4A 容器读详情：moov→mvhd（timescale / duration）。非 MP4 或截断返回 0。 */
@@ -193,17 +252,27 @@ export async function readCloneAudioDuration(
   });
   try {
     const head = await readBytes(file, CLONE_HEAD_BYTES);
-    // data chunk 可能不在前 1MB（大文件）：确认是 RIFF/MP4 容器就整文件读一次（≤10MB）。
-    if (wavDurationSeconds(head) > 0 || mp4DurationSeconds(head) > 0) return wavDurationSeconds(head) || mp4DurationSeconds(head);
-    if (head.length >= 12) {
-      const isWav = String.fromCharCode(head[0], head[1], head[2], head[3]) === 'RIFF' && String.fromCharCode(head[8], head[9], head[10], head[11]) === 'WAVE';
-      const isMp4 = String.fromCharCode(head[4], head[5], head[6], head[7]) === 'ftyp';
-      if (isWav || isMp4) {
-        const full = await readBytes(file);
-        const sec = wavDurationSeconds(full) || mp4DurationSeconds(full);
-        if (sec > 0) return sec;
-      }
+    // WAV：以 data 头声明的 size 算完整时长，但要求 data 完整落在 bytes 里（complete）。
+    // readBytes 默认只给前 1MB：34.56s 的 1.6MB wav 光看 head，声明的 size 超出 head
+    // （按剩余字节只能估出 ~21.8s）。声明了大小却超出 head 的，就整文件读一次（≤10MB）
+    // 拿完整数据按声明值算；整文件也还是截断的（真坏文件）才退回按剩余字节估。
+    const wav = parseWavDuration(head);
+    if (wav.complete) return wav.seconds;
+    const mp4 = mp4DurationSeconds(head);
+    if (mp4 > 0) return mp4;
+    const isWavHead =
+      head.length >= 12 &&
+      String.fromCharCode(head[0], head[1], head[2], head[3]) === 'RIFF' &&
+      String.fromCharCode(head[8], head[9], head[10], head[11]) === 'WAVE';
+    const isMp4Head = head.length >= 12 && String.fromCharCode(head[4], head[5], head[6], head[7]) === 'ftyp';
+    if (isWavHead || isMp4Head) {
+      const full = await readBytes(file);
+      const fullWav = parseWavDuration(full);
+      const sec = (fullWav.complete ? fullWav.seconds : 0) || mp4DurationSeconds(full);
+      if (sec > 0) return sec;
     }
+    // 流式 / 截断的 wav（没有可信的声明）：沿用按实际剩余字节的估算。
+    if (wav.fallbackSeconds > 0) return wav.fallbackSeconds;
   } catch {
     /* 读文件头失败：走 <audio> 兜底 */
   }
@@ -269,6 +338,9 @@ export function applyCloneToDraft<T extends ProviderDraft>(
   const voiceId = (job.voiceId || '').trim();
   if (!voiceId) return draft;
   const prev = draft.voiceClone && draft.voiceClone.voiceId ? draft.voiceClone : null;
+  // 同一个克隆（voiceId 相同）的 jobId/源/文件名沿用上次记住的：再次「使用克隆音色」时
+  // 传进来的 job id 可能已是空的（clone.jobId 被 reset 过），不能把记住的值覆盖掉。
+  const sameClone = prev?.voiceId === voiceId;
   const clone: VoiceCloneInfo = {
     voiceId,
     name: (job.name || prev?.name || draft.name || '我的音色').trim(),
@@ -278,9 +350,11 @@ export function applyCloneToDraft<T extends ProviderDraft>(
     previousVoice: prev?.previousVoice || draft.ttsVoice || '',
     previousModel: prev?.previousModel || draft.ttsModel || '',
     previousTtsMode: prev?.previousTtsMode || draft.ttsMode || 'qwen_tts',
+    // 记住这次克隆的任务 id：草稿还没写进 providers.json，删音色/找回上游音色都要靠它。
+    jobId: job.id || (sameClone ? prev?.jobId : '') || '',
+    source: opts.profileId ? 'profile' : sameClone && prev?.source ? prev.source : 'draft',
+    audioFilename: opts.audioName || (sameClone ? prev?.audioFilename : '') || '',
   };
-  void opts.profileId;
-  void opts.audioName;
   return {
     ...draft,
     ttsMode: 'qwen_tts',
@@ -388,6 +462,8 @@ export function useVoiceClone(deps: VoiceCloneDeps = {}) {
   const error = ref('');
   const applied = ref(false);
   const progress = ref(0); // 0..100 轮询进度（仅展示）
+  /** 最近一次 remove 是否因克隆任务已过期（HTTP 404）失败。 */
+  const jobGone = ref(false);
   let pollAbort: AbortController | null = null;
 
   const busy = computed(() => state.value === 'processing');
@@ -403,6 +479,7 @@ export function useVoiceClone(deps: VoiceCloneDeps = {}) {
     error.value = '';
     applied.value = false;
     progress.value = 0;
+    jobGone.value = false;
   }
 
   /**
@@ -416,6 +493,8 @@ export function useVoiceClone(deps: VoiceCloneDeps = {}) {
     file: Blob & { name?: string; type?: string };
     /** 已知的参考音频时长（秒）；不传则 start 自己读（读不到按未知处理，不拦）。 */
     durationSeconds?: number;
+    /** 克隆源（draft | profile）；不传时按是否带 profileId 推断。 */
+    source?: 'draft' | 'profile';
   }): Promise<CloneJobLike | null> {
     const nameErr = validateCloneName(input.name);
     if (nameErr) throw new Error(nameErr);
@@ -451,6 +530,7 @@ export function useVoiceClone(deps: VoiceCloneDeps = {}) {
         filename: cloneAudioFilename(input.file),
         mime: input.file.type || undefined,
         languageHints: ['zh'],
+        source: input.source || (input.profileId ? 'profile' : 'draft'),
       });
       jobId.value = job.id;
       voiceId.value = job.voiceId || '';
@@ -498,22 +578,41 @@ export function useVoiceClone(deps: VoiceCloneDeps = {}) {
     }
   }
 
-  /** 删除克隆音色：调 DashScope delete_voice + 换回原音色（已保存方案）；草稿只恢复草稿字段。 */
-  async function remove(target: { profileId?: string; jobId?: string; voiceId?: string }): Promise<VoiceCloneProfileResult | null> {
+  /**
+   * 删除克隆音色：POST /api/system/voice-clone/{id}/delete → 服务端调 DashScope delete_voice
+   * 并换回原音色。已保存方案带 profileId；草稿（未保存方案）不带 profileId（可带界面里的
+   * key/region/filename 兜底），服务端按草稿任务里记住的 key 删上游音色。只有拿不到
+   * 任何 jobId / voiceId 时才不调接口（返回 null 且 error 为空，调用方仅本地换回）。
+   */
+  async function remove(target: DeleteVoiceCloneTarget & { jobId?: string }): Promise<VoiceCloneProfileResult | null> {
     error.value = '';
+    jobGone.value = false;
+    const jobKey = target.jobId || jobId.value || '';
+    const id = jobKey || target.profileId || target.voiceId || '';
+    if (!id) return null;
     try {
-      let res: VoiceCloneProfileResult | null = null;
-      if (target.profileId) {
-        res = await api.del(target.jobId || jobId.value || target.profileId, {
-          profileId: target.profileId,
-          voiceId: target.voiceId || voiceId.value || undefined,
-        });
-      }
+      const payload: DeleteVoiceCloneTarget = {
+        voiceId: target.voiceId || voiceId.value || undefined,
+        apiKey: target.apiKey || undefined,
+        ttsApiKey: target.ttsApiKey || undefined,
+        region: target.region || undefined,
+        filename: target.filename || undefined,
+      };
+      if (target.profileId) payload.profileId = target.profileId;
+      const res = await api.del(id, payload);
       reset();
       return res;
     } catch (e) {
       error.value = e instanceof Error ? e.message : '删除克隆音色失败';
       state.value = 'failed';
+      // 原任务可能已过期（被服务端清理）：清掉过期的 jobId/voiceId，界面改记住 voiceClone
+      // 里的克隆音色（jobGone=true），下次删除直接用记住的 voiceId。
+      const err = e as { status?: number; code?: number };
+      jobGone.value = err?.status === 404 || err?.code === 404;
+      if (jobGone.value) {
+        jobId.value = '';
+        voiceId.value = '';
+      }
       return null;
     }
   }
@@ -551,6 +650,7 @@ export function useVoiceClone(deps: VoiceCloneDeps = {}) {
     error,
     applied,
     progress,
+    jobGone,
     start,
     cancel,
     remove,

@@ -131,3 +131,77 @@ describe('千问「克隆我的音色」入口（BYOK 本地直连）', () => {
     expect(script).toContain("hasSavedKey: !!saved");
   });
 });
+
+// 复测发现：草稿（未保存方案）克隆成功后点「删除克隆音色」只把界面换回默认音色，没调上游
+// delete_voice，千问账号里仍查得到那个音色。下面核对整条链路：
+//   1. 克隆（runClone）带 source=draft、参考音频文件名和草稿 key；applyCloneToDraft 把
+//      jobId/source/audioFilename 记到 draft.voiceClone（重载/切回默认后仍能删）；
+//   2. 「删除克隆音色」草稿分支调 clone.remove → POST /api/system/voice-clone/{jobId}/delete
+//      （不带 profileId，带草稿 key/地区/文件名兜底）；
+//   3. 上游失败：toast 错误（本地仍换回原音色）；任务过期（404）/没找到上游音色：明确提示
+//      「仅本地移除，上游音色可能仍在」；草稿上从没有克隆记录：只本地换回、不调接口。
+// 行为级用例在 useVoiceClone.spec.ts（useVoiceClone.remove 的 fetch 断言）；这里用源码断言
+// 守住 ProvidersView 的接线（node 测试环境没有 DOM，不能挂载 SFC）。
+describe('草稿（未保存方案）删除克隆音色要调上游 delete_voice', () => {
+  const fn = (name: string): string => script.match(new RegExp(`(?:async )?function ${name}\\([\\s\\S]*?\\n}`))?.[0] ?? '';
+  const removeFn = fn('removeCloneVoice');
+  const syncFn = fn('syncDraftWithClone');
+  const runCloneFn = fn('runClone');
+  const reuseFn = fn('reuseClonedVoice');
+
+  it('草稿分支也调 clone.remove（POST /voice-clone/{id}/delete），jobId 取 clone.jobId 或记住的 voiceClone.jobId', () => {
+    expect(removeFn).not.toBe('');
+    const draftBranch = removeFn.slice(removeFn.indexOf("// 草稿（未保存方案）"));
+    expect(draftBranch).toContain('clone.remove({');
+    expect(draftBranch).toContain('jobId: draftJobId || undefined');
+    expect(draftBranch).toContain('voiceId: voiceId || undefined');
+    expect(draftBranch).toContain("clone.jobId.value || (!clone.jobGone.value ? vc?.jobId || '' : '')");
+    // The inline key / region / reference audio filename are the server's fallback when the
+    // draft job was pruned; the draft delete never sends a profileId.
+    expect(draftBranch).toContain("apiKey: draft.value.apiKey?.trim() || undefined");
+    expect(draftBranch).toContain("ttsApiKey: draft.value.ttsApiKey?.trim() || undefined");
+    expect(draftBranch).toContain('region: cloneRegion.value');
+    expect(draftBranch).not.toContain('profileId:');
+    // Local switch-back still happens (clone cleared, remembered voice restored).
+    expect(draftBranch).toContain('draft.value = switchBackInDraft(draft.value)');
+    expect(draftBranch).toContain('draft.value.voiceClone = null');
+    expect(draftBranch).toContain('clone.reset()');
+  });
+
+  it('上游删除失败 toast 错误；任务过期/找不到上游音色明确提示「仅本地移除，上游音色可能仍在」', () => {
+    // Capture the error before clone.reset() clears it.
+    expect(removeFn).toContain('const errMsg = clone.error.value');
+    expect(removeFn).toContain('const jobGone = clone.jobGone.value');
+    expect(removeFn).toContain("toast(errMsg || '千问账号侧删除音色失败', 'error', 5000)");
+    expect(removeFn).toContain("'克隆任务已过期：仅本地移除，上游音色可能仍在'");
+    expect(removeFn).toContain("'仅本地移除，上游音色可能仍在（千问账号里没找到该音色）'");
+    expect(removeFn).toContain("toast('仅本地移除，上游音色可能仍在', 'error', 6000)");
+    expect(removeFn).toContain("toast('已删除克隆音色并换回默认音色', 'success')");
+  });
+
+  it('草稿上没有任何克隆记录时才仅本地换回（不调接口）', () => {
+    expect(removeFn).toContain('if (!vc && !voiceId && !draftJobId) {');
+    const noClone = removeFn.slice(removeFn.indexOf('if (!vc && !voiceId && !draftJobId) {'));
+    const head = noClone.slice(0, noClone.indexOf('return;'));
+    expect(head).toContain('draft.value = switchBackInDraft(draft.value)');
+    expect(head).toContain('clone.reset()');
+    expect(head).toContain("toast('已换回默认音色', 'success')");
+    expect(head).not.toContain('clone.remove(');
+  });
+
+  it('克隆时把 jobId / source / audioFilename 记进 draft.voiceClone；再次使用克隆音色时沿用记住的 jobId', () => {
+    expect(syncFn).toContain('profileId: job.profileId || undefined');
+    expect(syncFn).toContain('audioName: cloneFile.value?.name || undefined');
+    expect(runCloneFn).toContain("source: saved ? 'profile' : 'draft'");
+    // reuseClonedVoice must not overwrite the remembered jobId with an empty one.
+    expect(reuseFn).toContain('const jobId = clone.jobId.value || vc.jobId || \'\';');
+    expect(reuseFn).toContain("profileId: saved ? savedId : ''");
+  });
+
+  it('「换回默认音色」草稿分支只换字段（保留克隆音色，不删上游）', () => {
+    const switchFn = fn('switchBackToDefaultVoice');
+    expect(switchFn).toContain('draft.value = switchBackInDraft(draft.value)');
+    expect(switchFn).not.toContain('clone.remove(');
+    expect(switchFn).not.toContain('voiceClone = null');
+  });
+});

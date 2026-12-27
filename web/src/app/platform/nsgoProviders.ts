@@ -82,6 +82,12 @@ export interface VoiceCloneInfo {
   previousVoice?: string;
   previousModel?: string;
   previousTtsMode?: TTSMode | string;
+  /** 克隆任务 id（草稿克隆时记住；「删除克隆音色」优先用它定位上游任务）。 */
+  jobId?: string;
+  /** 克隆源：draft = 未保存方案克隆（还没写进本机方案）。 */
+  source?: 'draft' | 'profile' | string;
+  /** 参考音频文件名（草稿删除时任务已过期，用它在千问账号里按音色前缀找回上游音色）。 */
+  audioFilename?: string;
 }
 
 /** DashScope 克隆音色默认的 TTS 模型（克隆音色必须配它）。 */
@@ -349,6 +355,8 @@ export interface StartVoiceCloneInput {
   filename?: string;
   mime?: string;
   languageHints?: string[];
+  /** 克隆源（draft | profile）；服务端据此决定写不写回方案、以及删除时用哪把 key。 */
+  source?: 'draft' | 'profile' | string;
 }
 
 /** POST /api/system/voice-clone — 用方案自己的千问 key 调 DashScope create_voice，后台轮询到 OK 后写回方案。 */
@@ -361,11 +369,31 @@ export async function getVoiceClone(id: string): Promise<VoiceCloneJob> {
   return nsgoSystemFetch<VoiceCloneJob>('GET', `/api/system/voice-clone/${encodeURIComponent(id)}`);
 }
 
+export interface DeleteVoiceCloneTarget {
+  /** 已保存方案 id；草稿（未保存方案）克隆时为空，此时服务端按草稿任务里的 key 删上游音色。 */
+  profileId?: string;
+  voiceId?: string;
+  /** 草稿克隆用：界面里填的千问 key（服务端只在找不到草稿任务时用它兜底）。 */
+  apiKey?: string;
+  ttsApiKey?: string;
+  region?: string;
+  /** 参考音频文件名（任务已过期时，服务端按音色前缀在千问账号里找回上游音色）。 */
+  filename?: string;
+}
+
+export interface DeleteVoiceCloneResult {
+  deleted: string;
+  /** draft = 草稿克隆（未写进本机方案），upstream = 已调千问 delete_voice。 */
+  source?: 'draft' | 'profile' | string;
+  profile?: ProviderProfileView | null;
+  profiles?: ProviderProfileView[];
+}
+
 /** POST /api/system/voice-clone/{id}/delete — 调 DashScope delete_voice 并换回原音色。 */
 export async function deleteVoiceClone(
   jobId: string,
-  target: { profileId: string; voiceId?: string },
-): Promise<{ deleted: string; profile: ProviderProfileView; profiles: ProviderProfileView[] }> {
+  target: DeleteVoiceCloneTarget,
+): Promise<DeleteVoiceCloneResult> {
   return nsgoSystemFetch('POST', `/api/system/voice-clone/${encodeURIComponent(jobId)}/delete`, target);
 }
 
@@ -380,8 +408,13 @@ export async function forgetVoiceClone(profileId: string): Promise<VoiceClonePro
 }
 
 export interface VoiceCloneProfileResult {
-  profile: ProviderProfileView;
-  profiles: ProviderProfileView[];
+  /** switch-back / forget 返回方案视图；草稿删除（未保存方案）没有 profile，为 null。 */
+  profile?: ProviderProfileView | null;
+  profiles?: ProviderProfileView[];
+  /** delete 返回：被删掉的上游音色 id（草稿删除时任务过期/找不到上游音色为空）。 */
+  deleted?: string;
+  /** delete 返回：draft = 草稿克隆（未写进本机方案）。 */
+  source?: 'draft' | 'profile' | string;
 }
 
 export interface VoiceClonePollOptions {

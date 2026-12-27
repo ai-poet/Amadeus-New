@@ -61,12 +61,21 @@ type VoiceCloneJob struct {
 	// voiceId with applied=false; the editor persists it when saved.
 	Applied   bool   `json:"applied"`
 	CreatedAt string `json:"createdAt"`
+	// Source is "draft" when the clone was started from an unsaved profile
+	// (inline key) and nothing was written to providers.json, "profile" when
+	// it belongs to a saved profile.
+	Source string `json:"source,omitempty"`
 }
 
 type voiceCloneJobRecord struct {
 	job     VoiceCloneJob
 	cancel  context.CancelFunc
 	updated time.Time
+	// draftKey is the inline Qwen key a draft clone was created with (never
+	// serialized: the job view has no key field). deleteClonedVoice uses it
+	// to call delete_voice upstream for a draft that was never saved.
+	draftKey    string
+	draftRegion string
 }
 
 // voiceCloneManager tracks in-flight and finished clone jobs.
@@ -127,7 +136,24 @@ func (m *voiceCloneManager) snapshot(id string) (VoiceCloneJob, bool) {
 	return rec.job, true
 }
 
+// draftCreds returns the inline key/region a draft clone job was created with.
+func (m *voiceCloneManager) draftCreds(id string) (apiKey, region string, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, found := m.jobs[id]
+	if !found {
+		return "", "", false
+	}
+	return rec.draftKey, rec.draftRegion, true
+}
+
 func (m *voiceCloneManager) create(job VoiceCloneJob, cancel context.CancelFunc) VoiceCloneJob {
+	return m.createWithCreds(job, cancel, "", "")
+}
+
+// createWithCreds is create plus the inline key/region of a draft clone (so
+// the draft can be deleted upstream later without a saved profile).
+func (m *voiceCloneManager) createWithCreds(job VoiceCloneJob, cancel context.CancelFunc, draftKey, draftRegion string) VoiceCloneJob {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
@@ -146,7 +172,7 @@ func (m *voiceCloneManager) create(job VoiceCloneJob, cancel context.CancelFunc)
 		}
 	}
 	job.CreatedAt = now.UTC().Format(time.RFC3339)
-	m.jobs[job.ID] = &voiceCloneJobRecord{job: job, cancel: cancel, updated: now}
+	m.jobs[job.ID] = &voiceCloneJobRecord{job: job, cancel: cancel, updated: now, draftKey: draftKey, draftRegion: draftRegion}
 	return job
 }
 
@@ -248,6 +274,10 @@ type startVoiceCloneRequest struct {
 	Filename      string                  `json:"filename"`
 	Mime          string                  `json:"mime"`
 	LanguageHints []string                `json:"languageHints"`
+	// Source is the editor's hint: "draft" (unsaved profile with an inline
+	// key) or "profile". It never overrides whether a profile is actually
+	// live: a saved profileId always wins.
+	Source string `json:"source"`
 }
 
 func (h *Handler) startVoiceClone(w http.ResponseWriter, r *http.Request) {
@@ -312,7 +342,16 @@ func (h *Handler) startVoiceClone(w http.ResponseWriter, r *http.Request) {
 	voiceID = qwenaudio.NormalizeVoiceID(voiceID, client.TargetModel())
 
 	pollCtx, pollCancel := context.WithTimeout(context.Background(), voiceClonePollBudget)
-	job := h.voiceClones.create(VoiceCloneJob{
+	// Draft clone (no live profile in providers.json): remember the inline key
+	// so 「删除克隆音色」 can call delete_voice upstream for a voice that was
+	// never saved (the job is the only place that key lives).
+	draftKey, draftRegion, source := "", "", "profile"
+	if !target.live {
+		source = "draft"
+		draftKey = client.APIKey
+		draftRegion = cloneRegionOf(client, target.cfg)
+	}
+	job := h.voiceClones.createWithCreds(VoiceCloneJob{
 		ID:          newCloneJobID(),
 		ProfileID:   target.profileID,
 		Name:        name,
@@ -320,7 +359,8 @@ func (h *Handler) startVoiceClone(w http.ResponseWriter, r *http.Request) {
 		Status:      qwenaudio.CloneStatusProcessing,
 		Region:      cloneRegionOf(client, target.cfg),
 		TargetModel: client.TargetModel(),
-	}, pollCancel)
+		Source:      source,
+	}, pollCancel, draftKey, draftRegion)
 	go h.runVoiceCloneJob(pollCtx, pollCancel, job.ID, voiceID, client, target)
 	writeSystem(w, http.StatusOK, job)
 }
@@ -581,10 +621,7 @@ func (h *Handler) deleteClonedVoice(w http.ResponseWriter, r *http.Request, jobI
 		writeSystemError(w, http.StatusServiceUnavailable, "provider manager unavailable")
 		return
 	}
-	var req struct {
-		ProfileID string `json:"profileId"`
-		VoiceID   string `json:"voiceId"`
-	}
+	var req deleteVoiceCloneRequest
 	if r.Body != nil {
 		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
 		if len(strings.TrimSpace(string(raw))) > 0 {
@@ -593,9 +630,10 @@ func (h *Handler) deleteClonedVoice(w http.ResponseWriter, r *http.Request, jobI
 	}
 	profileID := strings.TrimSpace(req.ProfileID)
 	voiceID := strings.TrimSpace(req.VoiceID)
+	job, jobOK := h.voiceClones.snapshot(jobID)
 	// The job may have been pruned (or the page reloaded): the profile's
 	// remembered clone is the fallback source of truth.
-	if job, ok := h.voiceClones.snapshot(jobID); ok {
+	if jobOK {
 		if profileID == "" {
 			profileID = job.ProfileID
 		}
@@ -603,13 +641,21 @@ func (h *Handler) deleteClonedVoice(w http.ResponseWriter, r *http.Request, jobI
 			voiceID = job.VoiceID
 		}
 	}
-	if profileID == "" {
-		writeSystemError(w, http.StatusBadRequest, "缺少方案 profileId")
-		return
+	profile, profileOK := config.ProviderProfile{}, false
+	if profileID != "" {
+		profile, profileOK = h.providers.GetResolved(profileID)
 	}
-	profile, ok := h.providers.GetResolved(profileID)
-	if !ok {
-		writeSystemError(w, http.StatusNotFound, "方案不存在")
+	if !profileOK {
+		// Draft clone (unsaved profile): nothing is written to providers.json,
+		// so there is no profile to switch back. The voice still exists in
+		// the user's DashScope account (created with the inline key) and must
+		// be deleted upstream when the draft delete asks for it.
+		// deleteDraftClonedVoice answers the same 404 ("方案不存在") when the
+		// request names a profile that does not exist and has no job to fall
+		// back on.
+		deleteReq := req
+		deleteReq.ProfileID = profileID
+		h.deleteDraftClonedVoice(w, r, jobID, jobOK, job, voiceID, deleteReq)
 		return
 	}
 	if voiceID == "" && profile.VoiceClone != nil {
@@ -649,6 +695,82 @@ func (h *Handler) deleteClonedVoice(w http.ResponseWriter, r *http.Request, jobI
 	writeSystem(w, http.StatusOK, map[string]any{
 		"deleted":  voiceID,
 		"profile":  view,
+		"profiles": h.buildProvidersListResponse().Profiles,
+	})
+}
+
+// deleteVoiceCloneRequest is the body of POST /api/system/voice-clone/{id}/delete.
+// profileId/voiceId are shared by saved-profile and draft deletes; the inline
+// key/region fields are the draft fallback (used only when the draft job was
+// pruned, since the job carries the key the clone was created with).
+type deleteVoiceCloneRequest struct {
+	ProfileID   string `json:"profileId"`
+	VoiceID     string `json:"voiceId"`
+	APIKey      string `json:"apiKey"`
+	TTSAPIKey   string `json:"ttsApiKey"`
+	Region      string `json:"region"`
+	TargetModel string `json:"targetModel"`
+}
+
+// deleteDraftClonedVoice deletes the voice of a clone started from an unsaved
+// draft profile (nothing in providers.json): it calls DashScope delete_voice
+// with the draft job's inline key so the voice does not stay as an orphan in
+// the user's account. The job is the only place the draft key lives; when the
+// job was pruned (TTL 30 min) the request's inline key (apiKey/ttsApiKey) is
+// used. A failed delete_voice is reported as 502 with the upstream message
+// (the editor still switches back locally); a voice that is already gone
+// (ResourceNotExist) counts as deleted.
+func (h *Handler) deleteDraftClonedVoice(w http.ResponseWriter, r *http.Request, jobID string, jobOK bool, job VoiceCloneJob, voiceID string, req deleteVoiceCloneRequest) {
+	if !jobOK && strings.TrimSpace(req.ProfileID) != "" {
+		// Named a saved profile that does not exist and the job is gone too:
+		// same answer as a saved-profile delete for an unknown profile.
+		writeSystemError(w, http.StatusNotFound, "方案不存在")
+		return
+	}
+	if voiceID == "" {
+		writeSystemError(w, http.StatusBadRequest, "缺少要删除的音色 voiceId")
+		return
+	}
+	jobKey, jobRegion := "", ""
+	if jobOK {
+		jobKey, jobRegion, _ = h.voiceClones.draftCreds(jobID)
+	}
+	key := strings.TrimSpace(jobKey)
+	if key == "" {
+		key = strings.TrimSpace(req.TTSAPIKey)
+	}
+	if key == "" {
+		key = strings.TrimSpace(req.APIKey)
+	}
+	if key == "" {
+		writeSystemError(w, http.StatusBadRequest, "缺少千问 API Key：无法删除千问账号里的克隆音色（仅本地换回默认音色）")
+		return
+	}
+	region := strings.TrimSpace(jobRegion)
+	if region == "" {
+		region = strings.TrimSpace(req.Region)
+	}
+	cfg := map[string]any{"api_key": key, "region": regionOf(region)}
+	client := h.buildCloneClient(cfg)
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+
+	remembered := &config.VoiceCloneInfo{TargetModel: strings.TrimSpace(req.TargetModel)}
+	if jobOK && strings.TrimSpace(job.TargetModel) != "" {
+		remembered.TargetModel = strings.TrimSpace(job.TargetModel)
+	}
+	deleted, err := h.deleteVoiceUpstream(ctx, client, remembered, voiceID)
+	if err != nil && !isNotFoundCloneError(err) {
+		writeSystemError(w, http.StatusBadGateway, "千问账号侧删除音色失败："+err.Error())
+		return
+	}
+	if jobOK {
+		h.voiceClones.forgetVoice(job.ProfileID, deleted)
+	}
+	writeSystem(w, http.StatusOK, map[string]any{
+		"deleted":  deleted,
+		"source":   "draft",
+		"profile":  nil,
 		"profiles": h.buildProvidersListResponse().Profiles,
 	})
 }

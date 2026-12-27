@@ -959,3 +959,189 @@ func TestVoiceCloneApplyFailureKeepsVoiceIDVisible(t *testing.T) {
 		t.Fatal("failed apply must not modify providers.json")
 	}
 }
+
+// TestVoiceCloneDraftDeleteCallsUpstream covers the retest finding: a clone
+// started from an unsaved draft (inline key, nothing in providers.json) built
+// the voice in the user's DashScope account, and 「删除克隆音色」 in the draft
+// used to only switch the editor back locally, leaving the voice as an orphan
+// (list_voice still showed it). The draft delete must call delete_voice with
+// the draft job's inline key and verify the voice is gone.
+func TestVoiceCloneDraftDeleteCallsUpstream(t *testing.T) {
+	e := newVoiceCloneTestEnv(t)
+	const draftKey = "sk-ws-draft-del-0001"
+	e.qwen.queryStatus = []string{"OK"}
+	before, _ := os.ReadFile(e.provPath)
+	rec, parsed := e.do(http.MethodPost, "/api/system/voice-clone", map[string]any{
+		"name":        "r3b",
+		"filename":    "ref_voice_long.wav",
+		"audioBase64": base64.StdEncoding.EncodeToString(testWAV()),
+		"source":      "draft",
+		"profile": map[string]any{
+			"kind":             "realtime_qwen",
+			"apiKey":           draftKey,
+			"voiceCloneRegion": "singapore",
+		},
+	}, e.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("draft clone = %d %s", rec.Code, rec.Body.String())
+	}
+	startData := parsed["data"].(map[string]any)
+	if startData["source"] != "draft" {
+		t.Fatalf("draft job source = %v, want draft", startData["source"])
+	}
+	job := e.waitJob(startData["id"].(string))
+	if job.Status != "ready" || job.Applied || job.Source != "draft" || job.VoiceID == "" {
+		t.Fatalf("draft job = %+v", job)
+	}
+	if _, leaked := startData["apiKey"]; leaked {
+		t.Fatalf("job view must not expose the draft key: %+v", startData)
+	}
+	if raw, err := os.ReadFile(e.provPath); err == nil && string(raw) != string(before) {
+		t.Fatalf("draft clone must not write providers.json: %s", raw)
+	}
+
+	// 「删除克隆音色」 without a profileId: the server uses the job's inline key.
+	rec, parsed = e.do(http.MethodPost, "/api/system/voice-clone/"+job.ID+"/delete", map[string]any{
+		"voiceId": job.VoiceID,
+		"region":  "singapore",
+	}, e.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("draft delete = %d %s", rec.Code, rec.Body.String())
+	}
+	delData := parsed["data"].(map[string]any)
+	if delData["deleted"] != job.VoiceID || delData["source"] != "draft" || delData["profile"] != nil {
+		t.Fatalf("draft delete data = %+v", delData)
+	}
+	if e.qwen.hasVoice(job.VoiceID) {
+		t.Fatalf("voice %s still exists upstream after draft delete", job.VoiceID)
+	}
+	// delete_voice used the draft key and was followed by the verification query.
+	e.qwen.mu.Lock()
+	actions := make([]string, 0, len(e.qwen.bodies))
+	delAuth := ""
+	for i, b := range e.qwen.bodies {
+		in, _ := b["input"].(map[string]any)
+		actions = append(actions, fmt.Sprint(in["action"]))
+		if fmt.Sprint(in["action"]) == "delete_voice" {
+			delAuth = e.qwen.auth[i]
+		}
+	}
+	e.qwen.mu.Unlock()
+	if delAuth != "Bearer "+draftKey {
+		t.Fatalf("draft delete_voice auth = %q, want the draft key", delAuth)
+	}
+	delIdx := -1
+	for i, a := range actions {
+		if a == "delete_voice" {
+			delIdx = i
+		}
+	}
+	if delIdx < 0 || delIdx+1 >= len(actions) || actions[delIdx+1] != "query_voice" {
+		t.Fatalf("delete_voice must be followed by a verification query_voice; actions=%v", actions)
+	}
+	// The draft job no longer offers the removed voice.
+	if j, _ := e.h.Voices().snapshot(job.ID); j.Status != "failed" || j.Reason != "deleted" || j.VoiceID != "" {
+		t.Fatalf("job after draft delete = %+v", j)
+	}
+	// providers.json is still untouched.
+	if raw, err := os.ReadFile(e.provPath); err == nil && string(raw) != string(before) {
+		t.Fatalf("draft delete must not write providers.json: %s", raw)
+	}
+
+	// A failing delete_voice surfaces the upstream message (the editor still
+	// switches back locally and toasts the error).
+	rec, parsed = e.do(http.MethodPost, "/api/system/voice-clone", map[string]any{
+		"name":        "r3b2",
+		"filename":    "ref.wav",
+		"audioBase64": base64.StdEncoding.EncodeToString(testWAV()),
+		"profile":     map[string]any{"kind": "realtime_qwen", "apiKey": draftKey},
+	}, e.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("draft clone 2 = %d %s", rec.Code, rec.Body.String())
+	}
+	job2 := e.waitJob(parsed["data"].(map[string]any)["id"].(string))
+	if job2.Status != "ready" || job2.VoiceID == "" {
+		t.Fatalf("draft job 2 = %+v", job2)
+	}
+	e.qwen.deleteStatus = http.StatusForbidden
+	e.qwen.deleteBody = `{"code":"AccessDenied","message":"cannot delete recorded voice"}`
+	rec, parsed = e.do(http.MethodPost, "/api/system/voice-clone/"+job2.ID+"/delete", map[string]any{"voiceId": job2.VoiceID}, e.token)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("failing draft delete = %d %s", rec.Code, rec.Body.String())
+	}
+	if msg, _ := parsed["msg"].(string); !strings.Contains(msg, "cannot delete recorded voice") || !strings.Contains(msg, "千问账号侧删除音色失败") {
+		t.Fatalf("draft delete error msg = %q", msg)
+	}
+	if !e.qwen.hasVoice(job2.VoiceID) {
+		t.Fatal("failed delete must leave the voice upstream")
+	}
+
+	// Missing everything → 400 (nothing to delete upstream).
+	rec, _ = e.do(http.MethodPost, "/api/system/voice-clone/vc-nope/delete", map[string]any{}, e.token)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("draft delete without voiceId = %d, want 400", rec.Code)
+	}
+	// A draft delete without a key and without a job → 400 with a clear message.
+	rec, parsed = e.do(http.MethodPost, "/api/system/voice-clone/vc-nope/delete", map[string]any{"voiceId": job2.VoiceID}, e.token)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(fmt.Sprint(parsed["msg"]), "API Key") {
+		t.Fatalf("draft delete without key = %d %s", rec.Code, rec.Body.String())
+	}
+	// An unknown profile with no job keeps answering 404 "方案不存在".
+	rec, parsed = e.do(http.MethodPost, "/api/system/voice-clone/vc-nope/delete", map[string]any{"profileId": "p-missing"}, e.token)
+	if rec.Code != http.StatusNotFound || !strings.Contains(fmt.Sprint(parsed["msg"]), "方案不存在") {
+		t.Fatalf("saved-profile delete for unknown profile = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestVoiceCloneDraftDeleteAfterJobPruned: the job record was cleaned up (or
+// the app restarted) before the draft delete: the editor's remembered voiceId
+// and inline key still delete the voice upstream, and a full id works without
+// the job's target model.
+func TestVoiceCloneDraftDeleteAfterJobPruned(t *testing.T) {
+	e := newVoiceCloneTestEnv(t)
+	const draftKey = "sk-ws-draft-pruned-0001"
+	fullID := "qwen-audio-3.1-tts-plus-r3b-d5c76cbfa0384c2691808d91dc102f44"
+	e.qwen.seedVoice(fullID, "OK")
+	rec, parsed := e.do(http.MethodPost, "/api/system/voice-clone/vc-pruned/delete", map[string]any{
+		"voiceId": fullID,
+		"apiKey":  draftKey,
+		"region":  "beijing",
+	}, e.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pruned draft delete = %d %s", rec.Code, rec.Body.String())
+	}
+	if parsed["data"].(map[string]any)["deleted"] != fullID {
+		t.Fatalf("pruned draft delete data = %+v", parsed["data"])
+	}
+	if e.qwen.hasVoice(fullID) {
+		t.Fatalf("voice %s still exists upstream", fullID)
+	}
+	e.qwen.mu.Lock()
+	delAuth := ""
+	for i, b := range e.qwen.bodies {
+		if in, _ := b["input"].(map[string]any); fmt.Sprint(in["action"]) == "delete_voice" {
+			delAuth = e.qwen.auth[i]
+		}
+	}
+	e.qwen.mu.Unlock()
+	if delAuth != "Bearer "+draftKey {
+		t.Fatalf("pruned draft delete auth = %q", delAuth)
+	}
+	// Short tail id without the job: list_voice(prefix) resolves the full id.
+	const shortID = "r3voice-fd09e00246b74c3281ffa6853f58de50"
+	shortFull := config.QwenAudioCloneTTSModel + "-" + shortID
+	e.qwen.seedVoice(shortFull, "OK")
+	rec, parsed = e.do(http.MethodPost, "/api/system/voice-clone/vc-pruned/delete", map[string]any{
+		"voiceId": shortID,
+		"apiKey":  draftKey,
+	}, e.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pruned draft delete (short id) = %d %s", rec.Code, rec.Body.String())
+	}
+	if parsed["data"].(map[string]any)["deleted"] != shortFull {
+		t.Fatalf("pruned draft delete (short id) data = %+v", parsed["data"])
+	}
+	if e.qwen.hasVoice(shortFull) {
+		t.Fatalf("voice %s still exists upstream", shortFull)
+	}
+}

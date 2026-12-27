@@ -82,6 +82,35 @@ describe('voice clone pure helpers', () => {
     expect(applyCloneToDraft(d, { id: 'vc-x', profileId: '', voiceId: '', status: 'ready' })).toBe(d);
   });
 
+  it('remembers the clone job id / source / audio filename on the draft voiceClone (needed to delete a draft clone upstream)', () => {
+    // Draft clone (no profileId): source=draft, jobId from the job, filename from the reference audio.
+    const draft = applyCloneToDraft(
+      makeDraft(),
+      { id: 'vc-7', profileId: '', voiceId: VOICE_ID, status: 'ready', name: 'r3b' },
+      { audioName: 'ref_voice_long.wav' },
+    );
+    expect(draft.voiceClone?.jobId).toBe('vc-7');
+    expect(draft.voiceClone?.source).toBe('draft');
+    expect(draft.voiceClone?.audioFilename).toBe('ref_voice_long.wav');
+    // A saved-profile clone keeps source=profile and the filename too.
+    const saved = applyCloneToDraft(
+      makeDraft(),
+      { id: 'vc-8', profileId: 'p-1', voiceId: VOICE_ID, status: 'ready', name: 'r3save' },
+      { profileId: 'p-1', audioName: 'ref.wav' },
+    );
+    expect(saved.voiceClone?.jobId).toBe('vc-8');
+    expect(saved.voiceClone?.source).toBe('profile');
+    expect(saved.voiceClone?.audioFilename).toBe('ref.wav');
+    // Re-using the remembered clone (reuseClonedVoice passes an old/empty job id) keeps the remembered job id.
+    const reused = applyCloneToDraft(saved, { id: '', profileId: '', voiceId: VOICE_ID, status: 'ready', name: 'r3save' });
+    expect(reused.voiceClone?.jobId).toBe('vc-8');
+    expect(reused.voiceClone?.audioFilename).toBe('ref.wav');
+    // Switching back keeps the remembered clone (and its job id) for a later delete.
+    const back = switchBackInDraft(draft);
+    expect(back.voiceClone?.jobId).toBe('vc-7');
+    expect(back.ttsVoice).toBe('longanyang');
+  });
+
   it('switches back to the remembered voice while keeping the clone remembered', () => {
     const cloned = applyCloneToDraft(makeDraft({ sessionVoice: 'Tina' }), { id: 'vc-1', profileId: '', voiceId: VOICE_ID, status: 'ready', name: 'alice' });
     const back = switchBackInDraft(cloned);
@@ -209,9 +238,55 @@ describe('voice clone pure helpers', () => {
       push(new Array<number>(32000 * 10).fill(0));
       expect(wavDurationSeconds(new Uint8Array(out))).toBeCloseTo(10, 5);
     }
-    // Truncated data chunk size → falls back to the actual remaining bytes.
+    // Truncated data chunk size → falls back to the actual remaining bytes (what is in
+    // the buffer is all there is). readCloneAudioDuration re-reads the full file instead.
     const truncated = wav(10).slice(0, 44 + 16000);
     expect(wavDurationSeconds(truncated)).toBeCloseTo(0.5, 3);
+    // Data header declares 10s and the data is complete → 10s.
+    expect(wavDurationSeconds(wav(10))).toBeCloseTo(10, 5);
+    // A streaming wav (data size 0) has no declared length: estimate from the payload bytes.
+    const streamed = wav(10).slice(0, 44 + 16000);
+    new DataView(streamed.buffer).setUint32(40, 0, true);
+    expect(wavDurationSeconds(streamed)).toBeCloseTo(0.5, 5);
+
+    // Real-world layout (ffmpeg ref_voice_long.wav: PCM 1ch 24000Hz, byteRate 48000,
+    // a 26-byte LIST/INFO chunk between fmt and data, data size 1658880 = 34.56s).
+    // The header alone (first 1MB, data cut off) must still give the full 34.56s —
+    // not 21.84s from the bytes remaining in the head.
+    {
+      const real = new Uint8Array(1658958);
+      const dv = new DataView(real.buffer);
+      const put = (off: number, str: string) => {
+        for (let i = 0; i < str.length; i++) real[off + i] = str.charCodeAt(i);
+      };
+      put(0, 'RIFF');
+      dv.setUint32(4, 1658950, true);
+      put(8, 'WAVE');
+      put(12, 'fmt ');
+      dv.setUint32(16, 16, true);
+      dv.setUint16(20, 1, true);
+      dv.setUint16(22, 1, true);
+      dv.setUint32(24, 24000, true);
+      dv.setUint32(28, 48000, true);
+      dv.setUint16(32, 2, true);
+      dv.setUint16(34, 16, true);
+      put(36, 'LIST');
+      dv.setUint32(40, 26, true);
+      put(44, 'INFOISFT');
+      dv.setUint32(52, 13, true);
+      put(56, 'Lavf61.7.103');
+      put(70, 'data');
+      dv.setUint32(74, 1658880, true);
+      expect(wavDurationSeconds(real)).toBeCloseTo(34.56, 4);
+      // A view with a non-zero byteOffset must read its own bytes (u8.byteOffset in DataView).
+      const shifted = new Uint8Array(real.length + 8);
+      shifted.set(real, 8);
+      expect(wavDurationSeconds(shifted.subarray(8))).toBeCloseTo(34.56, 4);
+      // Only the 1MB head of the file (data cut off at 1MB): what the buffer holds is
+      // ~21.84s of data, and that is all wavDurationSeconds can say (complete=false).
+      // readCloneAudioDuration is the one that must re-read the whole file → 34.56s.
+      expect(wavDurationSeconds(real.slice(0, 1024 * 1024))).toBeCloseTo(21.8437, 3);
+    }
     // Not a wav.
     expect(wavDurationSeconds(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]))).toBe(0);
     expect(wavDurationSeconds(new Uint8Array(0))).toBe(0);
@@ -254,6 +329,87 @@ describe('voice clone pure helpers', () => {
     });
     expect(sec).toBeCloseTo(2.5, 5);
     expect(audioCalls).toBe(0);
+
+    // A 1.6MB WAV (larger than the 1MB header read): the duration must come from the data
+    // header's size (34.56s), not from the 1MB head's truncated remainder (~21.8s). The
+    // default reader slices the blob to the head first — reproduce exactly that.
+    {
+      const dataSize = 1658880; // 34.56s at byteRate 48000
+      const total = 78 + dataSize; // 44-byte fmt + 26-byte LIST + 8-byte data header
+      const full = new Uint8Array(total);
+      const dv = new DataView(full.buffer);
+      const put = (off: number, str: string) => {
+        for (let i = 0; i < str.length; i++) full[off + i] = str.charCodeAt(i);
+      };
+      put(0, 'RIFF');
+      dv.setUint32(4, total - 8, true);
+      put(8, 'WAVE');
+      put(12, 'fmt ');
+      dv.setUint32(16, 16, true);
+      dv.setUint16(20, 1, true);
+      dv.setUint16(22, 1, true);
+      dv.setUint32(24, 24000, true);
+      dv.setUint32(28, 48000, true);
+      dv.setUint16(32, 2, true);
+      dv.setUint16(34, 16, true);
+      put(36, 'LIST');
+      dv.setUint32(40, 26, true);
+      put(44, 'INFOISFT');
+      dv.setUint32(52, 13, true);
+      put(56, 'Lavf61.7.103');
+      put(70, 'data');
+      dv.setUint32(74, dataSize, true);
+      const blob = new Blob([full], { type: 'audio/wav' });
+      let audioCalls2 = 0;
+      const sec2 = await readCloneAudioDuration(blob, {
+        audioDuration: async () => {
+          audioCalls2++;
+          return 0;
+        },
+      });
+      expect(sec2).toBeCloseTo(34.56, 4);
+      expect(audioCalls2).toBe(0);
+      // The reader must not need to pull the whole 10MB budget: the header is enough.
+      const reads: Array<number | undefined> = [];
+      const sec3 = await readCloneAudioDuration(blob, {
+        readBytes: async (b, max) => {
+          reads.push(max);
+          const part = max !== undefined ? b.slice(0, max) : b;
+          return new Uint8Array(await part.arrayBuffer());
+        },
+        audioDuration: async () => 0,
+      });
+      expect(sec3).toBeCloseTo(34.56, 4);
+      // 1st read: the 1MB head (the data chunk does not fit → complete=false); 2nd read:
+      // the whole file (≤10MB), whose complete data header gives 34.56s.
+      expect(reads).toEqual([1024 * 1024, undefined]);
+      // A small WAV with an accurate data header (declared size == real bytes) is measured
+      // from the 1MB head alone: a single read, no full read.
+      const smallReads: Array<number | undefined> = [];
+      const small = new Uint8Array(full.slice(0, 78 + 48000)); // 1.0s at byteRate 48000
+      new DataView(small.buffer).setUint32(74, 48000, true); // data size matches the bytes
+      expect(
+        await readCloneAudioDuration(new Blob([small], { type: 'audio/wav' }), {
+          readBytes: async (b, max) => {
+            smallReads.push(max);
+            const part = max !== undefined ? b.slice(0, max) : b;
+            return new Uint8Array(await part.arrayBuffer());
+          },
+          audioDuration: async () => 0,
+        }),
+      ).toBeCloseTo(1, 3);
+      expect(smallReads).toEqual([1024 * 1024]);
+      // A genuinely truncated file (real file cut to 0.5s while the header still says 34.56s):
+      // after the full read the data is still incomplete → estimate from the real bytes.
+      const cut = blob.slice(0, 78 + 24000);
+      const sec4 = await readCloneAudioDuration(cut, { audioDuration: async () => 0 });
+      expect(sec4).toBeCloseTo(0.5, 3);
+      // A streaming wav (data size 0) beyond the head: full read → estimate from real bytes.
+      const streamed = new Uint8Array(full.slice(0, 78 + 96000)); // 2.0s of samples
+      new DataView(streamed.buffer).setUint32(74, 0, true);
+      const sec5 = await readCloneAudioDuration(new Blob([streamed], { type: 'audio/wav' }), { audioDuration: async () => 0 });
+      expect(sec5).toBeCloseTo(2, 3);
+    }
 
     // Unparseable header (mp3) → <audio> metadata.
     const mp3Sec = await readCloneAudioDuration(new Blob(['x'], { type: 'audio/mpeg' }), {
@@ -399,6 +555,70 @@ describe('useVoiceClone flow (mocked fetch)', () => {
     expect(vc.error.value).toContain('no permission');
   });
 
+  it('deletes a draft clone (no profileId) through DELETE /voice-clone/{jobId}/delete with the inline key fallback', async () => {
+    const calls: Array<{ url: string; method: string; body: any }> = [];
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      calls.push({ url, method: init?.method || 'GET', body });
+      if (url === '/api/system/voice-clone' && init?.method === 'POST') {
+        return jsonResponse({ id: 'vc-draft', profileId: '', name: 'r3b', voiceId: VOICE_ID, status: 'ready', applied: false, source: 'draft', createdAt: '' });
+      }
+      if (url === '/api/system/voice-clone/vc-draft/delete') {
+        return jsonResponse({ deleted: VOICE_ID, source: 'draft', profile: null, profiles: [] });
+      }
+      throw new Error(`unexpected ${init?.method} ${url}`);
+    });
+    const vc = useVoiceClone({ toDataUri: async () => 'data:audio/wav;base64,dGVzdA==' });
+    // Draft start sends source=draft (no profileId) and keeps the job id.
+    const job = await vc.start({ name: 'r3b', file: new Blob(['x'], { type: 'audio/wav' }), durationSeconds: 12 });
+    expect(job?.status).toBe('ready');
+    expect(vc.jobId.value).toBe('vc-draft');
+    expect(calls[0].body.source).toBe('draft');
+    expect(calls[0].body.profileId).toBeUndefined();
+    // Draft delete: jobId + voiceId + inline key/region fallback, no profileId.
+    const res = await vc.remove({ jobId: 'vc-draft', voiceId: VOICE_ID, apiKey: 'sk-draft', ttsApiKey: 'sk-tts', region: 'singapore', filename: 'ref_voice_long.wav' });
+    expect(res?.deleted).toBe(VOICE_ID);
+    expect(res?.source).toBe('draft');
+    expect(calls[1].url).toBe('/api/system/voice-clone/vc-draft/delete');
+    expect(calls[1].method).toBe('POST');
+    expect(calls[1].body).toEqual({ voiceId: VOICE_ID, apiKey: 'sk-draft', ttsApiKey: 'sk-tts', region: 'singapore', filename: 'ref_voice_long.wav' });
+    expect('profileId' in calls[1].body).toBe(false);
+    expect(vc.state.value).toBe('idle');
+    expect(vc.jobGone.value).toBe(false);
+
+    // Without any jobId/voiceId/profileId nothing is called (caller only switches back locally).
+    const before = fetchMock.mock.calls.length;
+    expect(await vc.remove({})).toBeNull();
+    expect(fetchMock.mock.calls.length).toBe(before);
+    expect(vc.error.value).toBe('');
+  });
+
+  it('surfaces a failed draft delete (upstream error) and flags an expired job (404) as jobGone', async () => {
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      void init;
+      if (url.endsWith('/delete')) {
+        return { ok: false, status: 502, json: async () => ({ code: 502, msg: '千问账号侧删除音色失败：HTTP 403 AccessDenied: cannot delete' }) } as unknown as Response;
+      }
+      throw new Error(`unexpected ${url}`);
+    });
+    const vc = useVoiceClone();
+    const failed = await vc.remove({ jobId: 'vc-1', voiceId: VOICE_ID, apiKey: 'sk-draft' });
+    expect(failed).toBeNull();
+    expect(vc.error.value).toContain('cannot delete');
+    expect(vc.state.value).toBe('failed');
+    expect(vc.jobGone.value).toBe(false);
+    // A 404 (job pruned / app restarted) flips jobGone and drops the stale job id.
+    fetchMock.mockImplementation(async () => ({ ok: false, status: 404, json: async () => ({ code: 404, msg: '克隆任务不存在或已过期' }) }) as unknown as Response);
+    const gone = await vc.remove({ jobId: 'vc-expired', voiceId: VOICE_ID });
+    expect(gone).toBeNull();
+    expect(vc.jobGone.value).toBe(true);
+    expect(vc.jobId.value).toBe('');
+    expect(vc.error.value).toContain('过期');
+    // Reset clears the flag for the next clone.
+    vc.reset();
+    expect(vc.jobGone.value).toBe(false);
+  });
+
   it('blocks a clone whose reference audio is known to be too short before calling the API', async () => {
     const vc = useVoiceClone({
       toDataUri: async () => 'data:audio/wav;base64,dGVzdA==',
@@ -435,7 +655,7 @@ describe('useVoiceClone flow (mocked fetch)', () => {
     });
     const vc = useVoiceClone();
     const back = await vc.switchBack('p-1');
-    expect(back?.profile.ttsVoice).toBe('longanyang');
+    expect(back?.profile?.ttsVoice).toBe('longanyang');
     const del = (await vc.remove({ profileId: 'p-1', jobId: 'vc-9', voiceId: VOICE_ID })) as unknown as {
       deleted: string;
       profile: { id: string; ttsVoice: string };
@@ -444,7 +664,7 @@ describe('useVoiceClone flow (mocked fetch)', () => {
     expect(del?.profile.ttsVoice).toBe('longanyang');
     expect(vc.state.value).toBe('idle');
     const forgot = await vc.forget('p-1');
-    expect(forgot?.profile.voiceClone).toBeNull();
+    expect(forgot?.profile?.voiceClone).toBeNull();
     expect(urls).toEqual([
       'POST /api/system/voice-clone/switch-back',
       `POST /api/system/voice-clone/vc-9/delete`,
