@@ -165,7 +165,9 @@ describe('草稿（未保存方案）删除克隆音色要调上游 delete_voice
     // Local switch-back still happens (clone cleared, remembered voice restored).
     expect(draftBranch).toContain('draft.value = switchBackInDraft(draft.value)');
     expect(draftBranch).toContain('draft.value.voiceClone = null');
-    expect(draftBranch).toContain('clone.reset()');
+    // 删除后整个克隆表单复位（不只是 clone.reset()）：cloneStep 的「克隆成功：点「保存」后…」
+    // 必须一起清掉（复测 15aa4e3：克隆卡片没了，提示还留在表单上方）。
+    expect(draftBranch).toContain('resetCloneUi()');
   });
 
   it('上游删除失败 toast 错误；任务过期/找不到上游音色明确提示「仅本地移除，上游音色可能仍在」', () => {
@@ -184,7 +186,7 @@ describe('草稿（未保存方案）删除克隆音色要调上游 delete_voice
     const noClone = removeFn.slice(removeFn.indexOf('if (!vc && !voiceId && !draftJobId) {'));
     const head = noClone.slice(0, noClone.indexOf('return;'));
     expect(head).toContain('draft.value = switchBackInDraft(draft.value)');
-    expect(head).toContain('clone.reset()');
+    expect(head).toContain('resetCloneUi()');
     expect(head).toContain("toast('已换回默认音色', 'success')");
     expect(head).not.toContain('clone.remove(');
   });
@@ -198,10 +200,91 @@ describe('草稿（未保存方案）删除克隆音色要调上游 delete_voice
     expect(reuseFn).toContain("profileId: saved ? savedId : ''");
   });
 
-  it('「换回默认音色」草稿分支只换字段（保留克隆音色，不删上游）', () => {
+  it('「换回默认音色」草稿分支只换字段（保留克隆音色，不删上游），并清掉过期的「克隆成功」提示', () => {
     const switchFn = fn('switchBackToDefaultVoice');
     expect(switchFn).toContain('draft.value = switchBackInDraft(draft.value)');
     expect(switchFn).not.toContain('clone.remove(');
     expect(switchFn).not.toContain('voiceClone = null');
+    const draftTail = switchFn.slice(switchFn.lastIndexOf('draft.value = switchBackInDraft(draft.value)'));
+    expect(draftTail).toContain("cloneStep.value = ''");
+  });
+
+  it('删除克隆音色成功（res.deleted）后不再残留「克隆成功：点「保存」后…」提示（复测 15aa4e3）', () => {
+    // resetCloneUi() 同时清 cloneStep / cloneName / cloneFile —— 克隆卡片消失时提示与表单同生共死。
+    const resetFn = fn('resetCloneUi');
+    expect(resetFn).toContain('clone.reset()');
+    expect(resetFn).toContain("cloneName.value = ''");
+    expect(resetFn).toContain('cloneFile.value = null');
+    expect(resetFn).toContain("cloneStep.value = ''");
+    // 草稿删除路径：先 switchBackInDraft + voiceClone=null，再 resetCloneUi()，之后成功分支只 toast，
+    // 不再写任何 cloneStep（错误分支才写 cloneStep）。
+    const afterReset = removeFn.slice(removeFn.indexOf('resetCloneUi();'));
+    expect(afterReset.indexOf('resetCloneUi();')).toBeGreaterThan(-1);
+    const successBranch = afterReset.slice(afterReset.indexOf('if (!res.deleted)'));
+    const successTail = successBranch.slice(successBranch.indexOf('toast(\'仅本地移除，上游音色可能仍在\''));
+    expect(successTail).toContain("toast('已删除克隆音色并换回默认音色', 'success')");
+    expect(successTail).not.toContain('cloneStep.value =');
+    expect(successTail).not.toContain('克隆成功：');
+    // 成功路径不写 cloneStep；删除后也不再把未保存的草稿 voiceClone 写回（resetCloneUi 只清 UI 状态）。
+    expect(resetFn).not.toContain('voiceClone');
+  });
+
+  it('再次使用已记住的克隆音色也会清掉过期的 cloneStep 提示', () => {
+    expect(reuseFn).toContain("cloneStep.value = ''");
+  });
+
+  it('runClone 草稿成功时才写「克隆成功：点「保存」后该音色才会写入本机方案」', () => {
+    expect(runCloneFn).toContain("cloneStep.value = '克隆成功：点「保存」后该音色才会写入本机方案'");
+  });
+});
+
+// 复测 15aa4e3 备注 a)：草稿态「仅保存」鼠标点不中 / Tab 顺序 测试连接 → 保存并启用（跳过「仅保存」）。
+// 复现核对结论：saving 只在 onSave 里置 true 并在 finally 复位；「仅保存」只绑 :loading="saving"，
+// 没有别的 disabled / v-if / inert / aria-hidden；真实 WebKitGTK 里点「仅保存」可保存（toast 方案已安全保存）、
+// Tab 顺序 测试连接 → 仅保存 → 保存并启用。这里用源码断言把这条防线钉住，防回归。
+describe('编辑器底栏按钮：草稿态「仅保存」在 Tab 顺序里且可点', () => {
+  const footerBlock = template.match(/<div class="editor__footer">[\s\S]*?保存并启用[\s\S]*?<\/div>/)?.[0] ?? '';
+  const onSaveFn = script.match(/async function onSave\([\s\S]*?\n}/)?.[0] ?? '';
+
+  it('底栏按钮顺序：收起 → 测试连接 → 仅保存 → 保存并启用', () => {
+    expect(footerBlock).not.toBe('');
+    const iClose = footerBlock.indexOf('收起');
+    const iTest = footerBlock.indexOf('测试连接');
+    const iSave = footerBlock.indexOf('仅保存');
+    const iSaveRun = footerBlock.indexOf('保存并启用');
+    expect(iClose).toBeGreaterThan(-1);
+    expect(iTest).toBeGreaterThan(iClose);
+    expect(iSave).toBeGreaterThan(iTest);
+    expect(iSaveRun).toBeGreaterThan(iSave);
+  });
+
+  it('「仅保存」只绑 :loading="saving"，没有额外 disabled / v-if / inert / aria-hidden / tabindex=-1', () => {
+    const saveOnly = footerBlock.match(/<AmButton[^>]*@click="onSave\(false\)"[^>]*>/)?.[0] ?? '';
+    expect(saveOnly).toContain(':loading="saving"');
+    expect(saveOnly).not.toContain('disabled');
+    expect(saveOnly).not.toContain('v-if');
+    expect(saveOnly).not.toContain('inert');
+    expect(saveOnly).not.toContain('aria-hidden');
+    expect(saveOnly).not.toContain('tabindex');
+    // 测试连接 disabled 绑的是 testing || saving，不是 saving 残留。
+    const testBtn = footerBlock.match(/<AmButton[^>]*@click="runTest\(\)"[^>]*>/)?.[0] ?? '';
+    expect(testBtn).toContain(':disabled="testing || saving"');
+  });
+
+  it('onSave 在 finally 里复位 saving（异常/成功后两按钮都恢复可点）', () => {
+    expect(onSaveFn).toContain('if (saving.value) return;');
+    expect(onSaveFn).toContain('saving.value = true;');
+    expect(onSaveFn).toMatch(/finally \{\s*saving\.value = false;\s*\}/);
+  });
+});
+
+// 复测 15aa4e3 备注 c)：sticky 底栏（z-index: 4）悬浮在滚动内容上，Tab 聚焦/滚动到视口底部的字段
+// 会落在底栏下面、鼠标点到的是底栏。滚动容器给 scroll-padding-bottom（= 底栏高度 + 余量），
+// 让 Tab 聚焦 / scrollIntoView 把目标停在底栏上方。
+describe('sticky 底栏不挡滚动目标（scroll-padding-bottom）', () => {
+  it('ProvidersView 的 .page__body 滚动容器设置了 scroll-padding-bottom', () => {
+    const style = sfc.split('<style scoped>')[1] ?? '';
+    expect(style).toMatch(/\.page__body\s*\{[^}]*scroll-padding-bottom:\s*96px/);
+    expect(template).toContain('<div class="page__body">');
   });
 });

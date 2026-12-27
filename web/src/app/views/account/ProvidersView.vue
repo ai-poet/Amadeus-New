@@ -419,6 +419,8 @@ async function runClone() {
  * 音色并校验；只有拿不到任何任务/音色记录（草稿还没克隆过）时才仅本地换回。
  * 上游删除失败时本地仍换回原音色并 toast 错误；任务过期/找不到上游音色时明确提示
  * 「仅本地移除，上游音色可能仍在」。
+ * 草稿删除/换回后 cloneStep 与克隆表单一并复位（resetCloneUi），不再残留
+ * 「克隆成功：点「保存」后该音色才会写入本机方案」这类过期提示（复测 15aa4e3）。
  */
 async function removeCloneVoice() {
   const saved = draft.value.id ? savedProfileForDraft.value : null;
@@ -448,7 +450,7 @@ async function removeCloneVoice() {
   if (!vc && !voiceId && !draftJobId) {
     // 草稿上没有任何克隆记录（还没克隆过）：只本地换回默认。
     draft.value = switchBackInDraft(draft.value);
-    clone.reset();
+    resetCloneUi();
     toast('已换回默认音色', 'success');
     return;
   }
@@ -465,14 +467,17 @@ async function removeCloneVoice() {
   const jobGone = clone.jobGone.value;
   draft.value = switchBackInDraft(draft.value);
   draft.value.voiceClone = null;
-  clone.reset();
+  // 克隆表单（名字 / 参考音频 / 进度提示）整体复位：cloneStep 里的「克隆成功：点「保存」后…」
+  // 与克隆卡片同生共死，删除后不能还留在表单上方。只清界面状态，不回写 draft.voiceClone。
+  resetCloneUi();
   if (!res) {
     if (jobGone) {
       cloneStep.value = '克隆任务已过期：仅本地移除，上游音色可能仍在';
       toast('克隆任务已过期：仅本地移除，上游音色可能仍在', 'error', 6000);
       return;
     }
-    // 上游删除失败：本地已换回原音色，按服务端返回的明确错误 toast。
+    // 上游删除失败：本地已换回原音色，按服务端返回的明确错误 toast，并把错误留在克隆区。
+    cloneStep.value = errMsg || '千问账号侧删除音色失败';
     toast(errMsg || '千问账号侧删除音色失败', 'error', 5000);
     return;
   }
@@ -481,6 +486,7 @@ async function removeCloneVoice() {
     toast('仅本地移除，上游音色可能仍在', 'error', 6000);
     return;
   }
+  // 上游音色已删干净：cloneStep 已由 resetCloneUi() 清空，这里不再留任何克隆成功提示。
   toast('已删除克隆音色并换回默认音色', 'success');
 }
 
@@ -499,6 +505,8 @@ async function switchBackToDefaultVoice() {
     return;
   }
   draft.value = switchBackInDraft(draft.value);
+  // 换回默认音色后「克隆成功：点「保存」后…」的提示已不成立（克隆音色仍记住，可再切回）。
+  cloneStep.value = '';
   toast('已换回默认音色', 'success');
 }
 
@@ -511,6 +519,7 @@ function reuseClonedVoice() {
   const savedId = draft.value.id || '';
   const saved = !!savedId && profiles.value.some((p) => p.id === savedId);
   syncDraftWithClone({ id: jobId, profileId: saved ? savedId : '', voiceId: vc.voiceId, name: vc.name });
+  cloneStep.value = '';
   toast(`已切换到${cloneDisplayName(vc)}`, 'success');
 }
 
@@ -1624,6 +1633,12 @@ function kindIcon(kind: ProviderKind) {
    这里给整个编辑器卡片放开裁剪（圆角由卡片自身背景保留）。 */
 .editor-card { overflow: visible; }
 .editor-card :deep(.card__body) { overflow: visible; }
+
+/* 底栏 sticky 贴底（z-index: 4）悬浮在滚动内容之上：滚到/聚焦到视口底部的字段会被它盖住
+   （复测「克隆我的音色」等按钮鼠标点不中、Tab 后焦点落在底栏下面）。给滚动容器一个等于
+   底栏高度（65px + 阴影 + 余量）的滚动内边距，scrollIntoView / Tab 聚焦滚动都会把目标
+   停在底栏上方，而不是滚进底栏下面。 */
+.page__body { scroll-padding-bottom: 96px; }
 
 .active-card__top {
   display: flex;
