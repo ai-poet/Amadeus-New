@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -47,21 +48,28 @@ type reminderStarter interface {
 }
 
 type bootedRuntime struct {
-	srv         *appserver.Server
-	url         string
-	initJS      string
-	scopeHost   *ScopeHost
-	sysHost     *shellSystemHost
-	reminderSvc *system.ReminderService
-	reminders   reminderStarter
-	mcpClient   *mcp.Client
-	providers   *config.ProviderManager
-	webFS       fs.FS
+	srv                *appserver.Server
+	url                string
+	initJS             string
+	scopeHost          *ScopeHost
+	sysHost            *shellSystemHost
+	reminderSvc        *system.ReminderService
+	reminderBubbleHost *reminderBubbleHost
+	reminders          reminderStarter
+	mcpClient          *mcp.Client
+	providers          *config.ProviderManager
+	webFS              fs.FS
+	petBubbleStatePath string
+	agentNameFn        func() string
+	petBubbles         *petBubbleScheduler
 }
 
 func (b *bootedRuntime) close() {
 	if b == nil {
 		return
+	}
+	if b.petBubbles != nil {
+		b.petBubbles.Close()
 	}
 	if b.srv != nil {
 		if err := b.srv.Close(); err != nil {
@@ -150,11 +158,29 @@ func bootEmbeddedRuntime(
 	var onRemChanged func([]system.Reminder)
 	var onRemFailed func(string)
 
+	agentNameFn := func() string {
+		if cfg, err := provider.GetUserConfigWithContext(context.Background(), config.UserConfigRequest{DeviceID: "amadeus-nsgo", AgentID: "local"}); err == nil {
+			if name := strings.TrimSpace(cfg.RoleName); name != "" {
+				return name
+			}
+		}
+		return config.DefaultRole().Name
+	}
+
+	petBubbleStatePath := "~/.amadeus/pet-bubbles.json"
+	if defaultRemindersPath != "" {
+		petBubbleStatePath = filepath.Join(filepath.Dir(defaultRemindersPath), "pet-bubbles.json")
+	} else if resolvedCfg, rErr := provider.ResolvedPath(); rErr == nil && resolvedCfg != "" {
+		petBubbleStatePath = filepath.Join(filepath.Dir(resolvedCfg), "pet-bubbles.json")
+	}
+
 	reminderHost := host.NewReminderHost(scopeHost)
+	bubbleHost := newReminderBubbleHost(reminderHost, stageHub)
 	boot := prepareReminders(ctx, reminderBootOptions{
 		provider:           provider,
-		host:               reminderBubbleHost{Host: reminderHost, hub: stageHub},
+		host:               bubbleHost,
 		defaultPersistPath: defaultRemindersPath,
+		agentName:          agentNameFn,
 		onChange: func(list []system.Reminder) {
 			log.Printf("amadeus-nsgo: reminders updated (total=%d)", len(list))
 			if onRemChanged != nil {
@@ -325,29 +351,105 @@ func bootEmbeddedRuntime(
 	}
 
 	return &bootedRuntime{
-		srv:         srv,
-		url:         srv.URL,
-		initJS:      initJS,
-		scopeHost:   scopeHost,
-		sysHost:     sysHost,
-		reminderSvc: reminderSvc,
-		reminders:   boot.starter,
-		mcpClient:   mcpClient,
-		providers:   providerMgr,
-		webFS:       webFS,
+		srv:                srv,
+		url:                srv.URL,
+		initJS:             initJS,
+		scopeHost:          scopeHost,
+		sysHost:            sysHost,
+		reminderSvc:        reminderSvc,
+		reminderBubbleHost: bubbleHost,
+		reminders:          boot.starter,
+		mcpClient:          mcpClient,
+		providers:          providerMgr,
+		webFS:              webFS,
+		petBubbleStatePath: petBubbleStatePath,
+		agentNameFn:        agentNameFn,
 	}, nil
 }
 
 type reminderBubbleHost struct {
 	system.Host
 	hub *StageStateHub
+
+	mu     sync.Mutex
+	recent map[string]system.Notification
 }
 
-func (r reminderBubbleHost) Notify(n system.Notification) error {
+func newReminderBubbleHost(h system.Host, hub *StageStateHub) *reminderBubbleHost {
+	return &reminderBubbleHost{
+		Host:   h,
+		hub:    hub,
+		recent: make(map[string]system.Notification),
+	}
+}
+
+func (r *reminderBubbleHost) Notify(n system.Notification) error {
+	if strings.HasPrefix(n.ID, "amadeus:reminder:") {
+		remID := strings.TrimSpace(strings.TrimPrefix(n.ID, "amadeus:reminder:"))
+		if remID != "" {
+			r.mu.Lock()
+			if len(r.recent) >= 64 {
+				clear(r.recent)
+			}
+			r.recent[remID] = n
+			r.mu.Unlock()
+		}
+	}
 	if r.hub != nil {
 		r.hub.SetReminderBubble(n.Title, n.Body)
 	}
 	return r.Host.Notify(n)
+}
+
+func (r *reminderBubbleHost) Lookup(remID string) (title, body string, ok bool) {
+	if r == nil || remID == "" {
+		return "", "", false
+	}
+	r.mu.Lock()
+	n, found := r.recent[remID]
+	r.mu.Unlock()
+	if !found {
+		return "", "", false
+	}
+	return n.Title, n.Body, true
+}
+
+type notificationPressAction struct {
+	Handled       bool
+	Path          string
+	ReminderID    string
+	ReminderTitle string
+	ReminderBody  string
+}
+
+// resolveNotificationPress maps a clicked OS notification ID to its target
+// in-app route and reminder copy. Known reminders open the stage ("/") and
+// surface the reminder message via stage_hub; unknown/deleted reminders fall
+// back to "/reminders".
+func resolveNotificationPress(id string, lookup func(remID string) (title, body string, ok bool)) notificationPressAction {
+	if !strings.HasPrefix(id, "amadeus:reminder:") {
+		return notificationPressAction{}
+	}
+	remID := strings.TrimSpace(strings.TrimPrefix(id, "amadeus:reminder:"))
+	if remID == "" {
+		return notificationPressAction{Handled: true, Path: "/reminders"}
+	}
+	if lookup != nil {
+		if title, body, ok := lookup(remID); ok && (strings.TrimSpace(title) != "" || strings.TrimSpace(body) != "") {
+			return notificationPressAction{
+				Handled:       true,
+				Path:          "/",
+				ReminderID:    remID,
+				ReminderTitle: title,
+				ReminderBody:  body,
+			}
+		}
+	}
+	return notificationPressAction{
+		Handled:    true,
+		Path:       "/reminders",
+		ReminderID: remID,
+	}
 }
 
 // makeApp builds the five-platform NSGo App callback mounting the embedded Vue
@@ -375,15 +477,52 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			nav.send(ref)
 		}
 
+		var ownedRT atomic.Pointer[bootedRuntime]
+
 		showWindow := attachPlatformChrome(cx, opts.NoTray, navigateTo, func() {
 			emitEvent("app.backButton", map[string]any{"source": "android"})
 		}, &trayOK)
 
 		cx.OnNotificationPress(func(id string) {
-			if strings.HasPrefix(id, "amadeus:reminder:") {
-				showWindow()
-				navigateTo("/reminders")
+			lookup := func(remID string) (string, string, bool) {
+				if rt := ownedRT.Load(); rt != nil {
+					if rt.reminderBubbleHost != nil {
+						if title, body, ok := rt.reminderBubbleHost.Lookup(remID); ok {
+							return title, body, true
+						}
+					}
+					if rt.reminderSvc != nil {
+						if rem, ok := rt.reminderSvc.Get(remID); ok {
+							voiceOn := true
+							if rt.sysHost != nil {
+								voiceOn = rt.sysHost.currentCaps().Fun.NotifyVoice.Enabled
+							}
+							agentName := ""
+							if rt.agentNameFn != nil {
+								agentName = rt.agentNameFn()
+							}
+							t, b := system.FormatReminderNotification(rem, voiceOn, agentName)
+							return t, b, true
+						}
+					}
+				}
+				return "", "", false
 			}
+			act := resolveNotificationPress(id, lookup)
+			if !act.Handled {
+				return
+			}
+			showWindow()
+			if act.Path == "/" {
+				text := stageHub.SetReminderBubble(act.ReminderTitle, act.ReminderBody)
+				emitEvent("reminder.stageNotice", map[string]any{
+					"id":    act.ReminderID,
+					"title": act.ReminderTitle,
+					"body":  act.ReminderBody,
+					"text":  text,
+				})
+			}
+			navigateTo(act.Path)
 		})
 
 		// Push native lifecycle, network, and soft-keyboard changes to the page.
@@ -560,7 +699,6 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 		keychainStore := cx.Secrets()
 		petSupported := platformPetSupported(cx)
 
-		var ownedRT atomic.Pointer[bootedRuntime]
 		cx.Cleanup(func() {
 			if rt := ownedRT.Swap(nil); rt != nil {
 				rt.close()

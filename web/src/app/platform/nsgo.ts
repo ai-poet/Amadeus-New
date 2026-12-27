@@ -38,6 +38,7 @@ export interface NsgoStageSyncPayload {
   pose?: string;
   speaking?: boolean;
   recording?: boolean;
+  inCall?: boolean;
   mouthLevel?: number;
   subtitle?: string;
   connection?: string;
@@ -71,6 +72,8 @@ export interface NsgoHotKeyCap {
   combination: string;
   enabled: boolean;
   state: 'registered' | 'taken' | 'pending' | 'unsupported' | 'disabled' | string;
+  /** Platform fires the combination but another app registered it first (still works, shared). */
+  sharedCombination?: boolean;
 }
 
 export interface NsgoPickedFile {
@@ -125,6 +128,22 @@ export interface SystemReminder {
   nextAt?: string;
   deliveryStatus?: 'delivered' | 'failed' | string;
   deliveryError?: string;
+}
+
+export interface NsgoFunCap {
+  petBubbles: {
+    enabled: boolean;
+    quietHours: string;
+    maxPerDay: number;
+    intervalMinMinutes: number;
+    intervalMaxMinutes: number;
+    nextAt?: string;
+    lastFired?: Record<string, string>;
+    firedToday?: number;
+  };
+  notifyVoice: {
+    enabled: boolean;
+  };
 }
 
 export interface SystemCapabilitiesSnapshot {
@@ -189,6 +208,7 @@ export interface SystemCapabilitiesSnapshot {
       reason?: string;
     };
     hotkeys?: NsgoHotKeyCap[];
+    fun?: NsgoFunCap;
   };
   permissions?: Record<string, string>;
 }

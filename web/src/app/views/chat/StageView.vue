@@ -35,10 +35,13 @@ import { MEDIA_UNAVAILABLE, mediaEntryDisabled, mediaInputsAvailable } from '@/a
 import { onBackButton } from '@/app/platform/navigation';
 import { isNsgoHost } from '@/app/platform/nsgo';
 import {
+  clearStageReminderNotice,
   createStageSyncBridge,
+  dialogFocusSeq,
   isImagePickedFile,
   onDroppedFiles,
   readDroppedFile,
+  stageReminderNotice,
 } from '@/app/platform/nsgoDesktopBridge';
 import { activeBackendState } from '@/app/platform/nsgoProviders';
 import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
@@ -191,6 +194,42 @@ async function selectSkin(id: SkinId) {
 const draft = ref('');
 const previewSrc = ref('');
 const fieldEl = ref<HTMLTextAreaElement | null>(null);
+const guestGateEl = ref<HTMLButtonElement | null>(null);
+
+async function focusStageInput() {
+  await nextTick();
+  if (showDualRine.value && rinePanelRef.value) {
+    rinePanelRef.value.focusInput();
+    return;
+  }
+  if (isGuest.value) {
+    guestGateEl.value?.focus();
+    return;
+  }
+  fieldEl.value?.focus();
+}
+
+watch(dialogFocusSeq, (seq) => {
+  if (seq > 0) void focusStageInput();
+});
+
+let reminderHideTimer: ReturnType<typeof setTimeout> | null = null;
+watch(
+  stageReminderNotice,
+  (notice) => {
+    if (reminderHideTimer !== null) {
+      clearTimeout(reminderHideTimer);
+      reminderHideTimer = null;
+    }
+    if (notice) {
+      reminderHideTimer = setTimeout(() => {
+        reminderHideTimer = null;
+        clearStageReminderNotice();
+      }, 20_000);
+    }
+  },
+  { immediate: true },
+);
 
 const singing = computed(() => isSingingEmotion(chat.emotion));
 const reducedMotion = prefersReducedMotion();
@@ -443,9 +482,16 @@ onMounted(async () => {
   if (result.bootError && !isGuest.value && !chat.hasVisibleAssistant) {
     void chat.hydrateLocalSessionLog();
   }
+  if (dialogFocusSeq.value > 0) {
+    void focusStageInput();
+  }
 });
 
 onBeforeUnmount(() => {
+  if (reminderHideTimer !== null) {
+    clearTimeout(reminderHideTimer);
+    reminderHideTimer = null;
+  }
   cancelLonerPress();
   guestRunner.stop();
   closeGuestLogin();
@@ -465,6 +511,7 @@ function send() {
   }
   const t = draft.value.trim();
   if (!t || !chat.isConnected) return;
+  clearStageReminderNotice();
   if (chat.speaking || chat.awaitingReply) chat.abort();
   chat.sendText(t);
   draft.value = '';
@@ -747,6 +794,31 @@ function cancelLonerPress(e?: PointerEvent) {
       </button>
     </div>
 
+    <!-- 点提醒通知唤起后的舞台提醒气泡（双栏/单栏均可见，保留 /reminders 兜底入口） -->
+    <div v-if="stageReminderNotice" class="stage__reminder" role="status" aria-live="polite">
+      <div class="stage__reminder-head">
+        <span class="stage__who">{{ stageReminderNotice.title || device.agentName || '牧濑红莉栖' }} · 提醒</span>
+        <div class="stage__reminder-acts">
+          <button
+            type="button"
+            class="stage__reminder-link"
+            @click="clearStageReminderNotice(); router.push({ name: 'reminders' })"
+          >
+            全部提醒
+          </button>
+          <button
+            type="button"
+            class="stage__reminder-close"
+            aria-label="关闭提醒提示"
+            @click="clearStageReminderNotice()"
+          >
+            <X :size="13" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+      <p class="stage__reminder-text">{{ stageReminderNotice.text }}</p>
+    </div>
+
     <!-- 字幕条：宽屏双栏展开 RINE 时保留精简字幕或隐藏重复输入框 -->
     <div v-if="!showDualRine && (subtitle || waitingCaret)" class="stage__subtitle">
       <div class="stage__who">{{ device.agentName }}</div>
@@ -820,6 +892,7 @@ function cancelLonerPress(e?: PointerEvent) {
       <!-- 访客交互栅栏：点输入框/发图/发送或键盘输入时弹出登录弹窗 -->
       <button
         v-if="isGuest"
+        ref="guestGateEl"
         type="button"
         class="stage__input-gate"
         aria-label="登录后开始对话"
@@ -1273,6 +1346,57 @@ function cancelLonerPress(e?: PointerEvent) {
   font-family: var(--font-mono);
   font-size: 10px;
   color: var(--crimson);
+}
+
+.stage__reminder {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  margin: 0 16px 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--line-gold);
+  border-radius: var(--r-card);
+  background: rgba(18, 14, 24, 0.92);
+  box-shadow: var(--glow-card);
+}
+.stage__reminder-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.stage__reminder-head .stage__who {
+  margin-bottom: 0;
+}
+.stage__reminder-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.stage__reminder-link {
+  padding: 2px 7px;
+  border: 1px solid var(--line-gold);
+  border-radius: var(--r-chip);
+  font-size: 10px;
+  color: var(--gold);
+  cursor: pointer;
+}
+.stage__reminder-close {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.stage__reminder-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--text-hi);
+  word-break: break-word;
 }
 
 /**

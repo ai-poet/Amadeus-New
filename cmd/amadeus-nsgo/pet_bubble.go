@@ -1,0 +1,655 @@
+package main
+
+import (
+	"encoding/json"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ai-poet/amadeus-system-new/core/config"
+)
+
+type petBubbleSlot string
+
+const (
+	petSlotMorning petBubbleSlot = "morning"
+	petSlotNoon    petBubbleSlot = "noon"
+	petSlotLate    petBubbleSlot = "late"
+	petSlotDay     petBubbleSlot = "day"
+
+	petBubbleShowDuration = 4 * time.Second
+	petBubbleBusyRetry    = 30 * time.Minute
+)
+
+// Built-in Kurisu-voiced time-aware lines (each <= 40 runes, not user-editable).
+var builtinPetBubbleQuotes = map[petBubbleSlot][]string{
+	petSlotMorning: {
+		"早安…醒了就先去喝杯水，别一早就盯着屏幕发呆。",
+		"早上好。今天实验计划排好了吗？可别拖到下午。",
+		"才、才不是特意等你起床的，只是刚好系统自检完了。",
+		"新的一天开始了，记得吃早饭，低血糖会拉低判断力的。",
+		"早安。状态恢复正常的话，今天也请多指教了，助手。",
+	},
+	petSlotNoon: {
+		"到午休时间了，别拿咖啡当午饭，去吃点正经东西。",
+		"中午了哦。就算实验再忙，也得让大脑休息十五分钟吧？",
+		"午安…顺便问一句，今天有喝 Dr Pepper 吗？",
+		"已经过十二点了。别总坐着不动，起来活动一下肩膀。",
+	},
+	petSlotLate: {
+		"都这么晚了还不睡？熬夜会让海马体记忆巩固效率大跌的。",
+		"已经深夜了…再不休息，明天我可不管你的黑眼圈。",
+		"喂，还不打算收工吗？至少喝口温水再继续吧。",
+		"深夜档的清醒都是错觉，差不多该去睡了，笨蛋。",
+	},
+	petSlotDay: {
+		"盯了这么久屏幕，偶尔也眨眨眼、看看远处吧。",
+		"实验进展顺利吗？卡壳的话，直接喊我出来聊聊也行。",
+		"哼，我只是例行检查一下你有没有在偷懒而已。",
+		"稍微伸个懒腰吧，保持同一个姿势太久对颈椎不好。",
+		"El Psy Kongroo…咳，没什么，只是确认你还在。",
+	},
+}
+
+func petBubbleEmotionForSlot(slot petBubbleSlot) string {
+	switch slot {
+	case petSlotMorning, petSlotDay:
+		return "happy"
+	case petSlotLate:
+		return "shy"
+	default:
+		return "normal"
+	}
+}
+
+// petBubbleSlotAt maps a local timestamp to its time-of-day slot:
+//   - morning: 07:00–09:00
+//   - noon:    12:00–13:00
+//   - late:    23:00–02:00
+//   - day:     all other hours
+func petBubbleSlotAt(t time.Time) petBubbleSlot {
+	m := t.Hour()*60 + t.Minute()
+	switch {
+	case m >= 7*60 && m < 9*60:
+		return petSlotMorning
+	case m >= 12*60 && m < 13*60:
+		return petSlotNoon
+	case m >= 23*60 || m < 2*60:
+		return petSlotLate
+	default:
+		return petSlotDay
+	}
+}
+
+func isFixedPetBubbleSlot(slot petBubbleSlot) bool {
+	return slot == petSlotMorning || slot == petSlotNoon || slot == petSlotLate
+}
+
+// petBubbleSlotDateKey returns the logical date ("YYYY-MM-DD") that owns this
+// slot occurrence. For the cross-midnight late slot (23:00–02:00), times in
+// 00:00–01:59 belong to the previous day (the day that 23:00 started), so a
+// single night never fires twice across midnight.
+func petBubbleSlotDateKey(slot petBubbleSlot, t time.Time) string {
+	if slot == petSlotLate && t.Hour() < 2 {
+		return t.AddDate(0, 0, -1).Format("2006-01-02")
+	}
+	return t.Format("2006-01-02")
+}
+
+func isInQuietHours(t time.Time, quietHours string) bool {
+	sm, em, ok := config.ParseQuietHours(quietHours)
+	if !ok {
+		sm, em = 0, 7*60
+	}
+	if sm == em {
+		return false
+	}
+	m := t.Hour()*60 + t.Minute()
+	if sm < em {
+		return m >= sm && m < em
+	}
+	return m >= sm || m < em
+}
+
+func nextQuietHoursEnd(t time.Time, quietHours string) time.Time {
+	if !isInQuietHours(t, quietHours) {
+		return t
+	}
+	_, em, ok := config.ParseQuietHours(quietHours)
+	if !ok {
+		em = 7 * 60
+	}
+	y, mo, d := t.Date()
+	end := time.Date(y, mo, d, em/60, em%60, 0, 0, t.Location())
+	if !end.After(t) {
+		end = end.AddDate(0, 0, 1)
+	}
+	return end
+}
+
+func nextMidnight(t time.Time) time.Time {
+	y, mo, d := t.Date()
+	return time.Date(y, mo, d, 0, 0, 0, 0, t.Location()).AddDate(0, 0, 1)
+}
+
+func fixedWindowEnd(slot petBubbleSlot, t time.Time) time.Time {
+	y, mo, d := t.Date()
+	loc := t.Location()
+	switch slot {
+	case petSlotMorning:
+		return time.Date(y, mo, d, 9, 0, 0, 0, loc)
+	case petSlotNoon:
+		return time.Date(y, mo, d, 13, 0, 0, 0, loc)
+	case petSlotLate:
+		end := time.Date(y, mo, d, 2, 0, 0, 0, loc)
+		if t.Hour() >= 23 {
+			end = end.AddDate(0, 0, 1)
+		}
+		return end
+	default:
+		return t
+	}
+}
+
+// pickPetBubbleQuote randomly picks a quote from slot's built-in table without
+// repeating lastText when more than one candidate exists.
+func pickPetBubbleQuote(slot petBubbleSlot, lastText string, intN func(int) int) string {
+	quotes := builtinPetBubbleQuotes[slot]
+	if len(quotes) == 0 {
+		return ""
+	}
+	if len(quotes) == 1 {
+		return quotes[0]
+	}
+	if intN == nil {
+		intN = rand.IntN
+	}
+	candidates := make([]string, 0, len(quotes))
+	for _, q := range quotes {
+		if q != lastText {
+			candidates = append(candidates, q)
+		}
+	}
+	if len(candidates) == 0 {
+		candidates = quotes
+	}
+	idx := intN(len(candidates))
+	if idx < 0 || idx >= len(candidates) {
+		idx = 0
+	}
+	return candidates[idx]
+}
+
+type petBubbleState struct {
+	LastFired map[string]string `json:"lastFired,omitempty"`
+	LastText  map[string]string `json:"lastText,omitempty"`
+	DayCount  int               `json:"dayCount,omitempty"`
+	CountDate string            `json:"countDate,omitempty"`
+	NextAt    string            `json:"nextAt,omitempty"`
+}
+
+type petBubbleRuntimeStatus struct {
+	NextAt     string
+	LastFired  map[string]string
+	FiredToday int
+}
+
+type petBubbleOptions struct {
+	StatePath    string
+	Config       func() config.PetBubblesConfig
+	Busy         func() bool
+	Show         func(text, emotion string, dur time.Duration)
+	Now          func() time.Time
+	After        func(d time.Duration, fn func()) (stop func())
+	IntN         func(n int) int
+	InitialDelay time.Duration
+	OnLog        func(format string, args ...any)
+}
+
+// petBubbleScheduler schedules time-aware desktop pet bubbles using a single
+// timer and persists per-slot lastFired / daily counts so restarts do not
+// duplicate greetings.
+type petBubbleScheduler struct {
+	statePath    string
+	configFn     func() config.PetBubblesConfig
+	busyFn       func() bool
+	showFn       func(text, emotion string, dur time.Duration)
+	nowFn        func() time.Time
+	afterFn      func(d time.Duration, fn func()) (stop func())
+	intN         func(n int) int
+	initialDelay time.Duration
+	onLog        func(format string, args ...any)
+
+	mu       sync.Mutex
+	state    petBubbleState
+	loaded   bool
+	started  bool
+	closed   bool
+	timerGen uint64
+	stopFn   func()
+}
+
+func newPetBubbleScheduler(opts petBubbleOptions) *petBubbleScheduler {
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	afterFn := opts.After
+	if afterFn == nil {
+		afterFn = func(d time.Duration, fn func()) func() {
+			t := time.AfterFunc(d, fn)
+			return func() { t.Stop() }
+		}
+	}
+	intN := opts.IntN
+	if intN == nil {
+		intN = rand.IntN
+	}
+	return &petBubbleScheduler{
+		statePath:    strings.TrimSpace(opts.StatePath),
+		configFn:     opts.Config,
+		busyFn:       opts.Busy,
+		showFn:       opts.Show,
+		nowFn:        nowFn,
+		afterFn:      afterFn,
+		intN:         intN,
+		initialDelay: opts.InitialDelay,
+		onLog:        opts.OnLog,
+		state: petBubbleState{
+			LastFired: make(map[string]string),
+			LastText:  make(map[string]string),
+		},
+	}
+}
+
+func (s *petBubbleScheduler) currentConfig() config.PetBubblesConfig {
+	def := config.DefaultSystemCapabilities()
+	if s.configFn == nil {
+		return def.Fun.PetBubbles
+	}
+	sc := def
+	sc.Fun.PetBubbles = s.configFn()
+	return sc.Normalized().Fun.PetBubbles
+}
+
+func (s *petBubbleScheduler) resolvedPath() (string, error) {
+	p := strings.TrimSpace(s.statePath)
+	if p == "" {
+		return "", nil
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		if p == "~" {
+			return home, nil
+		}
+		return filepath.Join(home, p[2:]), nil
+	}
+	return p, nil
+}
+
+func (s *petBubbleScheduler) Load() error {
+	path, err := s.resolvedPath()
+	if err != nil || path == "" {
+		s.mu.Lock()
+		s.loaded = true
+		s.mu.Unlock()
+		return err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			s.mu.Lock()
+			s.loaded = true
+			s.mu.Unlock()
+			return nil
+		}
+		return err
+	}
+	var st petBubbleState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		if s.onLog != nil {
+			s.onLog("amadeus-nsgo: pet bubble state parse warning (resetting): %v", err)
+		}
+		s.mu.Lock()
+		s.loaded = true
+		s.mu.Unlock()
+		return nil
+	}
+	if st.LastFired == nil {
+		st.LastFired = make(map[string]string)
+	}
+	if st.LastText == nil {
+		st.LastText = make(map[string]string)
+	}
+	s.mu.Lock()
+	s.state = st
+	s.loaded = true
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *petBubbleScheduler) persistLocked() {
+	path, err := s.resolvedPath()
+	if err != nil || path == "" {
+		return
+	}
+	encoded, err := json.MarshalIndent(s.state, "", "  ")
+	if err != nil {
+		return
+	}
+	encoded = append(encoded, '\n')
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(dir, ".pet-bubbles-*")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if _, err := tmp.Write(encoded); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		return
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return
+	}
+	cleanup = false
+}
+
+func (s *petBubbleScheduler) Start() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	needLoad := !s.loaded
+	s.mu.Unlock()
+
+	if needLoad {
+		if err := s.Load(); err != nil && s.onLog != nil {
+			s.onLog("amadeus-nsgo: pet bubble state load warning: %v", err)
+		}
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.started = true
+	s.scheduleInitialLocked()
+	s.mu.Unlock()
+}
+
+// ReloadConfig reapplies Fun.PetBubbles configuration live without restarting.
+func (s *petBubbleScheduler) ReloadConfig() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || !s.started {
+		return
+	}
+	s.stopTimerLocked()
+	cfg := s.currentConfig()
+	if !cfg.Enabled {
+		s.state.NextAt = ""
+		s.persistLocked()
+		return
+	}
+	s.scheduleInitialLocked()
+}
+
+func (s *petBubbleScheduler) Close() {
+	s.mu.Lock()
+	s.closed = true
+	s.started = false
+	s.stopTimerLocked()
+	s.mu.Unlock()
+}
+
+func (s *petBubbleScheduler) Snapshot() petBubbleRuntimeStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.nowFn()
+	today := now.Format("2006-01-02")
+	firedToday := s.state.DayCount
+	if s.state.CountDate != today {
+		firedToday = 0
+	}
+	lf := make(map[string]string, len(s.state.LastFired))
+	for k, v := range s.state.LastFired {
+		lf[k] = v
+	}
+	return petBubbleRuntimeStatus{
+		NextAt:     s.state.NextAt,
+		LastFired:  lf,
+		FiredToday: firedToday,
+	}
+}
+
+func (s *petBubbleScheduler) stopTimerLocked() {
+	s.timerGen++
+	if s.stopFn != nil {
+		s.stopFn()
+		s.stopFn = nil
+	}
+}
+
+func (s *petBubbleScheduler) armAtLocked(now, target time.Time) {
+	s.stopTimerLocked()
+	delay := target.Sub(now)
+	if delay < 0 {
+		delay = 0
+	}
+	s.state.NextAt = target.Format(time.RFC3339)
+	s.persistLocked()
+	gen := s.timerGen
+	s.stopFn = s.afterFn(delay, func() {
+		s.onTimer(gen)
+	})
+}
+
+func (s *petBubbleScheduler) rollDayCountLocked(now time.Time) {
+	today := now.Format("2006-01-02")
+	if s.state.CountDate != today {
+		s.state.CountDate = today
+		s.state.DayCount = 0
+	}
+}
+
+func (s *petBubbleScheduler) randomInterval(cfg config.PetBubblesConfig) time.Duration {
+	minM := cfg.IntervalMinMinutes
+	maxM := cfg.IntervalMaxMinutes
+	if minM <= 0 {
+		minM = 120
+	}
+	if maxM < minM {
+		maxM = minM
+	}
+	if maxM == minM {
+		return time.Duration(minM) * time.Minute
+	}
+	span := maxM - minM + 1
+	return time.Duration(minM+s.intN(span)) * time.Minute
+}
+
+func (s *petBubbleScheduler) nextUnfiredFixedWindowStartLocked(after time.Time) time.Time {
+	y, mo, d := after.Date()
+	loc := after.Location()
+	type windowDef struct {
+		hour int
+		slot petBubbleSlot
+	}
+	defs := []windowDef{
+		{hour: 7, slot: petSlotMorning},
+		{hour: 12, slot: petSlotNoon},
+		{hour: 23, slot: petSlotLate},
+	}
+	var best time.Time
+	for dayOff := 0; dayOff <= 1; dayOff++ {
+		for _, def := range defs {
+			cand := time.Date(y, mo, d+dayOff, def.hour, 0, 0, 0, loc)
+			if !cand.After(after) {
+				continue
+			}
+			slotDate := petBubbleSlotDateKey(def.slot, cand)
+			if s.state.LastFired[string(def.slot)] == slotDate {
+				continue
+			}
+			if best.IsZero() || cand.Before(best) {
+				best = cand
+			}
+		}
+	}
+	return best
+}
+
+func (s *petBubbleScheduler) clampCandidateLocked(cand time.Time, cfg config.PetBubblesConfig) time.Time {
+	for range 4 {
+		if isInQuietHours(cand, cfg.QuietHours) {
+			cand = nextQuietHoursEnd(cand, cfg.QuietHours)
+			continue
+		}
+		slot := petBubbleSlotAt(cand)
+		if isFixedPetBubbleSlot(slot) && s.state.LastFired[string(slot)] == petBubbleSlotDateKey(slot, cand) {
+			end := fixedWindowEnd(slot, cand)
+			if end.After(cand) {
+				cand = end
+				continue
+			}
+		}
+		break
+	}
+	return cand
+}
+
+func (s *petBubbleScheduler) computeNextWakeLocked(now time.Time, cfg config.PetBubblesConfig) time.Time {
+	if s.state.DayCount >= cfg.MaxPerDay {
+		return s.clampCandidateLocked(nextMidnight(now), cfg)
+	}
+	cand := now.Add(s.randomInterval(cfg))
+	if nextWin := s.nextUnfiredFixedWindowStartLocked(now); !nextWin.IsZero() && nextWin.Before(cand) {
+		cand = nextWin
+	}
+	return s.clampCandidateLocked(cand, cfg)
+}
+
+func (s *petBubbleScheduler) scheduleInitialLocked() {
+	cfg := s.currentConfig()
+	if !cfg.Enabled {
+		s.state.NextAt = ""
+		s.persistLocked()
+		return
+	}
+	now := s.nowFn()
+	s.rollDayCountLocked(now)
+
+	if isInQuietHours(now, cfg.QuietHours) {
+		s.armAtLocked(now, s.clampCandidateLocked(nextQuietHoursEnd(now, cfg.QuietHours), cfg))
+		return
+	}
+	if s.state.DayCount >= cfg.MaxPerDay {
+		s.armAtLocked(now, s.clampCandidateLocked(nextMidnight(now), cfg))
+		return
+	}
+
+	slot := petBubbleSlotAt(now)
+	if isFixedPetBubbleSlot(slot) && s.state.LastFired[string(slot)] != petBubbleSlotDateKey(slot, now) {
+		s.armAtLocked(now, now.Add(s.initialDelay))
+		return
+	}
+
+	// Reuse a persisted future nextAt across restarts when it still lies within
+	// the configured interval and before the next unfired fixed window.
+	if s.state.NextAt != "" {
+		if saved, err := time.Parse(time.RFC3339, s.state.NextAt); err == nil && saved.After(now) {
+			maxAllowed := now.Add(time.Duration(cfg.IntervalMaxMinutes) * time.Minute)
+			nextWin := s.nextUnfiredFixedWindowStartLocked(now)
+			if !saved.After(maxAllowed) && (nextWin.IsZero() || !saved.After(nextWin)) {
+				s.armAtLocked(now, s.clampCandidateLocked(saved, cfg))
+				return
+			}
+		}
+	}
+
+	s.armAtLocked(now, s.computeNextWakeLocked(now, cfg))
+}
+
+func (s *petBubbleScheduler) onTimer(gen uint64) {
+	// Check busy status outside s.mu to keep lock ordering clean.
+	busy := s.busyFn != nil && s.busyFn()
+
+	var emitText, emitEmotion string
+
+	s.mu.Lock()
+	if s.closed || !s.started || gen != s.timerGen {
+		s.mu.Unlock()
+		return
+	}
+	cfg := s.currentConfig()
+	if !cfg.Enabled {
+		s.state.NextAt = ""
+		s.persistLocked()
+		s.mu.Unlock()
+		return
+	}
+
+	now := s.nowFn()
+	s.rollDayCountLocked(now)
+
+	switch {
+	case isInQuietHours(now, cfg.QuietHours):
+		s.armAtLocked(now, s.clampCandidateLocked(nextQuietHoursEnd(now, cfg.QuietHours), cfg))
+	case s.state.DayCount >= cfg.MaxPerDay:
+		s.armAtLocked(now, s.clampCandidateLocked(nextMidnight(now), cfg))
+	case busy:
+		retryAt := s.clampCandidateLocked(now.Add(petBubbleBusyRetry), cfg)
+		s.armAtLocked(now, retryAt)
+	default:
+		slot := petBubbleSlotAt(now)
+		slotDate := petBubbleSlotDateKey(slot, now)
+		if isFixedPetBubbleSlot(slot) && s.state.LastFired[string(slot)] == slotDate {
+			afterWin := fixedWindowEnd(slot, now)
+			if !afterWin.After(now) {
+				afterWin = now.Add(time.Minute)
+			}
+			s.armAtLocked(now, s.clampCandidateLocked(afterWin, cfg))
+		} else {
+			emitText = pickPetBubbleQuote(slot, s.state.LastText[string(slot)], s.intN)
+			emitEmotion = petBubbleEmotionForSlot(slot)
+			if emitText != "" {
+				if isFixedPetBubbleSlot(slot) {
+					s.state.LastFired[string(slot)] = slotDate
+				}
+				s.state.LastText[string(slot)] = emitText
+				s.state.DayCount++
+			}
+			s.armAtLocked(now, s.computeNextWakeLocked(now, cfg))
+		}
+	}
+	showFn := s.showFn
+	s.mu.Unlock()
+
+	if emitText != "" && showFn != nil {
+		showFn(emitText, emitEmotion, petBubbleShowDuration)
+	}
+}

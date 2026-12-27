@@ -29,5 +29,11 @@ describe('platform/nsgoSystem', () => {
     expect(toggleCapabilityPatch('inputControl.enabled', false)).toEqual({
       inputControl: { enabled: false },
     });
+    expect(toggleCapabilityPatch('fun.petBubbles.enabled', false)).toEqual({
+      fun: { petBubbles: { enabled: false } },
+    });
+    expect(toggleCapabilityPatch('fun.notifyVoice.enabled', true)).toEqual({
+      fun: { notifyVoice: { enabled: true } },
+    });
   });
 });

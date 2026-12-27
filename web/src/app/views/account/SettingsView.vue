@@ -273,6 +273,12 @@ function logout() {
                 chevron
                 @click="router.push({ name: 'providers' })"
               />
+              <AmListRow
+                title="系统能力与桌宠"
+                desc="桌宠定时冒泡、全局快捷键、提醒口吻与内置 MCP"
+                chevron
+                @click="router.push({ name: 'system' })"
+              />
               <AmListRow v-if="showAndroidKeepAlive" title="后台保活" desc="锁屏后继续听（录音走前台服务）">
                 <AmSwitch :model-value="prefs.keepAlive" label="后台保活" @update:model-value="(v) => save({ keepAlive: v })" />
               </AmListRow>

@@ -43,6 +43,20 @@ const snapshot = ref<SystemCapabilitiesSnapshot | null>(null);
 const petStatus = ref<NsgoPetStatus | null>(null);
 const petSaving = ref(false);
 const hotkeySaving = ref('');
+const editingHotKeyId = ref('');
+const editingHotKeyCombo = ref('');
+const hotkeyNotice = ref<Record<string, string>>({});
+
+const bubbleQuietHours = ref('00:00-07:00');
+const bubbleMaxPerDay = ref(6);
+const bubbleSaving = ref(false);
+
+function syncFunFields(snap: SystemCapabilitiesSnapshot | null) {
+  const pb = snap?.capabilities.fun?.petBubbles;
+  if (!pb) return;
+  bubbleQuietHours.value = pb.quietHours || '00:00-07:00';
+  bubbleMaxPerDay.value = pb.maxPerDay || 6;
+}
 
 function hotkeyStateLabel(state: string): string {
   switch (state) {
@@ -55,9 +69,23 @@ function hotkeyStateLabel(state: string): string {
     case 'disabled':
       return '已关闭';
     default:
-      return '当前会话不支持';
+      return '当前平台不支持';
   }
 }
+
+const hasUnsupportedHotKey = computed(() =>
+  Boolean(snapshot.value?.capabilities.hotkeys?.some((hk) => hk.enabled && hk.state === 'unsupported')),
+);
+const hasTakenHotKey = computed(() =>
+  Boolean(snapshot.value?.capabilities.hotkeys?.some((hk) => hk.enabled && hk.state === 'taken')),
+);
+const hasSharedHotKey = computed(() =>
+  Boolean(
+    snapshot.value?.capabilities.hotkeys?.some(
+      (hk) => hk.enabled && hk.state === 'registered' && hk.sharedCombination,
+    ),
+  ),
+);
 
 function hotkeyStateTone(state: string): 'success' | 'danger' | 'gold' | 'neutral' {
   switch (state) {
@@ -109,13 +137,85 @@ async function updatePet(patch: {
 async function toggleHotKey(hk: NsgoHotKeyCap, enabled: boolean) {
   if (hotkeySaving.value) return;
   hotkeySaving.value = hk.id;
+  hotkeyNotice.value = { ...hotkeyNotice.value, [hk.id]: '' };
   try {
     await nsgoCall('hotkeys.update', { id: hk.id, enabled });
     await load();
   } catch (e) {
-    toast(e instanceof Error ? e.message : '更新全局热键失败', 'error');
+    const msg = e instanceof Error ? e.message : '更新全局热键失败';
+    hotkeyNotice.value = { ...hotkeyNotice.value, [hk.id]: msg };
+    toast(msg, 'error');
+    await load();
   } finally {
     hotkeySaving.value = '';
+  }
+}
+
+function startEditHotKey(hk: NsgoHotKeyCap) {
+  editingHotKeyId.value = hk.id;
+  editingHotKeyCombo.value = hk.combination;
+  hotkeyNotice.value = { ...hotkeyNotice.value, [hk.id]: '' };
+}
+
+function cancelEditHotKey() {
+  editingHotKeyId.value = '';
+  editingHotKeyCombo.value = '';
+}
+
+async function saveHotKeyCombination(hk: NsgoHotKeyCap) {
+  const combo = editingHotKeyCombo.value.trim();
+  if (!combo) {
+    toast('请输入快捷键组合，例如 ctrl+shift+a', 'info');
+    return;
+  }
+  if (hotkeySaving.value) return;
+  hotkeySaving.value = hk.id;
+  hotkeyNotice.value = { ...hotkeyNotice.value, [hk.id]: '' };
+  try {
+    await nsgoCall('hotkeys.update', { id: hk.id, combination: combo });
+    editingHotKeyId.value = '';
+    editingHotKeyCombo.value = '';
+    toast('全局快捷键已更新', 'success');
+    await load();
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '更新全局热键失败';
+    hotkeyNotice.value = { ...hotkeyNotice.value, [hk.id]: msg };
+    toast(msg, 'error', 4000);
+    await load();
+  } finally {
+    hotkeySaving.value = '';
+  }
+}
+
+async function savePetBubblesSettings() {
+  if (!supported || bubbleSaving.value) return;
+  const quietHours = bubbleQuietHours.value.trim();
+  const maxPerDay = Math.trunc(Number(bubbleMaxPerDay.value));
+  if (!/^\d{2}:\d{2}-\d{2}:\d{2}$/.test(quietHours)) {
+    toast('免打扰时段格式须为 HH:MM-HH:MM（如 00:00-07:00）', 'error');
+    return;
+  }
+  if (!Number.isFinite(maxPerDay) || maxPerDay < 1 || maxPerDay > 50) {
+    toast('每日冒泡上限须在 1 到 50 之间', 'error');
+    return;
+  }
+  bubbleSaving.value = true;
+  try {
+    snapshot.value = await updateSystemCapabilities({
+      fun: {
+        petBubbles: {
+          quietHours,
+          maxPerDay,
+        },
+      },
+    });
+    syncFunFields(snapshot.value);
+    toast('桌宠冒泡设置已保存', 'success');
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '保存桌宠冒泡设置失败', 'error');
+    await load();
+  } finally {
+    bubbleSaving.value = false;
   }
 }
 
@@ -145,7 +245,10 @@ async function load() {
   loading.value = true;
   try {
     const snap = await fetchSystemCapabilities();
-    if (seq === loadSeq) snapshot.value = snap;
+    if (seq === loadSeq) {
+      snapshot.value = snap;
+      syncFunFields(snap);
+    }
     await refreshPetStatus();
   } catch (e) {
     if (seq === loadSeq) toast(e instanceof Error ? e.message : '读取系统能力失败', 'error');
@@ -164,6 +267,7 @@ async function toggle(key: SystemCapabilityToggleKey, value: boolean) {
   saving.value = true;
   try {
     snapshot.value = await updateSystemCapabilities(toggleCapabilityPatch(key, value));
+    syncFunFields(snapshot.value);
   } catch (e) {
     toast(e instanceof Error ? e.message : '保存开关失败', 'error');
     await load();
@@ -313,24 +417,128 @@ onUnmounted(() => {
               @update:model-value="(v) => updatePet({ clickThroughLocked: v })"
             />
           </AmListRow>
+          <template v-if="snapshot.capabilities.fun">
+            <div class="sub-divider" />
+            <AmListRow
+              bare
+              title="定时冒泡（时间感知）"
+              :desc="`清晨/午间/深夜问候 + 白天每 ${snapshot.capabilities.fun.petBubbles.intervalMinMinutes}–${snapshot.capabilities.fun.petBubbles.intervalMaxMinutes} 分钟随机一句`"
+            >
+              <AmSwitch
+                :model-value="snapshot.capabilities.fun.petBubbles.enabled"
+                label="桌宠定时冒泡开关"
+                :disabled="saving"
+                @update:model-value="toggle('fun.petBubbles.enabled', $event)"
+              />
+            </AmListRow>
+            <div class="bubble-cfg">
+              <label class="bubble-cfg__field">
+                <span>免打扰时段（本机时区）</span>
+                <input
+                  v-model="bubbleQuietHours"
+                  type="text"
+                  class="bubble-cfg__input num"
+                  placeholder="00:00-07:00"
+                  aria-label="桌宠冒泡免打扰时段"
+                  :disabled="bubbleSaving"
+                  @keydown.enter="savePetBubblesSettings"
+                />
+              </label>
+              <label class="bubble-cfg__field bubble-cfg__field--num">
+                <span>每日上限</span>
+                <input
+                  v-model.number="bubbleMaxPerDay"
+                  type="number"
+                  min="1"
+                  max="50"
+                  class="bubble-cfg__input num"
+                  aria-label="桌宠每日冒泡上限"
+                  :disabled="bubbleSaving"
+                  @keydown.enter="savePetBubblesSettings"
+                />
+              </label>
+              <AmButton
+                size="sm"
+                variant="outline"
+                :disabled="bubbleSaving"
+                @click="savePetBubblesSettings"
+              >
+                保存
+              </AmButton>
+            </div>
+            <p class="meta-sub num" style="margin-top: 8px; margin-bottom: 0">
+              今日已冒泡 {{ snapshot.capabilities.fun.petBubbles.firedToday ?? 0 }} / {{ snapshot.capabilities.fun.petBubbles.maxPerDay }} 次 · 通话/播报中自动延后 30 分钟
+            </p>
+          </template>
         </AmCard>
 
         <AmCard v-if="isDesktop && snapshot.capabilities.hotkeys?.length" class="card">
           <h2 class="section__title">全局快捷键</h2>
-          <div v-for="hk in snapshot.capabilities.hotkeys" :key="hk.id" class="perm-item">
-            <div class="perm-item__info">
-              <span class="perm-item__name">{{ hk.label }}</span>
-              <kbd class="kbd num">{{ hk.combination }}</kbd>
+          <p v-if="hasUnsupportedHotKey" class="meta-sub">
+            当前平台或桌面会话不支持全局快捷键，快捷键不会在后台生效。
+          </p>
+          <p v-else-if="hasTakenHotKey" class="meta-sub">
+            部分热键组合被系统或其他应用占用，可点击「修改」更换组合。
+          </p>
+          <p v-else-if="hasSharedHotKey" class="meta-sub">
+            部分组合（如 ctrl+alt+方向键/字母）同时被桌面环境占用，按键时两边都会响应；可在「修改」里换成普通组合。
+          </p>
+          <div v-for="hk in snapshot.capabilities.hotkeys" :key="hk.id" class="perm-item perm-item--stack">
+            <div class="perm-item__row">
+              <div class="perm-item__info">
+                <span class="perm-item__name">{{ hk.label }}</span>
+                <kbd class="kbd num">{{ hk.combination }}</kbd>
+              </div>
+              <div class="perm-item__acts">
+                <AmBadge :tone="hotkeyStateTone(hk.state)">{{ hotkeyStateLabel(hk.state) }}</AmBadge>
+                <AmButton
+                  v-if="editingHotKeyId !== hk.id"
+                  size="sm"
+                  variant="ghost"
+                  :disabled="hotkeySaving === hk.id"
+                  @click="startEditHotKey(hk)"
+                >
+                  修改
+                </AmButton>
+                <AmSwitch
+                  :model-value="hk.enabled"
+                  :label="`启用 ${hk.label}`"
+                  :disabled="hotkeySaving === hk.id"
+                  @update:model-value="(v) => toggleHotKey(hk, v)"
+                />
+              </div>
             </div>
-            <div class="perm-item__acts">
-              <AmBadge :tone="hotkeyStateTone(hk.state)">{{ hotkeyStateLabel(hk.state) }}</AmBadge>
-              <AmSwitch
-                :model-value="hk.enabled"
-                :label="`启用 ${hk.label}`"
+            <div v-if="editingHotKeyId === hk.id" class="hk-edit">
+              <input
+                v-model="editingHotKeyCombo"
+                type="text"
+                class="bubble-cfg__input num"
+                placeholder="例如 ctrl+shift+a"
+                :aria-label="`${hk.label} 快捷键组合`"
                 :disabled="hotkeySaving === hk.id"
-                @update:model-value="(v) => toggleHotKey(hk, v)"
+                @keydown.enter="saveHotKeyCombination(hk)"
+                @keydown.escape="cancelEditHotKey"
               />
+              <AmButton
+                size="sm"
+                variant="outline"
+                :disabled="hotkeySaving === hk.id"
+                @click="saveHotKeyCombination(hk)"
+              >
+                保存
+              </AmButton>
+              <AmButton
+                size="sm"
+                variant="ghost"
+                :disabled="hotkeySaving === hk.id"
+                @click="cancelEditHotKey"
+              >
+                取消
+              </AmButton>
             </div>
+            <p v-if="hotkeyNotice[hk.id]" class="hk-notice" role="alert">
+              {{ hotkeyNotice[hk.id] }}
+            </p>
           </div>
         </AmCard>
 
@@ -363,6 +571,19 @@ onUnmounted(() => {
               label="提醒提示音开关"
               :disabled="saving"
               @update:model-value="toggle('reminders.sound', $event)"
+            />
+          </AmListRow>
+          <AmListRow
+            v-if="snapshot.capabilities.fun"
+            bare
+            title="红莉栖口吻通知"
+            desc="到点提醒以她的口吻通知你，关闭后恢复通用文案"
+          >
+            <AmSwitch
+              :model-value="snapshot.capabilities.fun.notifyVoice.enabled"
+              label="红莉栖口吻通知开关"
+              :disabled="saving"
+              @update:model-value="toggle('fun.notifyVoice.enabled', $event)"
             />
           </AmListRow>
           <AmListRow
@@ -450,5 +671,67 @@ onUnmounted(() => {
   font-size: 11px;
   line-height: 1.4;
   color: var(--gold);
+}
+.sub-divider {
+  height: 1px;
+  margin: 8px 0 4px;
+  background: var(--line);
+}
+.bubble-cfg {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+.bubble-cfg__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 130px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-2);
+}
+.bubble-cfg__field--num {
+  flex: 0 0 78px;
+}
+.bubble-cfg__input {
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-badge);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+.bubble-cfg__input:focus {
+  border-color: var(--gold);
+  outline: none;
+}
+.perm-item--stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.perm-item__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.hk-edit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.hk-notice {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--crimson);
 }
 </style>

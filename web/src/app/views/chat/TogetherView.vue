@@ -3,7 +3,7 @@ import { Camera, CameraOff, Mic, MicOff, PhoneOff, SwitchCamera, X } from 'lucid
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
-import { isNsgoHost, nsgoCall } from '@/app/platform/nsgo';
+import { isNsgoHost, nsgoCall, syncStageState } from '@/app/platform/nsgo';
 import { useAmDeviceStore } from '@/app/stores/device';
 import { AmStatusBar } from '@/app/components/am';
 import ChatMarkdown from '@/app/components/chat/ChatMarkdown.vue';
@@ -223,6 +223,7 @@ function tick() {
 
 function setCallKeepAwake(on: boolean) {
   if (isNsgoHost()) void nsgoCall('keepAwake', { on }).catch(() => {});
+  if (isNsgoHost()) syncStageState({ inCall: on });
 }
 
 onMounted(() => {

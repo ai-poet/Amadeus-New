@@ -195,15 +195,16 @@ type AndroidHostBackend interface {
 
 // StageStatePayload carries throttled stage/pet sync fields posted by the frontend.
 type StageStatePayload struct {
-	Skin        string  `json:"skin,omitempty"`
-	Expression  string  `json:"expression,omitempty"`
-	Pose        string  `json:"pose,omitempty"`
-	Speaking    *bool   `json:"speaking,omitempty"`
-	Recording   *bool   `json:"recording,omitempty"`
+	Skin        string   `json:"skin,omitempty"`
+	Expression  string   `json:"expression,omitempty"`
+	Pose        string   `json:"pose,omitempty"`
+	Speaking    *bool    `json:"speaking,omitempty"`
+	Recording   *bool    `json:"recording,omitempty"`
+	InCall      *bool    `json:"inCall,omitempty"`
 	MouthLevel  *float32 `json:"mouthLevel,omitempty"`
-	Subtitle    *string `json:"subtitle,omitempty"`
-	Connection  string  `json:"connection,omitempty"`
-	BackendName string  `json:"backendName,omitempty"`
+	Subtitle    *string  `json:"subtitle,omitempty"`
+	Connection  string   `json:"connection,omitempty"`
+	BackendName string   `json:"backendName,omitempty"`
 }
 
 // StageSyncBackend is an optional Backend extension for syncing main-window
@@ -411,7 +412,7 @@ func isStickyEvent(event string) bool {
 
 func isQueueableEvent(event string) bool {
 	switch event {
-	case "amadeusIncomingCall", "reminder.deliveryFailed", "file.dropped", "pet.quickAction":
+	case "amadeusIncomingCall", "reminder.deliveryFailed", "reminder.stageNotice", "file.dropped", "pet.quickAction", "dialog.focusInput":
 		return true
 	default:
 		return false

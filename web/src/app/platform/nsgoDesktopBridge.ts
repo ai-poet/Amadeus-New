@@ -14,6 +14,42 @@ export interface PetQuickActionPayload {
   skin?: string;
 }
 
+export interface StageReminderNotice {
+  id?: string;
+  title?: string;
+  body: string;
+  text: string;
+  at: number;
+}
+
+export const stageReminderNotice = ref<StageReminderNotice | null>(null);
+export const dialogFocusSeq = ref(0);
+
+export function setStageReminderNotice(payload: {
+  id?: string;
+  title?: string;
+  body?: string;
+  text?: string;
+}): void {
+  const text = (payload.text || payload.body || payload.title || '').trim();
+  if (!text) return;
+  stageReminderNotice.value = {
+    id: payload.id,
+    title: payload.title?.trim() || undefined,
+    body: payload.body?.trim() || text,
+    text,
+    at: Date.now(),
+  };
+}
+
+export function clearStageReminderNotice(): void {
+  stageReminderNotice.value = null;
+}
+
+export function requestDialogInputFocus(): void {
+  dialogFocusSeq.value += 1;
+}
+
 export const fileDragActive = ref(false);
 
 const droppedListeners = new Set<(files: NsgoPickedFile[]) => void>();

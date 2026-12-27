@@ -4,11 +4,15 @@ package main
 
 import (
 	"encoding/json"
+	"log"
 	"sync/atomic"
+	"time"
 
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
+
+	"github.com/ai-poet/amadeus-system-new/core/config"
 )
 
 const windowFrameStorageKey = "desktop.window.frame.v2"
@@ -135,7 +139,38 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 		desktopPetTrayHooks.isPetClickLock.Store(&lockFn)
 	}
 
-	menuMgr := setupDesktopMenuAndHotKeys(cx, petCtrl, showWindow, navigateTo)
+	if petCtrl != nil && rt.sysHost != nil {
+		sched := newPetBubbleScheduler(petBubbleOptions{
+			StatePath: rt.petBubbleStatePath,
+			Config: func() config.PetBubblesConfig {
+				return rt.sysHost.currentCaps().Fun.PetBubbles
+			},
+			Busy: func() bool {
+				if hub == nil {
+					return false
+				}
+				snap := hub.Snapshot()
+				return snap.Speaking || snap.Recording || snap.InCall
+			},
+			Show: func(text, emotion string, dur time.Duration) {
+				petCtrl.showLocalBubbleWithEmotion(text, emotion, dur)
+			},
+			InitialDelay: 3 * time.Second,
+			OnLog:        log.Printf,
+		})
+		rt.petBubbles = sched
+		rt.sysHost.petBubbleState = sched.Snapshot
+		rt.sysHost.onFunChanged = sched.ReloadConfig
+		go sched.Start()
+	}
+
+	var onHKState func()
+	if rt.sysHost != nil {
+		onHKState = func() {
+			rt.sysHost.emit("system.capabilities", map[string]any{"changed": true})
+		}
+	}
+	menuMgr := setupDesktopMenuAndHotKeys(cx, petCtrl, showWindow, navigateTo, emitEvent, onHKState)
 	if rt.scopeHost != nil && menuMgr != nil {
 		rt.scopeHost.SetHotKeyController(menuMgr.UpdateHotKey)
 	}

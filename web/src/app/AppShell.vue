@@ -16,6 +16,8 @@ import { isNsgoHost, onNsgoEvent, signalBridgeReady } from '@/app/platform/nsgo'
 import {
   attachNsgoFileDropBridge,
   fileDragActive,
+  requestDialogInputFocus,
+  setStageReminderNotice,
   type PetQuickActionPayload,
 } from '@/app/platform/nsgoDesktopBridge';
 import {
@@ -112,6 +114,28 @@ onMounted(() => {
         if (now - lastFailedToastAt < 10_000) return;
         lastFailedToastAt = now;
         toast('有一条提醒的通知没能弹出，请检查系统通知设置', 'error', 5000);
+      }),
+    );
+
+    cleanups.push(
+      onNsgoEvent<{ id?: string; title?: string; body?: string; text?: string }>('reminder.stageNotice', (ev) => {
+        if (!ev || typeof ev !== 'object') return;
+        setStageReminderNotice(ev);
+        if (route.name !== 'chat') {
+          void router.push({ name: 'chat' });
+        }
+      }),
+    );
+
+    cleanups.push(
+      onNsgoEvent('dialog.focusInput', () => {
+        if (route.name !== 'chat' && route.name !== 'history') {
+          void router.push({ name: 'chat' }).then(() => {
+            requestDialogInputFocus();
+          });
+          return;
+        }
+        requestDialogInputFocus();
       }),
     );
 

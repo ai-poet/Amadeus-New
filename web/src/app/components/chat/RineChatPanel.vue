@@ -16,6 +16,7 @@ import { clockOf, dayOf } from '@/app/platform/format';
 import { unwrapPaged } from '@/app/platform/http';
 import { prepareChatImage } from '@/app/platform/image';
 import {
+  dialogFocusSeq,
   isImagePickedFile,
   onDroppedFiles,
   readDroppedFile,
@@ -419,6 +420,7 @@ function newDay(i: number): boolean {
 
 const draft = ref('');
 const pendingImage = ref('');
+const inputEl = ref<HTMLInputElement | null>(null);
 const { fileInput, processing, selectImage, openImagePicker, onPaste } = useChatImage((dataUrl) => {
   pendingImage.value = dataUrl;
 });
@@ -426,7 +428,16 @@ const { fileInput, processing, selectImage, openImagePicker, onPaste } = useChat
 function setPendingImage(dataUrl: string) {
   pendingImage.value = dataUrl;
 }
-defineExpose({ setPendingImage });
+function focusInput() {
+  inputEl.value?.focus();
+}
+defineExpose({ setPendingImage, focusInput });
+
+watch(dialogFocusSeq, (seq) => {
+  if (!props.embedded && seq > 0) {
+    void nextTick(() => focusInput());
+  }
+});
 
 let offDrop: (() => void) | null = null;
 
@@ -642,6 +653,7 @@ async function clearAll() {
         <ImageIcon :size="18" aria-hidden="true" />
       </button>
       <input
+        ref="inputEl"
         v-model="draft"
         class="rine__field"
         aria-label="消息内容"

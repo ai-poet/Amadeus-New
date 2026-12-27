@@ -5,8 +5,10 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -15,6 +17,17 @@ import (
 )
 
 const hotkeysStorageKey = "desktop.hotkeys.v1"
+
+const hotKeyRebindTimeout = 2 * time.Second
+
+var (
+	// ErrHotKeyTaken indicates the requested combination is already held by
+	// another shortcut or application; the previous combination is preserved.
+	ErrHotKeyTaken = errors.New("快捷键组合已被占用，已保留原组合")
+	// ErrHotKeyUnsupported indicates the platform/session cannot register this
+	// global shortcut; the previous combination is preserved.
+	ErrHotKeyUnsupported = errors.New("当前平台或会话不支持该全局快捷键")
+)
 
 type hotKeyPref struct {
 	ID          string `json:"id"`
@@ -37,7 +50,45 @@ func defaultHotKeyPrefs() []hotKeyPref {
 			Combination: "alt+shift+p",
 			Enabled:     true,
 		},
+		{
+			ID:          "summon_dialog",
+			Label:       "唤起她并聚焦输入框",
+			Combination: "ctrl+shift+a",
+			Enabled:     true,
+		},
 	}
+}
+
+// hotKeyCombinationShared reports whether combination belongs to the family of
+// combinations that GNOME and KDE (and several desktop helpers) bind by default
+// for system actions such as focus/launch. On Windows and X11 both the desktop
+// and the app still receive the press, so the shortcut works (NSGo reports it
+// as registered); the UI only warns that the key press is shared.
+func hotKeyCombinationShared(raw string) bool {
+	norm := normalizeHotKeyCombination(raw)
+	switch norm {
+	case "ctrl+alt+left", "ctrl+alt+right", "ctrl+alt+up", "ctrl+alt+down",
+		"ctrl+alt+home", "ctrl+alt+pageup", "ctrl+alt+pagedown",
+		"ctrl+alt+l", "ctrl+alt+delete", "ctrl+alt+t", "ctrl+alt+d",
+		"super+d", "super+l", "super+l+shift", "super+tab", "super+left", "super+right":
+		return true
+	}
+	if strings.HasPrefix(norm, "super+") && len(norm) == len("super+")+1 && norm[len("super+")] >= '0' && norm[len("super+")] <= '9' {
+		return true
+	}
+	return false
+}
+
+func normalizeHotKeyCombination(raw string) string {
+	parts := strings.Split(strings.TrimSpace(raw), "+")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		t := strings.ToLower(strings.TrimSpace(p))
+		if t != "" {
+			out = append(out, t)
+		}
+	}
+	return strings.Join(out, "+")
 }
 
 type desktopPetActions interface {
@@ -49,31 +100,57 @@ type desktopPetActions interface {
 	Status() host.PetStatus
 }
 
-type desktopMenuManager struct {
-	cx         *core.Scope
-	pet        desktopPetActions
-	showWindow func()
-	navigateTo func(string)
-	prefsSig   *core.Signal[[]hotKeyPref]
-
-	mu     sync.RWMutex
-	prefs  []hotKeyPref
-	states map[string]string
+type rebindAttempt struct {
+	id             string
+	oldCombination string
+	newCombination string
+	oldEnabled     bool
+	oldState       string
+	seq            uint64
+	resultCh       chan string
 }
 
-func setupDesktopMenuAndHotKeys(cx *core.Scope, pet desktopPetActions, showWindow func(), navigateTo func(string)) *desktopMenuManager {
+type desktopMenuManager struct {
+	cx             *core.Scope
+	pet            desktopPetActions
+	showWindow     func()
+	navigateTo     func(string)
+	emitEvent      func(string, any)
+	onStateChanged func()
+	prefsSig       *core.Signal[[]hotKeyPref]
+
+	mu            sync.RWMutex
+	prefs         []hotKeyPref
+	states        map[string]string
+	shared        map[string]bool
+	pendingRebind map[string]*rebindAttempt
+	rebindSeq     uint64
+}
+
+func setupDesktopMenuAndHotKeys(
+	cx *core.Scope,
+	pet desktopPetActions,
+	showWindow func(),
+	navigateTo func(string),
+	emitEvent func(string, any),
+	onStateChanged func(),
+) *desktopMenuManager {
 	if cx == nil {
 		return nil
 	}
 	initial := loadHotKeyPrefs(cx)
 	mgr := &desktopMenuManager{
-		cx:         cx,
-		pet:        pet,
-		showWindow: showWindow,
-		navigateTo: navigateTo,
-		prefsSig:   core.NewSignalFunc(cx, append([]hotKeyPref(nil), initial...), nil),
-		prefs:      initial,
-		states:     make(map[string]string),
+		cx:             cx,
+		pet:            pet,
+		showWindow:     showWindow,
+		navigateTo:     navigateTo,
+		emitEvent:      emitEvent,
+		onStateChanged: onStateChanged,
+		prefsSig:       core.NewSignalFunc(cx, append([]hotKeyPref(nil), initial...), nil),
+		prefs:          initial,
+		states:         make(map[string]string),
+		shared:         make(map[string]bool),
+		pendingRebind:  make(map[string]*rebindAttempt),
 	}
 	mgr.installMenu()
 	mgr.bindHotKeysEffect()
@@ -229,6 +306,7 @@ func (m *desktopMenuManager) bindHotKeysEffect() {
 		curPrefs := m.prefsSig.Get()
 		m.mu.Lock()
 		m.states = make(map[string]string, len(curPrefs))
+		m.shared = make(map[string]bool, len(curPrefs))
 		for _, p := range curPrefs {
 			if !p.Enabled || strings.TrimSpace(p.Combination) == "" {
 				m.states[p.ID] = "disabled"
@@ -261,24 +339,95 @@ func (m *desktopMenuManager) bindHotKeysEffect() {
 						_ = m.pet.Toggle()
 					}
 				}
+			case "summon_dialog":
+				action = func() {
+					// Non-disruptive: if the main window is already active and
+					// visible in the foreground, only focus the chat input.
+					alreadyFront := false
+					if m.cx != nil && !m.cx.Disposed() {
+						w := m.cx.MainWindow()
+						alreadyFront = m.cx.Env().Lifecycle() == core.LifecycleActive && (w == nil || w.Visible())
+					}
+					if !alreadyFront && m.showWindow != nil {
+						m.showWindow()
+					}
+					if m.emitEvent != nil {
+						m.emitEvent("dialog.focusInput", map[string]any{
+							"source": "hotkey",
+							"id":     "summon_dialog",
+						})
+					}
+				}
 			default:
 				continue
 			}
 			hk := desktop.RegisterHotKey(m.cx, p.Combination, action)
 			if hk == nil {
-				m.mu.Lock()
-				m.states[p.ID] = "unsupported"
-				m.mu.Unlock()
+				m.handleHotKeyState(p.ID, p.Combination, "unsupported")
 				continue
 			}
 			m.cx.Effect(func() {
 				st := mapHotKeyState(hk.State())
-				m.mu.Lock()
-				m.states[p.ID] = st
-				m.mu.Unlock()
+				m.handleHotKeyState(p.ID, p.Combination, st)
 			})
 		}
 	})
+}
+
+func (m *desktopMenuManager) handleHotKeyState(id, combination, st string) {
+	var rollbackCopy []hotKeyPref
+	var notifyChanged bool
+
+	m.mu.Lock()
+	prevState := m.states[id]
+	m.states[id] = st
+	m.shared[id] = st == "registered" && hotKeyCombinationShared(combination)
+	if prevState != st {
+		notifyChanged = true
+	}
+	if st != "pending" {
+		if att, ok := m.pendingRebind[id]; ok && att.newCombination == combination {
+			delete(m.pendingRebind, id)
+			switch st {
+			case "registered":
+				m.savePrefsLocked()
+				select {
+				case att.resultCh <- "registered":
+				default:
+				}
+			case "taken", "unsupported":
+				// Preserve the old combination without crashing.
+				for i := range m.prefs {
+					if m.prefs[i].ID == id {
+						m.prefs[i].Combination = att.oldCombination
+						m.prefs[i].Enabled = att.oldEnabled
+						break
+					}
+				}
+				m.savePrefsLocked()
+				if st == "taken" || att.oldState == "registered" || !att.oldEnabled {
+					rollbackCopy = append([]hotKeyPref(nil), m.prefs...)
+				}
+				select {
+				case att.resultCh <- st:
+				default:
+				}
+			}
+		}
+	}
+	onChanged := m.onStateChanged
+	m.mu.Unlock()
+
+	if len(rollbackCopy) > 0 && m.cx != nil && !m.cx.Disposed() {
+		m.cx.Post(func() {
+			if !m.cx.Disposed() {
+				m.prefsSig.Set(rollbackCopy)
+			}
+		})
+	}
+	if notifyChanged && onChanged != nil && st != "pending" {
+		onChanged()
+	}
 }
 
 func mapHotKeyState(st desktop.HotKeyState) string {
@@ -303,19 +452,18 @@ func (m *desktopMenuManager) Capabilities() []host.HotKeyCap {
 	out := make([]host.HotKeyCap, 0, len(m.prefs))
 	for _, p := range m.prefs {
 		st := m.states[p.ID]
-		if st == "" {
-			if p.Enabled {
-				st = "pending"
-			} else {
-				st = "disabled"
-			}
+		if !p.Enabled || strings.TrimSpace(p.Combination) == "" {
+			st = "disabled"
+		} else if st == "" {
+			st = "pending"
 		}
 		out = append(out, host.HotKeyCap{
-			ID:          p.ID,
-			Label:       p.Label,
-			Combination: p.Combination,
-			Enabled:     p.Enabled,
-			State:       st,
+			ID:                p.ID,
+			Label:             p.Label,
+			Combination:       p.Combination,
+			Enabled:           p.Enabled,
+			State:             st,
+			SharedCombination: st == "registered" && m.shared[p.ID],
 		})
 	}
 	return out
@@ -329,45 +477,117 @@ func (m *desktopMenuManager) UpdateHotKey(req host.HotKeyUpdateRequest) ([]host.
 	if id == "" {
 		return nil, errors.New("hotkey id is required")
 	}
-	done := make(chan error, 1)
+
+	type scheduleRes struct {
+		attempt *rebindAttempt
+		err     error
+	}
+	done := make(chan scheduleRes, 1)
 	m.cx.Post(func() {
 		if m.cx.Disposed() {
-			done <- errors.New("app scope disposed")
+			done <- scheduleRes{err: errors.New("app scope disposed")}
 			return
 		}
 		m.mu.Lock()
-		found := false
+		idx := -1
 		for i := range m.prefs {
 			if m.prefs[i].ID == id {
-				found = true
-				if req.Enabled != nil {
-					m.prefs[i].Enabled = *req.Enabled
-				}
-				if req.Combination != nil {
-					comb := strings.TrimSpace(*req.Combination)
-					if comb == "" {
-						m.mu.Unlock()
-						done <- errors.New("快捷键组合不能为空")
-						return
-					}
-					m.prefs[i].Combination = comb
-				}
+				idx = i
 				break
 			}
 		}
-		if !found {
+		if idx < 0 {
 			m.mu.Unlock()
-			done <- errors.New("未知的快捷键项")
+			done <- scheduleRes{err: errors.New("未知的快捷键项")}
 			return
 		}
-		m.savePrefsLocked()
+
+		oldComb := m.prefs[idx].Combination
+		oldEnabled := m.prefs[idx].Enabled
+		oldState := m.states[id]
+
+		nextComb := oldComb
+		nextEnabled := oldEnabled
+		if req.Enabled != nil {
+			nextEnabled = *req.Enabled
+		}
+		if req.Combination != nil {
+			comb := normalizeHotKeyCombination(*req.Combination)
+			if comb == "" {
+				m.mu.Unlock()
+				done <- scheduleRes{err: errors.New("快捷键组合不能为空")}
+				return
+			}
+			nextComb = comb
+		}
+
+		// Check duplicate combination against other enabled hotkeys before applying.
+		if nextEnabled {
+			normNext := normalizeHotKeyCombination(nextComb)
+			for j, other := range m.prefs {
+				if j == idx || !other.Enabled {
+					continue
+				}
+				if normalizeHotKeyCombination(other.Combination) == normNext {
+					m.mu.Unlock()
+					done <- scheduleRes{err: fmt.Errorf("%w（%s）", ErrHotKeyTaken, nextComb)}
+					return
+				}
+			}
+		}
+
+		var attempt *rebindAttempt
+		combChanged := nextComb != oldComb
+		if combChanged && nextEnabled {
+			m.rebindSeq++
+			attempt = &rebindAttempt{
+				id:             id,
+				oldCombination: oldComb,
+				newCombination: nextComb,
+				oldEnabled:     oldEnabled,
+				oldState:       oldState,
+				seq:            m.rebindSeq,
+				resultCh:       make(chan string, 1),
+			}
+			m.pendingRebind[id] = attempt
+		} else {
+			delete(m.pendingRebind, id)
+		}
+
+		m.prefs[idx].Combination = nextComb
+		m.prefs[idx].Enabled = nextEnabled
+		if !nextEnabled {
+			m.states[id] = "disabled"
+		} else if combChanged || !oldEnabled {
+			m.states[id] = "pending"
+		}
+		if attempt == nil {
+			m.savePrefsLocked()
+		}
 		nextCopy := append([]hotKeyPref(nil), m.prefs...)
 		m.mu.Unlock()
+
 		m.prefsSig.Set(nextCopy)
-		done <- nil
+		done <- scheduleRes{attempt: attempt}
 	})
-	if err := <-done; err != nil {
-		return nil, err
+
+	res := <-done
+	if res.err != nil {
+		return m.Capabilities(), res.err
+	}
+	if res.attempt != nil {
+		select {
+		case outcome := <-res.attempt.resultCh:
+			switch outcome {
+			case "taken":
+				return m.Capabilities(), fmt.Errorf("%w（%s）", ErrHotKeyTaken, res.attempt.newCombination)
+			case "unsupported":
+				return m.Capabilities(), fmt.Errorf("%w（%s）", ErrHotKeyUnsupported, res.attempt.newCombination)
+			}
+		case <-time.After(hotKeyRebindTimeout):
+			// Platform (e.g. Wayland global-shortcuts portal) is still pending;
+			// pendingRebind stays armed to rollback if declined later.
+		}
 	}
 	return m.Capabilities(), nil
 }

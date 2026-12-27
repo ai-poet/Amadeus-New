@@ -435,3 +435,82 @@ func TestSystemCapabilitiesNestedUnknownFieldRejected(t *testing.T) {
 		t.Fatalf("unexpected decode: %+v", cfg.SystemCapabilities)
 	}
 }
+
+func TestFunCapabilitiesDefaultsNormalizationAndUnknownFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	p := LocalConfigProvider{Path: path}
+
+	// Legacy config without "fun" receives all Fun defaults.
+	if err := os.WriteFile(path, []byte(`{"apiKey":"fake-key","role":{"systemPrompt":"你好"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := p.GetUserConfigWithContext(t.Context(), UserConfigRequest{})
+	if err != nil {
+		t.Fatalf("read legacy config: %v", err)
+	}
+	fun := cfg.SystemCapabilities.Fun
+	if !fun.PetBubbles.Enabled || fun.PetBubbles.QuietHours != "00:00-07:00" ||
+		fun.PetBubbles.MaxPerDay != 6 || fun.PetBubbles.IntervalMinMinutes != 120 ||
+		fun.PetBubbles.IntervalMaxMinutes != 240 || !fun.NotifyVoice.Enabled {
+		t.Fatalf("unexpected Fun defaults: %+v", fun)
+	}
+
+	// Partial fun block preserves omitted boolean defaults and normalizes invalid ranges.
+	if err := os.WriteFile(path, []byte(`{
+		"apiKey":"fake-key",
+		"role":{"systemPrompt":"你好"},
+		"systemCapabilities":{
+			"fun":{
+				"petBubbles":{"quietHours":"bad","maxPerDay":0,"intervalMinMinutes":180,"intervalMaxMinutes":60}
+			}
+		}
+	}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = p.GetUserConfigWithContext(t.Context(), UserConfigRequest{})
+	if err != nil {
+		t.Fatalf("read partial fun config: %v", err)
+	}
+	fun = cfg.SystemCapabilities.Fun
+	if !fun.PetBubbles.Enabled || !fun.NotifyVoice.Enabled {
+		t.Fatalf("omitted fun booleans must stay true: %+v", fun)
+	}
+	if fun.PetBubbles.QuietHours != "00:00-07:00" || fun.PetBubbles.MaxPerDay != 6 ||
+		fun.PetBubbles.IntervalMinMinutes != 180 || fun.PetBubbles.IntervalMaxMinutes != 180 {
+		t.Fatalf("fun normalization failed: %+v", fun)
+	}
+
+	// Explicit false booleans and custom quietHours persist through SaveSystemCapabilities.
+	updated := DefaultSystemCapabilities()
+	updated.Fun.PetBubbles.Enabled = false
+	updated.Fun.PetBubbles.QuietHours = "23:00-07:00"
+	updated.Fun.PetBubbles.MaxPerDay = 4
+	updated.Fun.NotifyVoice.Enabled = false
+	if err := p.SaveSystemCapabilities(updated); err != nil {
+		t.Fatalf("SaveSystemCapabilities: %v", err)
+	}
+	cfg, err = p.GetUserConfigWithContext(t.Context(), UserConfigRequest{})
+	if err != nil {
+		t.Fatalf("read after save: %v", err)
+	}
+	if cfg.SystemCapabilities.Fun != updated.Fun {
+		t.Fatalf("saved Fun = %+v, want %+v", cfg.SystemCapabilities.Fun, updated.Fun)
+	}
+
+	// Unknown fields inside fun (including disallowed user-editable "bubbles") are rejected.
+	for name, raw := range map[string]string{
+		"unknown fun key": `{"apiKey":"fake-key","role":{"systemPrompt":"你好"},"systemCapabilities":{"fun":{"bogus":true}}}`,
+		"petBubbles typo": `{"apiKey":"fake-key","role":{"systemPrompt":"你好"},"systemCapabilities":{"fun":{"petBubbles":{"enabld":false}}}}`,
+		"custom bubbles":  `{"apiKey":"fake-key","role":{"systemPrompt":"你好"},"systemCapabilities":{"fun":{"petBubbles":{"bubbles":{"day":["x"]}}}}}`,
+		"notifyVoice typo": `{"apiKey":"fake-key","role":{"systemPrompt":"你好"},"systemCapabilities":{"fun":{"notifyVoice":{"enabld":false}}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.GetUserConfigWithContext(t.Context(), UserConfigRequest{}); err == nil {
+				t.Fatalf("%s must be rejected by DisallowUnknownFields", name)
+			}
+		})
+	}
+}

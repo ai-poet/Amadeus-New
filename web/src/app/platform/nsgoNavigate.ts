@@ -62,16 +62,23 @@ export function ackNativeNavigate(path: string): void {
 export async function navigateToPath(router: Router, path: string): Promise<boolean> {
   const target = normalizePath(path);
   if (!target) return false;
+  // "/" targets the Stage ("/chat") directly so reminder notification clicks
+  // always land on the Stage regardless of lastPage history memory.
+  const pushTarget = target === '/' ? '/chat' : target;
+  const matchesCurrent = () => {
+    const cur = router.currentRoute.value.path;
+    return cur === pushTarget || (target === '/' && (cur === '/' || cur === '/chat'));
+  };
   try {
     await router.isReady();
-    if (router.currentRoute.value.path !== target) {
-      const failure = await router.push(target);
+    if (!matchesCurrent()) {
+      const failure = await router.push(pushTarget);
       // `push` resolves with a NavigationFailure object for an aborted or
       // redirected navigation instead of rejecting; the route check below is
       // authoritative either way.
-      if (failure && router.currentRoute.value.path !== target) return false;
+      if (failure && !matchesCurrent()) return false;
     }
-    if (router.currentRoute.value.path !== target) return false;
+    if (!matchesCurrent()) return false;
     ackNativeNavigate(target);
     const w = win();
     if (w && w.__AMADEUS_PENDING_NAV__ === target) delete w.__AMADEUS_PENDING_NAV__;

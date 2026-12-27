@@ -91,9 +91,10 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 						blinkEndAt = now.Add(110 * time.Millisecond)
 					}
 
-					// Expire transient local bubble text after 6 seconds.
+					// Expire transient local bubble text and emotion after duration.
 					if until := c.bubbleExpireSig.GetUntracked(); !until.IsZero() && now.After(until) {
 						c.localBubbleSig.Set("")
+						c.localEmotionSig.Set("")
 						c.bubbleExpireSig.Set(time.Time{})
 					}
 				}
@@ -131,6 +132,11 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 			skin = "default"
 		}
 		expr := snap.Expression
+		if localEmo := strings.TrimSpace(c.localEmotionSig.Get()); localEmo != "" && !snap.Speaking {
+			if until := c.bubbleExpireSig.Get(); until.IsZero() || !time.Now().After(until) {
+				expr = localEmo
+			}
+		}
 		if hovered.Get() && !snap.Speaking && (expr == "" || expr == "neutral" || expr == "normal") {
 			expr = "happy"
 		}
@@ -157,6 +163,9 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 		}
 		local := strings.TrimSpace(c.localBubbleSig.Get())
 		localAt := c.localBubbleAt.Get()
+		if until := c.bubbleExpireSig.Get(); !until.IsZero() && now.After(until) {
+			local = ""
+		}
 		sub := strings.TrimSpace(snap.Subtitle)
 		subActive := sub != "" && (snap.Speaking || now.Sub(snap.SubtitleAt) < petBubbleDuration)
 

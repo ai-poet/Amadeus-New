@@ -306,3 +306,45 @@ func TestInputControlCannotBeEnabledInP3P0(t *testing.T) {
 		t.Fatalf("inputControl.enabled=false = %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestFunCapabilitiesPatchValidation(t *testing.T) {
+	cur := config.DefaultSystemCapabilities()
+
+	next, err := ApplyCapabilitiesPatch(cur, map[string]any{
+		"fun": map[string]any{
+			"petBubbles": map[string]any{
+				"enabled":            false,
+				"quietHours":         "23:30-06:30",
+				"maxPerDay":          4,
+				"intervalMinMinutes": 90,
+				"intervalMaxMinutes": 180,
+			},
+			"notifyVoice": map[string]any{
+				"enabled": false,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("valid fun patch failed: %v", err)
+	}
+	if next.Fun.PetBubbles.Enabled || next.Fun.PetBubbles.QuietHours != "23:30-06:30" ||
+		next.Fun.PetBubbles.MaxPerDay != 4 || next.Fun.PetBubbles.IntervalMinMinutes != 90 ||
+		next.Fun.PetBubbles.IntervalMaxMinutes != 180 || next.Fun.NotifyVoice.Enabled {
+		t.Fatalf("unexpected patched fun config: %+v", next.Fun)
+	}
+
+	for name, patch := range map[string]map[string]any{
+		"bad quietHours":    {"fun": map[string]any{"petBubbles": map[string]any{"quietHours": "25:00-07:00"}}},
+		"zero maxPerDay":    {"fun": map[string]any{"petBubbles": map[string]any{"maxPerDay": 0}}},
+		"max less than min": {"fun": map[string]any{"petBubbles": map[string]any{"intervalMinMinutes": 200, "intervalMaxMinutes": 100}}},
+		"unknown fun key":   {"fun": map[string]any{"other": map[string]any{}}},
+		"unknown bubble":    {"fun": map[string]any{"petBubbles": map[string]any{"bubbles": []string{"x"}}}},
+		"bad notifyVoice":   {"fun": map[string]any{"notifyVoice": map[string]any{"enabled": "yes"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ApplyCapabilitiesPatch(cur, patch); err == nil {
+				t.Fatalf("expected validation error for %s", name)
+			}
+		})
+	}
+}

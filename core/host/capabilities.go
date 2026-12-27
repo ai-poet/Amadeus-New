@@ -23,6 +23,30 @@ type CapabilitiesMap struct {
 	Bridge        BridgeCap        `json:"bridge"`
 	Pet           *PetCap          `json:"pet,omitempty"`
 	HotKeys       []HotKeyCap      `json:"hotkeys,omitempty"`
+	Fun           *FunCap          `json:"fun,omitempty"`
+}
+
+// FunCap exposes playful companion settings and live scheduler state.
+type FunCap struct {
+	PetBubbles  PetBubblesCap  `json:"petBubbles"`
+	NotifyVoice NotifyVoiceCap `json:"notifyVoice"`
+}
+
+// PetBubblesCap reports time-aware desktop pet bubble configuration and status.
+type PetBubblesCap struct {
+	Enabled            bool              `json:"enabled"`
+	QuietHours         string            `json:"quietHours"`
+	MaxPerDay          int               `json:"maxPerDay"`
+	IntervalMinMinutes int               `json:"intervalMinMinutes"`
+	IntervalMaxMinutes int               `json:"intervalMaxMinutes"`
+	NextAt             string            `json:"nextAt,omitempty"`
+	LastFired          map[string]string `json:"lastFired,omitempty"`
+	FiredToday         int               `json:"firedToday,omitempty"`
+}
+
+// NotifyVoiceCap reports whether Kurisu-voiced reminder notifications are on.
+type NotifyVoiceCap struct {
+	Enabled bool `json:"enabled"`
 }
 
 // PetCap describes desktop transparent pet support and state.
@@ -42,6 +66,10 @@ type HotKeyCap struct {
 	Combination string `json:"combination"`
 	Enabled     bool   `json:"enabled"`
 	State       string `json:"state"` // "registered" | "taken" | "pending" | "unsupported" | "disabled"
+	// SharedCombination is true when the platform still fires Combination but
+	// another app registered it first (Windows/X11), so the key press reaches
+	// both apps. State stays "registered" in that case.
+	SharedCombination bool `json:"sharedCombination,omitempty"`
 }
 
 type ScreenCaptureCap struct {

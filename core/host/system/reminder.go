@@ -19,12 +19,13 @@ import (
 )
 
 const (
-	defaultReminderTitle = "提醒"
-	maxTitleRunes        = 80
-	maxBodyRunes         = 400
-	maxInMinutes         = 525600
-	missedFireWindow     = 5 * time.Minute
-	idempotencyWindow    = 2 * time.Minute
+	defaultReminderTitle  = "提醒"
+	defaultVoiceAgentName = "牧濑红莉栖"
+	maxTitleRunes         = 80
+	maxBodyRunes          = 400
+	maxInMinutes          = 525600
+	missedFireWindow      = 5 * time.Minute
+	idempotencyWindow     = 2 * time.Minute
 )
 
 // ErrNotFound is returned when a reminder ID does not exist.
@@ -132,6 +133,8 @@ type ReminderOptions struct {
 	Path         string
 	Enabled      func() bool
 	Sound        func() bool
+	NotifyVoice  func() bool
+	AgentName    func() string
 	Now          func() time.Time
 	After        func(d time.Duration, fn func()) (stop func())
 	MissedPolicy string // "fireOnce" | "skip"
@@ -156,6 +159,8 @@ type ReminderService struct {
 	path             string
 	enabled          func() bool
 	sound            func() bool
+	notifyVoice      func() bool
+	agentName        func() string
 	now              func() time.Time
 	after            func(d time.Duration, fn func()) (stop func())
 	missedPolicy     string
@@ -260,6 +265,8 @@ func NewReminderService(opts ReminderOptions) *ReminderService {
 		path:             path,
 		enabled:          opts.Enabled,
 		sound:            opts.Sound,
+		notifyVoice:      opts.NotifyVoice,
+		agentName:        opts.AgentName,
 		now:              nowFn,
 		after:            afterFn,
 		missedPolicy:     policy,
@@ -285,6 +292,78 @@ func (s *ReminderService) isSound() bool {
 		return true
 	}
 	return s.sound()
+}
+
+func (s *ReminderService) isNotifyVoice() bool {
+	if s.notifyVoice == nil {
+		return false
+	}
+	return s.notifyVoice()
+}
+
+func (s *ReminderService) resolveAgentName() string {
+	if s.agentName == nil {
+		return ""
+	}
+	return s.agentName()
+}
+
+// FormatReminderNotification builds the notification title and body for r.
+// When voiceEnabled is true, it formats the copy in the persona's voice (using
+// agentName as title, defaulting to "牧濑红莉栖"); when false, the original
+// reminder title and body are preserved verbatim.
+func FormatReminderNotification(r Reminder, voiceEnabled bool, agentName string) (title, body string) {
+	if !voiceEnabled {
+		return r.Title, r.Body
+	}
+	title = strings.TrimSpace(agentName)
+	if title == "" {
+		title = defaultVoiceAgentName
+	}
+	rawBody := strings.TrimSpace(r.Body)
+	rawTitle := strings.TrimSpace(r.Title)
+	content := rawBody
+	if rawTitle != "" && rawTitle != defaultReminderTitle && rawTitle != rawBody && !strings.Contains(rawBody, rawTitle) {
+		// Keep the user's reminder title visible in the voiced body, bounded so
+		// the notification never overflows platform body limits.
+		prefix := rawTitle + " — "
+		rest := truncateRunes(rawBody, maxBodyRunes-utf8.RuneCountInString(prefix))
+		if rawBody == "" || rest == "" {
+			content = rawTitle
+		} else {
+			content = prefix + rest
+		}
+	}
+	if content == "" {
+		return title, voicedNotificationBody("约定的时间到了哦，别忘了。")
+	}
+	return title, voicedNotificationBody("约定的时间到了哦：" + content)
+}
+
+// voicedNotificationBody wraps inner in 「」, clipping it when the wrapped body
+// would exceed maxBodyRunes.
+func voicedNotificationBody(inner string) string {
+	const wrapRunes = 2 // 「 and 」
+	inner = truncateRunes(inner, maxBodyRunes-wrapRunes)
+	return "「" + inner + "」"
+}
+
+// truncateRunes returns s cut to at most max runes (never splitting UTF-8).
+func truncateRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	count := 0
+	for i := range s {
+		if count == max {
+			return s[:i]
+		}
+		count++
+	}
+	return s
 }
 
 func (s *ReminderService) logf(format string, args ...any) {
@@ -697,10 +776,11 @@ func (s *ReminderService) stopRetryLocked() {
 // notificationFor builds the platform notification payload for reminder r.
 // The delivery outcome is Host.Notify's return value (synchronous contract).
 func (s *ReminderService) notificationFor(r Reminder) Notification {
+	title, body := FormatReminderNotification(r, s.isNotifyVoice(), s.resolveAgentName())
 	return Notification{
 		ID:     "amadeus:reminder:" + r.ID,
-		Title:  r.Title,
-		Body:   r.Body,
+		Title:  title,
+		Body:   body,
 		Silent: !s.isSound(),
 		// SoundName stays empty: the platform host picks its own default sound
 		// (Linux: message-new-instant freedesktop hint; others: system default).

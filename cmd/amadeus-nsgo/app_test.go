@@ -266,3 +266,76 @@ func TestShellSystemHostUpdateCapabilitiesWithoutLocalConfig(t *testing.T) {
 		t.Fatalf("expected 1 reminder, got %d", len(sh.ListReminders()))
 	}
 }
+
+func TestResolveNotificationPressNavigatesToStageWithRemindersFallback(t *testing.T) {
+	// Known reminder ID navigates to "/" (stage) with reminder title and body.
+	lookup := func(remID string) (string, string, bool) {
+		if remID == "rem-1" {
+			return "牧濑红莉栖", "「约定的时间到了哦：喝水」", true
+		}
+		return "", "", false
+	}
+	act := resolveNotificationPress("amadeus:reminder:rem-1", lookup)
+	if !act.Handled || act.Path != "/" || act.ReminderID != "rem-1" || act.ReminderBody != "「约定的时间到了哦：喝水」" {
+		t.Fatalf("known reminder press = %+v", act)
+	}
+
+	// Missing/deleted reminder falls back to "/reminders".
+	missing := resolveNotificationPress("amadeus:reminder:gone", lookup)
+	if !missing.Handled || missing.Path != "/reminders" {
+		t.Fatalf("missing reminder press = %+v, want fallback /reminders", missing)
+	}
+
+	// Bare prefix without ID falls back to "/reminders".
+	bare := resolveNotificationPress("amadeus:reminder:", lookup)
+	if !bare.Handled || bare.Path != "/reminders" {
+		t.Fatalf("bare reminder press = %+v, want fallback /reminders", bare)
+	}
+
+	// Non-reminder notification is ignored.
+	other := resolveNotificationPress("amadeus:notify", lookup)
+	if other.Handled {
+		t.Fatalf("non-reminder notification must not be handled: %+v", other)
+	}
+
+	// reminderBubbleHost records delivered reminder copy and publishes to StageStateHub.
+	hub := newStageStateHub(nil)
+	var notified system.Notification
+	inner := &stubReminderNotifyHost{onNotify: func(n system.Notification) error { notified = n; return nil }}
+	bh := newReminderBubbleHost(inner, hub)
+	if err := bh.Notify(system.Notification{
+		ID:    "amadeus:reminder:rem-2",
+		Title: "牧濑红莉栖",
+		Body:  "「约定的时间到了哦：做实验」",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if notified.ID != "amadeus:reminder:rem-2" {
+		t.Fatalf("inner Notify not called: %+v", notified)
+	}
+	title, body, ok := bh.Lookup("rem-2")
+	if !ok || title != "牧濑红莉栖" || body != "「约定的时间到了哦：做实验」" {
+		t.Fatalf("Lookup(rem-2) = (%q, %q, %v)", title, body, ok)
+	}
+	if got := hub.Snapshot().ReminderText; got != "「约定的时间到了哦：做实验」" {
+		t.Fatalf("stageHub ReminderText = %q", got)
+	}
+}
+
+type stubReminderNotifyHost struct {
+	onNotify func(system.Notification) error
+}
+
+func (s *stubReminderNotifyHost) Notify(n system.Notification) error { return s.onNotify(n) }
+func (s *stubReminderNotifyHost) NotificationPermission() (string, error) {
+	return "granted", nil
+}
+func (s *stubReminderNotifyHost) RequestNotificationPermission() (string, error) {
+	return "granted", nil
+}
+func (s *stubReminderNotifyHost) PermissionStatus(string) (string, error)     { return "granted", nil }
+func (s *stubReminderNotifyHost) RequestPermission(string) (string, error)    { return "granted", nil }
+func (s *stubReminderNotifyHost) OpenPermissionSettings(string) (bool, error) { return true, nil }
+func (s *stubReminderNotifyHost) OpenURL(string) error                        { return nil }
+func (s *stubReminderNotifyHost) ClipboardRead() (string, error)              { return "", nil }
+func (s *stubReminderNotifyHost) ClipboardWrite(string) error                 { return nil }

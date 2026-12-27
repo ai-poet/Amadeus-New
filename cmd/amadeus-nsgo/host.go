@@ -1551,6 +1551,18 @@ func buildCapabilitiesSnapshot(
 				Ops:         host.SupportedBridgeOps(),
 				TrayVisible: trayVisible,
 			},
+			Fun: &host.FunCap{
+				PetBubbles: host.PetBubblesCap{
+					Enabled:            sc.Fun.PetBubbles.Enabled,
+					QuietHours:         sc.Fun.PetBubbles.QuietHours,
+					MaxPerDay:          sc.Fun.PetBubbles.MaxPerDay,
+					IntervalMinMinutes: sc.Fun.PetBubbles.IntervalMinMinutes,
+					IntervalMaxMinutes: sc.Fun.PetBubbles.IntervalMaxMinutes,
+				},
+				NotifyVoice: host.NotifyVoiceCap{
+					Enabled: sc.Fun.NotifyVoice.Enabled,
+				},
+			},
 		},
 		Permissions: pCopy,
 	}
@@ -1620,8 +1632,10 @@ type shellSystemHost struct {
 	configInvalid bool
 	configProblem string
 
-	petStatusFn func() *host.PetCap
-	hotkeysFn   func() []host.HotKeyCap
+	petStatusFn    func() *host.PetCap
+	hotkeysFn      func() []host.HotKeyCap
+	petBubbleState func() petBubbleRuntimeStatus
+	onFunChanged   func()
 
 	mcpState atomic.Pointer[mcpProbeState]
 
@@ -1693,6 +1707,12 @@ func (s *shellSystemHost) Capabilities() host.CapabilitiesSnapshot {
 	if s.hotkeysFn != nil {
 		snap.Capabilities.HotKeys = s.hotkeysFn()
 	}
+	if s.petBubbleState != nil && snap.Capabilities.Fun != nil {
+		st := s.petBubbleState()
+		snap.Capabilities.Fun.PetBubbles.NextAt = st.NextAt
+		snap.Capabilities.Fun.PetBubbles.LastFired = st.LastFired
+		snap.Capabilities.Fun.PetBubbles.FiredToday = st.FiredToday
+	}
 	return snap
 }
 
@@ -1734,6 +1754,9 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 		s.mcpRegistry.Refresh()
 	}
 	publish.Finish()
+	if s.onFunChanged != nil {
+		s.onFunChanged()
+	}
 	snap := s.Capabilities()
 	s.emit("system.capabilities", map[string]any{"changed": true})
 	return snap, nil

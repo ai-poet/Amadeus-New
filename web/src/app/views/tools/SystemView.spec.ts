@@ -1,0 +1,50 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+const sfc = readFileSync(new URL('./SystemView.vue', import.meta.url), 'utf8');
+const script = sfc.match(/<script\b[^>]*>([\s\S]*?)<\/script>/)?.[1] ?? '';
+const template = sfc.match(/<template>([\s\S]*)<\/template>/)?.[1] ?? '';
+
+describe('SystemView 全局快捷键与趣味设置', () => {
+  it('快捷键状态：taken 显示占用、unsupported 提示平台不支持、registered+shared 给出共用提示', () => {
+    const label = script.match(/function hotkeyStateLabel\(state: string\): string\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+    expect(label).toContain("case 'taken':");
+    expect(label).toContain('已被占用');
+    expect(label).toContain("return '当前平台不支持';");
+    const tone = script.match(/function hotkeyStateTone\(state: string\)[\s\S]*?\n\}/)?.[0] ?? '';
+    expect(tone).toMatch(/case 'taken':\s*return 'danger';/);
+
+    expect(script).toMatch(/const hasUnsupportedHotKey = computed\(\(\) =>[\s\S]*?state === 'unsupported'/);
+    expect(script).toMatch(/const hasTakenHotKey = computed\(\(\) =>[\s\S]*?state === 'taken'/);
+    expect(script).toMatch(
+      /const hasSharedHotKey = computed\(\(\) =>[\s\S]*?state === 'registered' && hk\.sharedCombination/,
+    );
+    expect(template).toContain('当前平台或桌面会话不支持全局快捷键');
+    expect(template).toContain('部分热键组合被系统或其他应用占用');
+    expect(template).toContain('同时被桌面环境占用');
+  });
+
+  it('快捷键列表带修改入口：保存与开关都走 hotkeys.update，失败时展示错误提示', () => {
+    expect(script).toMatch(/nsgoCall\('hotkeys\.update', \{ id: hk\.id, combination: combo \}\)/);
+    expect(script).toMatch(/nsgoCall\('hotkeys\.update', \{ id: hk\.id, enabled \}\)/);
+    const save = script.match(/async function saveHotKeyCombination[\s\S]*?\n\}/)?.[0] ?? '';
+    expect(save).toContain("hotkeyNotice.value = { ...hotkeyNotice.value, [hk.id]: msg }");
+    expect(template).toContain('@click="saveHotKeyCombination(hk)"');
+    expect(template).toContain('hotkeyNotice[hk.id]');
+  });
+
+  it('趣味第一批开关：桌宠冒泡与红莉栖口吻通知都能关闭，冒泡可改免打扰时段与每日上限', () => {
+    expect(template).toContain("toggle('fun.petBubbles.enabled', $event)");
+    expect(template).toContain("toggle('fun.notifyVoice.enabled', $event)");
+    expect(template).toContain(":model-value=\"snapshot.capabilities.fun.petBubbles.enabled\"");
+    expect(template).toContain(":model-value=\"snapshot.capabilities.fun.notifyVoice.enabled\"");
+    const save = script.match(/async function savePetBubblesSettings[\s\S]*?\n\}/)?.[0] ?? '';
+    expect(save).toContain('fun: {');
+    expect(save).toContain('petBubbles: {');
+    expect(save).toContain('quietHours');
+    expect(save).toContain('maxPerDay');
+    // 冒泡文案是内置常量，不暴露给用户编辑。
+    expect(script).not.toContain('bubbles');
+    expect(template).not.toContain('bubbles');
+  });
+});

@@ -3,7 +3,9 @@ export type SystemCapabilityToggleKey =
   | 'reminders.sound'
   | 'screenCapture.enabled'
   | 'inputControl.enabled'
-  | 'mcp.enabled';
+  | 'mcp.enabled'
+  | 'fun.petBubbles.enabled'
+  | 'fun.notifyVoice.enabled';
 
 export function permissionLabel(status?: string): string {
   switch (status) {
@@ -50,6 +52,11 @@ export function toggleCapabilityPatch(
   key: SystemCapabilityToggleKey,
   value: boolean,
 ): Record<string, unknown> {
-  const [section, field] = key.split('.');
+  const parts = key.split('.');
+  if (parts.length === 3) {
+    const [section, sub, field] = parts;
+    return { [section]: { [sub]: { [field]: value } } };
+  }
+  const [section, field] = parts;
   return { [section]: { [field]: value } };
 }

@@ -16,6 +16,7 @@ type reminderBootOptions struct {
 	provider           config.LocalConfigProvider
 	host               system.Host
 	defaultPersistPath string
+	agentName          func() string
 	after              func(d time.Duration, fn func()) (stop func())
 	now                func() time.Time
 	onChange           func(list []system.Reminder)
@@ -66,6 +67,13 @@ func prepareReminders(ctx context.Context, opts reminderBootOptions) reminderBoo
 			}
 			return true
 		},
+		NotifyVoice: func() bool {
+			if st := holder.Load(); st != nil {
+				return st.caps.Fun.NotifyVoice.Enabled
+			}
+			return true
+		},
+		AgentName:    opts.agentName,
 		MissedPolicy: sc.Reminders.MissedPolicy,
 		Now:          opts.now,
 		After:        opts.after,
@@ -115,6 +123,8 @@ func failSafeSystemCapabilities() config.SystemCapabilities {
 	sc.InputControl.Enabled = false
 	sc.Reminders.Enabled = false
 	sc.MCP.Enabled = false
+	sc.Fun.PetBubbles.Enabled = false
+	sc.Fun.NotifyVoice.Enabled = false
 	return sc
 }
 

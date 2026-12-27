@@ -89,4 +89,26 @@ describe('platform/nsgoNavigate', () => {
     off();
     vi.unstubAllGlobals();
   });
+
+  it('routes native "/" notification clicks to Stage (/chat) and acknowledges "/"', async () => {
+    const posted: string[] = [];
+    vi.stubGlobal('window', { nsgo: { postMessage: (s: string) => posted.push(s) } });
+    const currentRoute = { value: { path: '/reminders' } };
+    const push = vi.fn(async (target: string) => {
+      currentRoute.value = { path: target };
+      return undefined;
+    });
+    const router = {
+      isReady: vi.fn(async () => true),
+      push,
+      currentRoute,
+    } as unknown as Parameters<typeof navigateToPath>[0];
+
+    await expect(navigateToPath(router, '/')).resolves.toBe(true);
+    expect(push).toHaveBeenCalledWith('/chat');
+    expect(posted.map((m) => JSON.parse(m))).toEqual([
+      { op: 'amadeus.navigate.ack', args: { path: '/' } },
+    ]);
+    vi.unstubAllGlobals();
+  });
 });

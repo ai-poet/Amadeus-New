@@ -18,6 +18,7 @@ type StageSnapshot struct {
 	Pose          string    `json:"pose"`        // optional pose key
 	Speaking      bool      `json:"speaking"`
 	Recording     bool      `json:"recording"`
+	InCall        bool      `json:"inCall"`
 	MouthLevel    float32   `json:"mouthLevel"`  // 0.0 ~ 1.0
 	Subtitle      string    `json:"subtitle"`    // current spoken line for pet bubble
 	SubtitleAt    time.Time `json:"subtitleAt"`
@@ -105,6 +106,9 @@ func (h *StageStateHub) ApplyPatch(p host.StageStatePayload) {
 	if p.Recording != nil {
 		h.snap.Recording = *p.Recording
 	}
+	if p.InCall != nil {
+		h.snap.InCall = *p.InCall
+	}
 	if p.MouthLevel != nil {
 		lvl := *p.MouthLevel
 		if lvl < 0 {
@@ -159,21 +163,29 @@ func (h *StageStateHub) SetBackendName(name string) {
 	h.mu.Unlock()
 }
 
-// SetReminderBubble displays a transient reminder notice above the desktop pet.
-func (h *StageStateHub) SetReminderBubble(title, body string) {
-	if h == nil {
-		return
-	}
-	text := strings.TrimSpace(body)
-	if t := strings.TrimSpace(title); t != "" && t != "Amadeus" && t != text {
-		text = t + "：" + text
-	}
-	if text == "" {
-		return
+// SetReminderBubble displays a transient reminder notice above the desktop pet
+// and returns the normalized display text.
+func (h *StageStateHub) SetReminderBubble(title, body string) string {
+	text := formatStageReminderText(title, body)
+	if h == nil || text == "" {
+		return text
 	}
 	h.mu.Lock()
 	h.snap.ReminderText = text
 	h.snap.ReminderAt = time.Now()
 	h.publishLocked()
 	h.mu.Unlock()
+	return text
+}
+
+func formatStageReminderText(title, body string) string {
+	text := strings.TrimSpace(body)
+	t := strings.TrimSpace(title)
+	if text == "" {
+		return t
+	}
+	if t != "" && t != "Amadeus" && t != "提醒" && t != "牧濑红莉栖" && t != text && !strings.Contains(text, t) {
+		return t + "：" + text
+	}
+	return text
 }

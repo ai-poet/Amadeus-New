@@ -52,6 +52,7 @@ type desktopPetController struct {
 	quickInputSig   *core.Signal[bool]
 	skinOverrideSig *core.Signal[string]
 	localBubbleSig  *core.Signal[string]
+	localEmotionSig *core.Signal[string]
 	localBubbleAt   *core.Signal[time.Time]
 	bubbleExpireSig *core.Signal[time.Time]
 
@@ -84,6 +85,7 @@ func newDesktopPetController(
 		quickInputSig:   core.NewSignal(cx, false),
 		skinOverrideSig: core.NewSignal(cx, prefs.Skin),
 		localBubbleSig:  core.NewSignal(cx, ""),
+		localEmotionSig: core.NewSignal(cx, ""),
 		localBubbleAt:   core.NewSignal(cx, time.Time{}),
 		bubbleExpireSig: core.NewSignal(cx, time.Time{}),
 	}
@@ -324,7 +326,11 @@ func (c *desktopPetController) recordFramePosition(x, y float32) {
 }
 
 func (c *desktopPetController) showLocalBubble(text string, d time.Duration) {
-	if c.cx == nil || c.cx.Disposed() {
+	c.showLocalBubbleWithEmotion(text, "", d)
+}
+
+func (c *desktopPetController) showLocalBubbleWithEmotion(text, emotion string, d time.Duration) {
+	if c == nil || c.cx == nil || c.cx.Disposed() {
 		return
 	}
 	c.cx.Post(func() {
@@ -333,6 +339,7 @@ func (c *desktopPetController) showLocalBubble(text string, d time.Duration) {
 		}
 		now := time.Now()
 		c.localBubbleSig.Set(text)
+		c.localEmotionSig.Set(strings.TrimSpace(emotion))
 		c.localBubbleAt.Set(now)
 		c.bubbleExpireSig.Set(now.Add(d))
 	})

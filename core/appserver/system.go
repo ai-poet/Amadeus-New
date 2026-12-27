@@ -370,6 +370,78 @@ func ApplyCapabilitiesPatch(cur config.SystemCapabilities, patch map[string]any)
 				}
 			}
 
+		case "fun":
+			for k, v := range obj {
+				subObj, ok := v.(map[string]any)
+				if !ok {
+					return cur, system.ValidationError{Msg: fmt.Sprintf("fun.%s must be an object", k)}
+				}
+				switch k {
+				case "petBubbles":
+					minChanged, maxChanged := false, false
+					for pk, pv := range subObj {
+						switch pk {
+						case "enabled":
+							b, ok := pv.(bool)
+							if !ok {
+								return cur, system.ValidationError{Msg: "fun.petBubbles.enabled must be boolean"}
+							}
+							next.Fun.PetBubbles.Enabled = b
+						case "quietHours":
+							s, ok := pv.(string)
+							if !ok {
+								return cur, system.ValidationError{Msg: "fun.petBubbles.quietHours must be string"}
+							}
+							sm, em, valid := config.ParseQuietHours(s)
+							if !valid {
+								return cur, system.ValidationError{Msg: "fun.petBubbles.quietHours must use HH:MM-HH:MM format"}
+							}
+							next.Fun.PetBubbles.QuietHours = fmt.Sprintf("%02d:%02d-%02d:%02d", sm/60, sm%60, em/60, em%60)
+						case "maxPerDay":
+							n, err := asInt(pv)
+							if err != nil || n < 1 || n > 50 {
+								return cur, system.ValidationError{Msg: "fun.petBubbles.maxPerDay must be an integer between 1 and 50"}
+							}
+							next.Fun.PetBubbles.MaxPerDay = n
+						case "intervalMinMinutes":
+							n, err := asInt(pv)
+							if err != nil || n < 1 || n > 1440 {
+								return cur, system.ValidationError{Msg: "fun.petBubbles.intervalMinMinutes must be an integer between 1 and 1440"}
+							}
+							next.Fun.PetBubbles.IntervalMinMinutes = n
+							minChanged = true
+						case "intervalMaxMinutes":
+							n, err := asInt(pv)
+							if err != nil || n < 1 || n > 1440 {
+								return cur, system.ValidationError{Msg: "fun.petBubbles.intervalMaxMinutes must be an integer between 1 and 1440"}
+							}
+							next.Fun.PetBubbles.IntervalMaxMinutes = n
+							maxChanged = true
+						default:
+							return cur, system.ValidationError{Msg: fmt.Sprintf("unknown field fun.petBubbles.%s", pk)}
+						}
+					}
+					if (minChanged || maxChanged) && next.Fun.PetBubbles.IntervalMaxMinutes < next.Fun.PetBubbles.IntervalMinMinutes {
+						return cur, system.ValidationError{Msg: "fun.petBubbles.intervalMaxMinutes must be >= intervalMinMinutes"}
+					}
+				case "notifyVoice":
+					for nk, nv := range subObj {
+						switch nk {
+						case "enabled":
+							b, ok := nv.(bool)
+							if !ok {
+								return cur, system.ValidationError{Msg: "fun.notifyVoice.enabled must be boolean"}
+							}
+							next.Fun.NotifyVoice.Enabled = b
+						default:
+							return cur, system.ValidationError{Msg: fmt.Sprintf("unknown field fun.notifyVoice.%s", nk)}
+						}
+					}
+				default:
+					return cur, system.ValidationError{Msg: fmt.Sprintf("unknown field fun.%s", k)}
+				}
+			}
+
 		default:
 			return cur, system.ValidationError{Msg: fmt.Sprintf("unknown capabilities section %q", section)}
 		}

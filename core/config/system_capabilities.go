@@ -3,6 +3,8 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -13,6 +15,7 @@ type SystemCapabilities struct {
 	InputControl  InputControlConfig  `json:"inputControl,omitempty"`
 	Reminders     RemindersConfig     `json:"reminders,omitempty"`
 	MCP           MCPConfig           `json:"mcp,omitempty"`
+	Fun           FunConfig           `json:"fun,omitempty"`
 }
 
 // ScreenCaptureConfig controls screen capture settings (delivery in P3-P1).
@@ -50,6 +53,56 @@ type MCPConfig struct {
 	ProtocolVersion string `json:"protocolVersion,omitempty"`
 }
 
+// FunConfig controls playful companion features (time-aware desktop pet bubbles
+// and persona-voiced reminder notifications).
+type FunConfig struct {
+	PetBubbles  PetBubblesConfig  `json:"petBubbles,omitempty"`
+	NotifyVoice NotifyVoiceConfig `json:"notifyVoice,omitempty"`
+}
+
+// PetBubblesConfig controls proactive desktop pet bubbles.
+type PetBubblesConfig struct {
+	Enabled            bool   `json:"enabled"`
+	QuietHours         string `json:"quietHours,omitempty"`         // "HH:MM-HH:MM", default "00:00-07:00"
+	MaxPerDay          int    `json:"maxPerDay,omitempty"`          // default 6
+	IntervalMinMinutes int    `json:"intervalMinMinutes,omitempty"` // default 120
+	IntervalMaxMinutes int    `json:"intervalMaxMinutes,omitempty"` // default 240
+}
+
+// NotifyVoiceConfig controls Kurisu-voiced notification templates.
+type NotifyVoiceConfig struct {
+	Enabled bool `json:"enabled"`
+}
+
+// ParseQuietHours parses "HH:MM-HH:MM" into minute-of-day bounds [0, 1439].
+// Equal start and end (e.g. "00:00-00:00") is valid and disables quiet hours.
+func ParseQuietHours(raw string) (startMin, endMin int, ok bool) {
+	left, right, found := strings.Cut(strings.TrimSpace(raw), "-")
+	if !found {
+		return 0, 0, false
+	}
+	sm, ok1 := parseHHMM(left)
+	em, ok2 := parseHHMM(right)
+	if !ok1 || !ok2 {
+		return 0, 0, false
+	}
+	return sm, em, true
+}
+
+func parseHHMM(raw string) (int, bool) {
+	s := strings.TrimSpace(raw)
+	hhStr, mmStr, ok := strings.Cut(s, ":")
+	if !ok || len(hhStr) != 2 || len(mmStr) != 2 {
+		return 0, false
+	}
+	h, err1 := strconv.Atoi(hhStr)
+	m, err2 := strconv.Atoi(mmStr)
+	if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+		return 0, false
+	}
+	return h*60 + m, true
+}
+
 // DefaultSystemCapabilities returns the default configuration used when
 // "systemCapabilities" is omitted from config.json.
 func DefaultSystemCapabilities() SystemCapabilities {
@@ -80,6 +133,18 @@ func DefaultSystemCapabilities() SystemCapabilities {
 			ServerName:      "amadeus-nsgo",
 			ServerVersion:   "1.0.0",
 			ProtocolVersion: "2025-06-18",
+		},
+		Fun: FunConfig{
+			PetBubbles: PetBubblesConfig{
+				Enabled:            true,
+				QuietHours:         "00:00-07:00",
+				MaxPerDay:          6,
+				IntervalMinMinutes: 120,
+				IntervalMaxMinutes: 240,
+			},
+			NotifyVoice: NotifyVoiceConfig{
+				Enabled: true,
+			},
 		},
 	}
 }
@@ -168,6 +233,24 @@ func (sc SystemCapabilities) Normalized() SystemCapabilities {
 		sc.MCP.ProtocolVersion = def.MCP.ProtocolVersion
 	} else {
 		sc.MCP.ProtocolVersion = strings.TrimSpace(sc.MCP.ProtocolVersion)
+	}
+
+	if sm, em, ok := ParseQuietHours(sc.Fun.PetBubbles.QuietHours); !ok {
+		sc.Fun.PetBubbles.QuietHours = def.Fun.PetBubbles.QuietHours
+	} else {
+		sc.Fun.PetBubbles.QuietHours = fmt.Sprintf("%02d:%02d-%02d:%02d", sm/60, sm%60, em/60, em%60)
+	}
+	if sc.Fun.PetBubbles.MaxPerDay <= 0 {
+		sc.Fun.PetBubbles.MaxPerDay = def.Fun.PetBubbles.MaxPerDay
+	}
+	if sc.Fun.PetBubbles.IntervalMinMinutes <= 0 {
+		sc.Fun.PetBubbles.IntervalMinMinutes = def.Fun.PetBubbles.IntervalMinMinutes
+	}
+	if sc.Fun.PetBubbles.IntervalMaxMinutes <= 0 {
+		sc.Fun.PetBubbles.IntervalMaxMinutes = def.Fun.PetBubbles.IntervalMaxMinutes
+	}
+	if sc.Fun.PetBubbles.IntervalMaxMinutes < sc.Fun.PetBubbles.IntervalMinMinutes {
+		sc.Fun.PetBubbles.IntervalMaxMinutes = sc.Fun.PetBubbles.IntervalMinMinutes
 	}
 
 	return sc
