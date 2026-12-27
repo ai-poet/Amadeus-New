@@ -48,6 +48,14 @@ export interface ProviderProfileView {
   ttsVoice?: string;
   /** 实时会话自身的音色（session.update 的 voice），与外部 TTS 的 ttsVoice 无关。 */
   sessionVoice?: string;
+  /** 「换回默认音色」后实际会用到的 TTS 模型（克隆音色会自动配 qwen-audio-3.1-tts-plus）。 */
+  ttsEffectiveModel?: string;
+  /** 该方案用自己千问 key 克隆的音色（只存本机 ~/.amadeus/providers.json，按账号/key 隔离）。 */
+  voiceClone?: VoiceCloneInfo | null;
+  /** 克隆（voice-enrollment）接口使用的区域：beijing（默认）| singapore。 */
+  voiceCloneRegion?: string;
+  /** 当前保存的 key 与克隆时的 key 不同 → 克隆音色可能不可用。 */
+  voiceCloneKeyMismatch?: boolean;
   hasTtsApiKey: boolean;
   ttsApiKeyMasked?: string;
   sttModel?: string;
@@ -62,6 +70,26 @@ export interface ProviderProfileView {
   isCloud: boolean;
   supportsVoiceInput: boolean;
   supportsTts: boolean;
+}
+
+export interface VoiceCloneInfo {
+  voiceId: string;
+  name: string;
+  targetModel?: string;
+  region?: string;
+  keyFingerprint?: string;
+  createdAt?: string;
+  previousVoice?: string;
+  previousModel?: string;
+  previousTtsMode?: TTSMode | string;
+}
+
+/** DashScope 克隆音色默认的 TTS 模型（克隆音色必须配它）。 */
+export const QWEN_CLONE_TTS_MODEL = 'qwen-audio-3.1-tts-plus';
+
+/** 克隆音色 voice_id 的前缀（voice-enrollment 返回 qwen-audio-... 开头）。 */
+export function isClonedQwenVoice(voice: string | undefined | null): boolean {
+  return /^qwen-audio-/i.test((voice || '').trim());
 }
 
 export interface ProviderPreset {
@@ -97,6 +125,8 @@ export interface ProviderDraft {
   ttsModel?: string;
   ttsVoice?: string;
   sessionVoice?: string;
+  voiceClone?: VoiceCloneInfo | null;
+  voiceCloneRegion?: string;
   ttsApiKey?: string;
   clearTtsApiKey?: boolean;
   sttModel?: string;
@@ -289,6 +319,141 @@ export async function activateProvider(id: string): Promise<ActivateProviderResp
 
 export async function testProvider(draft: ProviderDraft): Promise<ProviderTestResult> {
   return nsgoSystemFetch<ProviderTestResult>('POST', '/api/system/providers/test', draft);
+}
+
+// ---------------------------------------------------------------- Qwen TTS voice clone (BYOK)
+
+export type VoiceCloneStatus = 'processing' | 'ready' | 'failed';
+
+export interface VoiceCloneJob {
+  id: string;
+  profileId: string;
+  name: string;
+  voiceId: string;
+  status: VoiceCloneStatus | string;
+  error?: string;
+  reason?: string;
+  region?: string;
+  targetModel?: string;
+  /** 是否已写入方案（providers.json）。未保存的草稿为 false，保存后由编辑器写入 voiceClone。 */
+  applied: boolean;
+  createdAt: string;
+}
+
+export interface StartVoiceCloneInput {
+  profileId?: string;
+  /** 草稿方案（还没保存时）：带 apiKey/ttsApiKey/voiceCloneRegion 等。 */
+  profile?: ProviderDraft;
+  name: string;
+  audioBase64: string;
+  filename?: string;
+  mime?: string;
+  languageHints?: string[];
+}
+
+/** POST /api/system/voice-clone — 用方案自己的千问 key 调 DashScope create_voice，后台轮询到 OK 后写回方案。 */
+export async function startVoiceClone(input: StartVoiceCloneInput): Promise<VoiceCloneJob> {
+  return nsgoSystemFetch<VoiceCloneJob>('POST', '/api/system/voice-clone', input);
+}
+
+/** GET /api/system/voice-clone/{id} — 查克隆任务状态（processing / ready / failed）。 */
+export async function getVoiceClone(id: string): Promise<VoiceCloneJob> {
+  return nsgoSystemFetch<VoiceCloneJob>('GET', `/api/system/voice-clone/${encodeURIComponent(id)}`);
+}
+
+/** POST /api/system/voice-clone/{id}/delete — 调 DashScope delete_voice 并换回原音色。 */
+export async function deleteVoiceClone(
+  jobId: string,
+  target: { profileId: string; voiceId?: string },
+): Promise<{ deleted: string; profile: ProviderProfileView; profiles: ProviderProfileView[] }> {
+  return nsgoSystemFetch('POST', `/api/system/voice-clone/${encodeURIComponent(jobId)}/delete`, target);
+}
+
+/** 换回默认音色（保留记住的克隆音色，可再次切回，不需要重新克隆）。 */
+export async function switchBackVoiceClone(profileId: string): Promise<VoiceCloneProfileResult> {
+  return nsgoSystemFetch<VoiceCloneProfileResult>('POST', '/api/system/voice-clone/switch-back', { profileId });
+}
+
+/** 仅忘记本机记住的克隆音色（不调千问删除）。 */
+export async function forgetVoiceClone(profileId: string): Promise<VoiceCloneProfileResult> {
+  return nsgoSystemFetch<VoiceCloneProfileResult>('POST', '/api/system/voice-clone/forget', { profileId });
+}
+
+export interface VoiceCloneProfileResult {
+  profile: ProviderProfileView;
+  profiles: ProviderProfileView[];
+}
+
+export interface VoiceClonePollOptions {
+  /** 轮询间隔（毫秒），默认 1500。 */
+  intervalMs?: number;
+  /** 最长轮询时间（毫秒），默认 200000（服务端 3 分钟超时 + 余量）。 */
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+/**
+ * 轮询 GET /api/system/voice-clone/{id} 直到 ready / failed（或超时）。
+ * 返回最后一次任务快照；超时抛 Error。
+ */
+export async function pollVoiceCloneJob(
+  id: string,
+  opts: VoiceClonePollOptions = {},
+): Promise<VoiceCloneJob> {
+  const intervalMs = opts.intervalMs ?? 1500;
+  const deadline = Date.now() + (opts.timeoutMs ?? 200_000);
+  let last: VoiceCloneJob | null = null;
+  let consecutiveErrors = 0;
+  for (;;) {
+    if (opts.signal?.aborted) {
+      throw new Error('已取消克隆');
+    }
+    try {
+      last = await getVoiceClone(id);
+      consecutiveErrors = 0;
+      if (last.status === 'ready' || last.status === 'failed') {
+        return last;
+      }
+    } catch (e) {
+      consecutiveErrors++;
+      // 任务不存在/过期（404）或连续网络错误：直接放弃，让界面显示失败。
+      if (consecutiveErrors >= 3 || (e as { status?: number })?.status === 404) {
+        throw e instanceof Error ? e : new Error('查询克隆任务失败');
+      }
+    }
+    if (Date.now() + intervalMs > deadline) {
+      throw new Error('克隆超时：等待超过 3 分钟仍未就绪');
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, intervalMs));
+  }
+}
+
+/** 读文件为 data:<mime>;base64,<b64>（不经服务端，直接作为 audioBase64 传给克隆接口）。 */
+export function fileToAudioDataUri(file: Blob, mime?: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('读取音频文件失败'));
+    reader.onload = () => {
+      const res = String(reader.result || '');
+      if (!res) {
+        reject(new Error('读取音频文件失败'));
+        return;
+      }
+      const type = (mime || file.type || 'audio/wav').split(';')[0] || 'audio/wav';
+      resolve(res.startsWith('data:') ? res : `data:${type};base64,${res}`);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/** 克隆参考音频大小上限（10MB，与服务端/DashScope 限制一致）。 */
+export const VOICE_CLONE_MAX_BYTES = 10 * 1024 * 1024;
+
+/** 千问克隆音色接口使用的区域（beijing 默认 / singapore）。 */
+export type VoiceCloneRegion = 'beijing' | 'singapore';
+
+export function cloneRegionOf(profile: { voiceCloneRegion?: string } | null | undefined): VoiceCloneRegion {
+  return (profile?.voiceCloneRegion || '').toLowerCase() === 'singapore' ? 'singapore' : 'beijing';
 }
 
 export function onBackendChanged(handler: (ev: BackendChangedPayload) => void): () => void {

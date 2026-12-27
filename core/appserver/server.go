@@ -122,6 +122,7 @@ type Handler struct {
 	platform         string
 	picked           *PickedStore
 	providers        *config.ProviderManager
+	voiceClones      *voiceCloneManager
 	onBackendChanged func(BackendChangedEvent)
 
 	mu                 sync.RWMutex
@@ -197,6 +198,7 @@ func NewHandler(opts Options) (*Handler, error) {
 		platform:           platform,
 		picked:             picked,
 		providers:          opts.ProviderManager,
+		voiceClones:        newVoiceCloneManager(),
 		onBackendChanged:   opts.OnBackendChanged,
 		configuredMode:     configuredMode,
 		cloudManagerURL:    cloudMgr,
@@ -403,6 +405,9 @@ func (h *Handler) CloseAll() {
 	}
 	if h.picked != nil {
 		h.picked.Close()
+	}
+	if h.voiceClones != nil {
+		h.voiceClones.cancelAll()
 	}
 }
 

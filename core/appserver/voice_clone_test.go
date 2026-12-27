@@ -1,0 +1,689 @@
+package appserver
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ai-poet/amadeus-system-new/core/config"
+	"github.com/ai-poet/amadeus-system-new/core/providers/tts/qwenaudio"
+)
+
+func testWAV() []byte {
+	return []byte("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00")
+}
+
+type fakeQwenCloneServer struct {
+	srv          *httptest.Server
+	mu           sync.Mutex
+	auth         []string
+	ct           []string
+	bodies       []map[string]any
+	queryCount   int
+	queryStatus  []string // statuses to return for successive query_voice calls
+	createStatus int
+	createBody   string
+	deleteStatus int
+	deleteBody   string
+	queryErrCode int
+}
+
+func newFakeQwenCloneServer(t *testing.T) *fakeQwenCloneServer {
+	t.Helper()
+	f := &fakeQwenCloneServer{}
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		f.mu.Lock()
+		f.auth = append(f.auth, r.Header.Get("Authorization"))
+		f.ct = append(f.ct, r.Header.Get("Content-Type"))
+		f.bodies = append(f.bodies, body)
+		in, _ := body["input"].(map[string]any)
+		action, _ := in["action"].(string)
+		createStatus, createBody := f.createStatus, f.createBody
+		// The voice id embeds the prefix so tests can tell clones apart.
+		prefix, _ := in["prefix"].(string)
+		if action == "delete_voice" {
+			// optional one-shot failure, then success
+			delStatus, delBody := f.deleteStatus, f.deleteBody
+			f.deleteStatus, f.deleteBody = 0, ""
+			f.mu.Unlock()
+			if delStatus != 0 && delStatus != 200 {
+				w.WriteHeader(delStatus)
+				_, _ = w.Write([]byte(delBody))
+				return
+			}
+			_, _ = w.Write([]byte(`{"output":{}}`))
+			return
+		}
+		f.mu.Unlock()
+		switch action {
+		case "create_voice":
+			if createStatus != 0 && createStatus != 200 {
+				w.WriteHeader(createStatus)
+				_, _ = w.Write([]byte(createBody))
+				return
+			}
+			_, _ = w.Write([]byte(`{"output":{"voice_id":"qwen-audio-3.1-tts-plus-` + prefix + `-20261227-xyz"},"request_id":"rc"}`))
+		case "query_voice":
+			f.mu.Lock()
+			idx := f.queryCount
+			f.queryCount++
+			statusList := append([]string(nil), f.queryStatus...)
+			errCode := f.queryErrCode
+			f.mu.Unlock()
+			if errCode != 0 {
+				w.WriteHeader(errCode)
+				_, _ = w.Write([]byte(`{"code":"InternalError","message":"busy"}`))
+				return
+			}
+			st := "OK"
+			if len(statusList) > 0 {
+				if idx >= len(statusList) {
+					idx = len(statusList) - 1
+				}
+				st = statusList[idx]
+			}
+			_, _ = w.Write([]byte(`{"output":{"status":"` + st + `"}}`))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"message":"unknown action"}`))
+		}
+	}))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+// fastCloneClient points a CloneClient at the fake server with a 1ms poll
+// interval so background polling finishes immediately in tests.
+func fastCloneClient(base string, cfg map[string]any) *qwenaudio.CloneClient {
+	c := qwenaudio.NewCloneClientFromConfig(cfg)
+	if key, _ := cfg["api_key"].(string); key != "" {
+		c.APIKey = key
+	}
+	c.BaseURL = base
+	c.PollInterval = time.Millisecond
+	c.PollTimeout = 2 * time.Second
+	return c
+}
+
+type voiceCloneTestEnv struct {
+	t        *testing.T
+	h        *Handler
+	mgr      *config.ProviderManager
+	provPath string
+	secrets  *config.MemorySecretStore
+	qwen     *fakeQwenCloneServer
+	token    string
+}
+
+func newVoiceCloneTestEnv(t *testing.T) *voiceCloneTestEnv {
+	t.Helper()
+	dir := t.TempDir()
+	provPath := filepath.Join(dir, "providers.json")
+	secrets := config.NewMemorySecretStore()
+	mgr, err := config.NewProviderManager(config.ProviderManagerOptions{
+		ProvidersPath:    provPath,
+		LegacyConfigPath: filepath.Join(dir, "missing.json"),
+		Secrets:          secrets,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := NewHandler(Options{
+		ProviderManager: mgr,
+		SystemToken:     "tok-clone",
+		BackendMode:     BackendModeAuto,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	qwen := newFakeQwenCloneServer(t)
+	h.Voices().newClient = func(cfg map[string]any) *qwenaudio.CloneClient {
+		return fastCloneClient(qwen.srv.URL, cfg)
+	}
+	return &voiceCloneTestEnv{t: t, h: h, mgr: mgr, provPath: provPath, secrets: secrets, qwen: qwen, token: "tok-clone"}
+}
+
+func (e *voiceCloneTestEnv) do(method, path string, body any, token string) (*httptest.ResponseRecorder, map[string]any) {
+	e.t.Helper()
+	var rd io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = bytes.NewReader(b)
+	}
+	req := httptest.NewRequest(method, path, rd)
+	if token != "" {
+		req.Header.Set("X-Amadeus-Token", token)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	var parsed map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &parsed)
+	return rec, parsed
+}
+
+func (e *voiceCloneTestEnv) waitJob(id string) VoiceCloneJob {
+	e.t.Helper()
+	job, ok := e.h.Voices().snapshot(id)
+	if !ok {
+		e.t.Fatalf("job %s missing", id)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for job.Status == qwenaudio.CloneStatusProcessing && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+		job, _ = e.h.Voices().snapshot(id)
+	}
+	return job
+}
+
+func TestVoiceCloneRequiresToken(t *testing.T) {
+	e := newVoiceCloneTestEnv(t)
+	// Mutating routes require X-Amadeus-Token (same gate as /api/system/providers).
+	for _, path := range []string{
+		"/api/system/voice-clone",
+		"/api/system/voice-clone/vc-1/delete",
+		"/api/system/voice-clone/switch-back",
+		"/api/system/voice-clone/forget",
+	} {
+		rec, _ := e.do(http.MethodPost, path, map[string]any{"name": "x"}, "")
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("POST %s without token = %d, want 401", path, rec.Code)
+		}
+		rec, _ = e.do(http.MethodPost, path, map[string]any{"name": "x"}, "wrong")
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("POST %s wrong token = %d, want 401", path, rec.Code)
+		}
+	}
+	// GET job status is read-only (host.CheckToken allows GET, like /api/system/reminders);
+	// an unknown job id is reported as 404.
+	rec, _ := e.do(http.MethodGet, "/api/system/voice-clone/vc-1", nil, "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET unknown job = %d, want 404", rec.Code)
+	}
+	// With the token the POST reaches validation instead of the token gate.
+	rec, _ = e.do(http.MethodPost, "/api/system/voice-clone", map[string]any{"name": "x"}, e.token)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST with token and no audio = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+	// Unsupported methods → 405.
+	rec, _ = e.do(http.MethodDelete, "/api/system/voice-clone", nil, e.token)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("DELETE /api/system/voice-clone = %d, want 405", rec.Code)
+	}
+}
+
+func TestVoiceCloneHappyPathWritesProfile(t *testing.T) {
+	e := newVoiceCloneTestEnv(t)
+	const key = "sk-ws-clone-happy-0001"
+	view, err := e.mgr.Upsert(config.ProviderProfile{Kind: config.ProviderRealtimeQwen, Name: "千问（Qwen）", APIKey: key}, config.UpsertOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.mgr.Activate(view.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.qwen.queryStatus = []string{"DEPLOYING", "", "OK"}
+
+	audio := testWAV()
+	rec, parsed := e.do(http.MethodPost, "/api/system/voice-clone", map[string]any{
+		"profileId":     view.ID,
+		"name":          "alice",
+		"filename":      "ref.wav",
+		"audioBase64":   base64.StdEncoding.EncodeToString(audio),
+		"languageHints": []string{"zh"},
+	}, e.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST voice-clone = %d %s", rec.Code, rec.Body.String())
+	}
+	data := parsed["data"].(map[string]any)
+	jobID, _ := data["id"].(string)
+	voiceID, _ := data["voiceId"].(string)
+	if jobID == "" || voiceID != "qwen-audio-3.1-tts-plus-alice-20261227-xyz" {
+		t.Fatalf("job = %+v", data)
+	}
+	if data["status"] != "processing" && data["status"] != "ready" {
+		t.Fatalf("initial status = %v", data["status"])
+	}
+	// The created voice is not applied until the poll reports OK.
+	final := e.waitJob(jobID)
+	if final.Status != "ready" || !final.Applied || final.VoiceID != voiceID || final.ProfileID != view.ID {
+		t.Fatalf("final job = %+v", final)
+	}
+
+	// GET job status returns the terminal state.
+	rec, parsed = e.do(http.MethodGet, "/api/system/voice-clone/"+jobID, nil, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET job = %d %s", rec.Code, rec.Body.String())
+	}
+	if got := parsed["data"].(map[string]any); got["status"] != "ready" || got["applied"] != true {
+		t.Fatalf("GET job data = %+v", got)
+	}
+
+	// create_voice request shape: URL path, headers, body.
+	e.qwen.mu.Lock()
+	auth := append([]string(nil), e.qwen.auth...)
+	cts := append([]string(nil), e.qwen.ct...)
+	bodies := append([]map[string]any(nil), e.qwen.bodies...)
+	e.qwen.mu.Unlock()
+	create := bodies[0]
+	input := create["input"].(map[string]any)
+	if create["model"] != "voice-enrollment" || input["action"] != "create_voice" ||
+		input["target_model"] != "qwen-audio-3.1-tts-plus" || input["prefix"] != "alice" ||
+		input["enable_volume_normalization"] != "false" ||
+		input["audio"] != "data:audio/wav;base64,"+base64.StdEncoding.EncodeToString(audio) {
+		t.Fatalf("create_voice body = %+v", create)
+	}
+	if auth[0] != "Bearer "+key || cts[0] != "application/json" {
+		t.Fatalf("create headers auth=%q ct=%q", auth[0], cts[0])
+	}
+	query := bodies[1]
+	qin := query["input"].(map[string]any)
+	if qin["action"] != "query_voice" || qin["voice_id"] != voiceID || query["model"] != "voice-enrollment" {
+		t.Fatalf("query body = %+v", query)
+	}
+
+	// The profile now uses the clone voice with the clone model and mode.
+	got, ok := e.mgr.GetResolved(view.ID)
+	if !ok || got.TTSVoice != voiceID || got.TTSModel != config.QwenAudioCloneTTSModel || got.TTSMode != config.TTSModeQwen {
+		t.Fatalf("profile after clone = %+v", got)
+	}
+	if got.VoiceClone == nil || got.VoiceClone.Name != "alice" || got.VoiceClone.PreviousVoice != config.TTSVoice {
+		t.Fatalf("voiceClone = %+v", got.VoiceClone)
+	}
+	// Only providers.json (local, per-user) is written: no plaintext key, no sessionVoice.
+	raw, _ := os.ReadFile(e.provPath)
+	if !strings.Contains(string(raw), voiceID) || strings.Contains(string(raw), key) || strings.Contains(string(raw), "sessionVoice") {
+		t.Fatalf("providers.json = %s", raw)
+	}
+	// The active backend snapshot mirrors the new TTS voice.
+	if ev := e.h.ActiveBackendEvent(); ev.TTSMode != config.TTSModeQwen || ev.ProfileID != view.ID {
+		t.Fatalf("ActiveBackendEvent = %+v", ev)
+	}
+}
+
+func TestVoiceCloneJobStatuses(t *testing.T) {
+	e := newVoiceCloneTestEnv(t)
+	view, err := e.mgr.Upsert(config.ProviderProfile{Kind: config.ProviderRealtimeQwen, Name: "千问（Qwen）", APIKey: "sk-ws-clone-status-0001"}, config.UpsertOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func(name string) VoiceCloneJob {
+		reqBody, _ := json.Marshal(map[string]any{
+			"profileId":   view.ID,
+			"name":        name,
+			"filename":    "ref.wav",
+			"audioBase64": base64.StdEncoding.EncodeToString(testWAV()),
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/system/voice-clone", bytes.NewReader(reqBody))
+		req.Header.Set("X-Amadeus-Token", e.token)
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST voice-clone = %d %s", rec.Code, rec.Body.String())
+		}
+		var env struct {
+			Data VoiceCloneJob `json:"data"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &env)
+		return e.waitJob(env.Data.ID)
+	}
+
+	// UNDEPLOYED → failed, profile not switched.
+	e.qwen.queryStatus = []string{"UNDEPLOYED"}
+	before, _ := os.ReadFile(e.provPath)
+	job := start("failme")
+	if job.Status != "failed" || job.Reason != "undeployed" || job.Error == "" || job.Applied {
+		t.Fatalf("undeployed job = %+v", job)
+	}
+	after, _ := os.ReadFile(e.provPath)
+	if string(before) != string(after) {
+		t.Fatal("failed clone must not modify providers.json")
+	}
+	if got, _ := e.mgr.GetResolved(view.ID); got.TTSVoice != config.TTSVoice || got.VoiceClone != nil {
+		t.Fatalf("failed clone changed profile: %+v", got)
+	}
+
+	// Persistent query errors → failed after 3 consecutive errors.
+	e.qwen.queryStatus = nil
+	e.qwen.queryCount = 0
+	e.qwen.queryErrCode = http.StatusInternalServerError
+	job = start("errme")
+	if job.Status != "failed" || job.Reason != "query_error" {
+		t.Fatalf("query error job = %+v", job)
+	}
+	if e.qwen.queryCount != qwenaudio.MaxConsecutivePollErrors {
+		t.Fatalf("query attempts = %d, want %d", e.qwen.queryCount, qwenaudio.MaxConsecutivePollErrors)
+	}
+}
+
+func TestVoiceCloneCreateErrorSurfacesUpstreamMessage(t *testing.T) {
+	e := newVoiceCloneTestEnv(t)
+	view, err := e.mgr.Upsert(config.ProviderProfile{Kind: config.ProviderRealtimeQwen, Name: "千问（Qwen）", APIKey: "sk-ws-clone-err-0001"}, config.UpsertOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.qwen.createStatus = http.StatusForbidden
+	e.qwen.createBody = `{"code":"AccessDenied","message":"no permission to create voice","request_id":"r"}`
+	rec, parsed := e.do(http.MethodPost, "/api/system/voice-clone", map[string]any{
+		"profileId":   view.ID,
+		"name":        "alice",
+		"filename":    "ref.wav",
+		"audioBase64": base64.StdEncoding.EncodeToString(testWAV()),
+	}, e.token)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("POST with upstream 403 = %d %s", rec.Code, rec.Body.String())
+	}
+	msg, _ := parsed["msg"].(string)
+	if !strings.Contains(msg, "403") || !strings.Contains(msg, "no permission to create voice") {
+		t.Fatalf("error msg = %q", msg)
+	}
+}
+
+func TestVoiceCloneValidation(t *testing.T) {
+	e := newVoiceCloneTestEnv(t)
+	view, err := e.mgr.Upsert(config.ProviderProfile{Kind: config.ProviderRealtimeQwen, Name: "千问（Qwen）", APIKey: "sk-ws-clone-val-0001"}, config.UpsertOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	audio := base64.StdEncoding.EncodeToString(testWAV())
+	cases := []struct {
+		name string
+		body map[string]any
+		want string
+	}{
+		{"missing name", map[string]any{"profileId": view.ID, "audioBase64": audio}, "名称"},
+		{"missing audio", map[string]any{"profileId": view.ID, "name": "a"}, "音频"},
+		{"bad base64", map[string]any{"profileId": view.ID, "name": "a", "audioBase64": "!!!notbase64!!!"}, "base64"},
+		{"missing profile", map[string]any{"name": "a", "audioBase64": audio}, "缺少方案"},
+		{"cloud profile", map[string]any{"profileId": config.BuiltinCloudOfficialID, "name": "a", "audioBase64": audio}, "cloud"},
+		{"draft without key", map[string]any{"name": "a", "audioBase64": audio, "profile": map[string]any{"kind": "realtime_qwen"}}, "API Key"},
+	}
+	for _, tc := range cases {
+		rec, parsed := e.do(http.MethodPost, "/api/system/voice-clone", tc.body, e.token)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d %s", tc.name, rec.Code, rec.Body.String())
+		}
+		if msg, _ := parsed["msg"].(string); !strings.Contains(msg, tc.want) {
+			t.Fatalf("%s: msg = %q, want it to contain %q", tc.name, msg, tc.want)
+		}
+	}
+	// Oversized audio (>10MB decoded) is refused before any network call.
+	big := make([]byte, qwenaudio.CloneMaxAudioBytes+3)
+	rec, _ := e.do(http.MethodPost, "/api/system/voice-clone", map[string]any{
+		"profileId":   view.ID,
+		"name":        "a",
+		"audioBase64": base64.StdEncoding.EncodeToString(big),
+	}, e.token)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "10MB") {
+		t.Fatalf("oversize = %d %s", rec.Code, rec.Body.String())
+	}
+	// GET unknown job → 404.
+	rec, _ = e.do(http.MethodGet, "/api/system/voice-clone/vc-missing", nil, "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET missing job = %d", rec.Code)
+	}
+	// A data URI is accepted for audioBase64 too.
+	e.qwen.queryStatus = []string{"OK"}
+	rec, parsed := e.do(http.MethodPost, "/api/system/voice-clone", map[string]any{
+		"profileId":   view.ID,
+		"name":        "bob",
+		"audioBase64": "data:audio/wav;base64," + audio,
+	}, e.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("data URI audio = %d %s", rec.Code, rec.Body.String())
+	}
+	job := e.waitJob(parsed["data"].(map[string]any)["id"].(string))
+	if job.Status != "ready" || !job.Applied {
+		t.Fatalf("data URI job = %+v", job)
+	}
+}
+
+func TestVoiceCloneDraftProfileWithInlineKey(t *testing.T) {
+	e := newVoiceCloneTestEnv(t)
+	const draftKey = "sk-ws-draft-inline-0001"
+	e.qwen.queryStatus = []string{"OK"}
+	rec, parsed := e.do(http.MethodPost, "/api/system/voice-clone", map[string]any{
+		"name":        "carol",
+		"filename":    "ref.mp3",
+		"audioBase64": base64.StdEncoding.EncodeToString([]byte("ID3\x04\x00\x00\x00\x00\x00\x00\xff\xfb\x90\x00")),
+		"profile": map[string]any{
+			"kind":             "realtime_qwen",
+			"apiKey":           draftKey,
+			"voiceCloneRegion": "singapore",
+		},
+	}, e.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("draft clone = %d %s", rec.Code, rec.Body.String())
+	}
+	job := e.waitJob(parsed["data"].(map[string]any)["id"].(string))
+	if job.Status != "ready" || job.Applied || job.Region != "singapore" {
+		t.Fatalf("draft job = %+v", job)
+	}
+	// The draft was not saved: no profile appears in providers.json.
+	if raw, err := os.ReadFile(e.provPath); err == nil {
+		if strings.Contains(string(raw), job.VoiceID) || strings.Contains(string(raw), "carol") {
+			t.Fatalf("draft clone must not write providers.json: %s", raw)
+		}
+	}
+	e.qwen.mu.Lock()
+	auth := append([]string(nil), e.qwen.auth...)
+	e.qwen.mu.Unlock()
+	if auth[0] != "Bearer "+draftKey {
+		t.Fatalf("draft clone used auth %q", auth[0])
+	}
+}
+
+func TestVoiceCloneDeleteSwitchBackAndForget(t *testing.T) {
+	e := newVoiceCloneTestEnv(t)
+	voiceID := "qwen-audio-3.1-tts-plus-alice-20261227-xyz"
+	view, err := e.mgr.Upsert(config.ProviderProfile{Kind: config.ProviderRealtimeQwen, Name: "千问（Qwen）", APIKey: "sk-ws-clone-del-0001"}, config.UpsertOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.mgr.Activate(view.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.qwen.queryStatus = []string{"OK"}
+	rec, parsed := e.do(http.MethodPost, "/api/system/voice-clone", map[string]any{
+		"profileId":   view.ID,
+		"name":        "alice",
+		"filename":    "ref.wav",
+		"audioBase64": base64.StdEncoding.EncodeToString(testWAV()),
+	}, e.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clone = %d %s", rec.Code, rec.Body.String())
+	}
+	job := e.waitJob(parsed["data"].(map[string]any)["id"].(string))
+	if !job.Applied || job.VoiceID != voiceID {
+		t.Fatalf("job = %+v (want voice %s)", job, voiceID)
+	}
+	voiceID = job.VoiceID
+
+	// 「换回默认音色」 restores the original voice but remembers the clone.
+	rec, parsed = e.do(http.MethodPost, "/api/system/voice-clone/switch-back", map[string]any{"profileId": view.ID}, e.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("switch-back = %d %s", rec.Code, rec.Body.String())
+	}
+	prof := parsed["data"].(map[string]any)["profile"].(map[string]any)
+	if prof["ttsVoice"] != config.TTSVoice || prof["ttsModel"] != config.TTSModel {
+		t.Fatalf("switched-back profile = %+v", prof)
+	}
+	vc, _ := prof["voiceClone"].(map[string]any)
+	if vc == nil || vc["voiceId"] != voiceID {
+		t.Fatalf("remembered clone = %+v", prof["voiceClone"])
+	}
+	if prof["voiceCloneKeyMismatch"] == true {
+		t.Fatal("restored profile must not report a key mismatch")
+	}
+
+	// Switch back to the clone without re-cloning, then delete it upstream.
+	applied, err := e.mgr.ApplyVoiceClone(view.ID, "alice", voiceID, "", "", false)
+	if err != nil || applied.TTSVoice != voiceID {
+		t.Fatalf("re-apply: %v %+v", err, applied)
+	}
+	rec, parsed = e.do(http.MethodPost, "/api/system/voice-clone/"+job.ID+"/delete", nil, e.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete = %d %s", rec.Code, rec.Body.String())
+	}
+	delData := parsed["data"].(map[string]any)
+	if delData["deleted"] != voiceID {
+		t.Fatalf("delete data = %+v", delData)
+	}
+	prof = delData["profile"].(map[string]any)
+	if prof["ttsVoice"] != config.TTSVoice || prof["voiceClone"] != nil {
+		t.Fatalf("after delete = %+v", prof)
+	}
+	// delete_voice was called on DashScope with the profile's key.
+	e.qwen.mu.Lock()
+	var delBody map[string]any
+	for _, b := range e.qwen.bodies {
+		if in, _ := b["input"].(map[string]any); in["action"] == "delete_voice" {
+			delBody = b
+		}
+	}
+	lastAuth := e.qwen.auth[len(e.qwen.auth)-1]
+	e.qwen.mu.Unlock()
+	if delBody == nil {
+		t.Fatal("delete_voice was not called")
+	}
+	if in := delBody["input"].(map[string]any); in["voice_id"] != voiceID || delBody["model"] != "voice-enrollment" {
+		t.Fatalf("delete_voice body = %+v", delBody)
+	}
+	if lastAuth != "Bearer sk-ws-clone-del-0001" {
+		t.Fatalf("delete auth = %q", lastAuth)
+	}
+
+	// A failing upstream delete switches the local profile back (the voice
+	// id is removed from providers.json) and reports the upstream message.
+	view2, err := e.mgr.Upsert(config.ProviderProfile{Kind: config.ProviderRealtimeQwen, Name: "千问 2", APIKey: "sk-ws-clone-del-0002"}, config.UpsertOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view = view2
+	e.qwen.queryStatus = []string{"OK"}
+	rec, parsed = e.do(http.MethodPost, "/api/system/voice-clone", map[string]any{
+		"profileId":   view.ID,
+		"name":        "alice",
+		"filename":    "ref.wav",
+		"audioBase64": base64.StdEncoding.EncodeToString(testWAV()),
+	}, e.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clone 2 = %d %s", rec.Code, rec.Body.String())
+	}
+	job2 := e.waitJob(parsed["data"].(map[string]any)["id"].(string))
+	if !job2.Applied {
+		t.Fatalf("job 2 = %+v", job2)
+	}
+	e.qwen.deleteStatus = http.StatusForbidden
+	e.qwen.deleteBody = `{"code":"AccessDenied","message":"cannot delete recorded voice"}`
+	rec, parsed = e.do(http.MethodPost, "/api/system/voice-clone/x/delete", map[string]any{"profileId": view.ID, "voiceId": job2.VoiceID}, e.token)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("failing delete = %d %s", rec.Code, rec.Body.String())
+	}
+	if msg, _ := parsed["msg"].(string); !strings.Contains(msg, "cannot delete recorded voice") {
+		t.Fatalf("delete error msg = %q", msg)
+	}
+	if got, _ := e.mgr.GetResolved(view.ID); got.TTSVoice != config.TTSVoice || got.VoiceClone != nil {
+		t.Fatalf("failed upstream delete must still switch the local profile back: %+v", got)
+	}
+	rec, parsed = e.do(http.MethodGet, "/api/system/providers", nil, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET providers = %d", rec.Code)
+	}
+	for _, pv := range parsed["data"].(map[string]any)["profiles"].([]any) {
+		if pm := pv.(map[string]any); pm["id"] == view.ID {
+			if pm["ttsVoice"] != config.TTSVoice || pm["voiceClone"] != nil || pm["ttsModel"] != config.TTSModel {
+				t.Fatalf("GET providers still reports the clone voice: %+v", pm)
+			}
+		}
+	}
+	// The failed-delete job no longer offers the removed voice.
+	if j, _ := e.h.Voices().snapshot(job2.ID); j.Status != "failed" || j.Reason != "deleted" || j.VoiceID != "" {
+		t.Fatalf("job after delete = %+v", j)
+	}
+	if _, err := e.mgr.ApplyVoiceClone(view.ID, "alice", voiceID, "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	voiceID = job2.VoiceID
+
+	// Once delete_voice succeeds the local clone is cleaned up.
+	rec, _ = e.do(http.MethodPost, "/api/system/voice-clone/x/delete", map[string]any{"profileId": view.ID, "voiceId": voiceID}, e.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete after failed delete = %d %s", rec.Code, rec.Body.String())
+	}
+	if got, _ := e.mgr.GetResolved(view.ID); got.VoiceClone != nil || got.TTSVoice != config.TTSVoice {
+		t.Fatalf("delete did not clean local clone: %+v", got)
+	}
+	// isNotFoundCloneError classification.
+	if !isNotFoundCloneError(&qwenaudio.CloneError{StatusCode: http.StatusNotFound}) {
+		t.Fatal("404 must count as already deleted")
+	}
+	if !isNotFoundCloneError(&qwenaudio.CloneError{StatusCode: http.StatusBadRequest, Message: "voice not found"}) {
+		t.Fatal("400 voice not found must count as already deleted")
+	}
+	if isNotFoundCloneError(&qwenaudio.CloneError{StatusCode: http.StatusBadRequest, Message: "prefix invalid"}) {
+		t.Fatal("other 400 must not count as already deleted")
+	}
+
+	// forget drops a remembered clone without calling DashScope.
+	if _, err := e.mgr.ApplyVoiceClone(view.ID, "alice", voiceID, "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	beforeCalls := len(e.qwen.bodies)
+	rec, _ = e.do(http.MethodPost, "/api/system/voice-clone/forget", map[string]any{"profileId": view.ID}, e.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("forget = %d %s", rec.Code, rec.Body.String())
+	}
+	if len(e.qwen.bodies) != beforeCalls {
+		t.Fatal("forget must not call DashScope")
+	}
+	if got, _ := e.mgr.GetResolved(view.ID); got.VoiceClone != nil || got.TTSVoice != config.TTSVoice {
+		t.Fatalf("forget did not clear clone: %+v", got)
+	}
+}
+
+func TestVoiceCloneApplyFailureKeepsVoiceIDVisible(t *testing.T) {
+	e := newVoiceCloneTestEnv(t)
+	const voiceID = "qwen-audio-3.1-tts-plus-alice-20261227-xyz"
+	view, err := e.mgr.Upsert(config.ProviderProfile{Kind: config.ProviderRealtimeQwen, Name: "千问（Qwen）", APIKey: "sk-ws-clone-apply-0001"}, config.UpsertOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(e.provPath)
+	e.h.Voices().applyHook = func(string, string, string, string, string, bool) (config.ProviderProfileView, error) {
+		return config.ProviderProfileView{}, errors.New("disk full")
+	}
+	e.qwen.queryStatus = []string{"OK"}
+	rec, parsed := e.do(http.MethodPost, "/api/system/voice-clone", map[string]any{
+		"profileId":   view.ID,
+		"name":        "alice",
+		"filename":    "ref.wav",
+		"audioBase64": base64.StdEncoding.EncodeToString(testWAV()),
+	}, e.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clone = %d %s", rec.Code, rec.Body.String())
+	}
+	job := e.waitJob(parsed["data"].(map[string]any)["id"].(string))
+	if job.Status != "ready" || job.Applied || job.Reason != "apply_failed" || !strings.Contains(job.Error, "disk full") || job.VoiceID != voiceID {
+		t.Fatalf("apply-failed job = %+v", job)
+	}
+	after, _ := os.ReadFile(e.provPath)
+	if string(before) != string(after) {
+		t.Fatal("failed apply must not modify providers.json")
+	}
+}

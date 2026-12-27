@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ProviderKind identifies the wire protocol of a configured provider profile.
@@ -45,7 +47,15 @@ const (
 	OpenAITTSModel         = "gpt-4o-mini-tts"
 	OpenAITTSVoice         = "alloy"
 	QwenDefaultProfileName = "千问（Qwen）"
-	ProvidersVersion       = 1
+	ProvidersVersion       = 2
+
+	// QwenAudioCloneTTSModel is the DashScope TTS model that serves cloned
+	// Qwen-Audio voices. A profile that switches to a cloned voice is moved to
+	// this model (and TTSModeQwen) automatically.
+	QwenAudioCloneTTSModel = "qwen-audio-3.1-tts-plus"
+	// QwenAudioCloneRegionDefault is the DashScope region used to create and
+	// delete clone voices when a profile carries no voiceCloneRegion.
+	QwenAudioCloneRegionDefault = "beijing"
 )
 
 // ErrPlaceholderAPIKey is returned when a profile carries an obvious example
@@ -260,6 +270,18 @@ type ProviderProfile struct {
 	// qwen native audio; "alloy" for openai realtime).
 	SessionVoice string `json:"sessionVoice,omitempty"`
 
+	// VoiceClone describes the user's own cloned TTS voice for this profile
+	// (DashScope Qwen-Audio voice enrollment, created with this profile's own
+	// API key). It is stored only in the per-user ~/.amadeus/providers.json and
+	// never shared. Voices are account-bound: a clone made with key A cannot
+	// be used with key B.
+	VoiceClone *VoiceCloneInfo `json:"voiceClone,omitempty"`
+	// VoiceCloneRegion is the DashScope region (beijing|singapore) used for
+	// the voice-enrollment (customization) endpoint; empty means beijing.
+	// LegacyRegion reads the "region" key older builds may have stored.
+	VoiceCloneRegion string `json:"voiceCloneRegion,omitempty"`
+	LegacyRegion     string `json:"region,omitempty"`
+
 	// Optional persona override (falls back to DefaultRole when blank)
 	Role         Role              `json:"role,omitempty"`
 	ExtraHeaders map[string]string `json:"extraHeaders,omitempty"`
@@ -268,37 +290,62 @@ type ProviderProfile struct {
 	ReadOnly bool `json:"readOnly,omitempty"`
 }
 
+// VoiceCloneInfo remembers a cloned TTS voice created for a profile, plus the
+// provider's previous TTS voice so the user can switch back. The API key
+// fingerprint (never the key itself) marks which account owns the voice.
+type VoiceCloneInfo struct {
+	VoiceID        string `json:"voiceId"`
+	Name           string `json:"name"`
+	TargetModel    string `json:"targetModel,omitempty"`
+	Region         string `json:"region,omitempty"`
+	KeyFingerprint string `json:"keyFingerprint,omitempty"`
+	CreatedAt      string `json:"createdAt,omitempty"`
+	// PreviousVoice/PreviousModel/PreviousTTSMode are the profile's TTS
+	// settings right before the first clone was applied, restored by
+	// 「换回默认音色」 (ClearVoiceClone).
+	PreviousVoice   string  `json:"previousVoice,omitempty"`
+	PreviousModel   string  `json:"previousModel,omitempty"`
+	PreviousTTSMode TTSMode `json:"previousTtsMode,omitempty"`
+}
+
 // ProviderProfileView is the sanitized representation returned to the frontend.
 // It never contains plaintext API keys.
 type ProviderProfileView struct {
-	ID                 string            `json:"id"`
-	Name               string            `json:"name"`
-	Kind               ProviderKind      `json:"kind"`
-	ManagerURL         string            `json:"managerURL,omitempty"`
-	WSURL              string            `json:"wsURL,omitempty"`
-	EndpointURL        string            `json:"endpointURL,omitempty"`
-	Model              string            `json:"model,omitempty"`
-	Dialect            string            `json:"dialect,omitempty"`
-	HasAPIKey          bool              `json:"hasApiKey"`
-	APIKeyMasked       string            `json:"apiKeyMasked,omitempty"`
-	TTSMode            TTSMode           `json:"ttsMode,omitempty"`
-	TTSEndpointURL     string            `json:"ttsEndpointURL,omitempty"`
-	TTSModel           string            `json:"ttsModel,omitempty"`
-	TTSVoice           string            `json:"ttsVoice,omitempty"`
-	HasTTSAPIKey       bool              `json:"hasTtsApiKey"`
-	TTSAPIKeyMasked    string            `json:"ttsApiKeyMasked,omitempty"`
-	STTModel           string            `json:"sttModel,omitempty"`
-	STTEndpointURL     string            `json:"sttEndpointURL,omitempty"`
-	HasSTTAPIKey       bool              `json:"hasSttApiKey"`
-	TranslateTo        string            `json:"translateTo,omitempty"`
-	LanguageHints      []string          `json:"languageHints,omitempty"`
-	Role               Role              `json:"role,omitempty"`
-	ExtraHeaders       map[string]string `json:"extraHeaders,omitempty"`
-	Builtin            bool              `json:"builtin,omitempty"`
-	ReadOnly           bool              `json:"readOnly,omitempty"`
-	IsCloud            bool              `json:"isCloud"`
-	SupportsVoiceInput bool              `json:"supportsVoiceInput"`
-	SupportsTTS        bool              `json:"supportsTts"`
+	ID              string       `json:"id"`
+	Name            string       `json:"name"`
+	Kind            ProviderKind `json:"kind"`
+	ManagerURL      string       `json:"managerURL,omitempty"`
+	WSURL           string       `json:"wsURL,omitempty"`
+	EndpointURL     string       `json:"endpointURL,omitempty"`
+	Model           string       `json:"model,omitempty"`
+	Dialect         string       `json:"dialect,omitempty"`
+	HasAPIKey       bool         `json:"hasApiKey"`
+	APIKeyMasked    string       `json:"apiKeyMasked,omitempty"`
+	TTSMode         TTSMode      `json:"ttsMode,omitempty"`
+	TTSEndpointURL  string       `json:"ttsEndpointURL,omitempty"`
+	TTSModel        string       `json:"ttsModel,omitempty"`
+	TTSVoice        string       `json:"ttsVoice,omitempty"`
+	HasTTSAPIKey    bool         `json:"hasTtsApiKey"`
+	TTSAPIKeyMasked string       `json:"ttsApiKeyMasked,omitempty"`
+	STTModel        string       `json:"sttModel,omitempty"`
+	STTEndpointURL  string       `json:"sttEndpointURL,omitempty"`
+	HasSTTAPIKey    bool         `json:"hasSttApiKey"`
+	// SessionVoice mirrors ProviderProfile.SessionVoice so clients can tell
+	// the realtime session voice apart from TTSVoice (R-01).
+	SessionVoice          string            `json:"sessionVoice,omitempty"`
+	VoiceClone            *VoiceCloneInfo   `json:"voiceClone,omitempty"`
+	VoiceCloneRegion      string            `json:"voiceCloneRegion,omitempty"`
+	VoiceCloneKeyMismatch bool              `json:"voiceCloneKeyMismatch,omitempty"`
+	TTSEffectiveModel     string            `json:"ttsEffectiveModel,omitempty"`
+	TranslateTo           string            `json:"translateTo,omitempty"`
+	LanguageHints         []string          `json:"languageHints,omitempty"`
+	Role                  Role              `json:"role,omitempty"`
+	ExtraHeaders          map[string]string `json:"extraHeaders,omitempty"`
+	Builtin               bool              `json:"builtin,omitempty"`
+	ReadOnly              bool              `json:"readOnly,omitempty"`
+	IsCloud               bool              `json:"isCloud"`
+	SupportsVoiceInput    bool              `json:"supportsVoiceInput"`
+	SupportsTTS           bool              `json:"supportsTts"`
 }
 
 // ProviderPreset describes a quick-start template shown in the UI.
@@ -348,6 +395,14 @@ func ApplyProviderDefaults(p ProviderProfile) ProviderProfile {
 		}
 		if strings.TrimSpace(string(p.TTSMode)) == "" {
 			p.TTSMode = TTSModeQwen
+		}
+		if p.EffectiveTTSMode() == TTSModeQwen && isCloneTTSVoice(p.TTSVoice) {
+			// A cloned Qwen-Audio voice belongs to the clone-target model (the
+			// voice id is prefixed qwen-audio-...): a blank model or a CosyVoice
+			// model would be rejected by DashScope, so move it to the clone model.
+			if tm := strings.TrimSpace(p.TTSModel); tm == "" || strings.HasPrefix(strings.ToLower(tm), "cosyvoice-") {
+				p.TTSModel = QwenAudioCloneTTSModel
+			}
 		}
 		if p.EffectiveTTSMode() == TTSModeQwen {
 			// The form's placeholder is cosyvoice-v3-flash, but an untouched
@@ -762,11 +817,26 @@ func isPublicQwenSystemVoice(voice string) bool {
 	return true
 }
 
+// isCloneTTSVoice reports whether voice is a DashScope Qwen-Audio cloned
+// voice id (the voice-enrollment API prefixes it with the target model, e.g.
+// "qwen-audio-3.1-tts-plus-alice-20261227..."), as opposed to a public
+// CosyVoice system voice like "longanyang". Only the external TTS channel may
+// use such a voice; it is never a realtime session voice (R-01).
+func isCloneTTSVoice(voice string) bool {
+	v := strings.ToLower(strings.TrimSpace(voice))
+	return strings.HasPrefix(v, "qwen-audio-")
+}
+
 // qwenTTSModelForVoice picks the TTS model for a Qwen CosyVoice profile. A
 // blank model or the clone-only v3.5 name paired with a public system voice
-// falls back to TTSModel (cosyvoice-v3-flash), which lists those voices.
+// falls back to TTSModel (cosyvoice-v3-flash), which lists those voices. A
+// cloned Qwen-Audio voice (private qwen-audio-... prefix) always pairs with
+// the clone target model (qwen-audio-3.1-tts-plus): CosyVoice models reject it.
 func qwenTTSModelForVoice(model, voice string) string {
 	m := strings.TrimSpace(model)
+	if isCloneTTSVoice(voice) && (m == "" || strings.HasPrefix(strings.ToLower(m), "cosyvoice-")) {
+		return QwenAudioCloneTTSModel
+	}
 	if m == "" {
 		return TTSModel
 	}
@@ -774,6 +844,37 @@ func qwenTTSModelForVoice(model, voice string) string {
 		return TTSModel
 	}
 	return m
+}
+
+// CloneKey picks the API key that owns this profile's cloned voice: an
+// explicit TTS API key wins, otherwise the main key.
+func (p ProviderProfile) CloneKey() string {
+	if k := strings.TrimSpace(p.TTSAPIKey); k != "" {
+		return k
+	}
+	return strings.TrimSpace(p.APIKey)
+}
+
+// CloneKeyFingerprint is the non-reversible marker of the key that owns a
+// profile's cloned voice (same scheme as appserver's keyFingerprint).
+func CloneKeyFingerprint(key string) string {
+	k := strings.TrimSpace(key)
+	if k == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("amadeus-provider-key-fingerprint:" + k))
+	return hex.EncodeToString(sum[:8])
+}
+
+// VoiceCloneKeyMismatch reports whether the stored clone was made with a key
+// different from the one the profile currently carries (so the voice is
+// likely unavailable until switched back).
+func (p ProviderProfile) VoiceCloneKeyMismatch() bool {
+	if p.VoiceClone == nil || strings.TrimSpace(p.VoiceClone.KeyFingerprint) == "" {
+		return false
+	}
+	cur := CloneKeyFingerprint(p.CloneKey())
+	return cur != "" && cur != p.VoiceClone.KeyFingerprint
 }
 
 // PlaceholderAPIKeyMessage is shown when someone pastes an example or
@@ -1096,6 +1197,9 @@ func (m *ProviderManager) resolveSecrets(p ProviderProfile) ProviderProfile {
 	if p.Kind.IsCloudKind() || p.ID == LegacyLocalProfileID {
 		return p
 	}
+	if p.VoiceCloneRegion == "" {
+		p.VoiceCloneRegion = strings.ToLower(strings.TrimSpace(p.LegacyRegion))
+	}
 	m.mu.RLock()
 	secrets := m.secrets
 	m.mu.RUnlock()
@@ -1137,41 +1241,59 @@ func (p ProviderProfile) LooksLikePlaceholder(secrets SecretStore) bool {
 	return false
 }
 
-// ToView builds a secret-safe view of a resolved profile.
+// ToView builds a secret-safe view of a profile (resolving its secrets).
 func (m *ProviderManager) ToView(p ProviderProfile) ProviderProfileView {
-	resolved := m.resolveSecrets(p)
+	return m.viewOf(m.resolveSecrets(p))
+}
+
+// viewOf builds the secret-safe view of an already-resolved profile.
+func (m *ProviderManager) viewOf(resolved ProviderProfile) ProviderProfileView {
 	apiKey := strings.TrimSpace(resolved.APIKey)
 	ttsKey := strings.TrimSpace(resolved.TTSAPIKey)
 	sttKey := strings.TrimSpace(resolved.STTAPIKey)
+	var clone *VoiceCloneInfo
+	if resolved.VoiceClone != nil {
+		v := *resolved.VoiceClone
+		clone = &v
+	}
+	effectiveModel := strings.TrimSpace(resolved.TTSModel)
+	if resolved.EffectiveTTSMode() == TTSModeQwen {
+		effectiveModel = qwenTTSModelForVoice(resolved.TTSModel, resolved.TTSVoice)
+	}
 	return ProviderProfileView{
-		ID:                 resolved.ID,
-		Name:               resolved.Name,
-		Kind:               resolved.Kind,
-		ManagerURL:         resolved.ManagerURL,
-		WSURL:              resolved.WSURL,
-		EndpointURL:        resolved.EndpointURL,
-		Model:              resolved.Model,
-		Dialect:            resolved.Dialect,
-		HasAPIKey:          apiKey != "",
-		APIKeyMasked:       MaskAPIKey(apiKey),
-		TTSMode:            resolved.EffectiveTTSMode(),
-		TTSEndpointURL:     resolved.TTSEndpointURL,
-		TTSModel:           resolved.TTSModel,
-		TTSVoice:           resolved.TTSVoice,
-		HasTTSAPIKey:       ttsKey != "",
-		TTSAPIKeyMasked:    MaskAPIKey(ttsKey),
-		STTModel:           resolved.STTModel,
-		STTEndpointURL:     resolved.STTEndpointURL,
-		HasSTTAPIKey:       sttKey != "",
-		TranslateTo:        resolved.TranslateTo,
-		LanguageHints:      slices.Clone(resolved.LanguageHints),
-		Role:               resolved.Role,
-		ExtraHeaders:       cloneStringMap(resolved.ExtraHeaders),
-		Builtin:            resolved.Builtin,
-		ReadOnly:           resolved.ReadOnly,
-		IsCloud:            resolved.Kind.IsCloudKind(),
-		SupportsVoiceInput: resolved.SupportsVoiceInput(),
-		SupportsTTS:        resolved.SupportsTTS(),
+		ID:                    resolved.ID,
+		Name:                  resolved.Name,
+		Kind:                  resolved.Kind,
+		ManagerURL:            resolved.ManagerURL,
+		WSURL:                 resolved.WSURL,
+		EndpointURL:           resolved.EndpointURL,
+		Model:                 resolved.Model,
+		Dialect:               resolved.Dialect,
+		HasAPIKey:             apiKey != "",
+		APIKeyMasked:          MaskAPIKey(apiKey),
+		TTSMode:               resolved.EffectiveTTSMode(),
+		TTSEndpointURL:        resolved.TTSEndpointURL,
+		TTSModel:              resolved.TTSModel,
+		TTSVoice:              resolved.TTSVoice,
+		HasTTSAPIKey:          ttsKey != "",
+		TTSAPIKeyMasked:       MaskAPIKey(ttsKey),
+		STTModel:              resolved.STTModel,
+		STTEndpointURL:        resolved.STTEndpointURL,
+		HasSTTAPIKey:          sttKey != "",
+		SessionVoice:          resolved.SessionVoice,
+		VoiceClone:            clone,
+		VoiceCloneRegion:      resolved.VoiceCloneRegion,
+		VoiceCloneKeyMismatch: resolved.VoiceCloneKeyMismatch(),
+		TTSEffectiveModel:     effectiveModel,
+		TranslateTo:           resolved.TranslateTo,
+		LanguageHints:         slices.Clone(resolved.LanguageHints),
+		Role:                  resolved.Role,
+		ExtraHeaders:          cloneStringMap(resolved.ExtraHeaders),
+		Builtin:               resolved.Builtin,
+		ReadOnly:              resolved.ReadOnly,
+		IsCloud:               resolved.Kind.IsCloudKind(),
+		SupportsVoiceInput:    resolved.SupportsVoiceInput(),
+		SupportsTTS:           resolved.SupportsTTS(),
 	}
 }
 
@@ -1261,6 +1383,21 @@ func (m *ProviderManager) Upsert(in ProviderProfile, opts UpsertOptions) (Provid
 	in.STTEndpointURL = strings.TrimSpace(in.STTEndpointURL)
 	in.STTModel = strings.TrimSpace(in.STTModel)
 	in.TranslateTo = strings.TrimSpace(in.TranslateTo)
+	in.VoiceCloneRegion = strings.ToLower(strings.TrimSpace(in.VoiceCloneRegion))
+	in.LegacyRegion = ""
+	in.SessionVoice = strings.TrimSpace(in.SessionVoice)
+	if in.VoiceClone != nil {
+		vc := *in.VoiceClone
+		vc.VoiceID = strings.TrimSpace(vc.VoiceID)
+		vc.Name = strings.TrimSpace(vc.Name)
+		vc.KeyFingerprint = ""
+		vc.CreatedAt = ""
+		if vc.VoiceID == "" {
+			in.VoiceClone = nil
+		} else {
+			in.VoiceClone = &vc
+		}
+	}
 	in.Builtin = false
 	in.ReadOnly = false
 	in = ApplyProviderDefaults(in)
@@ -1298,6 +1435,32 @@ func (m *ProviderManager) Upsert(in ProviderProfile, opts UpsertOptions) (Provid
 		id = newProfileID()
 		in.ID = id
 	}
+	// The key fingerprint / creation time of a cloned voice are owned by the
+	// server (ApplyVoiceClone); a client-saved draft carries the voice id but
+	// never the fingerprint, so keep the existing values (or stamp them now
+	// when the profile already has a key). A copy (new ID) does not inherit
+	// the original's fingerprint: it gets its own stamp or none.
+	stampCloneFingerprint := false
+	if in.VoiceClone != nil {
+		vc := *in.VoiceClone
+		if existingIdx >= 0 && existing.VoiceClone != nil && strings.TrimSpace(existing.VoiceClone.VoiceID) == vc.VoiceID {
+			vc.KeyFingerprint = existing.VoiceClone.KeyFingerprint
+			vc.CreatedAt = existing.VoiceClone.CreatedAt
+			if vc.PreviousVoice == "" && strings.TrimSpace(existing.TTSVoice) != vc.VoiceID && strings.TrimSpace(existing.TTSVoice) != "" {
+				vc.PreviousVoice = existing.TTSVoice
+			}
+		} else if vc.KeyFingerprint == "" {
+			if key := strings.TrimSpace(in.TTSAPIKey); key != "" {
+				vc.KeyFingerprint = CloneKeyFingerprint(key)
+			} else if existingIdx < 0 || existing.VoiceClone == nil || strings.TrimSpace(existing.VoiceClone.VoiceID) != vc.VoiceID {
+				// A brand-new profile saved together with a draft clone: it
+				// gets its fingerprint once the main key is known (below).
+				stampCloneFingerprint = true
+			}
+			vc.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+		}
+		in.VoiceClone = &vc
+	}
 
 	// Preserve existing secret refs unless cleared or replaced.
 	in.SecretRef = existing.SecretRef
@@ -1319,6 +1482,14 @@ func (m *ProviderManager) Upsert(in ProviderProfile, opts UpsertOptions) (Provid
 	if opts.ClearSTTAPIKey {
 		in.STTSecretRef = ""
 		sttKey = ""
+	}
+
+	if stampCloneFingerprint && in.VoiceClone != nil {
+		vc := *in.VoiceClone
+		if fp := CloneKeyFingerprint(in.CloneKey()); fp != "" {
+			vc.KeyFingerprint = fp
+			in.VoiceClone = &vc
+		}
 	}
 
 	// Validate with effective key presence before touching secrets or disk.
@@ -1404,34 +1575,7 @@ func (m *ProviderManager) Upsert(in ProviderProfile, opts UpsertOptions) (Provid
 		}
 	}
 
-	return ProviderProfileView{
-		ID:                 resolved.ID,
-		Name:               resolved.Name,
-		Kind:               resolved.Kind,
-		ManagerURL:         resolved.ManagerURL,
-		WSURL:              resolved.WSURL,
-		EndpointURL:        resolved.EndpointURL,
-		Model:              resolved.Model,
-		Dialect:            resolved.Dialect,
-		HasAPIKey:          resolved.APIKey != "",
-		APIKeyMasked:       MaskAPIKey(resolved.APIKey),
-		TTSMode:            resolved.EffectiveTTSMode(),
-		TTSEndpointURL:     resolved.TTSEndpointURL,
-		TTSModel:           resolved.TTSModel,
-		TTSVoice:           resolved.TTSVoice,
-		HasTTSAPIKey:       resolved.TTSAPIKey != "",
-		TTSAPIKeyMasked:    MaskAPIKey(resolved.TTSAPIKey),
-		STTModel:           resolved.STTModel,
-		STTEndpointURL:     resolved.STTEndpointURL,
-		HasSTTAPIKey:       resolved.STTAPIKey != "",
-		TranslateTo:        resolved.TranslateTo,
-		LanguageHints:      slices.Clone(resolved.LanguageHints),
-		Role:               resolved.Role,
-		ExtraHeaders:       cloneStringMap(resolved.ExtraHeaders),
-		IsCloud:            resolved.Kind.IsCloudKind(),
-		SupportsVoiceInput: resolved.SupportsVoiceInput(),
-		SupportsTTS:        resolved.SupportsTTS(),
-	}, nil
+	return m.viewOf(resolved), nil
 }
 
 // Delete removes a custom ProviderProfile and its stored secrets.
@@ -1607,4 +1751,247 @@ func cloneStringMap(m map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+// ---------------------------------------------------------------- cloned voice
+
+// ApplyVoiceClone records a successful DashScope clone on the profile and
+// switches the profile to it: TTSVoice = voiceID, TTSModel = targetModel
+// (default QwenAudioCloneTTSModel), TTSMode = qwen_tts. The profile's previous
+// TTS voice/model/mode are kept in VoiceClone.Previous* so 「换回默认音色」
+// (ClearVoiceClone) restores them. Only this machine's per-user
+// ~/.amadeus/providers.json is written; the voice id is never shared.
+//
+// With create=true a missing profile is created first as a realtime_qwen
+// profile named `name` (the key comes from secretRef via the manager's
+// secret store, i.e. the profile was saved earlier in this manager).
+func (m *ProviderManager) ApplyVoiceClone(profileID, name, voiceID, targetModel, region string, create bool) (ProviderProfileView, error) {
+	profileID = strings.TrimSpace(profileID)
+	voiceID = strings.TrimSpace(voiceID)
+	name = strings.TrimSpace(name)
+	if voiceID == "" {
+		return ProviderProfileView{}, errors.New("voiceId 不能为空")
+	}
+	targetModel = strings.TrimSpace(targetModel)
+	if targetModel == "" {
+		targetModel = QwenAudioCloneTTSModel
+	}
+	region = strings.ToLower(strings.TrimSpace(region))
+	if region == "" {
+		region = QwenAudioCloneRegionDefault
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	idx := -1
+	for i, p := range m.profiles {
+		if p.ID == profileID {
+			idx = i
+			break
+		}
+	}
+	var next ProviderProfile
+	if idx < 0 {
+		if !create {
+			return ProviderProfileView{}, fmt.Errorf("方案 %q 不存在", profileID)
+		}
+		next = ProviderProfile{ID: profileID, Kind: ProviderRealtimeQwen, Name: name}
+		if next.ID == "" {
+			next.ID = newProfileID()
+		}
+		if next.ID == BuiltinCloudOfficialID || next.ID == LegacyLocalProfileID {
+			return ProviderProfileView{}, errors.New("内置方案不支持克隆音色")
+		}
+		if _, dup := m.findRawProfileLocked(next.ID); dup {
+			return ProviderProfileView{}, errors.New("方案 ID 冲突，请换一个 ID")
+		}
+		if next.Name == "" {
+			next.Name = QwenDefaultProfileName
+		}
+		next.TTSMode = TTSModeQwen
+		next = ApplyProviderDefaults(next)
+	} else {
+		next = m.profiles[idx]
+	}
+	if next.Kind != ProviderRealtimeQwen && next.Kind != ProviderChatOpenAI {
+		return ProviderProfileView{}, fmt.Errorf("%s 方案不支持千问克隆音色", next.Kind)
+	}
+	// The clone voice is owned by this profile's key (explicit TTS key wins,
+	// otherwise the main key, both possibly behind a secretRef).
+	resolvedKey := strings.TrimSpace(next.TTSAPIKey)
+	if resolvedKey == "" {
+		resolvedKey = strings.TrimSpace(next.APIKey)
+	}
+	if resolvedKey == "" && m.secrets != nil {
+		if next.TTSSecretRef != "" {
+			if v, ok, err := m.secrets.Get(next.TTSSecretRef); err == nil && ok {
+				resolvedKey = strings.TrimSpace(v)
+			}
+		}
+		if resolvedKey == "" && next.SecretRef != "" {
+			if v, ok, err := m.secrets.Get(next.SecretRef); err == nil && ok {
+				resolvedKey = strings.TrimSpace(v)
+			}
+		}
+	}
+	if resolvedKey == "" {
+		return ProviderProfileView{}, errors.New("该方案没有保存千问 API Key，请先填写并保存 API Key 后再克隆音色")
+	}
+	if LooksLikePlaceholderAPIKey(resolvedKey) {
+		return ProviderProfileView{}, ErrPlaceholderAPIKey
+	}
+
+	prev := next.VoiceClone
+	if prev == nil || strings.TrimSpace(prev.VoiceID) == "" {
+		prev = &VoiceCloneInfo{}
+	}
+	// Keep the very first pre-clone voice so switching back restores the
+	// user's original choice even after several clones.
+	if strings.TrimSpace(prev.PreviousVoice) == "" && strings.TrimSpace(prev.PreviousModel) == "" && prev.PreviousTTSMode == "" {
+		prev.PreviousVoice = strings.TrimSpace(next.TTSVoice)
+		prev.PreviousModel = strings.TrimSpace(next.TTSModel)
+		prev.PreviousTTSMode = next.EffectiveTTSMode()
+	}
+	clone := *prev
+	clone.VoiceID = voiceID
+	clone.Name = name
+	clone.TargetModel = targetModel
+	clone.Region = region
+	clone.KeyFingerprint = CloneKeyFingerprint(resolvedKey)
+	clone.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+
+	next.TTSMode = TTSModeQwen
+	next.TTSModel = clone.TargetModel
+	next.TTSVoice = voiceID
+	next.VoiceClone = &clone
+	next.VoiceCloneRegion = region
+	next.LegacyRegion = ""
+
+	prevProfiles := slices.Clone(m.profiles)
+	if idx >= 0 {
+		m.profiles[idx] = next
+	} else {
+		m.profiles = append(m.profiles, next)
+	}
+	if err := m.saveLocked(); err != nil {
+		m.profiles = prevProfiles
+		return ProviderProfileView{}, fmt.Errorf("保存 providers.json 失败: %w", err)
+	}
+	resolved := next
+	resolved.APIKey = resolvedKey
+	if resolved.TTSSecretRef != "" && m.secrets != nil {
+		if v, ok, err := m.secrets.Get(resolved.TTSSecretRef); err == nil && ok {
+			resolved.TTSAPIKey = v
+		}
+	}
+	return m.viewOf(resolved), nil
+}
+
+// ClearVoiceClone switches a profile back to its pre-clone TTS voice
+// (「换回默认音色」). The remembered clone itself is kept in VoiceClone so the
+// user can switch to it again without re-cloning; pass forget=true to also
+// drop the remembered voice (after deleting it on DashScope). The key
+// fingerprint is dropped together with the voice so a switched-back profile
+// never flags a key mismatch. No other provider or user is touched.
+func (m *ProviderManager) ClearVoiceClone(profileID string, forget bool) (ProviderProfileView, error) {
+	profileID = strings.TrimSpace(profileID)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	idx := -1
+	for i, p := range m.profiles {
+		if p.ID == profileID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return ProviderProfileView{}, fmt.Errorf("方案 %q 不存在", profileID)
+	}
+	next := m.profiles[idx]
+	clone := next.VoiceClone
+	if clone == nil {
+		// Nothing remembered: fall back to the public default CosyVoice TTS.
+		next.TTSVoice = TTSVoice
+		next.TTSModel = TTSModel
+		next.TTSMode = TTSModeQwen
+	} else {
+		if v := strings.TrimSpace(clone.PreviousVoice); v != "" {
+			next.TTSVoice = v
+		} else {
+			next.TTSVoice = TTSVoice
+		}
+		if mdl := strings.TrimSpace(clone.PreviousModel); mdl != "" {
+			next.TTSModel = mdl
+		} else {
+			next.TTSModel = TTSModel
+		}
+		if clone.PreviousTTSMode != "" {
+			next.TTSMode = clone.PreviousTTSMode
+		} else {
+			next.TTSMode = TTSModeQwen
+		}
+		if !forget {
+			kept := *clone
+			kept.KeyFingerprint = ""
+			next.VoiceClone = &kept
+		} else {
+			next.VoiceClone = nil
+		}
+	}
+	prevProfiles := slices.Clone(m.profiles)
+	m.profiles[idx] = next
+	if err := m.saveLocked(); err != nil {
+		m.profiles = prevProfiles
+		return ProviderProfileView{}, fmt.Errorf("保存 providers.json 失败: %w", err)
+	}
+	resolved := next
+	if v, ok := m.lookupSecretLocked(next.SecretRef); ok && strings.TrimSpace(resolved.APIKey) == "" {
+		resolved.APIKey = v
+	}
+	if v, ok := m.lookupSecretLocked(next.TTSSecretRef); ok && strings.TrimSpace(resolved.TTSAPIKey) == "" {
+		resolved.TTSAPIKey = v
+	}
+	if v, ok := m.lookupSecretLocked(next.STTSecretRef); ok && strings.TrimSpace(resolved.STTAPIKey) == "" {
+		resolved.STTAPIKey = v
+	}
+	return m.viewOf(resolved), nil
+}
+
+func (m *ProviderManager) lookupSecretLocked(ref string) (string, bool) {
+	if m.secrets == nil || strings.TrimSpace(ref) == "" {
+		return "", false
+	}
+	if v, ok, err := m.secrets.Get(ref); err == nil && ok {
+		return strings.TrimSpace(v), true
+	}
+	return "", false
+}
+
+// TTSConfigForProfile returns the qwen_audio_tts provider config map for a
+// profile (the same shape applyQwenTTSConfig builds, plus "region"), or nil
+// when the profile does not use the Qwen external TTS. The voice-clone
+// endpoints reuse the profile's API key, region, workspace and language hints
+// from this map.
+func (m *ProviderManager) TTSConfigForProfile(id string) map[string]any {
+	p, ok := m.GetResolved(strings.TrimSpace(id))
+	if !ok || p.Kind.IsCloudKind() || p.ID == LegacyLocalProfileID {
+		return nil
+	}
+	if p.EffectiveTTSMode() != TTSModeQwen {
+		return nil
+	}
+	u := UConfig{}
+	ttsKey := strings.TrimSpace(p.TTSAPIKey)
+	if ttsKey == "" {
+		ttsKey = strings.TrimSpace(p.APIKey)
+	}
+	applyQwenTTSConfig(&u, p, ttsKey)
+	cfg := u.Tts.Config
+	if p.VoiceCloneRegion != "" {
+		cfg["region"] = p.VoiceCloneRegion
+	} else {
+		cfg["region"] = QwenAudioCloneRegionDefault
+	}
+	return cfg
 }

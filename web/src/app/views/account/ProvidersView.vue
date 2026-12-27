@@ -13,6 +13,7 @@ import {
   Plus,
   RefreshCw,
   Server,
+  Square,
   Trash2,
   Volume2,
   VolumeX,
@@ -35,9 +36,13 @@ import {
 } from '@/app/components/am';
 import { toast } from '@/app/platform/feedback';
 import { isNsgoHost } from '@/app/platform/nsgo';
+import { isPickerUnavailableError, pickNsgoFile, useNsgoFilePicker } from '@/app/platform/filePicker';
 import {
+  QWEN_CLONE_TTS_MODEL,
   activateProvider,
+  cloneRegionOf,
   deleteProvider,
+  isClonedQwenVoice,
   listProviders,
   providerKindLabel,
   reconcileAuthForBackendSwitch,
@@ -50,7 +55,18 @@ import {
   type ProviderProfileView,
   type ProviderTestResult,
   type TTSMode,
+  type VoiceCloneRegion,
 } from '@/app/platform/nsgoProviders';
+import {
+  applyCloneToDraft,
+  cloneDisplayName,
+  cloneKeyChangeWarning,
+  profileCloneState,
+  switchBackInDraft,
+  useVoiceClone,
+  validateCloneAudio,
+  validateCloneName,
+} from '@/app/composables/useVoiceClone';
 import { useAmAuthStore } from '@/app/stores/auth';
 import { useAmChatStore } from '@/app/stores/chat';
 import { useAmDeviceStore } from '@/app/stores/device';
@@ -129,6 +145,331 @@ const editingMaskHint = ref('');
 const editingTtsMaskHint = ref('');
 const pendingDelete = ref<ProviderProfileView | null>(null);
 const deleting = ref(false);
+
+// ---- 千问「克隆我的音色」（BYOK：用当前方案的千问 key 调 DashScope voice-enrollment） ----
+const clone = useVoiceClone();
+const cloneName = ref('');
+const cloneFile = ref<File | null>(null);
+const cloneRegion = ref<VoiceCloneRegion>('beijing');
+const cloneInput = ref<HTMLInputElement | null>(null);
+const cloneRecording = ref(false);
+let cloneRecorder: MediaRecorder | null = null;
+let cloneRecorderChunks: Blob[] = [];
+const cloneStep = ref('');
+
+/** 打开编辑器时的「原始快照」：用来判断是否换了 key / 协议，以及是否已保存。 */
+const editBaseline = ref<{ id: string; kind: ProviderKind; keyHash: string; hasSavedKey: boolean }>({
+  id: '',
+  kind: 'realtime_qwen',
+  keyHash: '',
+  hasSavedKey: false,
+});
+
+/** 非加密的轻量指纹，仅用于「是否改过 key」的本地比较（服务端用 sha256）。 */
+function draftKeyHash(kind: ProviderKind, key: string): string {
+  const k = (key || '').trim();
+  if (!k) return '';
+  let h = 2166136261;
+  const src = `${kind}:${k}`;
+  for (let i = 0; i < src.length; i++) {
+    h ^= src.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h.toString(16);
+}
+
+/** 当前编辑的草稿对应的已保存方案（新建时为 null）。 */
+const savedProfileForDraft = computed<ProviderProfileView | null>(() => {
+  const id = draft.value.id;
+  if (!id) return null;
+  return profiles.value.find((p) => p.id === id) ?? null;
+});
+
+/** ttsVoice 是克隆音色且（已保存方案）换了 key / 协议时的提示；服务端标记 key 不一致也会提示。 */
+const cloneKeyWarning = computed(() =>
+  cloneKeyChangeWarning({
+    ttsVoice: draft.value.ttsVoice,
+    voiceClone: draft.value.voiceClone ?? null,
+    editingSavedProfile: editBaseline.value.hasSavedKey,
+    keyOrProviderChanged:
+      !!draft.value.apiKey?.trim() &&
+      draftKeyHash(draft.value.kind, draft.value.apiKey || '') !== editBaseline.value.keyHash,
+    serverMismatch: savedProfileForDraft.value?.voiceCloneKeyMismatch === true,
+  }),
+);
+
+/** 草稿里记住的克隆音色（已克隆未保存，或已切回默认但保留的克隆音色）。 */
+const draftCloneVoice = computed(() => draft.value.voiceClone ?? null);
+
+/** 草稿当前是否在用克隆音色（ttsVoice 指向克隆音色）。 */
+const draftCloneInUse = computed(
+  () =>
+    !!draft.value.ttsVoice &&
+    (isClonedQwenVoice(draft.value.ttsVoice) || draft.value.voiceClone?.voiceId === draft.value.ttsVoice),
+);
+
+const cloneStatusLabel = computed(() => {
+  if (clone.state.value === 'processing') return '正在克隆音色…（审核/部署中，通常 1–3 分钟）';
+  if (clone.state.value === 'ready') {
+    return cloneDisplayName({ voiceId: clone.voiceId.value, name: clone.name.value || cloneName.value });
+  }
+  if (clone.state.value === 'failed') return '克隆失败';
+  return '';
+});
+
+/** 把克隆音色（voice_id / 模型 / TTS 模式）写进草稿；绝不碰 sessionVoice。 */
+function syncDraftWithClone(job: { id: string; profileId: string; voiceId: string; name?: string; status?: string }) {
+  const region = cloneRegionOf({ voiceCloneRegion: cloneRegion.value });
+  draft.value = applyCloneToDraft(
+    draft.value,
+    { ...job, status: job.status || 'ready', name: job.name || cloneName.value },
+    { region },
+  );
+}
+
+function syncDraftFromSavedProfile(saved: ProviderProfileView) {
+  if (saved.ttsVoice) draft.value.ttsVoice = saved.ttsVoice;
+  if (saved.ttsModel) draft.value.ttsModel = saved.ttsModel;
+  if (saved.ttsMode) draft.value.ttsMode = saved.ttsMode;
+  draft.value.voiceClone = saved.voiceClone ?? null;
+  draft.value.voiceCloneRegion = saved.voiceCloneRegion;
+}
+
+/** 已保存方案在克隆/切换/删除后刷新列表，并回填草稿里对应的 TTS 字段。 */
+async function refreshProfilesQuietly() {
+  try {
+    const data = await listProviders();
+    activeId.value = data.activeId;
+    activeMode.value = data.activeMode;
+    profiles.value = data.profiles;
+    presets.value = data.presets;
+    if (editing.value) {
+      const saved = profiles.value.find((p) => p.id === draft.value.id);
+      if (saved) syncDraftFromSavedProfile(saved);
+    }
+  } catch {
+    /* 列表刷新失败不打断克隆流程 */
+  }
+}
+
+function pickCloneAudioViaInput() {
+  cloneInput.value?.click();
+}
+
+async function pickCloneAudio() {
+  if (clone.state.value === 'processing') return;
+  if (useNsgoFilePicker()) {
+    try {
+      const file = await pickNsgoFile({ types: ['audio/*'], title: '选择参考音频（10–30 秒清晰人声）' });
+      if (file) setCloneFile(file);
+      return;
+    } catch (e) {
+      if (!isPickerUnavailableError(e)) {
+        toast(e instanceof Error ? e.message : '选择音频失败', 'error');
+        return;
+      }
+      // 系统选择器不可用：降级到页面内的 <input type=file>
+    }
+  }
+  pickCloneAudioViaInput();
+}
+
+function setCloneFile(file: File | null) {
+  if (!file) return;
+  const err = validateCloneAudio(file.size);
+  if (err) {
+    toast(err, 'error');
+    return;
+  }
+  cloneFile.value = file;
+  if (!cloneName.value.trim()) {
+    cloneName.value = (file.name || '').replace(/\.[^.]+$/u, '').slice(0, 20);
+  }
+}
+
+function onCloneFileChange(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0] ?? null;
+  input.value = '';
+  setCloneFile(file);
+}
+
+/** WebView 里 getUserMedia 录音（不可用时提示改用选择文件）。 */
+async function toggleCloneRecord() {
+  if (cloneRecording.value) {
+    cloneRecorder?.stop();
+    return;
+  }
+  const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+  if (!md || typeof md.getUserMedia !== 'function' || typeof MediaRecorder === 'undefined') {
+    toast('当前环境不支持录音，请选择音频文件', 'error');
+    return;
+  }
+  try {
+    const stream = await md.getUserMedia({ audio: true });
+    const rec = new MediaRecorder(stream);
+    cloneRecorder = rec;
+    cloneRecorderChunks = [];
+    rec.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) cloneRecorderChunks.push(ev.data);
+    };
+    rec.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      cloneRecording.value = false;
+      cloneRecorder = null;
+      cloneStep.value = '';
+      const blob = new Blob(cloneRecorderChunks, { type: rec.mimeType || 'audio/webm' });
+      const ext = (rec.mimeType || '').includes('mp4') ? 'm4a' : 'webm';
+      setCloneFile(new File([blob], `我的录音.${ext}`, { type: blob.type }));
+    };
+    rec.start();
+    cloneRecording.value = true;
+    cloneStep.value = '录音中…再点一次结束';
+  } catch (e) {
+    toast(e instanceof Error ? `无法录音：${e.message}` : '无法录音，请选择音频文件', 'error');
+    cloneRecording.value = false;
+    cloneRecorder = null;
+  }
+}
+
+/** 开始克隆 → 轮询 → ready 自动把 ttsVoice 设为 voice_id（ttsModel=qwen-audio-3.1-tts-plus，ttsMode=qwen_tts）。 */
+async function runClone() {
+  if (clone.state.value === 'processing') return;
+  const nameErr = validateCloneName(cloneName.value);
+  if (nameErr) {
+    toast(nameErr, 'error');
+    return;
+  }
+  if (!cloneFile.value) {
+    toast('请先选择或录制一段参考音频', 'error');
+    return;
+  }
+  const existingId = draft.value.id || '';
+  const saved = !!existingId && profiles.value.some((p) => p.id === existingId);
+  // 已保存方案：带 profileId，服务端用存的 key 并在 ready 后写回；草稿：带 inline key，不写回。
+  const payloadProfile: ProviderDraft = {
+    kind: draft.value.kind,
+    name: draft.value.name,
+    endpointURL: draft.value.endpointURL,
+    model: draft.value.model,
+    dialect: draft.value.dialect,
+    apiKey: draft.value.apiKey || undefined,
+    ttsApiKey: draft.value.ttsApiKey || undefined,
+    ttsMode: draft.value.ttsMode,
+    ttsEndpointURL: draft.value.ttsEndpointURL,
+    ttsModel: draft.value.ttsModel,
+    ttsVoice: draft.value.ttsVoice,
+    voiceCloneRegion: cloneRegion.value,
+    languageHints: draft.value.languageHints,
+  };
+  cloneStep.value = '';
+  const job = await clone.start({
+    profileId: saved ? existingId : undefined,
+    profile: saved ? undefined : payloadProfile,
+    name: cloneName.value.trim(),
+    file: cloneFile.value,
+  });
+  if (!job || clone.state.value !== 'ready') {
+    if (clone.error.value) toast(clone.error.value, 'error', 5000);
+    return;
+  }
+  // ready：ttsVoice → voice_id，ttsModel → qwen-audio-3.1-tts-plus，ttsMode → qwen_tts。
+  // 绝不写入 sessionVoice（实时会话音色仍由用户自己决定 / 留空默认 Tina）。
+  syncDraftWithClone(job);
+  toast(`克隆成功：${cloneDisplayName({ voiceId: job.voiceId, name: cloneName.value })}`, 'success');
+  if (saved) await refreshProfilesQuietly();
+  else cloneStep.value = '克隆成功：点「保存」后该音色才会写入本机方案';
+}
+
+/** 删除克隆音色：已保存方案调 DashScope delete_voice 并换回原音色；草稿只恢复字段。 */
+async function removeCloneVoice() {
+  const saved = draft.value.id ? savedProfileForDraft.value : null;
+  const voiceId =
+    draft.value.voiceClone?.voiceId || (isClonedQwenVoice(draft.value.ttsVoice) ? draft.value.ttsVoice : '');
+  if (saved) {
+    const res = await clone.remove({
+      profileId: saved.id,
+      jobId: clone.jobId.value || undefined,
+      voiceId: voiceId || undefined,
+    });
+    draft.value = switchBackInDraft(draft.value);
+    draft.value.voiceClone = null;
+    await refreshProfilesQuietly();
+    if (!res) {
+      // 上游删除可能失败（本地方案已换回原音色，服务端会带明确错误）。
+      toast(clone.error.value || '千问账号侧删除音色失败', 'error', 5000);
+      return;
+    }
+    toast('已删除克隆音色并换回默认音色', 'success');
+    return;
+  }
+  // 草稿（未保存）：没有可删除的上游记录，只换回默认。
+  draft.value = switchBackInDraft(draft.value);
+  draft.value.voiceClone = null;
+  clone.reset();
+  toast('已换回默认音色', 'success');
+}
+
+/** 换回默认音色（保留记住的克隆音色，可随时再切回）。 */
+async function switchBackToDefaultVoice() {
+  const saved = draft.value.id ? savedProfileForDraft.value : null;
+  if (saved) {
+    const res = await clone.switchBack(saved.id);
+    draft.value = switchBackInDraft(draft.value);
+    await refreshProfilesQuietly();
+    if (!res) {
+      toast(clone.error.value || '换回默认音色失败', 'error', 5000);
+      return;
+    }
+    toast('已换回默认音色（克隆音色仍保留，可随时切回）', 'success');
+    return;
+  }
+  draft.value = switchBackInDraft(draft.value);
+  toast('已换回默认音色', 'success');
+}
+
+/** 再次使用已记住的克隆音色（不需要重新克隆）。 */
+function reuseClonedVoice() {
+  const vc = draft.value.voiceClone;
+  if (!vc?.voiceId) return;
+  syncDraftWithClone({ id: clone.jobId.value, profileId: draft.value.id || '', voiceId: vc.voiceId, name: vc.name });
+  toast(`已切换到${cloneDisplayName(vc)}`, 'success');
+}
+
+function resetCloneUi() {
+  clone.cancel();
+  clone.reset();
+  cloneName.value = '';
+  cloneFile.value = null;
+  cloneStep.value = '';
+  if (cloneRecorder) {
+    try {
+      cloneRecorder.stop();
+    } catch {
+      /* ignore */
+    }
+  }
+  cloneRecording.value = false;
+  cloneRecorder = null;
+  cloneRecorderChunks = [];
+  if (cloneInput.value) cloneInput.value.value = '';
+}
+
+function initCloneBaseline(d: ProviderDraft, saved: ProviderProfileView | null) {
+  editBaseline.value = {
+    id: d.id || '',
+    kind: d.kind,
+    // 已保存方案没有明文 key：用哨兵值「__saved__」代表「不改 key」，
+    // 只有用户新输入了 apiKey 才与它比较出差异。
+    keyHash: d.apiKey?.trim()
+      ? draftKeyHash(d.kind, d.apiKey)
+      : saved?.hasApiKey
+        ? '__saved__'
+        : '',
+    hasSavedKey: !!saved,
+  };
+  cloneRegion.value = cloneRegionOf({ voiceCloneRegion: saved?.voiceCloneRegion || d.voiceCloneRegion });
+}
 
 const activeProfile = computed(
   () => profiles.value.find((p) => p.id === activeId.value) ?? null,
@@ -215,6 +556,10 @@ function startNew(preset?: ProviderPreset) {
   showApiKey.value = false;
   showTtsApiKey.value = false;
   extraHeadersText.value = '';
+
+  resetCloneUi();
+  editBaseline.value = { id: '', kind: 'realtime_qwen', keyHash: '', hasSavedKey: false };
+  cloneRegion.value = 'beijing';
 
   const p = preset ?? qwenPreset.value;
   if (!p || p.kind === 'realtime_qwen') {
@@ -330,6 +675,10 @@ function editProfile(p: ProviderProfileView, duplicate = false) {
       systemPrompt: p.role?.systemPrompt || '',
     },
   };
+  resetCloneUi();
+  draft.value.voiceClone = p.voiceClone ?? null;
+  draft.value.voiceCloneRegion = p.voiceCloneRegion;
+  initCloneBaseline(draft.value, duplicate ? null : p);
   editing.value = true;
 }
 
@@ -355,6 +704,10 @@ function buildPayload(activate = false): ProviderDraft {
   };
   if (payload.role && !payload.role.name && !payload.role.userName && !payload.role.systemPrompt) {
     delete payload.role;
+  }
+  // 克隆音色（草稿上尚未保存的 voiceClone）：保存时一并写入该方案的 providers.json。
+  if (payload.voiceClone && !payload.voiceClone.voiceId) {
+    delete (payload as { voiceClone?: unknown }).voiceClone;
   }
   // R-03：若本次编辑器里这把密钥刚被测出 401/403，把指纹带给服务端做保存拦截。
   const fresh = freshTestResult.value;
@@ -439,6 +792,12 @@ async function onSave(andActivate: boolean) {
     testResult.value = null;
     testedDraftSig.value = '';
     draft.value.id = res.profile.id;
+    if (res.profile.voiceClone) {
+      draft.value.voiceClone = res.profile.voiceClone;
+      draft.value.voiceCloneRegion = res.profile.voiceCloneRegion;
+      cloneRegion.value = cloneRegionOf({ voiceCloneRegion: res.profile.voiceCloneRegion });
+    }
+    initCloneBaseline(draft.value, res.profile);
     editing.value = false;
     if (res.backend) {
       await applyHotSwitch(res.backend.mode, res.backend.profileName);
@@ -855,6 +1214,127 @@ function kindIcon(kind: ProviderKind) {
                     </button>
                   </template>
                 </AmInput>
+
+                <!-- 千问「克隆我的音色」：用当前方案自己的千问 key 直调 DashScope voice-enrollment，
+                     音色只存本机 providers.json（按用户/账号隔离），绝不写进实时会话音色 sessionVoice。 -->
+                <section v-if="isQwenDraft && draft.ttsMode === 'qwen_tts'" class="voice-clone" aria-label="克隆我的音色">
+                  <div class="voice-clone__head">
+                    <div>
+                      <div class="voice-clone__title">我的克隆音色（千问 · 仅本机）</div>
+                      <div class="voice-clone__sub">
+                        录/选 10–30 秒清晰人声，用你自己的千问 API Key 克隆一个只属于该账号的音色；克隆音色只保存在本机。
+                      </div>
+                    </div>
+                    <span v-if="draftCloneInUse" class="voice-clone__badge">
+                      {{ cloneDisplayName(draftCloneVoice) }}
+                    </span>
+                  </div>
+
+                  <!-- 当前状态行：processing / ready / failed -->
+                  <div
+                    v-if="clone.state.value !== 'idle'"
+                    class="voice-clone__status"
+                    :class="`voice-clone__status--${clone.state.value}`"
+                    :role="clone.state.value === 'failed' ? 'alert' : 'status'"
+                  >
+                    <span v-if="clone.state.value === 'processing'" class="btn__spinner" aria-hidden="true" />
+                    <span v-else-if="clone.state.value === 'ready'">✓</span>
+                    <span v-else>✕</span>
+                    <span class="voice-clone__status-text">
+                      {{ clone.state.value === 'failed' ? `克隆失败：${clone.error.value}` : cloneStatusLabel }}
+                    </span>
+                    <span v-if="clone.state.value === 'processing'" class="voice-clone__progress num">
+                      {{ clone.progress.value }}%
+                    </span>
+                  </div>
+                  <div v-else-if="clone.error.value" class="voice-clone__status voice-clone__status--failed" role="alert">
+                    <span>✕</span>
+                    <span class="voice-clone__status-text">{{ clone.error.value }}</span>
+                  </div>
+
+                  <!-- ready 或草稿已记住克隆音色时的操作 -->
+                  <div v-if="clone.state.value === 'ready' || draftCloneVoice" class="voice-clone__actions">
+                    <span v-if="draftCloneInUse" class="voice-clone__using">
+                      {{ cloneDisplayName(draftCloneVoice) }}
+                      <span class="voice-clone__voiceid num">{{ draft.ttsVoice }}</span>
+                    </span>
+                    <span v-else-if="draftCloneVoice" class="voice-clone__using voice-clone__using--idle">
+                      已记住 {{ cloneDisplayName(draftCloneVoice) }}（当前使用默认音色）
+                    </span>
+                    <AmButton
+                      v-if="!draftCloneInUse"
+                      size="sm"
+                      variant="outline"
+                      :disabled="clone.busy.value"
+                      @click="reuseClonedVoice()"
+                    >
+                      <Check :size="12" aria-hidden="true" />
+                      使用克隆音色
+                    </AmButton>
+                    <AmButton size="sm" variant="ghost" :disabled="clone.busy.value" @click="switchBackToDefaultVoice()">
+                      换回默认音色
+                    </AmButton>
+                    <AmButton size="sm" variant="ghost" :disabled="clone.busy.value" @click="removeCloneVoice()">
+                      <Trash2 :size="12" aria-hidden="true" />
+                      删除克隆音色
+                    </AmButton>
+                  </div>
+
+                  <!-- 克隆入口：名字 + 音频 + 克隆按钮 -->
+                  <div class="voice-clone__form">
+                    <div class="voice-clone__row">
+                      <AmInput
+                        v-model="cloneName"
+                        label="音色名称"
+                        placeholder="如：小绫 / alice（≤10 位字母数字直接作为音色前缀）"
+                      />
+                      <label class="select-field voice-clone__region">
+                        <span class="select-field__label">千问区域</span>
+                        <select v-model="cloneRegion" class="select-field__control" :disabled="clone.busy.value" aria-label="克隆音色区域">
+                          <option value="beijing">北京（默认）</option>
+                          <option value="singapore">新加坡</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div class="voice-clone__audio">
+                      <input
+                        ref="cloneInput"
+                        type="file"
+                        accept="audio/*"
+                        class="voice-clone__file"
+                        aria-label="选择参考音频文件"
+                        @change="onCloneFileChange"
+                      />
+                      <AmButton size="sm" variant="dim" :disabled="clone.busy.value" @click="pickCloneAudio()">
+                        <Volume2 :size="12" aria-hidden="true" />
+                        选择参考音频
+                      </AmButton>
+                      <AmButton size="sm" variant="dim" :disabled="clone.busy.value" @click="toggleCloneRecord()">
+                        <component :is="cloneRecording ? Square : Mic" :size="12" aria-hidden="true" />
+                        {{ cloneRecording ? '结束录音' : '录音' }}
+                      </AmButton>
+                      <span v-if="cloneFile" class="voice-clone__fileinfo num">
+                        {{ cloneFile.name }} · {{ (cloneFile.size / 1024 / 1024).toFixed(2) }} MB
+                      </span>
+                      <span v-else class="voice-clone__fileinfo">未选择（wav / mp3 / m4a，≤10MB）</span>
+                    </div>
+                    <div class="voice-clone__row voice-clone__row--go">
+                      <AmButton size="sm" variant="primary" :disabled="clone.busy.value" @click="runClone()">
+                        <span v-if="clone.busy.value" class="btn__spinner" aria-hidden="true" />
+                        <Plus v-else :size="12" aria-hidden="true" />
+                        {{ clone.busy.value ? '克隆中…' : '克隆我的音色' }}
+                      </AmButton>
+                      <AmButton v-if="clone.busy.value" size="sm" variant="ghost" @click="clone.cancel()">
+                        取消
+                      </AmButton>
+                      <span class="voice-clone__hint">
+                        克隆音色会自动配 TTS 模型 {{ QWEN_CLONE_TTS_MODEL }}；实时会话音色（下方）不受影响。
+                      </span>
+                    </div>
+                    <p v-if="cloneStep" class="voice-clone__hint">{{ cloneStep }}</p>
+                    <p v-if="cloneKeyWarning" class="voice-clone__warn" role="alert">⚠ {{ cloneKeyWarning }}</p>
+                  </div>
+                </section>
               </template>
 
               <AmInput
@@ -974,6 +1454,10 @@ function kindIcon(kind: ProviderKind) {
             <div class="profile-card__tags">
               <span class="tag">{{ p.supportsVoiceInput ? '语音输入' : '纯文字输入' }}</span>
               <span class="tag">{{ p.supportsTts ? ttsModeLabel(p.ttsMode, p.kind) : '关闭语音' }}</span>
+              <span v-if="profileCloneState(p).inUse" class="tag tag--clone">
+                {{ cloneDisplayName(p.voiceClone) }}
+              </span>
+              <span v-if="p.voiceCloneKeyMismatch" class="tag tag--warn">克隆音色可能不可用（已换 Key）</span>
               <span v-if="p.readOnly" class="tag">只读 config.json</span>
             </div>
 
@@ -1569,4 +2053,70 @@ function kindIcon(kind: ProviderKind) {
   }
 }
 .icon-act:active { transform: scale(0.94); }
+
+/* ---- 千问「克隆我的音色」 ---- */
+.voice-clone {
+  margin: 14px 0 4px;
+  padding: 14px;
+  border: 1px solid var(--line-gold);
+  border-radius: var(--r-card);
+  background: rgba(255, 215, 0, 0.035);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.voice-clone__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.voice-clone__title { font-size: 13px; font-weight: 600; color: var(--text-hi); }
+.voice-clone__sub { font-size: 11.5px; line-height: 1.5; color: var(--text-2); margin-top: 3px; }
+.voice-clone__badge {
+  flex: 0 0 auto;
+  padding: 3px 9px;
+  border: 1px solid var(--line-gold);
+  border-radius: var(--r-badge);
+  font-size: 11.5px;
+  color: var(--gold);
+  white-space: nowrap;
+}
+.voice-clone__status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-card);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-1);
+  word-break: break-all;
+}
+.voice-clone__status--processing { border-color: var(--line-gold); color: var(--gold); }
+.voice-clone__status--ready { border-color: var(--line-gold); color: var(--gold); }
+.voice-clone__status--failed { border-color: var(--crimson); color: var(--crimson); }
+.voice-clone__status-text { flex: 1 1 auto; min-width: 0; }
+.voice-clone__progress { flex: 0 0 auto; font-size: 11.5px; color: var(--text-2); }
+.voice-clone__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.voice-clone__using { display: inline-flex; align-items: baseline; gap: 8px; font-size: 12.5px; color: var(--gold); }
+.voice-clone__using--idle { color: var(--text-2); }
+.voice-clone__voiceid { font-size: 11px; color: var(--text-2); word-break: break-all; }
+.voice-clone__form { display: flex; flex-direction: column; gap: 10px; }
+.voice-clone__row { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
+.voice-clone__row > :first-child { flex: 1 1 220px; min-width: 0; }
+.voice-clone__region { flex: 0 0 150px; }
+.voice-clone__row--go { align-items: center; }
+.voice-clone__row--go > :first-child { flex: 0 0 auto; }
+.voice-clone__audio { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.voice-clone__file { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.voice-clone__fileinfo { font-size: 11.5px; color: var(--text-2); word-break: break-all; }
+.voice-clone__hint { font-size: 11.5px; line-height: 1.5; color: var(--text-2); margin: 0; }
+.voice-clone__warn {
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--line-gold);
+  border-radius: var(--r-card);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--gold);
+}
+.tag--clone { border-color: var(--line-gold); color: var(--gold); }
+.tag--warn { border-color: var(--crimson); color: var(--crimson); }
 </style>
