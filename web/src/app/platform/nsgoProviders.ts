@@ -105,6 +105,8 @@ export interface ProviderDraft {
   role?: ProviderRole;
   extraHeaders?: Record<string, string>;
   activate?: boolean;
+  /** 编辑器里被测试并遭 401/403 拒绝的那把密钥指纹（R-03 保存前拦截）。 */
+  expectedKeyHash?: string;
 }
 
 export interface ProviderTestResult {
@@ -114,6 +116,8 @@ export interface ProviderTestResult {
   statusCode?: number;
   version?: string;
   models?: string[];
+  /** 实际用于探测的 API Key 指纹（非明文）；用于判断草稿是否还是被拒的那把。 */
+  keyHash?: string;
 }
 
 export interface BackendChangedPayload {

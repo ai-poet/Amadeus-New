@@ -17,8 +17,9 @@ import {
   Volume2,
   VolumeX,
   Wifi,
+  X,
 } from 'lucide-vue-next';
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import {
   AmBadge,
@@ -87,6 +88,25 @@ const showOtherProtocols = ref(false);
 const saving = ref(false);
 const testing = ref(false);
 const testResult = ref<ProviderTestResult | null>(null);
+/** 被测试结果对应的草稿指纹：输入任意相关字段后旧结果立刻作废（P2 旧 banner 不清）。 */
+const testedDraftSig = ref('');
+function draftSigOf(d: ProviderDraft): string {
+  return JSON.stringify([
+    d.kind,
+    d.endpointURL || '',
+    d.model || '',
+    d.apiKey || '',
+    d.ttsMode || '',
+    d.ttsEndpointURL || '',
+  ]);
+}
+const currentTestFresh = computed(
+  () => testResult.value !== null && testedDraftSig.value === draftSigOf(draft.value),
+);
+/** 最近一次“针对当前草稿”的测试：只有它才算数（旧结果不挡保存，但也不显示）。 */
+const freshTestResult = computed<ProviderTestResult | null>(() =>
+  currentTestFresh.value ? testResult.value : null,
+);
 const fetchedModels = ref<string[]>([]);
 const showApiKey = ref(false);
 const showTtsApiKey = ref(false);
@@ -188,6 +208,7 @@ function startNew(preset?: ProviderPreset) {
   editingMaskHint.value = '';
   editingTtsMaskHint.value = '';
   testResult.value = null;
+  testedDraftSig.value = '';
   fetchedModels.value = [];
   showAdvanced.value = false;
   showApiKey.value = false;
@@ -266,6 +287,7 @@ function editProfile(p: ProviderProfileView, duplicate = false) {
   editingMaskHint.value = !duplicate && p.hasApiKey ? (p.apiKeyMasked || '已保存在系统钥匙串') : '';
   editingTtsMaskHint.value = !duplicate && p.hasTtsApiKey ? (p.ttsApiKeyMasked || '已保存在系统钥匙串') : '';
   testResult.value = null;
+  testedDraftSig.value = '';
   fetchedModels.value = [];
   showAdvanced.value = false;
   showOtherProtocols.value = false;
@@ -332,16 +354,32 @@ function buildPayload(activate = false): ProviderDraft {
   if (payload.role && !payload.role.name && !payload.role.userName && !payload.role.systemPrompt) {
     delete payload.role;
   }
+  // R-03：若本次编辑器里这把密钥刚被测出 401/403，把指纹带给服务端做保存拦截。
+  const fresh = freshTestResult.value;
+  if (fresh && !fresh.ok && (fresh.statusCode === 401 || fresh.statusCode === 403) && fresh.keyHash) {
+    payload.expectedKeyHash = fresh.keyHash;
+  }
   return payload;
+}
+
+/** 测试当前连接：目标档案从草稿切换回“已保存档案”，旧草稿结果随之作废。 */
+async function runActiveTest() {
+  if (testing.value || !activeProfile.value) return;
+  editing.value = false;
+  testResult.value = null;
+  testedDraftSig.value = '';
+  await runTest({ id: activeProfile.value.id, name: activeProfile.value.name, kind: activeProfile.value.kind });
 }
 
 async function runTest(target?: ProviderDraft) {
   if (testing.value) return;
   testing.value = true;
   testResult.value = null;
+  const sig = target ? '' : draftSigOf(draft.value);
   try {
     const res = await testProvider(target ?? buildPayload(false));
     testResult.value = res;
+    testedDraftSig.value = sig;
     if (res.models && res.models.length > 0) {
       fetchedModels.value = res.models;
     }
@@ -353,14 +391,28 @@ async function runTest(target?: ProviderDraft) {
   } catch (e) {
     const msg = e instanceof Error ? e.message : '连接测试失败';
     testResult.value = { ok: false, latencyMs: 0, message: msg };
+    testedDraftSig.value = sig;
     toast(msg, 'error', 4000);
   } finally {
     testing.value = false;
   }
 }
 
+/** 输入变化让旧测试结果过期。 */
+watch(
+  () => draftSigOf(draft.value),
+  () => {
+    if (testResult.value && testedDraftSig.value && testedDraftSig.value !== draftSigOf(draft.value)) {
+      testResult.value = null;
+      testedDraftSig.value = '';
+    }
+  },
+);
+
 async function applyHotSwitch(mode: string, profileName: string) {
   // Tear down current WS session cleanly before switching backend mode/auth.
+  chat.clearTransientError();
+  chat.releaseAuthBlock();
   await chat.disconnect().catch(() => {});
   const { needsCloudLogin } = reconcileAuthForBackendSwitch(mode, auth);
   device.$reset();
@@ -381,10 +433,12 @@ async function onSave(andActivate: boolean) {
     activeId.value = res.activeId;
     activeMode.value = res.activeMode;
     profiles.value = res.profiles;
+    // 保存成功后旧测试失效，同时记住新档案 id：再次保存/启用走同一条档案。
+    testResult.value = null;
+    testedDraftSig.value = '';
+    draft.value.id = res.profile.id;
     editing.value = false;
-    if (andActivate && res.backend) {
-      await applyHotSwitch(res.backend.mode, res.backend.profileName);
-    } else if (res.backend) {
+    if (res.backend) {
       await applyHotSwitch(res.backend.mode, res.backend.profileName);
     } else {
       toast('方案已安全保存', 'success');
@@ -465,6 +519,19 @@ function kindIcon(kind: ProviderKind) {
       <AmSkeleton v-else-if="loading && !profiles.length" :rows="4" />
 
       <template v-else>
+        <!-- 测试结果横幅固定在页面顶部：底部按钮区不再被它顶出可视区或遮住（P1-2） -->
+        <div
+          v-if="freshTestResult && !editing"
+          class="probe-banner probe-banner--top"
+          :class="freshTestResult.ok ? 'probe-banner--ok' : 'probe-banner--err'"
+          :role="freshTestResult.ok ? 'status' : 'alert'"
+        >
+          <span>{{ freshTestResult.ok ? '✓' : '✕' }} {{ freshTestResult.message }}</span>
+          <span v-if="freshTestResult.latencyMs > 0" class="num">{{ freshTestResult.latencyMs }}ms</span>
+          <button type="button" class="probe-banner__close" aria-label="关闭测试结果" @click="testResult = null">
+            <X :size="13" aria-hidden="true" />
+          </button>
+        </div>
         <!-- 当前连接状态卡片 -->
         <AmCard v-if="activeProfile" variant="emphasis" class="active-card">
           <div class="active-card__top">
@@ -501,11 +568,12 @@ function kindIcon(kind: ProviderKind) {
             <AmButton
               size="sm"
               variant="outline"
-              :loading="testing && !editing"
-              @click="runTest({ id: activeProfile.id, name: activeProfile.name, kind: activeProfile.kind })"
+              :disabled="testing && editing"
+              @click="runActiveTest()"
             >
-              <Wifi :size="12" />
-              测试当前连接
+              <span v-if="testing && !editing" class="btn__spinner" aria-hidden="true" />
+              <Wifi v-else :size="12" />
+              {{ testing && !editing ? '测试中…' : '测试当前连接' }}
             </AmButton>
             <AmButton size="sm" variant="primary" @click="startNew()">
               <Plus :size="12" />
@@ -513,15 +581,6 @@ function kindIcon(kind: ProviderKind) {
             </AmButton>
           </div>
 
-          <div
-            v-if="testResult && !editing"
-            class="probe-banner"
-            :class="testResult.ok ? 'probe-banner--ok' : 'probe-banner--err'"
-            :role="testResult.ok ? 'status' : 'alert'"
-          >
-            <span>{{ testResult.ok ? '✓' : '✕' }} {{ testResult.message }}</span>
-            <span v-if="testResult.latencyMs > 0" class="num">{{ testResult.latencyMs }}ms</span>
-          </div>
         </AmCard>
 
         <!-- 编辑 / 新建模型抽屉区 -->
@@ -797,19 +856,20 @@ function kindIcon(kind: ProviderKind) {
             </div>
 
             <div
-              v-if="testResult"
-              class="probe-banner"
-              :class="testResult.ok ? 'probe-banner--ok' : 'probe-banner--err'"
-              :role="testResult.ok ? 'status' : 'alert'"
+              v-if="freshTestResult"
+              class="probe-banner probe-banner--editor"
+              :class="freshTestResult.ok ? 'probe-banner--ok' : 'probe-banner--err'"
+              :role="freshTestResult.ok ? 'status' : 'alert'"
             >
-              <span>{{ testResult.ok ? '✓' : '✕' }} {{ testResult.message }}</span>
-              <span v-if="testResult.latencyMs > 0" class="num">{{ testResult.latencyMs }}ms</span>
+              <span>{{ freshTestResult.ok ? '✓' : '✕' }} {{ freshTestResult.message }}</span>
+              <span v-if="freshTestResult.latencyMs > 0" class="num">{{ freshTestResult.latencyMs }}ms</span>
             </div>
 
             <div class="editor__footer">
-              <AmButton size="md" variant="outline" :loading="testing" @click="runTest()">
-                <Wifi :size="13" aria-hidden="true" />
-                测试连接
+              <AmButton size="md" variant="outline" :disabled="testing || saving" @click="runTest()">
+                <span v-if="testing" class="btn__spinner" aria-hidden="true" />
+                <Wifi v-else :size="13" aria-hidden="true" />
+                {{ testing ? '测试中…' : '测试连接' }}
               </AmButton>
               <AmButton size="md" variant="ghost" :loading="saving" @click="onSave(false)">
                 仅保存
@@ -1275,6 +1335,18 @@ function kindIcon(kind: ProviderKind) {
   font-size: 12px;
   line-height: 1.45;
 }
+.probe-banner--top {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  margin: 0 0 14px;
+  background-color: var(--bg-bar);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+.probe-banner--top.probe-banner--ok { background-color: #0b1f1c; }
+.probe-banner--top.probe-banner--err { background-color: #241016; }
+/* 编辑器内结果条：贴在按钮区上方，悬浮不挤走底部按钮（P1-2） */
+.probe-banner--editor { margin-bottom: 4px; }
 .probe-banner--ok {
   border: 1px solid rgba(3, 213, 183, 0.48);
   background: rgba(3, 213, 183, 0.09);
@@ -1284,6 +1356,31 @@ function kindIcon(kind: ProviderKind) {
   border: 1px solid rgba(220, 20, 60, 0.5);
   background: rgba(220, 20, 60, 0.09);
   color: var(--crimson);
+}
+.probe-banner__close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin: -2px -4px -2px 0;
+  border-radius: 50%;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+}
+.probe-banner__close:hover { opacity: 1; }
+.btn__spinner {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  border: 1.5px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: btn-spin 0.7s linear infinite;
+}
+@keyframes btn-spin {
+  to { transform: rotate(360deg); }
 }
 
 .editor__footer {

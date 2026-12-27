@@ -54,16 +54,19 @@ export interface NsgoPetStatus {
   clickThroughLocked: boolean;
   skin: string;
   scale: number;
+  /** 透明小窗是否展开在对话态（右侧按钮切换 / 右键「打开对话」）。 */
+  chatOpen?: boolean;
   reason?: string;
 }
 
 export interface NsgoPetControlRequest {
-  action: 'status' | 'show' | 'hide' | 'toggle' | 'update';
+  action: 'status' | 'show' | 'hide' | 'toggle' | 'update' | 'toggleChat';
   alwaysOnTop?: boolean;
   allWorkspaces?: boolean;
   clickThroughLocked?: boolean;
   skin?: string;
   scale?: number;
+  chatOpen?: boolean;
 }
 
 export interface NsgoHotKeyCap {
@@ -259,6 +262,14 @@ export function isNsgoMobile(): boolean {
 export function isNsgoDesktop(): boolean {
   const p = nsgoPlatform();
   return p === 'macos' || p === 'windows' || p === 'linux';
+}
+
+/**
+ * True inside the desktop pet's expanded chat WebView (the #/pet-chat page):
+ * a second, small NSGo WebView that only carries the pet.control bridge.
+ */
+export function isNsgoPetWindow(): boolean {
+  return Boolean((nsgoNative()?.info as { petWindow?: boolean } | undefined)?.petWindow);
 }
 
 export function hasNsgoAndroidHost(): boolean {

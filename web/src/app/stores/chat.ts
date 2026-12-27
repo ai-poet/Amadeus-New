@@ -473,6 +473,8 @@ export const useAmChatStore = defineStore('am-chat', {
     /** 同值情绪重发计数（如 sing 重申）：通知组件即使 emotion 值相同也重新 apply */
     emotionSeq: 0,
     error: '',
+    /** 上游鉴权失败（401）后暂停自动建连，直到 Provider 变化或新建连接 */
+    authBlocked: false,
     /** 静默自我审查进行中：她的这轮回复不上屏、不出声 */
     reviewing: false,
     /** 刚被打断：服务端还没停下，这段时间的残余帧与句子一律丢弃 */
@@ -830,6 +832,8 @@ export const useAmChatStore = defineStore('am-chat', {
      */
     async ensureSession(sessionId?: string): Promise<void> {
       const version = disconnectVersion;
+      if (this.authBlocked && sessionId !== '') return;
+      if (sessionId === '') this.authBlocked = false;
       if (sessionInFlight) {
         const { target, promise } = sessionInFlight;
         if (sessionId === undefined || target === sessionId) return promise;
@@ -989,6 +993,7 @@ export const useAmChatStore = defineStore('am-chat', {
           // 恢复在线后旧的错误条不该继续挂着
           if (s === 'connected') {
             this.error = '';
+            this.authBlocked = false;
             this.resetIdleTimer();
             this.resetMicroTimer();
             // 拨号音的使命到「接通」为止
@@ -1055,7 +1060,13 @@ export const useAmChatStore = defineStore('am-chat', {
         }),
         wsManager.on('message', (m) => this.onServerMessage(m)),
         // 用户看到的是她的口吻，console 保留技术原文（personaText 的约定）
-        wsManager.on('error', (e) => { this.error = personify(e.message); }),
+        wsManager.on('error', (e) => {
+          if (/HTTP 401|鉴权失败/.test(e.message)) {
+            this.error = 'API Key 未通过鉴权（401），请到「连接与模型」检查或更换密钥';
+            return;
+          }
+          this.error = personify(e.message);
+        }),
       ];
 
       wsManager.connect(opts);
@@ -1222,6 +1233,17 @@ export const useAmChatStore = defineStore('am-chat', {
               wsManager.send(listenStartFrame('realtime'));
               break;
             }
+            // 空闲关闭（idle_closed）是正常回收：下一页输入会自动重建会话，
+            // 不该把「omni session ended: idle_closed」当成红条错误挂在舞台上。
+            if (/idle_closed|IdleClosed/i.test(err.message || '')) break;
+          }
+          if (err.code === 'session_auth_failed') {
+            // 上游鉴权失败：自动重连只会重复 401。停下来提示去改配置，
+            // 等 Provider 切换（onBackendChanged → releaseAuthBlock）再恢复。
+            this.authBlocked = true;
+            wsManager.disconnect();
+            this.error = 'API Key 未通过鉴权（401），请到「连接与模型」检查或更换密钥';
+            break;
           }
           if (isQuotaErrorFrame(err.code, err.message, err.text)) {
             suppressAudioForTurn = 'discard';
@@ -2211,6 +2233,21 @@ export const useAmChatStore = defineStore('am-chat', {
       this.agentId = '';
       this.historySyncedAgentId = '';
       this.connection = 'closed';
+      this.authBlocked = false;
+    },
+
+    /**
+     * 清掉当前连接上的错误条。切 Provider / 重新测试连接成功后调用：
+     * 旧密钥留下的 401 不能挂在新配置头上（R-02 的残留红条）。
+     */
+    clearTransientError() {
+      this.error = '';
+    },
+
+    /** Provider 切换后解除鉴权阻断，允许再次建连。 */
+    releaseAuthBlock() {
+      this.authBlocked = false;
+      this.error = '';
     },
   },
 });

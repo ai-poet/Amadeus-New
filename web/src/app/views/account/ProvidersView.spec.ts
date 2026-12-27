@@ -23,7 +23,7 @@ describe('模型配置页（千问极简流程）', () => {
     expect(qwenSimpleBlock).not.toContain('draft.endpointURL');
     expect(qwenSimpleBlock).not.toContain('draft.model');
 
-    const advBox = template.match(/id="provider-adv-box"[\s\S]*?(?=<div\s+v-if="testResult")/)?.[0] ?? '';
+    const advBox = template.match(/id="provider-adv-box"[\s\S]*?(?=<div\s+v-if="freshTestResult")/)?.[0] ?? '';
     expect(advBox).toContain('v-if="isQwenDraft"');
     expect(advBox).toContain('draft.endpointURL');
     expect(advBox).toContain('draft.model');

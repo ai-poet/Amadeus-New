@@ -39,6 +39,8 @@ const auth = useAmAuthStore();
 const chat = useAmChatStore();
 
 const expanded = ref(getStorage(RAIL_KEY) === '1');
+/** 折叠态悬停提示（原生 title 在 WebKitGTK 下常不显示），以及键盘聚焦时同样可见。 */
+const hoveredTip = ref('');
 const inNsgo = isNsgoHost();
 const isDesktop = isNsgoDesktop();
 const petVisible = ref(false);
@@ -130,13 +132,20 @@ onMounted(async () => {
           :class="{ 'rail__item--active': route.name === tab.name }"
           :aria-label="tab.label"
           :aria-current="route.name === tab.name ? 'page' : undefined"
-          :title="expanded ? undefined : `${tab.label} · ${tab.caption}`"
+          :title="`${tab.label} · ${tab.caption}`"
+          @mouseenter="hoveredTip = tab.name"
+          @mouseleave="hoveredTip = ''"
+          @focus="hoveredTip = tab.name"
+          @blur="hoveredTip = ''"
           @click="goPrimary(tab.name)"
         >
           <component :is="tab.icon" :size="18" class="rail__icon" aria-hidden="true" />
           <span v-if="expanded" class="rail__label">
             <span>{{ tab.label }}</span>
             <small>{{ tab.caption }}</small>
+          </span>
+          <span v-if="!expanded && hoveredTip === tab.name" class="rail__tip" aria-hidden="true">
+            {{ tab.label }} · {{ tab.caption }}
           </span>
         </button>
       </nav>
@@ -150,6 +159,10 @@ onMounted(async () => {
         :class="{ 'rail__item--active': route.name === 'providers' }"
         :aria-label="`连接与模型：${activeBackendState.profileName}`"
         :title="`当前连接：${activeBackendState.profileName}（点击切换）`"
+        @mouseenter="hoveredTip = 'providers'"
+        @mouseleave="hoveredTip = ''"
+        @focus="hoveredTip = 'providers'"
+        @blur="hoveredTip = ''"
         @click="goSecondary('providers')"
       >
         <span class="rail__provider-dot">
@@ -159,6 +172,9 @@ onMounted(async () => {
         <span v-if="expanded" class="rail__label">
           <span class="rail__ellipsis">{{ activeBackendState.profileName }}</span>
           <small>{{ activeBackendState.mode === 'local' ? 'BYOK / LOCAL' : 'CLOUD' }}</small>
+        </span>
+        <span v-if="!expanded && hoveredTip === 'providers'" class="rail__tip" aria-hidden="true">
+          连接与模型 · {{ activeBackendState.profileName }}
         </span>
       </button>
 
@@ -171,12 +187,19 @@ onMounted(async () => {
         :aria-pressed="petVisible"
         :aria-label="petVisible ? '隐藏透明桌宠' : '开启透明桌宠'"
         :title="petVisible ? '隐藏透明桌宠' : '开启透明桌宠'"
+        @mouseenter="hoveredTip = 'pet'"
+        @mouseleave="hoveredTip = ''"
+        @focus="hoveredTip = 'pet'"
+        @blur="hoveredTip = ''"
         @click="togglePet"
       >
         <Sparkles :size="17" class="rail__icon" aria-hidden="true" />
         <span v-if="expanded" class="rail__label">
           <span>{{ petVisible ? '桌宠已开启' : '透明桌宠' }}</span>
           <small>DESKTOP PET</small>
+        </span>
+        <span v-if="!expanded && hoveredTip === 'pet'" class="rail__tip" aria-hidden="true">
+          {{ petVisible ? '隐藏透明桌宠' : '开启透明桌宠' }}
         </span>
       </button>
 
@@ -187,12 +210,19 @@ onMounted(async () => {
         :class="{ 'rail__item--active': route.name === 'reminders' }"
         aria-label="定时提醒"
         title="定时提醒"
+        @mouseenter="hoveredTip = 'reminders'"
+        @mouseleave="hoveredTip = ''"
+        @focus="hoveredTip = 'reminders'"
+        @blur="hoveredTip = ''"
         @click="goSecondary('reminders')"
       >
         <Bell :size="17" class="rail__icon" aria-hidden="true" />
         <span v-if="expanded" class="rail__label">
           <span>定时提醒</span>
           <small>REMINDERS</small>
+        </span>
+        <span v-if="!expanded && hoveredTip === 'reminders'" class="rail__tip" aria-hidden="true">
+          定时提醒 · REMINDERS
         </span>
       </button>
 
@@ -203,12 +233,19 @@ onMounted(async () => {
         :class="{ 'rail__item--active': route.name === 'system' }"
         aria-label="系统能力与热键"
         title="系统能力与热键"
+        @mouseenter="hoveredTip = 'system'"
+        @mouseleave="hoveredTip = ''"
+        @focus="hoveredTip = 'system'"
+        @blur="hoveredTip = ''"
         @click="goSecondary('system')"
       >
         <Monitor :size="17" class="rail__icon" aria-hidden="true" />
         <span v-if="expanded" class="rail__label">
           <span>系统能力</span>
           <small>SYSTEM</small>
+        </span>
+        <span v-if="!expanded && hoveredTip === 'system'" class="rail__tip" aria-hidden="true">
+          系统能力与热键 · SYSTEM
         </span>
       </button>
 
@@ -218,12 +255,19 @@ onMounted(async () => {
         :class="{ 'rail__item--active': route.name === 'settings' }"
         aria-label="设置"
         title="设置"
+        @mouseenter="hoveredTip = 'settings'"
+        @mouseleave="hoveredTip = ''"
+        @focus="hoveredTip = 'settings'"
+        @blur="hoveredTip = ''"
         @click="goSecondary('settings')"
       >
         <Settings :size="17" class="rail__icon" aria-hidden="true" />
         <span v-if="expanded" class="rail__label">
           <span>设置</span>
           <small>SETTINGS</small>
+        </span>
+        <span v-if="!expanded && hoveredTip === 'settings'" class="rail__tip" aria-hidden="true">
+          设置 · SETTINGS
         </span>
       </button>
 
@@ -419,5 +463,26 @@ onMounted(async () => {
 }
 @media (hover: hover) {
   .rail__collapse:hover { color: var(--gold); }
+}
+
+/* 折叠态自绘悬停提示（原生 title 在 WebKitGTK/无合成器下常不弹出） */
+.rail__item, .rail__brand, .rail__provider, .rail__collapse { position: relative; }
+.rail__tip {
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 20;
+  padding: 5px 10px;
+  border: 1px solid var(--line-gold);
+  border-radius: var(--r-card);
+  background: rgba(18, 14, 24, 0.96);
+  color: var(--text-hi);
+  font: 500 12px/1.3 var(--font-sans);
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55);
 }
 </style>

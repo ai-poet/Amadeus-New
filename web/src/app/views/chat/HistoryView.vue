@@ -12,6 +12,7 @@ import SessionSheet from '@/app/components/chat/SessionSheet.vue';
 import { useChatImage } from '@/app/composables/useChatImage';
 import { useTypewriter } from '@/app/composables/useTypewriter';
 import { toast } from '@/app/platform/feedback';
+import { attachFieldFocusRepair, focusTextField } from '@/app/platform/inputFocus';
 import { clockOf, dayOf } from '@/app/platform/format';
 import { unwrapPaged } from '@/app/platform/http';
 import { prepareChatImage } from '@/app/platform/image';
@@ -421,8 +422,11 @@ function newDay(i: number): boolean {
 }
 
 let offDrop: (() => void) | null = null;
+let offFocusRepair: (() => void) | null = null;
 
 onMounted(async () => {
+  // P1-1：鼠标点输入框不聚焦（WebKitGTK/GTK IME 吞掉默认聚焦）——捕获阶段显式聚焦。
+  offFocusRepair = attachFieldFocusRepair(rootEl.value);
   offDrop = onDroppedFiles((files) => {
     const firstImg = files.find(isImagePickedFile);
     if (!firstImg) return;
@@ -451,15 +455,25 @@ onBeforeUnmount(() => {
   scrollSeq += 1;
   cancelScheduledScroll();
   offDrop?.();
+  offFocusRepair?.();
+  offFocusRepair = null;
 });
 
 // ---------------------------------------------------------------- 发送
 
 const draft = ref('');
 const pendingImage = ref('');
+const rootEl = ref<HTMLElement | null>(null);
 const { fileInput, processing, selectImage, openImagePicker, onPaste } = useChatImage((dataUrl) => {
   pendingImage.value = dataUrl;
 });
+
+/** P1-1：显式聚焦输入框（只认左键）。 */
+function onFieldPointer(e: Event) {
+  const mouse = e as MouseEvent;
+  if (typeof mouse.button === 'number' && mouse.button !== 0) return;
+  focusTextField(e.currentTarget);
+}
 
 /** 纯文字轮首句后不再等待也不会进入 speaking，流式气泡仍可打断。 */
 const busy = computed(() => chat.awaitingReply || chat.speaking || !!typing.value);
@@ -516,7 +530,7 @@ async function clearAll() {
 </script>
 
 <template>
-  <div class="rine">
+  <div ref="rootEl" class="rine">
     <!-- RINE 联络条：这一屏假装自己是一台命运石之门里的手机 -->
     <header class="rine__bar">
       <button class="rine__back" aria-label="返回" @click="backOrChat(router)">
@@ -631,8 +645,11 @@ async function clearAll() {
         v-model="draft"
         class="rine__field"
         aria-label="消息内容"
+        maxlength="4000"
         :placeholder="chat.isConnected ? '写点什么…' : '正在接通…'"
         :disabled="!chat.isConnected"
+        @pointerdown="onFieldPointer"
+        @click="onFieldPointer"
         @keydown.enter="send"
         @paste="onPaste"
       />

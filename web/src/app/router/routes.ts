@@ -58,6 +58,9 @@ export const appRoutes: RouteRecordRaw[] = [
 
   // 一级页（chat 支持未登录访客模式直接展示舞台并打招呼，交互时弹登录）
   { path: '/chat', name: 'chat', component: () => import('@/app/views/chat/StageView.vue'), meta: { guest: true } },
+  // 桌宠透明小组件的「对话态」专页：Go 侧小窗 WebView 加载它（手机竖屏宽度），
+  // 铺满 RINE 聊天面板；与主窗口同源同 localStorage，沿用同一条会话。
+  { path: '/pet-chat', name: 'pet-chat', component: () => import('@/app/views/chat/PetChatView.vue'), meta: { guest: true } },
   { path: '/memory', name: 'memory', component: () => import('@/app/views/memory/MemoryView.vue') },
   { path: '/tools', name: 'tools', component: () => import('@/app/views/tools/ToolsView.vue') },
   { path: '/me', name: 'me', component: () => import('@/app/views/account/ProfileView.vue') },

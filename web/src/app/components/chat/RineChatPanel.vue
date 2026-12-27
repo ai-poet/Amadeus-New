@@ -12,6 +12,7 @@ import SessionSheet from '@/app/components/chat/SessionSheet.vue';
 import { useChatImage } from '@/app/composables/useChatImage';
 import { useTypewriter } from '@/app/composables/useTypewriter';
 import { toast } from '@/app/platform/feedback';
+import { attachFieldFocusRepair, focusTextField } from '@/app/platform/inputFocus';
 import { clockOf, dayOf } from '@/app/platform/format';
 import { unwrapPaged } from '@/app/platform/http';
 import { prepareChatImage } from '@/app/platform/image';
@@ -47,8 +48,10 @@ import { useAmDeviceStore } from '@/app/stores/device';
 const props = withDefaults(
   defineProps<{
     embedded?: boolean;
+    /** 桌宠透明小组件的对话态：窄窗、无返回按钮、输入框自聚焦。 */
+    compact?: boolean;
   }>(),
-  { embedded: false },
+  { embedded: false, compact: false },
 );
 
 const emit = defineEmits<{
@@ -429,9 +432,18 @@ function setPendingImage(dataUrl: string) {
   pendingImage.value = dataUrl;
 }
 function focusInput() {
-  inputEl.value?.focus();
+  focusTextField(inputEl.value);
 }
 defineExpose({ setPendingImage, focusInput });
+
+/** P1-1：显式聚焦（WebKitGTK 默认 mousedown 聚焦可能不生效）。 */
+function onInputPointer(e: Event) {
+  const mouse = e as MouseEvent;
+  if (typeof mouse.button === 'number' && mouse.button !== 0) return;
+  focusTextField(e.currentTarget);
+}
+
+let offFocusRepair: (() => void) | null = null;
 
 watch(dialogFocusSeq, (seq) => {
   if (!props.embedded && seq > 0) {
@@ -467,6 +479,12 @@ onMounted(async () => {
     await chat.ensureSession().catch(() => {});
   }
   if (!unmounted && !chat.sessionId && !switching.value) void loadInitial();
+  if (props.compact && !unmounted) {
+    // 对话态展开后直接把焦点交给输入框；输入框暂时禁用（连接中）时也能先聚焦外层。
+    offFocusRepair = attachFieldFocusRepair(scroller.value?.parentElement as HTMLElement | null);
+    await nextTick();
+    focusInput();
+  }
 });
 
 onBeforeUnmount(() => {
@@ -474,6 +492,8 @@ onBeforeUnmount(() => {
   scrollSeq += 1;
   cancelScheduledScroll();
   offDrop?.();
+  offFocusRepair?.();
+  offFocusRepair = null;
 });
 
 const busy = computed(() => chat.awaitingReply || chat.speaking || !!typing.value);
@@ -530,7 +550,7 @@ async function clearAll() {
 </script>
 
 <template>
-  <div class="rine" :class="{ 'rine--embedded': embedded }">
+  <div class="rine" :class="{ 'rine--embedded': embedded, 'rine--compact': compact }">
     <header class="rine__bar">
       <button v-if="!embedded" class="rine__back" aria-label="返回" @click="backOrChat(router)">
         <ChevronLeft :size="26" aria-hidden="true" />
@@ -546,9 +566,9 @@ async function clearAll() {
           <span>{{ chat.isConnected ? 'ONLINE' : 'OFFLINE' }}</span>
         </div>
       </div>
-      <span class="rine__brand">RINE</span>
+      <span v-if="!compact" class="rine__brand">RINE</span>
       <button
-        v-if="embedded && activeBackendState.supportsTts"
+        v-if="embedded && !compact && activeBackendState.supportsTts"
         type="button"
         class="rine__icon-act"
         :title="muteVoiceReply ? '当前静音回复（点击开启语音播报）' : '当前语音播报中（点击切换静音）'"
@@ -558,8 +578,8 @@ async function clearAll() {
         <component :is="muteVoiceReply ? VolumeX : Volume2" :size="14" aria-hidden="true" />
       </button>
       <button class="rine__act" aria-label="切换会话" @click="openSheet">会话</button>
-      <button v-if="!embedded" class="rine__act" @click="router.push({ name: 'session-archive' })">档案</button>
-      <button class="rine__act rine__act--danger" :disabled="loadingTimeline" @click="confirmClear = true">清空</button>
+      <button v-if="!embedded && !compact" class="rine__act" @click="router.push({ name: 'session-archive' })">档案</button>
+      <button v-if="!compact" class="rine__act rine__act--danger" :disabled="loadingTimeline" @click="confirmClear = true">清空</button>
       <button
         v-if="embedded"
         type="button"
@@ -657,8 +677,11 @@ async function clearAll() {
         v-model="draft"
         class="rine__field"
         aria-label="消息内容"
-        :placeholder="chat.isConnected ? '写点什么…（支持拖入或粘贴图片）' : '正在接通…'"
+        maxlength="4000"
+        :placeholder="chat.isConnected ? (compact ? '写点什么…' : '写点什么…（支持拖入或粘贴图片）') : '正在接通…'"
         :disabled="!chat.isConnected"
+        @pointerdown="onInputPointer"
+        @click="onInputPointer"
         @keydown.enter="send"
         @paste="onPaste"
       />
@@ -717,6 +740,26 @@ async function clearAll() {
   border-left: 1px solid var(--line-gold);
   background: rgba(8, 7, 10, 0.96);
 }
+/* 桌宠小组件对话态：手机竖屏宽度，铺满不留金边，头部压缩一行 */
+.rine--compact {
+  background: var(--bg);
+}
+.rine--compact .rine__bar {
+  gap: 6px;
+  padding: 8px 8px 7px;
+}
+.rine--compact .rine__avatar {
+  width: 24px;
+  height: 24px;
+  margin-right: 2px;
+}
+.rine--compact .rine__name { font-size: 12.5px; }
+.rine--compact .rine__act { padding: 3px 6px; font-size: 10px; }
+.rine--compact .rine__scroll { padding: 10px 10px 12px; gap: 10px; }
+.rine--compact .rine__input { padding: 8px 8px; gap: 6px; }
+.rine--compact .rine__attach { flex-basis: 34px; }
+.rine--compact .rine__field { height: 36px; padding: 0 12px; font-size: 13px; }
+.rine--compact .rine__send { padding: 0 12px; }
 
 .rine__bar {
   flex: 0 0 auto;

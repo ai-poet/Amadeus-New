@@ -15,6 +15,10 @@
 export interface ToolGroupDef {
   id: string;
   title: string;
+  /** 桌面端（Linux/macOS/Windows）显示的分组名：Linux 桌面版没有「手机」。 */
+  titleDesktop?: string;
+  /** 桌面端用的说明文案（缺省沿用 desc）。 */
+  descDesktop?: string;
   desc: string;
   /** 有对应页面的组给跳转入口 */
   route?: string;
@@ -74,7 +78,8 @@ export const TOOL_GROUPS: ToolGroupDef[] = [
   {
     id: 'memory',
     title: '记住你',
-    desc: '关于你的长期信息记在这台手机上，不经过任何服务器；想不起细节时她还能翻旧对话。',
+    desc: '关于你的长期信息只记在这台设备上，不经过任何服务器；想不起细节时她还能翻旧对话。',
+    descDesktop: '关于你的长期信息只记在这台电脑上，不经过任何服务器；想不起细节时她还能翻旧对话。',
     route: 'memory',
     routeLabel: '查看记忆',
     tools: {
@@ -87,9 +92,10 @@ export const TOOL_GROUPS: ToolGroupDef[] = [
   {
     id: 'phone',
     title: '这台手机',
+    titleDesktop: '这台设备',
     desc: '看电量网络、调音量，偶尔震一下提醒你。',
     tools: {
-      'self.get_device_status': '看手机状态',
+      'self.get_device_status': '看设备状态',
       'self.audio_speaker.set_volume': '调音量',
       // 旧版按前缀过滤漏掉了它 —— vibrate 在 self.phone.* 下但不是敏感项
       'self.phone.vibrate': '震动一下',
@@ -145,7 +151,7 @@ export function groupOf(name: string): string | null {
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { AmBadge, AmCard, AmListRow, AmNavDrawer, AmPageHeader, AmStatusBar } from '@/app/components/am';
-import { isNsgoHost } from '@/app/platform/nsgo';
+import { isNsgoDesktop, isNsgoHost } from '@/app/platform/nsgo';
 import { toolRegistry } from '@/app/services/mcp';
 import { useAmChatStore } from '@/app/stores/chat';
 import { useAmDeviceStore } from '@/app/stores/device';
@@ -156,6 +162,7 @@ const perms = useAmPermissionStore();
 const chat = useAmChatStore();
 const device = useAmDeviceStore();
 const inNsgo = isNsgoHost();
+const onDesktop = isNsgoDesktop();
 
 // list() 只回已授权的工具，敏感组默认关就会整组消失 —— 所以分组 chip
 // 用 has()（不看授权，注册了就算），只有「其它」兜底用 list() 的可见集
@@ -171,6 +178,8 @@ onMounted(() => {
 const groups = computed(() =>
   TOOL_GROUPS.map((g) => ({
     ...g,
+    title: onDesktop && g.titleDesktop ? g.titleDesktop : g.title,
+    desc: onDesktop && g.descDesktop ? g.descDesktop : g.desc,
     chips:
       g.id === 'system'
         ? inNsgo

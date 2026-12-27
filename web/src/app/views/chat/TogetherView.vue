@@ -2,6 +2,7 @@
 import { Camera, CameraOff, Mic, MicOff, PhoneOff, SwitchCamera, X } from 'lucide-vue-next';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
+import { pointInside } from '@/app/platform/inputFocus';
 import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
 import { isNsgoHost, nsgoCall, syncStageState } from '@/app/platform/nsgo';
 import { useAmDeviceStore } from '@/app/stores/device';
@@ -278,6 +279,30 @@ const statusText = computed(() => {
   return '点「开麦」开始说话';
 });
 
+/**
+ * P1-2：通话屏「挂断」等底部按钮在 WebKitGTK 下偶发点不中。
+ * 底栏是 absolute 浮在字幕块之上、且 recipient 设了 pointer-events:none，
+ * 某些 WebKit 版本对这类「父层穿透 + 子层恢复」的命中判定会把点击落到
+ * 下层字幕/立绘上。捕获阶段兜底：点在按钮矩形内但 target 不是按钮时，
+ * 直接触发该按钮（只认左键，避免重复触发）。
+ */
+function onCallCaptureClick(e: MouseEvent) {
+  if (e.button !== 0) return;
+  const target = e.target as Element | null;
+  if (target?.closest?.('button')) return;
+  const actions = actionsEl.value;
+  if (!actions) return;
+  const buttons = actions.querySelectorAll<HTMLButtonElement>('button');
+  for (const btn of buttons) {
+    if (btn.disabled) continue;
+    if (!pointInside(btn, e.clientX, e.clientY)) continue;
+    e.preventDefault();
+    e.stopPropagation();
+    btn.click();
+    return;
+  }
+}
+
 /** 麦克风一键三态：未录 → 开麦；录音中 → 静音/恢复切换 */
 async function onMicButton() {
   chat.unlockAudio();
@@ -298,7 +323,7 @@ function hangup() {
 <template>
   <!-- 控制区常驻：能把它全藏起来的是原来的沉浸模式，那套形态已移除。
        通话中挂断钮必须始终在手边，不该被一次误触收走 -->
-  <div ref="callEl" class="tg">
+  <div ref="callEl" class="tg" @click.capture="onCallCaptureClick">
     <div class="tg__scene">
       <StageCanvas
         :level="chat.speaking ? chat.level : 0"
@@ -568,7 +593,10 @@ function hangup() {
 
 /* 操作栏叠在字幕块底部之上：字幕块（.tg__say）是 flex 尾项、贴屏幕底通栏；
    按钮绝对定位浮在它上面（z-index 2 > 字幕 1），不再占用文档流把字幕顶离底部。
-   flex: none 保持（不参与压缩）；pointer-events 只在按钮上，不吃字幕滚动/点击。 */
+   flex: none 保持（不参与压缩）。
+   P1-2：底栏整条吃指针（原先 pointer-events:none + 子元素 auto 的穿透组合在
+   WebKitGTK 下会让按钮点不中）；字幕块已用等高下边距让出整条底栏，
+   不会挡到字幕滚动。 */
 .tg__actions {
   position: absolute;
   left: 0;
@@ -579,7 +607,7 @@ function hangup() {
   display: flex;
   gap: 10px;
   padding: 0 18px calc(22px + env(safe-area-inset-bottom, 0px));
-  pointer-events: none;
+  pointer-events: auto;
 }
 .tg__actions > * { pointer-events: auto; }
 .tg__btn {

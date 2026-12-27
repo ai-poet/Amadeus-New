@@ -42,7 +42,7 @@ const device = useAmDeviceStore();
 const skin = useAmSkinStore();
 
 const isWideViewport = ref(typeof window !== 'undefined' ? window.innerWidth >= 860 : false);
-const HIDE_RAIL_ROUTES = new Set(['login', 'register', 'retrieve-password', 'call', 'voice', 'vision', 'lock']);
+const HIDE_RAIL_ROUTES = new Set(['login', 'register', 'retrieve-password', 'call', 'voice', 'vision', 'lock', 'pet-chat']);
 const showDesktopRail = computed(
   () => isWideViewport.value && !HIDE_RAIL_ROUTES.has(String(route.name ?? '')),
 );
@@ -145,6 +145,8 @@ onMounted(() => {
     // Zero-restart Provider hot-switch sync (for changes triggered externally or replayed on startup)
     cleanups.push(
       onBackendChanged((ev) => {
+        // 换了 Provider：旧密钥留下的 401 错误条/鉴权阻断不再适用（R-02 P2）。
+        chat.releaseAuthBlock();
         const modeChanged = ev.mode === 'local'
           ? auth.token !== 'local'
           : auth.token === 'local';
