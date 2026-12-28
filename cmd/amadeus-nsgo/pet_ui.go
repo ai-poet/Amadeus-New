@@ -228,7 +228,22 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 				Label:    chatMenuLabel(st.ChatOpen),
 				OnSelect: c.ToggleChat,
 			},
-			{
+		}
+		// 2-3 桌宠互动手势：开关关闭时这两项不出现在右键菜单里（没有其它入口）。
+		if c.petGesturesEnabled() {
+			items = append(items,
+				desktop.MenuItem{
+					Label:    petGestureMenuLabelPet,
+					OnSelect: func() { c.triggerGestureOnEngine(petGesturePet) },
+				},
+				desktop.MenuItem{
+					Label:    petGestureMenuLabelPoke,
+					OnSelect: func() { c.triggerGestureOnEngine(petGesturePoke) },
+				},
+			)
+		}
+		items = append(items,
+			desktop.MenuItem{
 				Label: "打开主窗口",
 				OnSelect: func() {
 					if c.showMain != nil {
@@ -236,43 +251,43 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 					}
 				},
 			},
-			{
+			desktop.MenuItem{
 				Label: "切换快捷输入栏",
 				OnSelect: func() {
 					c.quickInputSig.Set(!c.quickInputSig.GetUntracked())
 				},
 			},
-			{Separator: true},
-			{
+			desktop.MenuItem{Separator: true},
+			desktop.MenuItem{
 				Label:    nextSkinLabel,
 				OnSelect: c.ToggleSkin,
 			},
-			{
+			desktop.MenuItem{
 				Label:     "始终置顶",
 				Checkable: true,
 				Checked:   st.AlwaysOnTop,
 				OnSelect:  c.ToggleAlwaysOnTop,
 			},
-			{
+			desktop.MenuItem{
 				Label:     "全桌面跟随",
 				Checkable: true,
 				Checked:   st.AllWorkspaces,
 				OnSelect:  c.ToggleAllWorkspaces,
 			},
-			{
+			desktop.MenuItem{
 				Label:     "锁定鼠标穿透（防误触）",
 				Checkable: true,
 				Checked:   st.ClickThroughLocked,
 				OnSelect:  c.ToggleClickThroughLocked,
 			},
-			{Separator: true},
-			{
+			desktop.MenuItem{Separator: true},
+			desktop.MenuItem{
 				Label: "隐藏桌宠",
 				OnSelect: func() {
 					_ = c.Hide()
 				},
 			},
-		}
+		)
 		desktop.PopupMenu(petScope, items, ev.PagePosition, nil)
 	}
 
@@ -622,6 +637,11 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 		},
 	}
 }
+
+const (
+	petGestureMenuLabelPet  = "摸摸她"
+	petGestureMenuLabelPoke = "戳一下"
+)
 
 // chatMenuLabel is the context-menu wording for toggling the chat state.
 func chatMenuLabel(open bool) string {

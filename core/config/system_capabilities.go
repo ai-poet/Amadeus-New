@@ -53,11 +53,39 @@ type MCPConfig struct {
 	ProtocolVersion string `json:"protocolVersion,omitempty"`
 }
 
-// FunConfig controls playful companion features (time-aware desktop pet bubbles
-// and persona-voiced reminder notifications).
+// FunConfig controls playful companion features (time-aware desktop pet bubbles,
+// persona-voiced reminder notifications, pet gestures, her incoming call, and
+// the lightweight screen awareness).
 type FunConfig struct {
 	PetBubbles  PetBubblesConfig  `json:"petBubbles,omitempty"`
 	NotifyVoice NotifyVoiceConfig `json:"notifyVoice,omitempty"`
+	PetGestures PetGesturesConfig `json:"petGestures,omitempty"` // 2-3 桌宠手势
+	CallMe      CallMeConfig      `json:"callMe,omitempty"`      // 2-1 她主动来电
+	ScreenAware ScreenAwareConfig `json:"screenAware,omitempty"` // 2-2 看屏轻量版
+}
+
+// PetGesturesConfig controls the desktop pet's right-click gestures
+// (「摸摸她」/「戳一下」).
+type PetGesturesConfig struct {
+	Enabled bool `json:"enabled"`
+}
+
+// CallMeConfig controls her proactive "call me" (she reaches out with a system
+// notification at a random moment inside WakingHours every day). Disruptive by
+// nature, so it is off by default.
+type CallMeConfig struct {
+	Enabled     bool   `json:"enabled"`
+	WakingHours string `json:"wakingHours,omitempty"` // "HH:MM-HH:MM", default "10:00-21:00"
+	MaxPerDay   int    `json:"maxPerDay,omitempty"`   // default 1
+	MinGapHours int    `json:"minGapHours,omitempty"` // default 6
+}
+
+// ScreenAwareConfig controls the lightweight screen awareness (frontmost app
+// name + full-screen flag + idle seconds; no screenshots, no window titles).
+// Off by default; even when on it also needs the -screen-aware launch switch /
+// AMADEUS_SCREEN_AWARE=1.
+type ScreenAwareConfig struct {
+	Enabled bool `json:"enabled"`
 }
 
 // PetBubblesConfig controls proactive desktop pet bubbles.
@@ -144,6 +172,18 @@ func DefaultSystemCapabilities() SystemCapabilities {
 			},
 			NotifyVoice: NotifyVoiceConfig{
 				Enabled: true,
+			},
+			PetGestures: PetGesturesConfig{
+				Enabled: true,
+			},
+			CallMe: CallMeConfig{
+				Enabled:     false,
+				WakingHours: "10:00-21:00",
+				MaxPerDay:   1,
+				MinGapHours: 6,
+			},
+			ScreenAware: ScreenAwareConfig{
+				Enabled: false,
 			},
 		},
 	}
@@ -251,6 +291,21 @@ func (sc SystemCapabilities) Normalized() SystemCapabilities {
 	}
 	if sc.Fun.PetBubbles.IntervalMaxMinutes < sc.Fun.PetBubbles.IntervalMinMinutes {
 		sc.Fun.PetBubbles.IntervalMaxMinutes = sc.Fun.PetBubbles.IntervalMinMinutes
+	}
+
+	// 2-1 她主动来电：可打扰时段默认 10:00–21:00；prompt() 写入的旧配置里
+	// 可能没有 callMe 字段（零值），这里把零/非法值补回默认，显式写 0 的
+	// 上限/间隔也回落到默认（1 次 / 6 小时）。
+	if sm, em, ok := ParseQuietHours(sc.Fun.CallMe.WakingHours); !ok {
+		sc.Fun.CallMe.WakingHours = def.Fun.CallMe.WakingHours
+	} else {
+		sc.Fun.CallMe.WakingHours = fmt.Sprintf("%02d:%02d-%02d:%02d", sm/60, sm%60, em/60, em%60)
+	}
+	if sc.Fun.CallMe.MaxPerDay <= 0 {
+		sc.Fun.CallMe.MaxPerDay = def.Fun.CallMe.MaxPerDay
+	}
+	if sc.Fun.CallMe.MinGapHours <= 0 {
+		sc.Fun.CallMe.MinGapHours = def.Fun.CallMe.MinGapHours
 	}
 
 	return sc

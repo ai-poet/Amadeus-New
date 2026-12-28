@@ -520,6 +520,21 @@ onUnmounted(() => {
             <p class="meta-sub num" style="margin-top: 8px; margin-bottom: 0">
               今日已冒泡 {{ snapshot.capabilities.fun.petBubbles.firedToday ?? 0 }} / {{ snapshot.capabilities.fun.petBubbles.maxPerDay }} 次（02:00 起算一天，00:00–02:00 不冒泡）· 通话/播报中自动延后 30 分钟
             </p>
+            <template v-if="snapshot.capabilities.fun.petGestures">
+              <div class="sub-divider" />
+              <AmListRow
+                bare
+                title="桌宠互动手势"
+                desc="右键桌宠出现「摸摸她」「戳一下」：换表情、出气泡，舞台开着时还会做动作"
+              >
+                <AmSwitch
+                  :model-value="snapshot.capabilities.fun.petGestures.enabled"
+                  label="桌宠互动手势开关"
+                  :disabled="saving"
+                  @update:model-value="toggle('fun.petGestures.enabled', $event)"
+                />
+              </AmListRow>
+            </template>
           </template>
         </AmCard>
 

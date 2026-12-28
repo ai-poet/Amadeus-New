@@ -1602,6 +1602,18 @@ func buildCapabilitiesSnapshot(
 				NotifyVoice: host.NotifyVoiceCap{
 					Enabled: sc.Fun.NotifyVoice.Enabled,
 				},
+				PetGestures: host.PetGesturesCap{
+					Enabled: sc.Fun.PetGestures.Enabled,
+				},
+				CallMe: host.CallMeCap{
+					Enabled:     sc.Fun.CallMe.Enabled,
+					WakingHours: sc.Fun.CallMe.WakingHours,
+					MaxPerDay:   sc.Fun.CallMe.MaxPerDay,
+					MinGapHours: sc.Fun.CallMe.MinGapHours,
+				},
+				ScreenAware: host.ScreenAwareCap{
+					Enabled: sc.Fun.ScreenAware.Enabled,
+				},
 			},
 		},
 		Permissions: pCopy,

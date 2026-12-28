@@ -1,4 +1,5 @@
 import { ref } from 'vue';
+import { stageBus } from '@/app/stage/bus';
 import { fetchPickedAsFile } from './filePicker';
 import {
   isNsgoHost,
@@ -9,9 +10,39 @@ import {
 } from './nsgo';
 
 export interface PetQuickActionPayload {
-  action: 'sendText' | 'toggleListen' | 'openMain' | 'setSkin' | string;
+  action: 'sendText' | 'toggleListen' | 'openMain' | 'setSkin' | 'gesture' | string;
   text?: string;
   skin?: string;
+  /** action==='gesture' 时：'pet'（摸摸她）| 'poke'（戳一下） */
+  gesture?: string;
+}
+
+/**
+ * 2-3 桌宠手势 → 舞台动作映射（web/src/app/stage/types.ts 的 22 个 action）。
+ * 舞台没挂（主窗没开 / 不在聊天页 / engine 为 null）时返回 null，调用方静默忽略。
+ */
+export const PET_GESTURE_MOTION: Record<string, 'cheer' | 'surprise'> = {
+  pet: 'cheer',
+  poke: 'surprise',
+};
+
+/**
+ * 把桌宠手势事件落到舞台引擎：只在舞台引擎已挂载时调 playMotion；
+ * 主窗没开 / 舞台没挂 / 动作不存在一律静默忽略，绝不抛错影响桌宠本身。
+ * 返回是否真的调用了 playMotion（便于测试断言）。
+ */
+export function playPetGestureMotion(
+  gesture: string | undefined,
+  engine: { playMotion: (action: string) => unknown } | null | undefined = stageBus.engine,
+): boolean {
+  const action = gesture ? PET_GESTURE_MOTION[gesture] : undefined;
+  if (!action || !engine || typeof engine.playMotion !== 'function') return false;
+  try {
+    void Promise.resolve(engine.playMotion(action)).catch(() => {});
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export interface StageReminderNotice {

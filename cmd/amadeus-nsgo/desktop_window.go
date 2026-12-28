@@ -126,6 +126,12 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 		// 桌宠对话态（/pet-chat 专页）的 WebView 地址：同一套内嵌前端。
 		petCtrl.setChatPageURL(rt.url)
 	}
+	if petCtrl != nil && rt.sysHost != nil {
+		// 2-3 桌宠手势开关：fun.petGestures.enabled=false 时右键菜单不出现手势项。
+		petCtrl.funCaps = func() config.FunConfig {
+			return rt.sysHost.currentCaps().Fun
+		}
+	}
 	if rt.scopeHost != nil && petCtrl != nil {
 		rt.scopeHost.SetPetController(petCtrl.Control)
 	}

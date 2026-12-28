@@ -5,7 +5,14 @@ export type SystemCapabilityToggleKey =
   | 'inputControl.enabled'
   | 'mcp.enabled'
   | 'fun.petBubbles.enabled'
-  | 'fun.notifyVoice.enabled';
+  | 'fun.notifyVoice.enabled'
+  | 'fun.petGestures.enabled'
+  | 'fun.callMe.enabled'
+  | 'fun.screenAware.enabled';
+
+/** 2-2 看屏轻量版的隐私说明（设置页照抄，后端只读这三项）。 */
+export const SCREEN_AWARE_PRIVACY_NOTE =
+  '只读应用名 + 是否全屏 + 空闲时长；不截屏、不读窗口标题';
 
 export function permissionLabel(status?: string): string {
   switch (status) {

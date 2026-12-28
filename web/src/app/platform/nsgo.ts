@@ -147,6 +147,25 @@ export interface NsgoFunCap {
   notifyVoice: {
     enabled: boolean;
   };
+  /** 2-3 桌宠手势（右键「摸摸她」/「戳一下」），默认开 */
+  petGestures?: {
+    enabled: boolean;
+  };
+  /** 2-1 她主动来电（默认关；可打扰时段内每天随机时刻打来一次） */
+  callMe?: {
+    enabled: boolean;
+    wakingHours: string;
+    maxPerDay: number;
+    minGapHours: number;
+    nextAt?: string;
+    lastFired?: string;
+    firedToday?: number;
+  };
+  /** 2-2 看屏轻量版（默认关；还需 -screen-aware 启动开关） */
+  screenAware?: {
+    enabled: boolean;
+    launchEnabled?: boolean;
+  };
 }
 
 export interface SystemCapabilitiesSnapshot {

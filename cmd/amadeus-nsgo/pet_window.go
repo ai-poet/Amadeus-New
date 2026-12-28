@@ -16,6 +16,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 
+	"github.com/ai-poet/amadeus-system-new/core/config"
 	"github.com/ai-poet/amadeus-system-new/core/host"
 )
 
@@ -50,6 +51,13 @@ type desktopPetController struct {
 	showMain   func()
 	navigateTo func(string)
 	emitEvent  func(string, any)
+	// funCaps returns the current FunConfig (nil keeps the defaults: gestures
+	// on). Right-click「摸摸她」/「戳一下」only exist while
+	// fun.petGestures.enabled is true.
+	funCaps func() config.FunConfig
+	// gestureLastText remembers the last line shown per gesture so the next
+	// same gesture does not repeat it (engine goroutine only).
+	gestureLastText map[string]string
 
 	quickInputSig   *core.Signal[bool]
 	skinOverrideSig *core.Signal[string]
@@ -111,6 +119,7 @@ func newDesktopPetController(
 		localEmotionSig: core.NewSignal(cx, ""),
 		localBubbleAt:   core.NewSignal(cx, time.Time{}),
 		bubbleExpireSig: core.NewSignal(cx, time.Time{}),
+		gestureLastText: make(map[string]string),
 	}
 	check := c.capabilitiesCheck()
 	c.mu.Lock()
@@ -631,6 +640,64 @@ func (c *desktopPetController) ToggleSkin() {
 			c.emitEvent("pet.quickAction", map[string]any{"action": "setSkin", "skin": next})
 		}
 	})
+}
+
+// petGesturesEnabled reports whether the right-click gesture items (2-3) are
+// available (fun.petGestures.enabled, default on). A nil hook keeps the default.
+func (c *desktopPetController) petGesturesEnabled() bool {
+	if c == nil || c.funCaps == nil {
+		return true
+	}
+	return c.funCaps().PetGestures.Enabled
+}
+
+// TriggerGesture runs one desk-pet gesture (「摸摸她」/「戳一下」): picks a
+// non-repeating line, shows it with the gesture's sprite emotion through the
+// local bubble chain (localBubbleSig + localEmotionSig -> ResolveFrame) and
+// tells the main window to play a motion if the stage is mounted. Safe to call
+// from any goroutine.
+func (c *desktopPetController) TriggerGesture(gesture string) {
+	if c == nil || c.cx == nil || c.cx.Disposed() {
+		return
+	}
+	c.cx.Post(func() {
+		if c.cx.Disposed() {
+			return
+		}
+		c.triggerGestureOnEngine(gesture)
+	})
+}
+
+// triggerGestureOnEngine is TriggerGesture on the engine goroutine; returns
+// the picked line ("" for an unknown gesture).
+func (c *desktopPetController) triggerGestureOnEngine(gesture string) string {
+	if c == nil {
+		return ""
+	}
+	expr := petGestureExpression(gesture)
+	if expr == "" {
+		return ""
+	}
+	text := pickPetGestureQuote(gesture, c.gestureLastText[gesture], nil)
+	if text == "" {
+		return ""
+	}
+	if c.gestureLastText == nil {
+		c.gestureLastText = make(map[string]string)
+	}
+	c.gestureLastText[gesture] = text
+	now := time.Now()
+	c.localBubbleSig.Set(text)
+	c.localEmotionSig.Set(expr)
+	c.localBubbleAt.Set(now)
+	c.bubbleExpireSig.Set(now.Add(petGestureBubbleDuration))
+	if c.emitEvent != nil {
+		c.emitEvent("pet.quickAction", map[string]any{
+			"action":  "gesture",
+			"gesture": gesture,
+		})
+	}
+	return text
 }
 
 func (c *desktopPetController) ToggleAlwaysOnTop() {

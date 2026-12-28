@@ -48,6 +48,14 @@ describe('SystemView 全局快捷键与趣味设置', () => {
     expect(template).not.toContain('bubbles');
   });
 
+  it('2-3 桌宠互动手势开关：可关，关闭后右键菜单不出现手势项', () => {
+    expect(template).toContain("toggle('fun.petGestures.enabled', $event)");
+    expect(template).toContain(':model-value="snapshot.capabilities.fun.petGestures.enabled"');
+    expect(template).toContain('桌宠互动手势');
+    expect(template).toContain('摸摸她');
+    expect(template).toContain('戳一下');
+  });
+
   it('今日已冒泡按冒泡日（02:00 起算）展示，并说明 00:00–02:00 不冒泡', () => {
     expect(template).toContain('今日已冒泡 {{ snapshot.capabilities.fun.petBubbles.firedToday ?? 0 }}');
     expect(template).toContain('02:00 起算一天');

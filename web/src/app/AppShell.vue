@@ -16,6 +16,7 @@ import { isNsgoHost, onNsgoEvent, signalBridgeReady } from '@/app/platform/nsgo'
 import {
   attachNsgoFileDropBridge,
   fileDragActive,
+  playPetGestureMotion,
   requestDialogInputFocus,
   setStageReminderNotice,
   type PetQuickActionPayload,
@@ -201,6 +202,10 @@ onMounted(() => {
           if (auth.isLoggedIn) {
             void skin.select(ev.skin as SkinId).catch(() => {});
           }
+        } else if (ev.action === 'gesture') {
+          // 2-3 桌宠手势「摸摸她」/「戳一下」：舞台在显示时播对应动作；
+          // 主窗没开或舞台没挂（engine 为 null）静默忽略，绝不报错。
+          playPetGestureMotion(ev.gesture);
         }
       }),
     );

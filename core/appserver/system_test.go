@@ -333,13 +333,52 @@ func TestFunCapabilitiesPatchValidation(t *testing.T) {
 		t.Fatalf("unexpected patched fun config: %+v", next.Fun)
 	}
 
+	// Phase 2 fun switches: petGestures (2-3), callMe (2-1), screenAware (2-2).
+	p2, err := ApplyCapabilitiesPatch(cur, map[string]any{
+		"fun": map[string]any{
+			"petGestures": map[string]any{"enabled": false},
+			"callMe": map[string]any{
+				"enabled":     true,
+				"wakingHours": "09:30-22:00",
+				"maxPerDay":   2,
+				"minGapHours": 8,
+			},
+			"screenAware": map[string]any{"enabled": true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("valid phase-2 fun patch failed: %v", err)
+	}
+	if p2.Fun.PetGestures.Enabled || !p2.Fun.CallMe.Enabled || p2.Fun.CallMe.WakingHours != "09:30-22:00" ||
+		p2.Fun.CallMe.MaxPerDay != 2 || p2.Fun.CallMe.MinGapHours != 8 || !p2.Fun.ScreenAware.Enabled {
+		t.Fatalf("unexpected phase-2 fun patch: %+v", p2.Fun)
+	}
+	// Defaults: petGestures on, callMe off (10:00-21:00, 1/day, 6h gap), screenAware off.
+	def := config.DefaultSystemCapabilities()
+	if !def.Fun.PetGestures.Enabled || def.Fun.CallMe.Enabled || def.Fun.CallMe.WakingHours != "10:00-21:00" ||
+		def.Fun.CallMe.MaxPerDay != 1 || def.Fun.CallMe.MinGapHours != 6 || def.Fun.ScreenAware.Enabled {
+		t.Fatalf("unexpected phase-2 fun defaults: %+v", def.Fun)
+	}
+
 	for name, patch := range map[string]map[string]any{
-		"bad quietHours":    {"fun": map[string]any{"petBubbles": map[string]any{"quietHours": "25:00-07:00"}}},
-		"zero maxPerDay":    {"fun": map[string]any{"petBubbles": map[string]any{"maxPerDay": 0}}},
-		"max less than min": {"fun": map[string]any{"petBubbles": map[string]any{"intervalMinMinutes": 200, "intervalMaxMinutes": 100}}},
-		"unknown fun key":   {"fun": map[string]any{"other": map[string]any{}}},
-		"unknown bubble":    {"fun": map[string]any{"petBubbles": map[string]any{"bubbles": []string{"x"}}}},
-		"bad notifyVoice":   {"fun": map[string]any{"notifyVoice": map[string]any{"enabled": "yes"}}},
+		"bad quietHours":     {"fun": map[string]any{"petBubbles": map[string]any{"quietHours": "25:00-07:00"}}},
+		"zero maxPerDay":     {"fun": map[string]any{"petBubbles": map[string]any{"maxPerDay": 0}}},
+		"max less than min":  {"fun": map[string]any{"petBubbles": map[string]any{"intervalMinMinutes": 200, "intervalMaxMinutes": 100}}},
+		"unknown fun key":    {"fun": map[string]any{"other": map[string]any{}}},
+		"unknown bubble":     {"fun": map[string]any{"petBubbles": map[string]any{"bubbles": []string{"x"}}}},
+		"bad notifyVoice":    {"fun": map[string]any{"notifyVoice": map[string]any{"enabled": "yes"}}},
+		"bad petGestures":    {"fun": map[string]any{"petGestures": map[string]any{"enabled": "on"}}},
+		"unknown petGesture": {"fun": map[string]any{"petGestures": map[string]any{"longPress": true}}},
+		"bad callMe enabled": {"fun": map[string]any{"callMe": map[string]any{"enabled": 1}}},
+		"bad wakingHours":    {"fun": map[string]any{"callMe": map[string]any{"wakingHours": "10:00"}}},
+		"empty wakingHours":  {"fun": map[string]any{"callMe": map[string]any{"wakingHours": "10:00-10:00"}}},
+		"callMe maxPerDay 0": {"fun": map[string]any{"callMe": map[string]any{"maxPerDay": 0}}},
+		"callMe maxPerDay 11": {"fun": map[string]any{"callMe": map[string]any{"maxPerDay": 11}}},
+		"callMe gap 0":       {"fun": map[string]any{"callMe": map[string]any{"minGapHours": 0}}},
+		"callMe gap 25":      {"fun": map[string]any{"callMe": map[string]any{"minGapHours": 25}}},
+		"unknown callMe":     {"fun": map[string]any{"callMe": map[string]any{"quietHours": "00:00-07:00"}}},
+		"bad screenAware":    {"fun": map[string]any{"screenAware": map[string]any{"enabled": "yes"}}},
+		"unknown screenAware": {"fun": map[string]any{"screenAware": map[string]any{"screenshots": true}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ApplyCapabilitiesPatch(cur, patch); err == nil {

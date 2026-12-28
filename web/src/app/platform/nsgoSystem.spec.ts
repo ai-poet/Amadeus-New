@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   permissionLabel,
   permissionNameLabel,
+  SCREEN_AWARE_PRIVACY_NOTE,
   toggleCapabilityPatch,
 } from './nsgoSystem';
 
@@ -35,5 +36,18 @@ describe('platform/nsgoSystem', () => {
     expect(toggleCapabilityPatch('fun.notifyVoice.enabled', true)).toEqual({
       fun: { notifyVoice: { enabled: true } },
     });
+    expect(toggleCapabilityPatch('fun.petGestures.enabled', false)).toEqual({
+      fun: { petGestures: { enabled: false } },
+    });
+    expect(toggleCapabilityPatch('fun.callMe.enabled', true)).toEqual({
+      fun: { callMe: { enabled: true } },
+    });
+    expect(toggleCapabilityPatch('fun.screenAware.enabled', true)).toEqual({
+      fun: { screenAware: { enabled: true } },
+    });
+  });
+
+  it('看屏轻量版隐私文案照抄产品口径', () => {
+    expect(SCREEN_AWARE_PRIVACY_NOTE).toBe('只读应用名 + 是否全屏 + 空闲时长；不截屏、不读窗口标题');
   });
 });

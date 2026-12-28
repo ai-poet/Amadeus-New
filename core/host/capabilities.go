@@ -30,6 +30,37 @@ type CapabilitiesMap struct {
 type FunCap struct {
 	PetBubbles  PetBubblesCap  `json:"petBubbles"`
 	NotifyVoice NotifyVoiceCap `json:"notifyVoice"`
+	PetGestures PetGesturesCap `json:"petGestures"`
+	CallMe      CallMeCap      `json:"callMe"`
+	ScreenAware ScreenAwareCap `json:"screenAware"`
+}
+
+// PetGesturesCap reports whether the desktop pet's right-click gestures
+// (「摸摸她」/「戳一下」) are available.
+type PetGesturesCap struct {
+	Enabled bool `json:"enabled"`
+}
+
+// CallMeCap reports her proactive incoming-call schedule settings and state.
+type CallMeCap struct {
+	Enabled     bool   `json:"enabled"`
+	WakingHours string `json:"wakingHours"`
+	MaxPerDay   int    `json:"maxPerDay"`
+	MinGapHours int    `json:"minGapHours"`
+	NextAt      string `json:"nextAt,omitempty"`
+	LastFired   string `json:"lastFired,omitempty"`
+	FiredToday  int    `json:"firedToday,omitempty"`
+}
+
+// ScreenAwareCap reports the lightweight screen awareness switch. The
+// privacy copy lives in the settings page: only the app name, whether it is
+// full screen and the idle seconds are read; no screenshots and no window
+// titles.
+type ScreenAwareCap struct {
+	Enabled bool `json:"enabled"`
+	// LaunchEnabled mirrors the -screen-aware / AMADEUS_SCREEN_AWARE=1 switch:
+	// reading needs both the config switch and the launch switch.
+	LaunchEnabled bool `json:"launchEnabled,omitempty"`
 }
 
 // PetBubblesCap reports time-aware desktop pet bubble configuration and status.

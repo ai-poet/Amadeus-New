@@ -445,6 +445,67 @@ func ApplyCapabilitiesPatch(cur config.SystemCapabilities, patch map[string]any)
 							return cur, system.ValidationError{Msg: fmt.Sprintf("unknown field fun.notifyVoice.%s", nk)}
 						}
 					}
+				case "petGestures":
+					for pk, pv := range subObj {
+						switch pk {
+						case "enabled":
+							b, ok := pv.(bool)
+							if !ok {
+								return cur, system.ValidationError{Msg: "fun.petGestures.enabled must be boolean"}
+							}
+							next.Fun.PetGestures.Enabled = b
+						default:
+							return cur, system.ValidationError{Msg: fmt.Sprintf("unknown field fun.petGestures.%s", pk)}
+						}
+					}
+				case "callMe":
+					for ck, cv := range subObj {
+						switch ck {
+						case "enabled":
+							b, ok := cv.(bool)
+							if !ok {
+								return cur, system.ValidationError{Msg: "fun.callMe.enabled must be boolean"}
+							}
+							next.Fun.CallMe.Enabled = b
+						case "wakingHours":
+							str, ok := cv.(string)
+							if !ok {
+								return cur, system.ValidationError{Msg: "fun.callMe.wakingHours must be string"}
+							}
+							sm, em, valid := config.ParseQuietHours(str)
+							if !valid || sm == em {
+								return cur, system.ValidationError{Msg: "fun.callMe.wakingHours must use HH:MM-HH:MM format with a non-empty window"}
+							}
+							next.Fun.CallMe.WakingHours = fmt.Sprintf("%02d:%02d-%02d:%02d", sm/60, sm%60, em/60, em%60)
+						case "maxPerDay":
+							n, err := asInt(cv)
+							if err != nil || n < 1 || n > 10 {
+								return cur, system.ValidationError{Msg: "fun.callMe.maxPerDay must be an integer between 1 and 10"}
+							}
+							next.Fun.CallMe.MaxPerDay = n
+						case "minGapHours":
+							n, err := asInt(cv)
+							if err != nil || n < 1 || n > 24 {
+								return cur, system.ValidationError{Msg: "fun.callMe.minGapHours must be an integer between 1 and 24"}
+							}
+							next.Fun.CallMe.MinGapHours = n
+						default:
+							return cur, system.ValidationError{Msg: fmt.Sprintf("unknown field fun.callMe.%s", ck)}
+						}
+					}
+				case "screenAware":
+					for sk, sv := range subObj {
+						switch sk {
+						case "enabled":
+							b, ok := sv.(bool)
+							if !ok {
+								return cur, system.ValidationError{Msg: "fun.screenAware.enabled must be boolean"}
+							}
+							next.Fun.ScreenAware.Enabled = b
+						default:
+							return cur, system.ValidationError{Msg: fmt.Sprintf("unknown field fun.screenAware.%s", sk)}
+						}
+					}
 				default:
 					return cur, system.ValidationError{Msg: fmt.Sprintf("unknown field fun.%s", k)}
 				}

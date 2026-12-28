@@ -454,6 +454,11 @@ func TestFunCapabilitiesDefaultsNormalizationAndUnknownFields(t *testing.T) {
 		fun.PetBubbles.IntervalMaxMinutes != 240 || !fun.NotifyVoice.Enabled {
 		t.Fatalf("unexpected Fun defaults: %+v", fun)
 	}
+	// Phase 2 (2026-12-28): petGestures on, callMe off (10:00-21:00, 1/day, 6h), screenAware off.
+	if !fun.PetGestures.Enabled || fun.CallMe.Enabled || fun.CallMe.WakingHours != "10:00-21:00" ||
+		fun.CallMe.MaxPerDay != 1 || fun.CallMe.MinGapHours != 6 || fun.ScreenAware.Enabled {
+		t.Fatalf("unexpected phase-2 Fun defaults: %+v", fun)
+	}
 
 	// Partial fun block preserves omitted boolean defaults and normalizes invalid ranges.
 	if err := os.WriteFile(path, []byte(`{
