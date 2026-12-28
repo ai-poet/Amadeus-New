@@ -46,6 +46,19 @@ func (c *bubbleFakeClock) After(d time.Duration, fn func()) func() {
 	}
 }
 
+// SetNow moves the clock to t (firing timers due at or before t) without
+// necessarily waiting for intermediate minutes.
+func (c *bubbleFakeClock) SetNow(t time.Time) time.Time {
+	c.mu.Lock()
+	d := t.Sub(c.now)
+	c.mu.Unlock()
+	if d < 0 {
+		d = 0
+	}
+	c.Advance(d)
+	return c.Now()
+}
+
 func (c *bubbleFakeClock) Advance(d time.Duration) {
 	c.mu.Lock()
 	target := c.now.Add(d)

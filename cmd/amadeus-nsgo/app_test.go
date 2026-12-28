@@ -339,3 +339,26 @@ func (s *stubReminderNotifyHost) OpenPermissionSettings(string) (bool, error) { 
 func (s *stubReminderNotifyHost) OpenURL(string) error                        { return nil }
 func (s *stubReminderNotifyHost) ClipboardRead() (string, error)              { return "", nil }
 func (s *stubReminderNotifyHost) ClipboardWrite(string) error                 { return nil }
+
+func TestResolveNotificationPressCallMeAndReminderUnchanged(t *testing.T) {
+	// amadeus:callme → stage with call flag; no reminder fields.
+	act := resolveNotificationPress("amadeus:callme", nil)
+	if !act.Handled || !act.CallMe || act.Path != "/" || act.ReminderID != "" {
+		t.Fatalf("resolveNotificationPress(amadeus:callme) = %+v", act)
+	}
+	// A different amadeus:callme* ID is not misrouted (exact match only).
+	if got := resolveNotificationPress("amadeus:callme:extra", nil); got.Handled {
+		t.Fatalf("amadeus:callme:extra must not be handled as call: %+v", got)
+	}
+	// Reminder lookups still work exactly as before.
+	lookup := func(remID string) (string, string, bool) {
+		if remID == "rem-9" {
+			return "牧濑红莉栖", "「喝水」", true
+		}
+		return "", "", false
+	}
+	r := resolveNotificationPress("amadeus:reminder:rem-9", lookup)
+	if !r.Handled || r.CallMe || r.Path != "/" || r.ReminderID != "rem-9" {
+		t.Fatalf("reminder press changed: %+v", r)
+	}
+}

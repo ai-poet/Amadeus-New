@@ -35,6 +35,8 @@ import { onBackButton } from '@/app/platform/navigation';
 import { isNsgoHost } from '@/app/platform/nsgo';
 import {
   clearStageReminderNotice,
+  clearStageCallNotice,
+  stageCallNotice,
   createStageSyncBridge,
   dialogFocusSeq,
   isImagePickedFile,
@@ -216,6 +218,34 @@ watch(
   },
   { immediate: true },
 );
+
+// 2-1 他主动来电卡片：60 秒没人理自动收起（与来电屏的自动挂断一致，免得卡片一直挂着）。
+let callHideTimer: ReturnType<typeof setTimeout> | null = null;
+watch(
+  stageCallNotice,
+  (notice) => {
+    if (callHideTimer !== null) {
+      clearTimeout(callHideTimer);
+      callHideTimer = null;
+    }
+    if (notice) {
+      callHideTimer = setTimeout(() => {
+        callHideTimer = null;
+        clearStageCallNotice();
+      }, 60_000);
+    }
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => {
+  if (callHideTimer !== null) clearTimeout(callHideTimer);
+});
+
+/** 接听她的来电：收起卡片并进通话屏（与来电屏「接通」同一落点）。 */
+function answerStageCall() {
+  clearStageCallNotice();
+  void router.push({ name: 'voice', query: { from: 'call' } });
+}
 
 const singing = computed(() => isSingingEmotion(chat.emotion));
 const reducedMotion = prefersReducedMotion();
@@ -794,6 +824,31 @@ function cancelLonerPress(e?: PointerEvent) {
       <button v-if="chat.connection === 'failed'" class="stage__error-retry" @click="chat.reconnect()">
         重新连接
       </button>
+    </div>
+
+    <!-- 2-1 她主动来电：点系统通知 amadeus:callme 或应用在前台时直接推到舞台的来电卡片 -->
+    <div v-if="stageCallNotice" class="stage__reminder stage__call" role="status" aria-live="polite" data-testid="stage-call-card">
+      <div class="stage__reminder-head">
+        <span class="stage__who">{{ stageCallNotice.title || device.agentName || '牧濑红莉栖' }} · 来电</span>
+        <div class="stage__reminder-acts">
+          <button
+            type="button"
+            class="stage__reminder-link stage__call-answer"
+            @click="answerStageCall()"
+          >
+            接听
+          </button>
+          <button
+            type="button"
+            class="stage__reminder-close"
+            aria-label="稍后再接"
+            @click="clearStageCallNotice()"
+          >
+            <X :size="13" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+      <p class="stage__reminder-text">{{ stageCallNotice.text }}</p>
     </div>
 
     <!-- 点提醒通知唤起后的舞台提醒气泡（双栏/单栏均可见，保留 /reminders 兜底入口） -->

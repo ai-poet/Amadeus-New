@@ -1687,6 +1687,7 @@ type shellSystemHost struct {
 	petStatusFn    func() *host.PetCap
 	hotkeysFn      func() []host.HotKeyCap
 	petBubbleState func() petBubbleRuntimeStatus
+	petCallState   func() petCallRuntimeStatus
 	onFunChanged   func()
 
 	mcpState atomic.Pointer[mcpProbeState]
@@ -1764,6 +1765,12 @@ func (s *shellSystemHost) Capabilities() host.CapabilitiesSnapshot {
 		snap.Capabilities.Fun.PetBubbles.NextAt = st.NextAt
 		snap.Capabilities.Fun.PetBubbles.LastFired = st.LastFired
 		snap.Capabilities.Fun.PetBubbles.FiredToday = st.FiredToday
+	}
+	if s.petCallState != nil && snap.Capabilities.Fun != nil {
+		st := s.petCallState()
+		snap.Capabilities.Fun.CallMe.NextAt = st.NextAt
+		snap.Capabilities.Fun.CallMe.LastFired = st.LastFired
+		snap.Capabilities.Fun.CallMe.FiredToday = st.FiredToday
 	}
 	return snap
 }

@@ -4,6 +4,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { AmLogo, AmStatusBar } from '@/app/components/am';
 import { startRingFeedback, stopRingFeedback } from '@/app/platform/feedback';
+import { callSoundForSource } from '@/app/platform/fullScreenCall';
 import { playAlarmRingtone, playCallTone, stopSfx } from '@/app/services/audio/sfx';
 
 /**
@@ -49,8 +50,8 @@ let autoDismissTimer: ReturnType<typeof setTimeout> | null = null;
 onMounted(() => {
   void startRingFeedback();
   // 声音是这一屏的另一半：闹钟来电放用户选定的 S;G 原声铃声，
-  // 其余（LLM 主动呼叫）放老版的拨号音 tone.ogg
-  if (source.value.includes('闹钟') || source.value === 'alarm') playAlarmRingtone();
+  // 其余（LLM 主动呼叫 / 2-1 source='amadeus'）放老版的拨号音 tone.ogg
+  if (callSoundForSource(source.value) === 'alarm') playAlarmRingtone();
   else playCallTone();
   autoDismissTimer = setTimeout(() => dismiss(), AUTO_DISMISS_MS);
 });

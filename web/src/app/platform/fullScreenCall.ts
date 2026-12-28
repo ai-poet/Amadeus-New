@@ -22,6 +22,17 @@ function normalize(raw: Partial<IncomingCall>): IncomingCall {
   };
 }
 
+/**
+ * 这一通来电该放什么声音：
+ * - 闹钟来源（source 含「闹钟」或 === 'alarm'）→ 用户选定的 S;G 原声铃声（现有行为不动）；
+ * - 其它来源（含 2-1「她主动来电」的 source='amadeus'）→ 老版拨号音 tone.ogg，
+ *   绝不放闹钟铃声。
+ */
+export function callSoundForSource(src: string): 'alarm' | 'tone' {
+  if (src.includes('闹钟') || src === 'alarm') return 'alarm';
+  return 'tone';
+}
+
 /** 取走冷启动时暂存的那一通来电。返回 null 表示普通启动。 */
 export async function consumePendingCall(): Promise<IncomingCall | null> {
   if (!isNsgoHost()) return null;

@@ -56,6 +56,22 @@ describe('SystemView 全局快捷键与趣味设置', () => {
     expect(template).toContain('戳一下');
   });
 
+  it('2-1 她主动来电：有「她可以打给我」开关，可改可打扰时段/每日上限/最小间隔', () => {
+    expect(template).toContain("toggle('fun.callMe.enabled', $event)");
+    expect(template).toContain(':model-value="snapshot.capabilities.fun.callMe.enabled"');
+    expect(template).toContain('她可以打给我');
+    expect(template).toContain('v-model="callWakingHours"');
+    expect(template).toContain('v-model.number="callMaxPerDay"');
+    expect(template).toContain('v-model.number="callMinGapHours"');
+    const save = script.match(/async function saveCallMeSettings[\s\S]*?\n\}/)?.[0] ?? '';
+    expect(save).toContain('fun: {');
+    expect(save).toContain('callMe: {');
+    expect(save).toContain('wakingHours');
+    expect(save).toContain('maxPerDay');
+    expect(save).toContain('minGapHours');
+    expect(template).toContain('今日已打来');
+  });
+
   it('今日已冒泡按冒泡日（02:00 起算）展示，并说明 00:00–02:00 不冒泡', () => {
     expect(template).toContain('今日已冒泡 {{ snapshot.capabilities.fun.petBubbles.firedToday ?? 0 }}');
     expect(template).toContain('02:00 起算一天');

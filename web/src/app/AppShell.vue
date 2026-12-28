@@ -18,6 +18,7 @@ import {
   fileDragActive,
   playPetGestureMotion,
   requestDialogInputFocus,
+  setStageCallNotice,
   setStageReminderNotice,
   type PetQuickActionPayload,
 } from '@/app/platform/nsgoDesktopBridge';
@@ -122,6 +123,18 @@ onMounted(() => {
       onNsgoEvent<{ id?: string; title?: string; body?: string; text?: string }>('reminder.stageNotice', (ev) => {
         if (!ev || typeof ev !== 'object') return;
         setStageReminderNotice(ev);
+        if (route.name !== 'chat') {
+          void router.push({ name: 'chat' });
+        }
+      }),
+    );
+
+    // 2-1 她主动来电：舞台来电卡片（点通知已由 Go 侧 navigateTo('/') 到舞台；
+    // 应用在前台时只推这张卡，不弹系统通知）。
+    cleanups.push(
+      onNsgoEvent<{ title?: string; body?: string; text?: string }>('pet.callNotice', (ev) => {
+        if (!ev || typeof ev !== 'object') return;
+        setStageCallNotice(ev);
         if (route.name !== 'chat') {
           void router.push({ name: 'chat' });
         }

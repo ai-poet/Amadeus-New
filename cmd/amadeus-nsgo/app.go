@@ -65,8 +65,11 @@ type bootedRuntime struct {
 	providers          *config.ProviderManager
 	webFS              fs.FS
 	petBubbleStatePath string
-	agentNameFn        func() string
-	petBubbles         *petBubbleScheduler
+	// petCallStatePath is ~/.amadeus/pet-calls.json (beside pet-bubbles.json).
+	petCallStatePath string
+	agentNameFn      func() string
+	petBubbles       *petBubbleScheduler
+	petCalls         *petCallScheduler
 }
 
 func (b *bootedRuntime) close() {
@@ -75,6 +78,9 @@ func (b *bootedRuntime) close() {
 	}
 	if b.petBubbles != nil {
 		b.petBubbles.Close()
+	}
+	if b.petCalls != nil {
+		b.petCalls.Close()
 	}
 	if b.srv != nil {
 		if err := b.srv.Close(); err != nil {
@@ -204,6 +210,7 @@ func bootEmbeddedRuntime(
 	} else if resolvedCfg, rErr := provider.ResolvedPath(); rErr == nil && resolvedCfg != "" {
 		petBubbleStatePath = filepath.Join(filepath.Dir(resolvedCfg), "pet-bubbles.json")
 	}
+	petCallStatePath := filepath.Join(filepath.Dir(petBubbleStatePath), "pet-calls.json")
 
 	reminderHost := host.NewReminderHost(scopeHost)
 	bubbleHost := newReminderBubbleHost(reminderHost, stageHub)
@@ -396,6 +403,7 @@ func bootEmbeddedRuntime(
 		providers:          providerMgr,
 		webFS:              webFS,
 		petBubbleStatePath: petBubbleStatePath,
+		petCallStatePath:   petCallStatePath,
 		agentNameFn:        agentNameFn,
 	}, nil
 }
@@ -406,6 +414,32 @@ type reminderBubbleHost struct {
 
 	mu     sync.Mutex
 	recent map[string]system.Notification
+	call   *petCallNotice
+}
+
+// rememberCall stores the latest "她主动来电" notice copy (used when a test
+// or a replayed press needs the copy without a lookup).
+func (r *reminderBubbleHost) rememberCall(n petCallNotice) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.call = &n
+	r.mu.Unlock()
+}
+
+// Call returns the latest "她主动来电" notice copy, if any.
+func (r *reminderBubbleHost) Call() (title, body string, ok bool) {
+	if r == nil {
+		return "", "", false
+	}
+	r.mu.Lock()
+	c := r.call
+	r.mu.Unlock()
+	if c == nil {
+		return "", "", false
+	}
+	return c.Title, c.Body, true
 }
 
 func newReminderBubbleHost(h system.Host, hub *StageStateHub) *reminderBubbleHost {
@@ -417,6 +451,16 @@ func newReminderBubbleHost(h system.Host, hub *StageStateHub) *reminderBubbleHos
 }
 
 func (r *reminderBubbleHost) Notify(n system.Notification) error {
+	if n.ID == petCallNotificationID {
+		// 2-1 她主动来电：记下这通来电的通知文案（点通知时舞台卡片要用），
+		// 并顺手在桌宠头顶冒一下同样的话。
+		r.mu.Lock()
+		r.call = &petCallNotice{Title: n.Title, Body: n.Body}
+		r.mu.Unlock()
+		if r.hub != nil {
+			r.hub.SetReminderBubble(n.Title, n.Body)
+		}
+	}
 	if strings.HasPrefix(n.ID, "amadeus:reminder:") {
 		remID := strings.TrimSpace(strings.TrimPrefix(n.ID, "amadeus:reminder:"))
 		if remID != "" {
@@ -453,13 +497,20 @@ type notificationPressAction struct {
 	ReminderID    string
 	ReminderTitle string
 	ReminderBody  string
+	// CallMe is true when the pressed notification is her proactive incoming
+	// call (amadeus:callme): the stage shows a call card instead of a reminder.
+	CallMe bool
 }
 
 // resolveNotificationPress maps a clicked OS notification ID to its target
 // in-app route and reminder copy. Known reminders open the stage ("/") and
 // surface the reminder message via stage_hub; unknown/deleted reminders fall
-// back to "/reminders".
+// back to "/reminders". Her proactive call (amadeus:callme) opens the stage
+// ("/") with a call card.
 func resolveNotificationPress(id string, lookup func(remID string) (title, body string, ok bool)) notificationPressAction {
+	if id == petCallNotificationID {
+		return notificationPressAction{Handled: true, Path: "/", CallMe: true}
+	}
 	if !strings.HasPrefix(id, "amadeus:reminder:") {
 		return notificationPressAction{}
 	}
@@ -517,6 +568,10 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 		}, &trayOK)
 
 		cx.OnNotificationPress(func(id string) {
+			agentName := ""
+			if rt := ownedRT.Load(); rt != nil && rt.agentNameFn != nil {
+				agentName = rt.agentNameFn()
+			}
 			lookup := func(remID string) (string, string, bool) {
 				if rt := ownedRT.Load(); rt != nil {
 					if rt.reminderBubbleHost != nil {
@@ -530,11 +585,11 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 							if rt.sysHost != nil {
 								voiceOn = rt.sysHost.currentCaps().Fun.NotifyVoice.Enabled
 							}
-							agentName := ""
-							if rt.agentNameFn != nil {
-								agentName = rt.agentNameFn()
+							remAgentName := agentName
+							if remAgentName == "" && rt.agentNameFn != nil {
+								remAgentName = rt.agentNameFn()
 							}
-							t, b := system.FormatReminderNotification(rem, voiceOn, agentName)
+							t, b := system.FormatReminderNotification(rem, voiceOn, remAgentName)
 							return t, b, true
 						}
 					}
@@ -546,7 +601,22 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 				return
 			}
 			showWindow()
-			if act.Path == "/" {
+			if act.CallMe {
+				// 2-1 点「她主动来电」通知：唤起主窗 → 舞台（/）→ 舞台来电卡片。
+				title, body, ok := "", "", false
+				if rt := ownedRT.Load(); rt != nil && rt.reminderBubbleHost != nil {
+					title, body, ok = rt.reminderBubbleHost.Call()
+				}
+				if !ok || (strings.TrimSpace(title) == "" && strings.TrimSpace(body) == "") {
+					title, body = defaultPetCallNotice(agentName)
+				}
+				text := stageHub.SetReminderBubble(title, body)
+				emitEvent(petCallEvent, map[string]any{
+					"title": title,
+					"body":  body,
+					"text":  text,
+				})
+			} else if act.Path == "/" {
 				text := stageHub.SetReminderBubble(act.ReminderTitle, act.ReminderBody)
 				emitEvent("reminder.stageNotice", map[string]any{
 					"id":    act.ReminderID,

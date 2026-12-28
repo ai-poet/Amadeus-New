@@ -53,6 +53,35 @@ export interface StageReminderNotice {
   at: number;
 }
 
+/**
+ * 2-1 她主动来电的舞台卡片（pet.callNotice 事件，点系统通知 amadeus:callme
+ * 或应用在前台时直接推来）。存在时 StageView 显示来电卡片，可「接听」进通话屏。
+ */
+export interface StageCallNotice {
+  title?: string;
+  body: string;
+  /** 这句就是她打来电话时说的话（通知正文）。 */
+  text: string;
+  at: number;
+}
+
+export const stageCallNotice = ref<StageCallNotice | null>(null);
+
+export function setStageCallNotice(payload: { title?: string; body?: string; text?: string }): void {
+  const text = (payload.text || payload.body || '').trim();
+  if (!text) return;
+  stageCallNotice.value = {
+    title: payload.title?.trim() || undefined,
+    body: payload.body?.trim() || text,
+    text,
+    at: Date.now(),
+  };
+}
+
+export function clearStageCallNotice(): void {
+  stageCallNotice.value = null;
+}
+
 export const stageReminderNotice = ref<StageReminderNotice | null>(null);
 export const dialogFocusSeq = ref(0);
 

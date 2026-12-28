@@ -50,12 +50,23 @@ const hotkeyNotice = ref<Record<string, string>>({});
 const bubbleQuietHours = ref('00:00-07:00');
 const bubbleMaxPerDay = ref(6);
 const bubbleSaving = ref(false);
+const callSaving = ref(false);
+const callWakingHours = ref('10:00-21:00');
+const callMaxPerDay = ref(1);
+const callMinGapHours = ref(6);
 
 function syncFunFields(snap: SystemCapabilitiesSnapshot | null) {
   const pb = snap?.capabilities.fun?.petBubbles;
-  if (!pb) return;
-  bubbleQuietHours.value = pb.quietHours || '00:00-07:00';
-  bubbleMaxPerDay.value = pb.maxPerDay || 6;
+  if (pb) {
+    bubbleQuietHours.value = pb.quietHours || '00:00-07:00';
+    bubbleMaxPerDay.value = pb.maxPerDay || 6;
+  }
+  const cm = snap?.capabilities.fun?.callMe;
+  if (cm) {
+    callWakingHours.value = cm.wakingHours || '10:00-21:00';
+    callMaxPerDay.value = cm.maxPerDay || 1;
+    callMinGapHours.value = cm.minGapHours || 6;
+  }
 }
 
 function hotkeyStateLabel(state: string): string {
@@ -231,6 +242,44 @@ async function savePetBubblesSettings() {
     await load();
   } finally {
     bubbleSaving.value = false;
+  }
+}
+
+async function saveCallMeSettings() {
+  if (!supported || callSaving.value) return;
+  const wakingHours = callWakingHours.value.trim();
+  const maxPerDay = Math.trunc(Number(callMaxPerDay.value));
+  const minGapHours = Math.trunc(Number(callMinGapHours.value));
+  if (!/^\d{2}:\d{2}-\d{2}:\d{2}$/.test(wakingHours)) {
+    toast('可打扰时段格式须为 HH:MM-HH:MM（如 10:00-21:00）', 'error');
+    return;
+  }
+  if (!Number.isFinite(maxPerDay) || maxPerDay < 1 || maxPerDay > 10) {
+    toast('每日来电上限须在 1 到 10 之间', 'error');
+    return;
+  }
+  if (!Number.isFinite(minGapHours) || minGapHours < 1 || minGapHours > 24) {
+    toast('两次来电的最小间隔须在 1 到 24 小时之间', 'error');
+    return;
+  }
+  callSaving.value = true;
+  try {
+    snapshot.value = await updateSystemCapabilities({
+      fun: {
+        callMe: {
+          wakingHours,
+          maxPerDay,
+          minGapHours,
+        },
+      },
+    });
+    syncFunFields(snapshot.value);
+    toast('她的来电设置已保存', 'success');
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '保存来电设置失败', 'error');
+    await load();
+  } finally {
+    callSaving.value = false;
   }
 }
 
@@ -534,6 +583,72 @@ onUnmounted(() => {
                   @update:model-value="toggle('fun.petGestures.enabled', $event)"
                 />
               </AmListRow>
+            </template>
+            <template v-if="snapshot.capabilities.fun.callMe">
+              <div class="sub-divider" />
+              <AmListRow
+                bare
+                title="她可以打给我"
+                desc="每天在可打扰时段里随机挑一个时刻，她会主动打来（系统通知，点开进舞台接听）；通话中、播报中或免打扰时段会跳过并重排"
+              >
+                <AmSwitch
+                  :model-value="snapshot.capabilities.fun.callMe.enabled"
+                  label="她可以打给我开关"
+                  :disabled="saving"
+                  @update:model-value="toggle('fun.callMe.enabled', $event)"
+                />
+              </AmListRow>
+              <div class="bubble-cfg">
+                <label class="bubble-cfg__field">
+                  <span>可打扰时段（本机时区）</span>
+                  <input
+                    v-model="callWakingHours"
+                    type="text"
+                    class="bubble-cfg__input num"
+                    placeholder="10:00-21:00"
+                    aria-label="她主动来电的可打扰时段"
+                    :disabled="callSaving"
+                    @keydown.enter="saveCallMeSettings"
+                  />
+                </label>
+                <label class="bubble-cfg__field bubble-cfg__field--num">
+                  <span>每日上限</span>
+                  <input
+                    v-model.number="callMaxPerDay"
+                    type="number"
+                    min="1"
+                    max="10"
+                    class="bubble-cfg__input num"
+                    aria-label="她主动来电每日上限"
+                    :disabled="callSaving"
+                    @keydown.enter="saveCallMeSettings"
+                  />
+                </label>
+                <label class="bubble-cfg__field bubble-cfg__field--num">
+                  <span>最小间隔（小时）</span>
+                  <input
+                    v-model.number="callMinGapHours"
+                    type="number"
+                    min="1"
+                    max="24"
+                    class="bubble-cfg__input num"
+                    aria-label="她主动来电最小间隔小时"
+                    :disabled="callSaving"
+                    @keydown.enter="saveCallMeSettings"
+                  />
+                </label>
+                <AmButton
+                  size="sm"
+                  variant="outline"
+                  :disabled="callSaving"
+                  @click="saveCallMeSettings"
+                >
+                  保存
+                </AmButton>
+              </div>
+              <p class="meta-sub num" style="margin-top: 8px; margin-bottom: 0">
+                今日已打来 {{ snapshot.capabilities.fun.callMe.firedToday ?? 0 }} / {{ snapshot.capabilities.fun.callMe.maxPerDay }} 次 · 连续两次来电至少间隔 {{ snapshot.capabilities.fun.callMe.minGapHours }} 小时 · 免打扰时段沿用桌宠冒泡的「免打扰时段」
+              </p>
             </template>
           </template>
         </AmCard>
