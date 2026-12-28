@@ -29,6 +29,7 @@ import {
 import {
   permissionLabel,
   permissionNameLabel,
+  SCREEN_AWARE_PRIVACY_NOTE,
   type SystemCapabilityToggleKey,
   toggleCapabilityPatch,
 } from '@/app/platform/nsgoSystem';
@@ -777,6 +778,25 @@ onUnmounted(() => {
 
         <AmCard class="card">
           <h2 class="section__title">看屏与输入控制</h2>
+          <AmListRow
+            v-if="snapshot.capabilities.fun?.screenAware"
+            bare
+            title="看屏轻量版「你在干嘛」"
+            :desc="`${SCREEN_AWARE_PRIVACY_NOTE}。默认关；还需要用 -screen-aware 或 AMADEUS_SCREEN_AWARE=1 启动，开启后在模型调用 device.status 时读一次，不轮询、不上传`"
+          >
+            <AmSwitch
+              :model-value="snapshot.capabilities.fun.screenAware.enabled"
+              label="看屏轻量版开关"
+              :disabled="saving"
+              @update:model-value="toggle('fun.screenAware.enabled', $event)"
+            />
+          </AmListRow>
+          <p v-if="snapshot.capabilities.fun?.screenAware" class="meta-sub" style="margin-top: 0">
+            隐私说明：{{ SCREEN_AWARE_PRIVACY_NOTE }}。
+            <template v-if="snapshot.capabilities.fun.screenAware.launchEnabled === false">
+              当前未带 -screen-aware 启动开关，开关打开也不会读取。
+            </template>
+          </p>
           <AmListRow
             bare
             title="看屏（Screen Capture）"

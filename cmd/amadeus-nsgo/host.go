@@ -138,7 +138,10 @@ type scopeOps struct {
 	trayVisible                   func() bool
 
 	// Extended cross-platform & mobile hooks (all optional for headless unit tests).
-	deviceStatus        func() host.DeviceStatus
+	// deviceStatus returns the status plus an optional channel that yields
+	// the 2-2 idle sample later (desktop.IdleTime answers asynchronously
+	// through the engine loop, so DeviceStatus waits on it off the engine).
+	deviceStatus        func() (host.DeviceStatus, <-chan float64)
 	setStatusBar        func(mode string, immersive *bool)
 	playHaptic          func(style string)
 	dismissKeyboard     func()
@@ -166,6 +169,12 @@ func (p *pickSilence) note() {
 }
 
 func opsFromScope(cx *core.Scope, trayVisible func() bool) scopeOps {
+	return opsFromScopeFor(cx, nil, trayVisible)
+}
+
+// opsFromScopeFor is opsFromScope bound to the ScopeHost whose capability
+// snapshot gates the 2-2 screen awareness reading (nil keeps it off).
+func opsFromScopeFor(cx *core.Scope, scopeHost *ScopeHost, trayVisible func() bool) scopeOps {
 	silence := &pickSilence{}
 	return scopeOps{
 		pickImagesSilent: silence.silent,
@@ -208,8 +217,15 @@ func opsFromScope(cx *core.Scope, trayVisible func() bool) scopeOps {
 		},
 		trayVisible: trayVisible,
 
-		deviceStatus: func() host.DeviceStatus {
+		deviceStatus: func() (host.DeviceStatus, <-chan float64) {
 			env := cx.Env()
+			// 2-2 看屏轻量版：只有 fun.screenAware.enabled 且启动开关都开时才
+			// 读一次前台应用/空闲时长；否则为 nil（不调用任何 NSGo API）。
+			var screen *host.ForegroundStatus
+			var idleCh <-chan float64
+			if scopeHost != nil {
+				screen, idleCh = scopeHost.ScreenAwareDeviceStatus(cx)
+			}
 			bat := env.Battery()
 			var batPct *int
 			if bat.Level >= 0 && bat.Level <= 1 {
@@ -248,7 +264,8 @@ func opsFromScope(cx *core.Scope, trayVisible func() bool) scopeOps {
 					Bottom: float32(sa.Bottom),
 					Left:   float32(sa.Left),
 				},
-			}
+				Screen: screen,
+			}, idleCh
 		},
 		setStatusBar: func(mode string, immersive *bool) {
 			patch := core.StatusBarSetting{}
@@ -386,6 +403,26 @@ func (h *ScopeHost) SetStageHub(hub *StageStateHub) {
 	h.mu.Lock()
 	h.stageHub = hub
 	h.mu.Unlock()
+}
+
+// screenAwareDeviceStatus is the 2-2 reading attached to DeviceStatus.Screen:
+// nil unless fun.screenAware.enabled AND the -screen-aware launch switch are
+// both on. Defined on every platform (non-desktop builds always return nil).
+func (h *ScopeHost) screenAwareCapsEnabled() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.RLock()
+	fn := h.capsFn
+	h.mu.RUnlock()
+	if fn == nil {
+		return false
+	}
+	snap := fn()
+	if snap.Capabilities.Fun == nil {
+		return false
+	}
+	return snap.Capabilities.Fun.ScreenAware.Enabled
 }
 
 func (h *ScopeHost) SetPetController(fn func(host.PetControlRequest) (host.PetStatus, error)) {
@@ -817,12 +854,27 @@ func (h *ScopeHost) DeviceStatus() (host.DeviceStatus, error) {
 	if ops.deviceStatus == nil {
 		return host.DeviceStatus{Platform: host.CurrentPlatform(), Connected: true, Network: "unknown", Foreground: true}, nil
 	}
-	ch := make(chan host.DeviceStatus, 1)
-	if !ops.post(func() { ch <- ops.deviceStatus() }) {
+	type statusResult struct {
+		st     host.DeviceStatus
+		idleCh <-chan float64
+	}
+	ch := make(chan statusResult, 1)
+	if !ops.post(func() {
+		st, idleCh := ops.deviceStatus()
+		ch <- statusResult{st: st, idleCh: idleCh}
+	}) {
 		return host.DeviceStatus{}, errors.New("host scope disposed")
 	}
 	select {
-	case st := <-ch:
+	case res := <-ch:
+		st := res.st
+		// 2-2: wait for the async idle sample on this goroutine (never the
+		// engine's, so the engine keeps pumping the event that delivers it).
+		if st.Screen != nil && res.idleCh != nil {
+			if secs, ok := waitIdle(res.idleCh, idleSampleWait); ok {
+				st.Screen.IdleSeconds = &secs
+			}
+		}
 		return st, nil
 	case <-time.After(h.timeout):
 		return host.DeviceStatus{}, errors.New("deviceStatus timed out")
@@ -1612,7 +1664,8 @@ func buildCapabilitiesSnapshot(
 					MinGapHours: sc.Fun.CallMe.MinGapHours,
 				},
 				ScreenAware: host.ScreenAwareCap{
-					Enabled: sc.Fun.ScreenAware.Enabled,
+					Enabled:       sc.Fun.ScreenAware.Enabled,
+					LaunchEnabled: screenAwareLaunchEnabled,
 				},
 			},
 		},

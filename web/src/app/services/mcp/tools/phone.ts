@@ -52,11 +52,13 @@ export function createPhoneTools(ctx: PhoneToolContext): ToolDefinition[] {
       name: 'self.get_device_status',
       description:
         '获取当前设备的实时状态：电量、是否充电、网络类型、播放音量、App 是否在前台、系统版本。\n' +
-        '在回答「现在什么情况」或作为调节音量等操作的第一步时调用。',
+        '桌面端若用户在设置里开了「看屏轻量版」，还会带 screen 字段：前台应用名、是否全屏、空闲时长（只读这三项，不截屏、不读窗口标题）。\n' +
+        '在回答「现在什么情况」「你在干嘛」或作为调节音量等操作的第一步时调用。',
       inputSchema: { type: 'object', properties: {} },
       handler: async () => {
         if (isNsgoHost()) {
           const dev = await nsgoCall<NsgoDeviceStatus>('device.status').catch(() => null);
+          const screen = dev?.screen;
           return JSON.stringify({
             platform: dev?.platform ?? 'web',
             model: dev?.model || null,
@@ -66,6 +68,20 @@ export function createPhoneTools(ctx: PhoneToolContext): ToolDefinition[] {
             network: dev?.connected === false ? 'offline' : (dev?.network || 'unknown'),
             volume: Math.round(ctx.getVolume() * 100),
             foreground: dev?.foreground ?? true,
+            // 2-2 看屏轻量版：只在开关开+启动开关开时才有，否则字段缺省（不读）。
+            ...(screen
+              ? {
+                  screen: screen.available
+                    ? {
+                        available: true,
+                        appName: screen.appName || null,
+                        fullScreen: Boolean(screen.fullScreen),
+                        idleSeconds: screen.idleSeconds ?? null,
+                        readAt: screen.readAt || null,
+                      }
+                    : { available: false, reason: screen.reason || 'unavailable' },
+                }
+              : {}),
           });
         }
         return JSON.stringify({

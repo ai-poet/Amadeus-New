@@ -696,7 +696,7 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			if scopeHost != nil {
 				scopeHost.SetNativeBridge(nativeBridge)
 				scopeHost.SetStageHub(stageHub)
-				scopeHost.Attach(opsFromScope(cx, trayVisible))
+				scopeHost.Attach(opsFromScopeFor(cx, scopeHost, trayVisible))
 			}
 
 			var capsFn func() host.CapabilitiesSnapshot

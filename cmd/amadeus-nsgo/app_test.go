@@ -152,10 +152,10 @@ func TestScopeHostPickersLocationAndDeviceOps(t *testing.T) {
 			done(true)
 			return nil
 		},
-		deviceStatus: func() host.DeviceStatus {
+		deviceStatus: func() (host.DeviceStatus, <-chan float64) {
 			b := 75
 			c := false
-			return host.DeviceStatus{Platform: "ios", Model: "iPhone16", Battery: &b, Charging: &c, Connected: true, Network: "wifi", Foreground: true}
+			return host.DeviceStatus{Platform: "ios", Model: "iPhone16", Battery: &b, Charging: &c, Connected: true, Network: "wifi", Foreground: true}, nil
 		},
 		setStatusBar:    func(mode string, _ *bool) { lastBarMode = mode },
 		playHaptic:      func(style string) { lastHaptic = style },

@@ -50,6 +50,26 @@ type DeviceStatus struct {
 	Foreground bool     `json:"foreground"`
 	Metered    bool     `json:"metered,omitempty"`
 	SafeArea   *EdgesPx `json:"safeArea,omitempty"`
+	// Screen is the 2-2 lightweight screen awareness reading (frontmost app
+	// name + full-screen flag + idle seconds). Nil unless fun.screenAware is
+	// enabled AND the app was started with -screen-aware / AMADEUS_SCREEN_AWARE=1;
+	// while nil no frontmost/idle API was called.
+	Screen *ForegroundStatus `json:"screen,omitempty"`
+}
+
+// ForegroundStatus is one on-demand reading for the lightweight screen
+// awareness (2-2 看屏轻量版「你在干嘛」): the frontmost application's name and
+// id, whether it is full screen, and how long the user has been idle.
+// Privacy: only these fields are read — no screenshots, no window titles,
+// no upload; the value is only returned to the local MCP tool / device.status.
+type ForegroundStatus struct {
+	Available   bool     `json:"available"`
+	Reason      string   `json:"reason,omitempty"`
+	AppName     string   `json:"appName,omitempty"`
+	AppID       string   `json:"appId,omitempty"`
+	FullScreen  bool     `json:"fullScreen"`
+	IdleSeconds *float64 `json:"idleSeconds,omitempty"`
+	ReadAt      string   `json:"readAt,omitempty"`
 }
 
 // EdgesPx reports safe area inset values in logical points/pixels.

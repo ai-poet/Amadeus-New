@@ -36,7 +36,12 @@ func main() {
 	noTray := flag.Bool("no-tray", false, "disable desktop system tray hide-on-close")
 	screenFallback := flag.Bool("screen-fallback", false, "reserved for P4-2 screen capture fallback")
 	controlDryRun := flag.Bool("control-debug-dry-run", false, "reserved for P4-2 input control dry-run mode")
+	screenAware := flag.Bool("screen-aware", false, "enable the 2-2 lightweight screen awareness (frontmost app name + full screen + idle seconds; no screenshots, no window titles). Also AMADEUS_SCREEN_AWARE=1; off by default and needs fun.screenAware.enabled=true")
 	flag.Parse()
+
+	// 2-2 启动开关：-screen-aware 或 AMADEUS_SCREEN_AWARE=1，默认关（关时不调用任何
+	// 前台/空闲 API）。这里只记录开关；真正读取还要 fun.screenAware.enabled=true。
+	screenAwareLaunchEnabled = resolveScreenAwareLaunch(*screenAware, os.Getenv)
 
 	if *screenFallback {
 		log.Printf("amadeus-nsgo: -screen-fallback ignored (P4-2 screen capture not yet delivered)")

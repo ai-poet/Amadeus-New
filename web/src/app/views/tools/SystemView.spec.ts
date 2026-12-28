@@ -72,6 +72,16 @@ describe('SystemView 全局快捷键与趣味设置', () => {
     expect(template).toContain('今日已打来');
   });
 
+  it('2-2 看屏轻量版：默认关，设置页开关 + 隐私文案照抄「只读应用名 + 是否全屏 + 空闲时长；不截屏、不读窗口标题」', () => {
+    expect(script).toContain('SCREEN_AWARE_PRIVACY_NOTE');
+    expect(template).toContain("toggle('fun.screenAware.enabled', $event)");
+    expect(template).toContain(':model-value="snapshot.capabilities.fun.screenAware.enabled"');
+    expect(template).toContain('看屏轻量版「你在干嘛」');
+    expect(template).toContain('隐私说明');
+    expect(template).toContain('-screen-aware');
+    expect(template).toContain('AMADEUS_SCREEN_AWARE=1');
+  });
+
   it('今日已冒泡按冒泡日（02:00 起算）展示，并说明 00:00–02:00 不冒泡', () => {
     expect(template).toContain('今日已冒泡 {{ snapshot.capabilities.fun.petBubbles.firedToday ?? 0 }}');
     expect(template).toContain('02:00 起算一天');

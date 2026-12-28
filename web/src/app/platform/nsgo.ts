@@ -87,6 +87,17 @@ export interface NsgoPickedFile {
   url: string;
 }
 
+/** 2-2 看屏轻量版读数：前台应用名 + 是否全屏 + 空闲秒数（不截屏、不读窗口标题）。 */
+export interface NsgoForegroundStatus {
+  available: boolean;
+  reason?: string;
+  appName?: string;
+  appId?: string;
+  fullScreen?: boolean;
+  idleSeconds?: number;
+  readAt?: string;
+}
+
 export interface NsgoDeviceStatus {
   platform: string;
   model?: string;
@@ -98,6 +109,8 @@ export interface NsgoDeviceStatus {
   network: string;
   foreground: boolean;
   metered?: boolean;
+  /** 仅当 fun.screenAware.enabled 且 -screen-aware 启动时由 Go 侧填上，否则缺省。 */
+  screen?: NsgoForegroundStatus;
 }
 
 export interface NsgoNative {
