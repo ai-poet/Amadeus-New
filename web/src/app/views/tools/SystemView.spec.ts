@@ -82,6 +82,34 @@ describe('SystemView 全局快捷键与趣味设置', () => {
     expect(template).toContain('AMADEUS_SCREEN_AWARE=1');
   });
 
+  it('2-2 看屏轻量版：未带 -screen-aware 启动开关时渲染提示（launchEnabled 不为 true 就算未带）', () => {
+    const hint = '当前未带 -screen-aware 启动开关，开关打开也不会读取。';
+    expect(template).toContain(hint);
+    // 提示只由 screenAwareLaunchMissing 控制，且该条件为 launchEnabled !== true：
+    // 字段缺失（旧主机）或 false 都显示提示，只有明确 true 才隐藏（双保险）。
+    expect(template).toContain('<template v-if="screenAwareLaunchMissing">');
+    expect(template).not.toContain('launchEnabled === false');
+    const cond = script.match(/const screenAwareLaunchMissing = computed\(\(\) => \{[\s\S]*?\n\}\);/)?.[0] ?? '';
+    expect(cond).toContain('capabilities.fun?.screenAware');
+    expect(cond).toContain('launchEnabled !== true');
+    expect(cond).toMatch(/Boolean\(sa\) && sa\?\.launchEnabled !== true/);
+
+    // 按 Vue 模板同样的表达式求值：缺字段 / false → 提示；true → 不提示；无 screenAware → 不提示。
+    type Snapshot = { capabilities: { fun?: { screenAware?: { enabled: boolean; launchEnabled?: boolean } } } };
+    const launchMissing = (snap: Snapshot): boolean => {
+      const sa = snap.capabilities.fun?.screenAware;
+      return Boolean(sa) && sa?.launchEnabled !== true;
+    };
+    const withScreenAware = (screenAware?: { enabled: boolean; launchEnabled?: boolean }): Snapshot => ({
+      capabilities: { fun: screenAware ? { screenAware } : {} },
+    });
+    expect(launchMissing(withScreenAware({ enabled: true }))).toBe(true);
+    expect(launchMissing(withScreenAware({ enabled: true, launchEnabled: false }))).toBe(true);
+    expect(launchMissing(withScreenAware({ enabled: true, launchEnabled: true }))).toBe(false);
+    expect(launchMissing(withScreenAware({ enabled: false }))).toBe(true);
+    expect(launchMissing(withScreenAware(undefined))).toBe(false);
+  });
+
   it('今日已冒泡按冒泡日（02:00 起算）展示，并说明 00:00–02:00 不冒泡', () => {
     expect(template).toContain('今日已冒泡 {{ snapshot.capabilities.fun.petBubbles.firedToday ?? 0 }}');
     expect(template).toContain('02:00 起算一天');

@@ -59,8 +59,10 @@ type CallMeCap struct {
 type ScreenAwareCap struct {
 	Enabled bool `json:"enabled"`
 	// LaunchEnabled mirrors the -screen-aware / AMADEUS_SCREEN_AWARE=1 switch:
-	// reading needs both the config switch and the launch switch.
-	LaunchEnabled bool `json:"launchEnabled,omitempty"`
+	// reading needs both the config switch and the launch switch. It is
+	// always serialized (no omitempty) so the settings page can tell "started
+	// without the launch switch" from a missing field and show the hint.
+	LaunchEnabled bool `json:"launchEnabled"`
 }
 
 // PetBubblesCap reports time-aware desktop pet bubble configuration and status.

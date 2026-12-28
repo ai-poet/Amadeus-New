@@ -230,6 +230,70 @@ func TestScreenAwareUnavailableReasons(t *testing.T) {
 	}
 }
 
+func TestCapabilitiesScreenAwareLaunchEnabledAlwaysSerialized(t *testing.T) {
+	prevLaunch := screenAwareLaunchEnabled
+	t.Cleanup(func() { screenAwareLaunchEnabled = prevLaunch })
+
+	// /api/system/capabilities serializes the whole CapabilitiesSnapshot: the
+	// fun.screenAware.launchEnabled key must be present and false when the
+	// app was started without -screen-aware / AMADEUS_SCREEN_AWARE=1 (B1:
+	// omitempty used to drop the key, so the settings page hint never showed).
+	build := func(enabled, launch bool) []byte {
+		t.Helper()
+		screenAwareLaunchEnabled = launch
+		caps := config.DefaultSystemCapabilities()
+		caps.Fun.ScreenAware.Enabled = enabled
+		snap := buildCapabilitiesSnapshot("linux", caps, 0, "", false, 0, "", nil, false)
+		raw, err := json.Marshal(snap)
+		if err != nil {
+			t.Fatalf("marshal capabilities snapshot: %v", err)
+		}
+		return raw
+	}
+	screenAwareOf := func(raw []byte) map[string]any {
+		t.Helper()
+		var whole map[string]any
+		if err := json.Unmarshal(raw, &whole); err != nil {
+			t.Fatalf("capabilities JSON %s: %v", raw, err)
+		}
+		rawCaps, _ := whole["capabilities"].(map[string]any)
+		fun, ok := rawCaps["fun"].(map[string]any)
+		if !ok {
+			t.Fatalf("capabilities.fun missing from %s", raw)
+		}
+		sa, ok := fun["screenAware"].(map[string]any)
+		if !ok {
+			t.Fatalf("capabilities.fun.screenAware missing from %s", raw)
+		}
+		return sa
+	}
+
+	// Launch switch off (config on, the reported bug): the key exists and is false.
+	sa := screenAwareOf(build(true, false))
+	v, has := sa["launchEnabled"]
+	if !has {
+		t.Fatalf("fun.screenAware.launchEnabled key missing with launch off: %v", sa)
+	}
+	if b, ok := v.(bool); !ok || b {
+		t.Fatalf("fun.screenAware.launchEnabled = %#v, want false", v)
+	}
+
+	// Config off and launch off (default start): enabled false, launchEnabled false.
+	sa = screenAwareOf(build(false, false))
+	if b, ok := sa["enabled"].(bool); !ok || b {
+		t.Fatalf("fun.screenAware.enabled = %#v, want false", sa["enabled"])
+	}
+	if b, ok := sa["launchEnabled"].(bool); !ok || b {
+		t.Fatalf("default start fun.screenAware.launchEnabled = %#v, want false (key present)", sa["launchEnabled"])
+	}
+
+	// Launch switch on: launchEnabled true.
+	sa = screenAwareOf(build(true, true))
+	if b, ok := sa["launchEnabled"].(bool); !ok || !b {
+		t.Fatalf("launch on fun.screenAware.launchEnabled = %#v, want true", sa["launchEnabled"])
+	}
+}
+
 func TestDeviceStatusCarriesScreenOnlyWhenEnabled(t *testing.T) {
 	spy := &spyScreenReader{
 		canFront: true,

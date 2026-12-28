@@ -22,17 +22,26 @@ import (
 // card. Disruptive, so fun.callMe.enabled defaults to false.
 //
 // Rules:
-//   - once per "bubble day" (petBubbleDayKey: 02:00–next 01:59, same day key
-//     as pet bubbles; see petBubbleDayKey) capped at maxPerDay (default 1);
+//   - one call per calendar day ("call day", 00:00–23:59) capped at maxPerDay
+//     (default 1);
 //   - at least minGapHours (default 6h) since the last actual call;
 //   - never fires inside the bubble quiet hours (fun.petBubbles.quietHours,
 //     default 00:00–07:00) — the quiet window is shared with pet bubbles;
+//   - never fires inside 00:00–01:59 (the shared bubble-day boundary,
+//     petBubbleDayStartHour) — a waking window that crosses midnight is
+//     callable up to 23:59 and again from 02:00 (see callableSegments);
 //   - when the moment arrives while a call/recording/speaking is in progress
 //     (Busy) or the app is muted (skipNow, e.g. inCall reported without busy),
 //     the call is skipped and re-scheduled: after the busy state, or to a later
 //     random moment still inside the waking window (or the next day's).
 //
 // No "long time since we talked" heuristics: only the daily random moment.
+//
+// Waking windows cross midnight when start > end (e.g. 23:00–02:00), the same
+// semantics as config.ParseQuietHours: start <= end is same-day [start, end),
+// start > end is [start, 24:00) ∪ [00:00, end). start == end is not a window
+// (ParseQuietHours treats it as empty; Normalized rejects it in YAML/JSON and
+// falls back to 10:00–21:00 here).
 const (
 	// petCallNotificationID is the OS notification ID for her proactive call.
 	// Pressing it is routed by resolveNotificationPress to the stage.
@@ -454,48 +463,6 @@ func inCallWindow(t time.Time, startMin, endMin int) bool {
 	return m >= startMin || m < endMin
 }
 
-// windowStartOn returns the start of the waking window on t's calendar day
-// (invalid for a window crossing midnight, which windowStartFor handles).
-func windowStartOn(t time.Time, startMin int) time.Time {
-	y, mo, d := t.Date()
-	return time.Date(y, mo, d, startMin/60, startMin%60, 0, 0, t.Location())
-}
-
-// windowBoundsFor returns the [start, end) of the waking window occurrence
-// that contains t when t is inside it; otherwise the next occurrence that
-// starts at or after t.
-func windowBoundsFor(t time.Time, startMin, endMin int) (start, end time.Time) {
-	if inCallWindow(t, startMin, endMin) {
-		start = windowStartOn(t, startMin)
-		if startMin >= endMin {
-			// Cross-midnight window: t is inside it, so it started yesterday
-			// (or earlier, for the pre-dawn tail).
-			if t.Hour()*60+t.Minute() < endMin {
-				start = start.AddDate(0, 0, -1)
-			}
-		}
-		end = windowEndFrom(start, startMin, endMin)
-		return start, end
-	}
-	start = windowStartOn(t, startMin)
-	if start.Before(t) {
-		start = start.AddDate(0, 0, 1)
-	}
-	return start, windowEndFrom(start, startMin, endMin)
-}
-
-// windowEndFrom returns the end of the window that starts at start: its end
-// minute on the same calendar day, or the next day when the window crosses
-// midnight.
-func windowEndFrom(start time.Time, startMin, endMin int) time.Time {
-	y, mo, d := start.Date()
-	end := time.Date(y, mo, d, endMin/60, endMin%60, 0, 0, start.Location())
-	if endMin <= startMin {
-		end = end.AddDate(0, 0, 1)
-	}
-	return end
-}
-
 // eligibleOn reports whether a call may go out on the bubble day of t.
 func (s *petCallScheduler) eligibleOn(t time.Time, cfg config.CallMeConfig) bool {
 	day := petCallDayKey(t)
@@ -546,52 +513,157 @@ func (s *petCallScheduler) nextEligibleAt(from time.Time, cfg config.CallMeConfi
 		cand = nextBubbleDayStart(cand)
 	}
 	for range 8 {
-		start, end := windowBoundsFor(cand, sm, em)
-		if cand.Before(start) {
-			cand = start
+		occ, ok := firstCallableAfter(cand, sm, em)
+		if !ok {
+			return cand
 		}
-		if isInQuietHours(cand, quiet) {
-			next := nextQuietHoursEnd(cand, quiet)
-			if next.After(cand) {
-				cand = next
-				continue
-			}
+		if cand.Before(occ.lo) {
+			cand = occ.lo
 		}
 		if cand.Hour() < petBubbleDayStartHour {
 			cand = nextBubbleDayStart(cand)
 			continue
 		}
-		if !cand.Before(end) {
-			cand = windowStartOn(cand.AddDate(0, 0, 1), sm)
-			continue
+		if isInQuietHours(cand, quiet) {
+			next := nextQuietHoursEnd(cand, quiet)
+			if next.After(cand) {
+				if next.Before(occ.hi) {
+					cand = next
+					continue
+				}
+				// The quiet hours run over this segment's end: try the next
+				// segment (not the quiet end, which may be days away).
+				if later, ok := firstCallableAfter(occ.hi, sm, em); ok && later.lo.After(cand) {
+					cand = later.lo
+					continue
+				}
+				cand = next
+				continue
+			}
+		}
+		if !cand.Before(occ.hi) {
+			if later, ok := firstCallableAfter(occ.hi, sm, em); ok && later.lo.After(cand) {
+				cand = later.lo
+				continue
+			}
+			return cand
 		}
 		return cand
 	}
 	return cand
 }
 
-// nextWindowStart returns the window occurrence that starts strictly after t
-// (cross-midnight aware): its start and end.
-func nextWindowStart(t time.Time, startMin, endMin int) (start, end time.Time) {
-	start = windowStartOn(t, startMin)
-	if !start.After(t) {
-		start = start.AddDate(0, 0, 1)
-	}
-	return start, windowEndFrom(start, startMin, endMin)
+// callOccurrence is one dated occurrence of the waking window: [start, end)
+// is the configured window on one night or day, and [lo, hi) is its callable
+// part. The shared hard rule (petBubbleDayStartHour, the bubble day boundary:
+// nothing fires at 00:00–01:59) splits a window that runs through the small
+// hours into segments: the part before midnight, and the part at or after
+// 02:00 — the same occurrence when it is continuous there (22:00–06:00 is
+// callable 22:00–23:59 and 02:00–05:59), or a second segment of the same
+// night (23:00–05:00 is callable 23:00–23:59 and 02:00–04:59).
+type callOccurrence struct {
+	start time.Time
+	end   time.Time
+	lo    time.Time
+	hi    time.Time
 }
 
-// startOrNextDay returns start when the window starting there has width, else
-// the start of the following day's window.
-func startOrNextDay(start, end time.Time, startMin, endMin int) time.Time {
-	if start.Before(end) {
-		return start
+// occurrenceOn returns the window occurrence anchored on t's calendar day
+// (the window that starts on t's date; end on the next day when it crosses
+// midnight). Equal start/end is an empty window (start == end).
+func occurrenceOn(t time.Time, startMin, endMin int) callOccurrence {
+	loc := t.Location()
+	y, mo, d := t.Date()
+	start := time.Date(y, mo, d, startMin/60, startMin%60, 0, 0, loc)
+	end := start
+	if startMin != endMin {
+		end = time.Date(y, mo, d, endMin/60, endMin%60, 0, 0, loc)
+		if endMin < startMin {
+			end = end.AddDate(0, 0, 1)
+		}
 	}
-	return windowStartOn(start.AddDate(0, 0, 1), startMin)
+	return callOccurrence{start: start, end: end, lo: start, hi: end}
 }
 
-// earliestStartFrom returns the early bound for picking a random moment on
-// the day of day: day itself, pushed forward by the min gap when it falls
-// inside the day, and never inside 00:00–01:59.
+// callableSegments returns the callable segments (lo < hi) of occ's window
+// occurrence, in time order:
+//   - the part before 00:00 is callable in full (00:00 itself is not);
+//   - the part after 00:00 is callable from 02:00 on.
+//
+// A window that ends before 02:00 (23:00–02:00, 00:30–01:30) therefore has no
+// callable tail; a window wholly inside 00:00–01:59 has no callable segment
+// at all and the caller moves on to the next one.
+func callableSegments(occ callOccurrence, startMin, endMin int) []callOccurrence {
+	if !occ.start.Before(occ.end) {
+		return nil
+	}
+	y, mo, d := occ.start.Date()
+	loc := occ.start.Location()
+	midnight := time.Date(y, mo, d+1, 0, 0, 0, 0, loc)
+	resume := time.Date(y, mo, d+1, petBubbleDayStartHour, 0, 0, 0, loc)
+	var out []callOccurrence
+	if !occ.end.After(midnight) {
+		// Ends at or before midnight: one same-day segment.
+		lo, hi := occ.start, occ.end
+		if ds := time.Date(y, mo, d, petBubbleDayStartHour, 0, 0, 0, loc); lo.Before(ds) {
+			lo = ds
+		}
+		if lo.Before(hi) {
+			out = append(out, callOccurrence{start: occ.start, end: occ.end, lo: lo, hi: hi})
+		}
+		return out
+	}
+	// Crosses midnight: the part before midnight…
+	if occ.start.Before(midnight) {
+		out = append(out, callOccurrence{start: occ.start, end: occ.end, lo: occ.start, hi: midnight})
+	}
+	// …and the part at or after 02:00.
+	lo := resume
+	if occ.start.After(lo) {
+		lo = occ.start
+	}
+	if lo.Before(occ.end) {
+		out = append(out, callOccurrence{start: occ.start, end: occ.end, lo: lo, hi: occ.end})
+	}
+	return out
+}
+
+// occurrencesFrom returns the callable segments of every window occurrence
+// anchored on t's date or the three days after it — far enough for a window
+// to reach past any quiet hours that could push a moment out of it.
+func occurrencesFrom(t time.Time, startMin, endMin int) []callOccurrence {
+	loc := t.Location()
+	y, mo, d := t.Date()
+	base := time.Date(y, mo, d, 0, 0, 0, 0, loc)
+	out := make([]callOccurrence, 0, 8)
+	for k := 0; k < 4; k++ {
+		occ := occurrenceOn(base.AddDate(0, 0, k), startMin, endMin)
+		out = append(out, callableSegments(occ, startMin, endMin)...)
+	}
+	return out
+}
+
+// firstCallableAfter returns the callable segment with the earliest callable
+// time in [from, ...), or ok=false when none exists.
+func firstCallableAfter(from time.Time, startMin, endMin int) (callOccurrence, bool) {
+	// Start one anchor day early: a cross-midnight occurrence anchored on
+	// the previous day can still have a callable tail after its 02:00.
+	for _, occ := range occurrencesFrom(from.AddDate(0, 0, -1), startMin, endMin) {
+		if !occ.lo.Before(occ.hi) || !occ.hi.After(from) {
+			continue
+		}
+		if occ.lo.Before(from) {
+			occ.lo = from
+		}
+		return occ, true
+	}
+	return callOccurrence{}, false
+}
+
+// earliestStartFrom returns the early bound for picking a random moment at or
+// after day: day itself, pushed forward by the min gap since the last call
+// when it falls after day. (The 00:00–01:59 hard rule is applied by the
+// callable segments themselves.)
 func (s *petCallScheduler) earliestStartFrom(day time.Time, cfg config.CallMeConfig) time.Time {
 	if cfg.MinGapHours > 0 && s.state.LastFired != "" {
 		if last, err := time.Parse(time.RFC3339, s.state.LastFired); err == nil {
@@ -600,64 +672,258 @@ func (s *petCallScheduler) earliestStartFrom(day time.Time, cfg config.CallMeCon
 			}
 		}
 	}
-	if day.Hour() < petBubbleDayStartHour {
-		day = nextBubbleDayStart(day)
-	}
 	return day
 }
 
-// randomCallTime picks a random moment inside the waking window of day's
-// calendar day, no earlier than max(window start, earliestStartFrom(day)).
-// Returns the zero time when the day's window is already over.
-func (s *petCallScheduler) randomCallTime(day time.Time, cfg config.CallMeConfig) time.Time {
-	sm, em, _ := parseCallWindow(cfg.WakingHours)
-	start := windowStartOn(day, sm)
-	end := windowEndFrom(start, sm, em)
-	lo := s.earliestStartFrom(day, cfg)
-	if lo.After(start) {
-		start = lo
+// randomCallTimeIn picks a random minute inside the callable part [lo, hi)
+// of a window occurrence: the picked minute is min(next whole minute >= lo,
+// hi-1m) — i.e. lo itself when it is already on a whole minute, and lo never
+// lands past hi-1m. ok is false when [lo, hi) holds no whole minute.
+func (s *petCallScheduler) randomCallTimeIn(lo, hi time.Time) (time.Time, bool) {
+	last := hi.Add(-time.Minute)
+	if last.Before(lo) {
+		return time.Time{}, false
 	}
-	if start.Minute()%1 != 0 || start.Second() != 0 || start.Nanosecond() != 0 {
-		// Round up to the next whole minute so the pick stays inside the window.
-		start = start.Truncate(time.Minute).Add(time.Minute)
+	first := lo
+	if first.Minute()%1 != 0 || first.Second() != 0 || first.Nanosecond() != 0 {
+		// Not on a whole minute: the first pickable minute.
+		first = first.Truncate(time.Minute).Add(time.Minute)
 	}
-	// Keep the window end unavailable so a pick never lands on it (or past it).
-	span := int(end.Sub(start) / time.Minute)
-	if span <= 0 {
-		return time.Time{}
+	if first.After(last) {
+		return time.Time{}, false
 	}
+	span := int(last.Sub(first)/time.Minute) + 1
 	idx := s.intN(span)
 	if idx < 0 || idx >= span {
 		idx = 0
 	}
-	return start.Add(time.Duration(idx) * time.Minute)
+	return first.Add(time.Duration(idx) * time.Minute), true
+}
+
+// randomCallTime picks a random moment inside the callable part of the first
+// window occurrence at or after day that is wide enough (no earlier than
+// max(window start, earliestStartFrom(day))). Returns the zero time when no
+// window has a callable minute after day.
+func (s *petCallScheduler) randomCallTime(day time.Time, cfg config.CallMeConfig) time.Time {
+	sm, em, _ := parseCallWindow(cfg.WakingHours)
+	lo := s.earliestStartFrom(day, cfg)
+	for _, occ := range occurrencesFrom(day, sm, em) {
+		a := occ.lo
+		if lo.After(a) {
+			a = lo
+		}
+		if a.Before(occ.hi) {
+			if t, ok := s.randomCallTimeIn(a, occ.hi); ok {
+				return t
+			}
+		}
+	}
+	return time.Time{}
 }
 
 // computeNextWakeLocked picks the next call moment: a random moment in the
-// first eligible day's waking window (respecting the min gap since the last
-// call and the daily cap, whose day is the bubble day of the picked moment).
+// first callable window segment (never inside 00:00–01:59, the shared hard
+// rule) where the daily cap for the call's calendar day allows a call and the
+// min gap since the last call has passed. A segment that is crossed by the
+// quiet hours or the min gap is skipped, at most petCallMaxDeferDays days
+// ahead (off for days → straight to the next day's window).
 func (s *petCallScheduler) computeNextWakeLocked(now time.Time, cfg config.CallMeConfig) time.Time {
 	sm, em, _ := parseCallWindow(cfg.WakingHours)
-	t := now
+	quiet := s.currentQuietHours()
+	segs := occurrencesFrom(now, sm, em)
+	if len(segs) == 0 {
+		return windowOnDay(now, sm)
+	}
+	// rest is a lower bound for every pick: the min gap since the last call
+	// (the 00:00–01:59 hard rule is already applied by the segments).
+	rest := s.earliestStartFrom(now, cfg)
 	for range petCallMaxDeferDays {
-		cand := s.randomCallTime(t, cfg)
-		if !cand.IsZero() {
-			if !isInQuietHours(cand, s.currentQuietHours()) && s.eligibleOn(cand, cfg) {
-				return cand
-			}
-			// The random pick landed in quiet hours: try once more from the
-			// quiet window's end before giving up on the day.
-			if shifted := s.randomCallTime(nextQuietHoursEnd(cand, s.currentQuietHours()), cfg); !shifted.IsZero() &&
-				!isInQuietHours(shifted, s.currentQuietHours()) && s.eligibleOn(shifted, cfg) {
-				return shifted
+		if len(segs) == 0 {
+			break
+		}
+		seg := segs[0]
+		a := seg.lo
+		if rest.After(a) {
+			a = rest
+		}
+		if !a.Before(seg.hi) {
+			// rest is at or past this segment's callable end: drop it.
+			segs = segs[1:]
+			continue
+		}
+		// The daily cap is only ever hit by the segment that contains a (the
+		// call day of now): later segments belong to later days whose count
+		// starts at 0, so they are still drawn for.
+		if isInQuietHours(a, quiet) || !s.eligibleOn(a, cfg) {
+			segs = s.segmentsAfter(seg, sm, em)
+			continue
+		}
+		end := seg.hi
+		t, ok := s.randomCallTimeIn(a, end)
+		if !ok {
+			segs = s.segmentsAfter(seg, sm, em)
+			continue
+		}
+		if !isInQuietHours(t, quiet) && s.eligibleOn(t, cfg) {
+			return t
+		}
+		// The pick landed in quiet hours: try once more from the quiet
+		// window's end before giving up on the segment.
+		if q := nextQuietHoursEnd(t, quiet); q.After(t) && q.Before(end) && !isInQuietHours(q, quiet) {
+			if t2, ok := s.randomCallTimeIn(q, end); ok &&
+				!isInQuietHours(t2, quiet) && s.eligibleOn(t2, cfg) {
+				return t2
 			}
 		}
-		// This day is exhausted (cap hit / gap crosses the whole window /
-		// window over / quiet): try the next window occurrence's start.
-		start, end := nextWindowStart(t, sm, em)
-		t = startOrNextDay(start, end, sm, em)
+		// This segment is exhausted (daily cap / min gap / quiet hours):
+		// skip the idle days straight to the segments after its end.
+		next := s.segmentsAfter(seg, sm, em)
+		if len(next) == 0 {
+			break
+		}
+		segs = next
 	}
-	return windowStartOn(t, sm)
+	// Nothing eligible inside the defer horizon (the daily cap is hit for
+	// today, a min gap crosses the whole window, or quiet hours cover it):
+	// arm the next moment the hard rule allows, so the scheduler wakes up
+	// there (and re-plans) instead of spinning on an unchanged target.
+	if v, ok := s.nextAllowedMoment(now, sm, em); ok {
+		return v
+	}
+	return windowOnDay(now, sm)
+}
+
+// nextAllowedMoment returns the first moment strictly after t that the hard
+// rule allows: inside a callable window segment and not in quiet hours (the
+// daily cap and min gap are not consulted). ok is false when no window ahead
+// has one (a window wholly inside 00:00–01:59).
+func (s *petCallScheduler) nextAllowedMoment(t time.Time, startMin, endMin int) (time.Time, bool) {
+	quiet := s.currentQuietHours()
+	for _, seg := range occurrencesFrom(t, startMin, endMin) {
+		if !seg.hi.After(t) {
+			continue
+		}
+		at := seg.lo.Truncate(time.Minute)
+		if at.Before(seg.lo) {
+			at = at.Add(time.Minute)
+		}
+		if !at.After(t) {
+			at = t.Truncate(time.Minute).Add(time.Minute)
+		}
+		for tries := 0; tries < 4 && at.Before(seg.hi); tries++ {
+			if !isInQuietHours(at, quiet) {
+				return at, true
+			}
+			q := nextQuietHoursEnd(at, quiet)
+			if !q.After(at) {
+				break
+			}
+			at = q
+		}
+	}
+	return time.Time{}, false
+}
+
+// afterMoment returns the next call moment for a timer that fired at t —
+// the shared post-fire planner. It lands on the current window's moment (the
+// draw from t, kept when it is still valid: the daily cap and the min gap
+// decide that); when the window is used up, it falls through to the next
+// callable one.
+//
+// strict = true guarantees the result is strictly after t: the timer fired
+// without delivering (busy / late / not eligible) and must never re-fire for
+// the same instant. strict = false is used after a call went out at t, where
+// the result may still be t (nothing else is eligible today).
+//
+// A window wholly inside 00:00–01:59 has no callable moment at all: the
+// answer is then the end of that (uncallable) window — a single wake-up that
+// moves past it — so the scheduler never re-arms every minute.
+func (s *petCallScheduler) afterMoment(t time.Time, cfg config.CallMeConfig, strict bool) time.Time {
+	sm, em, _ := parseCallWindow(cfg.WakingHours)
+	quiet := s.currentQuietHours()
+	// computeNextWakeLocked is the full planner (defer horizon, daily cap):
+	// a drawing answer is final. Its answer can only be non-valid when
+	// nothing is eligible inside the horizon, and then the scheduler must
+	// wake up at the first moment the hard rule allows, never at an invalid
+	// or past moment.
+	if next := s.computeNextWakeLocked(t, cfg); (next.After(t) || (!strict && next.Equal(t))) && s.validCallMoment(next, cfg) {
+		return next
+	}
+	// Redraw in what is left of the CURRENT window occurrence (the one that
+	// holds t). A window wholly inside 00:00–01:59 has no callable segment,
+	// and t itself is in that gap, so nothing of it can be drawn at all.
+	floor := t.Truncate(time.Minute)
+	if strict {
+		floor = floor.Add(time.Minute)
+	}
+	for _, seg := range callableSegments(occurrenceOn(t, sm, em), sm, em) {
+		if !seg.hi.After(t) {
+			continue
+		}
+		a := seg.lo
+		if floor.After(a) {
+			a = floor
+		}
+		for tries := 0; tries < 3 && a.Before(seg.hi); tries++ {
+			if isInQuietHours(a, quiet) {
+				// Quiet hours cover the rest of the segment: nothing to draw.
+				break
+			}
+			if t2, ok := s.randomCallTimeIn(a, seg.hi); ok &&
+				!isInQuietHours(t2, quiet) && s.eligibleOn(t2, cfg) {
+				return t2
+			}
+			// The draw landed in quiet hours (the segment has some quiet
+			// minutes): try from the quiet end.
+			q := nextQuietHoursEnd(a, quiet)
+			if !q.After(a) || !q.Before(seg.hi) {
+				break
+			}
+			a = q
+		}
+	}
+	// Used up (daily cap / min gap / quiet hours): the first moment the hard
+	// rule allows after t.
+	if v, ok := s.nextAllowedMoment(t, sm, em); ok {
+		return v
+	}
+	// No callable minute anywhere ahead: wake up once at the end of the
+	// current window (t is inside it) or of the next window occurrence.
+	cur := occurrenceOn(t, sm, em)
+	if cur.end.After(t) {
+		return cur.end
+	}
+	loc := t.Location()
+	y, mo, d := t.Date()
+	base := time.Date(y, mo, d, 0, 0, 0, 0, loc)
+	for k := 1; k <= 3; k++ {
+		occ := occurrenceOn(base.AddDate(0, 0, k), sm, em)
+		if occ.end.After(t) {
+			return occ.end
+		}
+	}
+	if strict {
+		return t.Truncate(time.Minute).Add(time.Minute)
+	}
+	return t
+}
+
+// windowOnDay returns the configured start of the waking window on t's
+// calendar day.
+func windowOnDay(t time.Time, startMin int) time.Time {
+	y, mo, d := t.Date()
+	return time.Date(y, mo, d, startMin/60, startMin%60, 0, 0, t.Location())
+}
+
+// segmentsAfter returns the callable segments of the window occurrences that
+// follow seg (anchored after seg.end), or nil when there are none.
+func (s *petCallScheduler) segmentsAfter(seg callOccurrence, startMin, endMin int) []callOccurrence {
+	after := seg.end
+	next := occurrencesFrom(after.AddDate(0, 0, -1), startMin, endMin)
+	for len(next) > 0 && !next[0].end.After(after) {
+		next = next[1:]
+	}
+	return next
 }
 
 func (s *petCallScheduler) scheduleInitialLocked() {
@@ -689,9 +955,7 @@ func (s *petCallScheduler) scheduleInitialLocked() {
 	// window; the initial delay only keeps a startup burst from firing in the
 	// first seconds (and only when that still stays inside the window).
 	if s.initialDly > 0 && next.Before(now.Add(s.initialDly)) {
-		sm, em, _ := parseCallWindow(cfg.WakingHours)
-		_, end := windowBoundsFor(now, sm, em)
-		if delayed := now.Add(s.initialDly); delayed.Before(end) && !isInQuietHours(delayed, s.currentQuietHours()) {
+		if delayed := now.Add(s.initialDly); s.validCallMoment(delayed, cfg) {
 			next = delayed
 		}
 	}
@@ -699,22 +963,15 @@ func (s *petCallScheduler) scheduleInitialLocked() {
 }
 
 // validCallMoment reports whether t is a moment a call may be armed for:
-// inside the waking window, outside the shared quiet hours, and not in the
-// 00:00–01:59 gap. The daily cap / min gap are checked separately by
+// inside the waking window (cross-midnight windows included: the part after
+// 02:00 is still the same window), outside the shared quiet hours, and not in
+// the 00:00–01:59 gap. The daily cap / min gap are checked separately by
 // eligibleOn (which would compare against the armed moment's own call day).
 func (s *petCallScheduler) validCallMoment(t time.Time, cfg config.CallMeConfig) bool {
 	sm, em, _ := parseCallWindow(cfg.WakingHours)
-	start, end := windowBoundsFor(t, sm, em)
-	if t.Before(start) || !t.Before(end) {
-		return false
-	}
-	if t.Hour() < petBubbleDayStartHour {
-		return false
-	}
-	if isInQuietHours(t, s.currentQuietHours()) {
-		return false
-	}
-	return true
+	return inCallWindow(t, sm, em) &&
+		t.Hour() >= petBubbleDayStartHour &&
+		!isInQuietHours(t, s.currentQuietHours())
 }
 
 func (s *petCallScheduler) onTimer(gen uint64) {
@@ -740,23 +997,28 @@ func (s *petCallScheduler) onTimer(gen uint64) {
 
 	switch {
 	case busy || skipNow:
-		// 不打断：通话中 / 说话中 / 录着音：跳过这次并重排（窗口内稍后随机，窗口已过则今天不再打）。
+		// 不打断：通话中 / 说话中 / 录着音：跳过这次并重排（这段可打扰时段里稍后随机，时段已过则跳过去）。
 		sm, em, _ := parseCallWindow(cfg.WakingHours)
-		_, end := windowBoundsFor(now, sm, em)
+		hi := now
+		if seg, ok := firstCallableAfter(now, sm, em); ok {
+			hi = seg.hi
+		}
 		retry := now.Add(petCallBusyRetry)
-		if retry.Before(end) {
-			if next := s.randomCallTime(retry, cfg); !next.IsZero() && s.eligibleOn(next, cfg) {
+		if retry.Before(hi) {
+			if next := s.randomCallTime(retry, cfg); !next.IsZero() && s.eligibleOn(next, cfg) &&
+				!isInQuietHours(next, s.currentQuietHours()) {
 				s.armAtLocked(now, next)
 				break
 			}
 		}
-		// Today's window is over: skip the rest of the day.
-		s.armAtLocked(now, s.computeNextWakeLocked(end, cfg))
+		// This window segment is over: move on to the next one.
+		s.armAtLocked(now, s.afterMoment(hi, cfg, true))
+		break
 	default:
 		// The timer may fire a little late (system sleep): still deliver when
 		// the moment is still allowed, otherwise re-plan.
-		if !s.eligibleOn(now, cfg) || now.Hour() < petBubbleDayStartHour || isInQuietHours(now, s.currentQuietHours()) {
-			s.armAtLocked(now, s.computeNextWakeLocked(now, cfg))
+		if !s.validCallMoment(now, cfg) || !s.eligibleOn(now, cfg) {
+			s.armAtLocked(now, s.afterMoment(now, cfg, true))
 			break
 		}
 		title := ""
@@ -779,7 +1041,9 @@ func (s *petCallScheduler) onTimer(gen uint64) {
 				s.state.History = s.state.History[len(s.state.History)-10:]
 			}
 		}
-		s.armAtLocked(now, s.computeNextWakeLocked(now, cfg))
+		// Re-arm: the next draw is the first eligible moment after the call
+		// just delivered (the daily cap / min gap decide what that is).
+		s.armAtLocked(now, s.afterMoment(now, cfg, false))
 	}
 	fireFn := s.fireFn
 	s.mu.Unlock()

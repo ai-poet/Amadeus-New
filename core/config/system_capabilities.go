@@ -296,7 +296,11 @@ func (sc SystemCapabilities) Normalized() SystemCapabilities {
 	// 2-1 她主动来电：可打扰时段默认 10:00–21:00；prompt() 写入的旧配置里
 	// 可能没有 callMe 字段（零值），这里把零/非法值补回默认，显式写 0 的
 	// 上限/间隔也回落到默认（1 次 / 6 小时）。
-	if sm, em, ok := ParseQuietHours(sc.Fun.CallMe.WakingHours); !ok {
+	// WakingHours must be a non-empty window: start == end (e.g. "10:00-10:00")
+	// is not a window and falls back to the default like a malformed value.
+	// start > end is a cross-midnight window (e.g. "23:00-02:00": callable up
+	// to 23:59 and again from 02:00, 00:00–01:59 being the bubble-day gap).
+	if sm, em, ok := ParseQuietHours(sc.Fun.CallMe.WakingHours); !ok || sm == em {
 		sc.Fun.CallMe.WakingHours = def.Fun.CallMe.WakingHours
 	} else {
 		sc.Fun.CallMe.WakingHours = fmt.Sprintf("%02d:%02d-%02d:%02d", sm/60, sm%60, em/60, em%60)

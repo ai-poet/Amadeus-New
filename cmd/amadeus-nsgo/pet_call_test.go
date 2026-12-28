@@ -468,6 +468,160 @@ func TestPetCallWakingWindowValidationFallbacks(t *testing.T) {
 	}
 }
 
+// crossMidnightCallConfig enables callMe with the given waking window and no
+// quiet hours, so the 00:00–01:59 hard rule (petBubbleDayStartHour) is the
+// only thing shaping the window.
+func crossMidnightCallConfig(window string) func() config.CallMeConfig {
+	cfg := config.DefaultSystemCapabilities().Fun.CallMe
+	cfg.Enabled = true
+	cfg.WakingHours = window
+	return func() config.CallMeConfig { return cfg }
+}
+
+func TestPetCallCrossMidnightWindowFiresInCallablePart(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	// 23:00–02:00 crosses midnight: the part after 02:00 lies inside the
+	// 02:00–01:59 bubble day and the 23:00–23:59 part is callable. Before the
+	// fix the random draw kept landing at 00:30, which the 00:00–01:59 hard
+	// rule rejected, and the scheduler produced 0 calls.
+	sched, clock, fired := callSchedulerAt(t, time.Date(2026, 12, 28, 7, 0, 0, 0, loc), func(o *petCallOptions) {
+		o.Config = crossMidnightCallConfig("23:00-02:00")
+		o.QuietHours = func() string { return "00:00-00:00" }
+		o.IntN = func(n int) int { return n / 2 }
+	})
+	sched.Start()
+	next, err := time.Parse(time.RFC3339, sched.Snapshot().NextAt)
+	if err != nil {
+		t.Fatalf("NextAt %q not RFC3339: %v", sched.Snapshot().NextAt, err)
+	}
+	if next.Hour() != 23 || next.Day() != 28 {
+		t.Fatalf("first 23:00–02:00 call must be inside 23:00–23:59, got %s", next.Format("2006-01-02 15:04"))
+	}
+	for i := 0; i < 2*24*60; i++ {
+		clock.Advance(time.Minute)
+	}
+	if len(*fired) != 2 {
+		t.Fatalf("expected one call per night over 2 nights, got %d: %+v", len(*fired), *fired)
+	}
+	for i, h := range sched.state.History {
+		at, err := time.Parse(time.RFC3339, h.At)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at.Hour() != 23 {
+			t.Fatalf("call %d at %s: a 23:00–02:00 call must fall in 23:00–23:59 (00:00–01:59 is never callable)", i, at.Format("2006-01-02 15:04"))
+		}
+	}
+}
+
+func TestPetCallCrossMidnightWindowTailAfter02(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	// The after-02:00 tail is callable: a window starting at 01:00 has its
+	// 01:00–01:59 part inside the gap, so its callable part is 02:00–end.
+	// The draw must land there — never in 00:00–01:59.
+	for _, intn := range []func(int) int{
+		func(n int) int { return 0 },     // first minute of the callable part
+		func(n int) int { return n / 2 }, // a middle minute
+		func(n int) int { return n - 1 }, // last minute
+	} {
+		cfgTail := config.DefaultSystemCapabilities().Fun.CallMe
+		cfgTail.Enabled, cfgTail.WakingHours = true, "01:00-05:00"
+		tail, clock, fired := callSchedulerAt(t, time.Date(2026, 12, 28, 7, 0, 0, 0, loc), func(o *petCallOptions) {
+			o.Config = func() config.CallMeConfig { return cfgTail }
+			o.QuietHours = func() string { return "00:00-00:00" }
+			o.IntN = intn
+		})
+		tail.Start()
+		at, err := time.Parse(time.RFC3339, tail.Snapshot().NextAt)
+		if err != nil {
+			t.Fatalf("NextAt %q not RFC3339: %v", tail.Snapshot().NextAt, err)
+		}
+		if at.Hour() < 2 || at.Hour() >= 5 || at.Day() != 29 {
+			t.Fatalf("draw of 01:00–05:00 = %s, want 2026-12-29 02:00–04:59", at.Format("2006-01-02 15:04"))
+		}
+		for i := 0; i < 24*60 && len(*fired) == 0; i++ {
+			clock.Advance(time.Minute)
+		}
+		if len(*fired) != 1 {
+			t.Fatalf("expected the tail call to fire once, got %d", len(*fired))
+		}
+		if h := tail.state.History[0]; h.At != at.Format(time.RFC3339) {
+			t.Fatalf("tail call fired at %s, want %s", h.At, at.Format(time.RFC3339))
+		}
+	}
+}
+
+func TestPetCallWindowWhollyInsideHardGapNeverSpins(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	// A window wholly inside 00:00–01:59 (00:30–01:30) has no callable minute
+	// (the shared 02:00 bubble-day boundary). It must never fire and must not
+	// re-arm itself every minute: advancing the clock an hour stays cheap.
+	sched, clock, fired := callSchedulerAt(t, time.Date(2026, 12, 28, 0, 10, 0, 0, loc), func(o *petCallOptions) {
+		o.Config = crossMidnightCallConfig("00:30-01:30")
+		o.QuietHours = func() string { return "00:00-00:00" }
+		o.IntN = func(n int) int { return n / 2 }
+	})
+	sched.Start()
+	armed := 0
+	for i := 0; i < 6*60; i++ {
+		before := sched.Snapshot().NextAt
+		clock.Advance(time.Minute)
+		if sched.Snapshot().NextAt != before {
+			armed++
+		}
+	}
+	if len(*fired) != 0 {
+		t.Fatalf("window wholly inside 00:00–01:59 must never fire, got %+v", *fired)
+	}
+	if armed > 3 {
+		t.Fatalf("scheduler re-armed %d times in 6 hours for an uncallable window (spinning)", armed)
+	}
+}
+
+func TestPetCallRestoredNextAtUnchangedOnRestartAfterFire(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	// After today's call the daily cap is reached: the persisted nextAt points
+	// at tomorrow's window (or today's last call minute). A restart before it
+	// must keep that exact nextAt instead of re-drawing a new moment.
+	statePath := filepath.Join(t.TempDir(), "pet-calls.json")
+	clock := newBubbleFakeClock(time.Date(2026, 12, 28, 10, 0, 0, 0, loc))
+	fired := 0
+	newSched := func() *petCallScheduler {
+		return newPetCallScheduler(petCallOptions{
+			StatePath: statePath,
+			Config:    enabledCallMeConfig(),
+			Fire:      func(petCallNotice) error { fired++; return nil },
+			Now:       clock.Now,
+			After:     clock.After,
+			IntN:      func(int) int { return 0 },
+		})
+	}
+	s1 := newSched()
+	s1.Start()
+	s1.mu.Lock()
+	first := s1.state.NextAt
+	s1.mu.Unlock()
+	clock.Advance(2 * time.Hour)
+	if fired != 1 {
+		t.Fatalf("expected the 10:00 call to fire, got %d", fired)
+	}
+	nextAfter := s1.Snapshot().NextAt
+	if nextAfter == "" || nextAfter == first {
+		t.Fatalf("nextAt must advance after the call: %q -> %q", first, nextAfter)
+	}
+	s1.Close()
+
+	clock.Advance(30 * time.Minute) // restart later, before nextAt
+	s2 := newSched()
+	s2.Start()
+	if got := s2.Snapshot().NextAt; got != nextAfter {
+		t.Fatalf("restart changed nextAt: %q -> %q (want the same)", nextAfter, got)
+	}
+	if fired != 1 {
+		t.Fatalf("restart must not fire again today, fired=%d", fired)
+	}
+}
+
 func TestResolveNotificationPressCallMeTargetsStage(t *testing.T) {
 	act := resolveNotificationPress(petCallNotificationID, nil)
 	if !act.Handled || !act.CallMe || act.Path != "/" {

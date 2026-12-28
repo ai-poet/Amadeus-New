@@ -99,6 +99,17 @@ const hasSharedHotKey = computed(() =>
   ),
 );
 
+/**
+ * 2-2 看屏轻量版：没有带 -screen-aware / AMADEUS_SCREEN_AWARE=1 启动开关时，
+ * 设置页要提示「开关打开也不会读取」。只有明确 launchEnabled === true 才算带了
+ * 启动开关；字段缺失（旧主机）或 false 都按未带处理 —— 后端
+ * fun.screenAware.launchEnabled 始终输出（不再 omitempty），这里是双保险。
+ */
+const screenAwareLaunchMissing = computed(() => {
+  const sa = snapshot.value?.capabilities.fun?.screenAware;
+  return Boolean(sa) && sa?.launchEnabled !== true;
+});
+
 function hotkeyStateTone(state: string): 'success' | 'danger' | 'gold' | 'neutral' {
   switch (state) {
     case 'registered':
@@ -793,7 +804,7 @@ onUnmounted(() => {
           </AmListRow>
           <p v-if="snapshot.capabilities.fun?.screenAware" class="meta-sub" style="margin-top: 0">
             隐私说明：{{ SCREEN_AWARE_PRIVACY_NOTE }}。
-            <template v-if="snapshot.capabilities.fun.screenAware.launchEnabled === false">
+            <template v-if="screenAwareLaunchMissing">
               当前未带 -screen-aware 启动开关，开关打开也不会读取。
             </template>
           </p>
