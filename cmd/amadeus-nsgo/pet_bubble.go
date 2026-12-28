@@ -22,6 +22,12 @@ const (
 
 	petBubbleShowDuration = 4 * time.Second
 	petBubbleBusyRetry    = 30 * time.Minute
+
+	// petBubbleDayStartHour is the hour at which one "bubble day" begins. A
+	// bubble day D runs from D 02:00 to D+1 01:59 local time, so the 23:00 late
+	// window (D 23:00–D+1 02:00) and the daily MaxPerDay counter share the same
+	// day key.
+	petBubbleDayStartHour = 2
 )
 
 // Built-in Kurisu-voiced time-aware lines (each <= 40 runes, not user-editable).
@@ -68,7 +74,8 @@ func petBubbleEmotionForSlot(slot petBubbleSlot) string {
 // petBubbleSlotAt maps a local timestamp to its time-of-day slot:
 //   - morning: 07:00–09:00
 //   - noon:    12:00–13:00
-//   - late:    23:00–02:00
+//   - late:    23:00–02:00 (only 23:00–23:59 is a firing window; see
+//     lateWindowOpen)
 //   - day:     all other hours
 func petBubbleSlotAt(t time.Time) petBubbleSlot {
 	m := t.Hour()*60 + t.Minute()
@@ -88,13 +95,27 @@ func isFixedPetBubbleSlot(slot petBubbleSlot) bool {
 	return slot == petSlotMorning || slot == petSlotNoon || slot == petSlotLate
 }
 
+// petBubbleDayKey returns the logical "bubble day" ("YYYY-MM-DD") that owns
+// local time t: a bubble day starts at 02:00 (petBubbleDayStartHour), so
+// 00:00–01:59 belongs to the previous calendar day. Slot attribution
+// (petBubbleSlotDateKey: late at 00:00–01:59 → start day of the 23:00 window),
+// the daily MaxPerDay counter (CountDate / rollDayCountLocked) and the
+// scheduler's day boundary (nextBubbleDayStart) all use this same key.
+func petBubbleDayKey(t time.Time) string {
+	if t.Hour() < petBubbleDayStartHour {
+		return t.AddDate(0, 0, -1).Format("2006-01-02")
+	}
+	return t.Format("2006-01-02")
+}
+
 // petBubbleSlotDateKey returns the logical date ("YYYY-MM-DD") that owns this
 // slot occurrence. For the cross-midnight late slot (23:00–02:00), times in
-// 00:00–01:59 belong to the previous day (the day that 23:00 started), so a
-// single night never fires twice across midnight.
+// 00:00–01:59 belong to the previous bubble day (the day that 23:00 started),
+// so a single night never fires twice across midnight. This is exactly the
+// bubble-day key of petBubbleDayKey.
 func petBubbleSlotDateKey(slot petBubbleSlot, t time.Time) string {
-	if slot == petSlotLate && t.Hour() < 2 {
-		return t.AddDate(0, 0, -1).Format("2006-01-02")
+	if slot == petSlotLate && t.Hour() < petBubbleDayStartHour {
+		return petBubbleDayKey(t)
 	}
 	return t.Format("2006-01-02")
 }
@@ -130,9 +151,16 @@ func nextQuietHoursEnd(t time.Time, quietHours string) time.Time {
 	return end
 }
 
-func nextMidnight(t time.Time) time.Time {
+// nextBubbleDayStart returns the start (02:00) of the bubble day that follows
+// the one t belongs to. Bubble day D covers D 02:00–D+1 01:59, so the next
+// day starts at today 02:00 when t < 02:00, otherwise at tomorrow 02:00.
+func nextBubbleDayStart(t time.Time) time.Time {
 	y, mo, d := t.Date()
-	return time.Date(y, mo, d, 0, 0, 0, 0, t.Location()).AddDate(0, 0, 1)
+	start := time.Date(y, mo, d, petBubbleDayStartHour, 0, 0, 0, t.Location())
+	if t.Before(start) {
+		return start
+	}
+	return start.AddDate(0, 0, 1)
 }
 
 func fixedWindowEnd(slot petBubbleSlot, t time.Time) time.Time {
@@ -430,9 +458,10 @@ func (s *petBubbleScheduler) Snapshot() petBubbleRuntimeStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.nowFn()
-	today := now.Format("2006-01-02")
+	// firedToday counts the current bubble day (02:00–next 02:00, see
+	// petBubbleDayKey); stale counts from an earlier bubble day read as 0.
 	firedToday := s.state.DayCount
-	if s.state.CountDate != today {
+	if s.state.CountDate != petBubbleDayKey(now) {
 		firedToday = 0
 	}
 	lf := make(map[string]string, len(s.state.LastFired))
@@ -468,10 +497,13 @@ func (s *petBubbleScheduler) armAtLocked(now, target time.Time) {
 	})
 }
 
+// rollDayCountLocked resets DayCount when now belongs to a new bubble day
+// (petBubbleDayKey: 02:00–next 01:59). CountDate persists that bubble-day key
+// in the state JSON (same "YYYY-MM-DD" format as before), so a count written
+// by an older build under a calendar date simply rolls over once.
 func (s *petBubbleScheduler) rollDayCountLocked(now time.Time) {
-	today := now.Format("2006-01-02")
-	if s.state.CountDate != today {
-		s.state.CountDate = today
+	if day := petBubbleDayKey(now); s.state.CountDate != day {
+		s.state.CountDate = day
 		s.state.DayCount = 0
 	}
 }
@@ -492,7 +524,21 @@ func (s *petBubbleScheduler) randomInterval(cfg config.PetBubblesConfig) time.Du
 	return time.Duration(minM+s.intN(span)) * time.Minute
 }
 
-func (s *petBubbleScheduler) nextUnfiredFixedWindowStartLocked(after time.Time) time.Time {
+// lateWindowOpen reports whether the late fixed window can still fire at
+// cand. The late slot only fires during its 23:00–23:59 opening hour: once
+// clamping pushes a late candidate to midnight or later (00:00–01:59 is the
+// hard no-bubble window), that night's late slot is skipped, never fired in
+// the 00:00–01:59 tail.
+func lateWindowOpen(cand time.Time) bool {
+	return cand.Hour() == 23
+}
+
+// nextUnfiredFixedWindowStartLocked returns the earliest upcoming fixed-slot
+// window start (morning 07:00, noon 12:00, late 23:00) that has not fired and
+// can still fire. The late slot only fires in its 23:00–23:59 opening hour
+// (lateWindowOpen), so a day whose 23:00 window is covered by quietHours has
+// no late slot at all — it is skipped, not deferred to the end of quietHours.
+func (s *petBubbleScheduler) nextUnfiredFixedWindowStartLocked(after time.Time, cfg config.PetBubblesConfig) time.Time {
 	y, mo, d := after.Date()
 	loc := after.Location()
 	type windowDef struct {
@@ -505,11 +551,21 @@ func (s *petBubbleScheduler) nextUnfiredFixedWindowStartLocked(after time.Time) 
 		{hour: 23, slot: petSlotLate},
 	}
 	var best time.Time
-	for dayOff := 0; dayOff <= 1; dayOff++ {
+	// Look two days ahead so a day whose windows are all fired or quiet-covered
+	// still yields the next day's window instead of a zero time.
+	for dayOff := 0; dayOff <= 2; dayOff++ {
 		for _, def := range defs {
 			cand := time.Date(y, mo, d+dayOff, def.hour, 0, 0, 0, loc)
 			if !cand.After(after) {
 				continue
+			}
+			if def.slot == petSlotLate {
+				// The late firing window (23:00–23:59) is the only chance for this
+				// day's late slot: if quietHours covers (part of) the window, the
+				// slot is abandoned for that day instead of firing after quiet ends.
+				if isInQuietHours(cand, cfg.QuietHours) || isInQuietHours(cand.Add(time.Hour), cfg.QuietHours) {
+					continue
+				}
 			}
 			slotDate := petBubbleSlotDateKey(def.slot, cand)
 			if s.state.LastFired[string(def.slot)] == slotDate {
@@ -519,22 +575,55 @@ func (s *petBubbleScheduler) nextUnfiredFixedWindowStartLocked(after time.Time) 
 				best = cand
 			}
 		}
+		if !best.IsZero() {
+			break
+		}
 	}
 	return best
 }
 
+// clampCandidateLocked moves a candidate forward until it is a time the
+// scheduler is allowed to fire at:
+//
+//  1. Hard rule, independent of quietHours: 00:00–01:59 is never a firing
+//     time (no late bubble, no day bubble). A candidate there is pushed to
+//     02:00, the start of the bubble day.
+//  2. quietHours: a candidate inside the user's quiet window is pushed to the
+//     end of that window.
+//  3. Fixed slots (morning / noon / late): if that slot occurrence already
+//     fired, move past its window. For the late slot the firing window ends at
+//     00:00 (not 02:00): once pushed past 23:59 by quietHours or an earlier
+//     candidate, that night's late slot is skipped and the candidate continues
+//     as a regular (unforced) candidate after 02:00 — it is never re-fired as
+//     a fixed late bubble.
 func (s *petBubbleScheduler) clampCandidateLocked(cand time.Time, cfg config.PetBubblesConfig) time.Time {
-	for range 4 {
+	for range 8 {
+		if cand.Hour() < petBubbleDayStartHour {
+			cand = nextBubbleDayStart(cand)
+			continue
+		}
 		if isInQuietHours(cand, cfg.QuietHours) {
-			cand = nextQuietHoursEnd(cand, cfg.QuietHours)
+			next := nextQuietHoursEnd(cand, cfg.QuietHours)
+			if !next.After(cand) {
+				break
+			}
+			cand = next
 			continue
 		}
 		slot := petBubbleSlotAt(cand)
-		if isFixedPetBubbleSlot(slot) && s.state.LastFired[string(slot)] == petBubbleSlotDateKey(slot, cand) {
-			end := fixedWindowEnd(slot, cand)
-			if end.After(cand) {
-				cand = end
-				continue
+		if isFixedPetBubbleSlot(slot) {
+			lapsed := s.state.LastFired[string(slot)] == petBubbleSlotDateKey(slot, cand)
+			if slot == petSlotLate && !lateWindowOpen(cand) {
+				// 00:00–02:00 of a fired late slot, or an abandoned 23:00 window
+				// that quietHours pushed past midnight.
+				lapsed = true
+			}
+			if lapsed {
+				end := fixedWindowEnd(slot, cand)
+				if end.After(cand) {
+					cand = end
+					continue
+				}
 			}
 		}
 		break
@@ -544,10 +633,12 @@ func (s *petBubbleScheduler) clampCandidateLocked(cand time.Time, cfg config.Pet
 
 func (s *petBubbleScheduler) computeNextWakeLocked(now time.Time, cfg config.PetBubblesConfig) time.Time {
 	if s.state.DayCount >= cfg.MaxPerDay {
-		return s.clampCandidateLocked(nextMidnight(now), cfg)
+		// Daily cap reached: the next bubble day starts at 02:00
+		// (nextBubbleDayStart), where DayCount rolls back to zero.
+		return s.clampCandidateLocked(nextBubbleDayStart(now), cfg)
 	}
 	cand := now.Add(s.randomInterval(cfg))
-	if nextWin := s.nextUnfiredFixedWindowStartLocked(now); !nextWin.IsZero() && nextWin.Before(cand) {
+	if nextWin := s.nextUnfiredFixedWindowStartLocked(now, cfg); !nextWin.IsZero() && nextWin.Before(cand) {
 		cand = nextWin
 	}
 	return s.clampCandidateLocked(cand, cfg)
@@ -563,12 +654,17 @@ func (s *petBubbleScheduler) scheduleInitialLocked() {
 	now := s.nowFn()
 	s.rollDayCountLocked(now)
 
+	// Hard rule: 00:00–01:59 never fires (startup, quiet disabled or not).
+	if now.Hour() < petBubbleDayStartHour {
+		s.armAtLocked(now, s.clampCandidateLocked(nextBubbleDayStart(now), cfg))
+		return
+	}
 	if isInQuietHours(now, cfg.QuietHours) {
 		s.armAtLocked(now, s.clampCandidateLocked(nextQuietHoursEnd(now, cfg.QuietHours), cfg))
 		return
 	}
 	if s.state.DayCount >= cfg.MaxPerDay {
-		s.armAtLocked(now, s.clampCandidateLocked(nextMidnight(now), cfg))
+		s.armAtLocked(now, s.clampCandidateLocked(nextBubbleDayStart(now), cfg))
 		return
 	}
 
@@ -583,7 +679,7 @@ func (s *petBubbleScheduler) scheduleInitialLocked() {
 	if s.state.NextAt != "" {
 		if saved, err := time.Parse(time.RFC3339, s.state.NextAt); err == nil && saved.After(now) {
 			maxAllowed := now.Add(time.Duration(cfg.IntervalMaxMinutes) * time.Minute)
-			nextWin := s.nextUnfiredFixedWindowStartLocked(now)
+			nextWin := s.nextUnfiredFixedWindowStartLocked(now, cfg)
 			if !saved.After(maxAllowed) && (nextWin.IsZero() || !saved.After(nextWin)) {
 				s.armAtLocked(now, s.clampCandidateLocked(saved, cfg))
 				return
@@ -617,10 +713,13 @@ func (s *petBubbleScheduler) onTimer(gen uint64) {
 	s.rollDayCountLocked(now)
 
 	switch {
+	case now.Hour() < petBubbleDayStartHour:
+		// Hard rule: 00:00–01:59 never fires, whatever quietHours says.
+		s.armAtLocked(now, s.clampCandidateLocked(nextBubbleDayStart(now), cfg))
 	case isInQuietHours(now, cfg.QuietHours):
 		s.armAtLocked(now, s.clampCandidateLocked(nextQuietHoursEnd(now, cfg.QuietHours), cfg))
 	case s.state.DayCount >= cfg.MaxPerDay:
-		s.armAtLocked(now, s.clampCandidateLocked(nextMidnight(now), cfg))
+		s.armAtLocked(now, s.clampCandidateLocked(nextBubbleDayStart(now), cfg))
 	case busy:
 		retryAt := s.clampCandidateLocked(now.Add(petBubbleBusyRetry), cfg)
 		s.armAtLocked(now, retryAt)

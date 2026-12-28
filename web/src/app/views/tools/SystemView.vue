@@ -518,7 +518,7 @@ onUnmounted(() => {
               </AmButton>
             </div>
             <p class="meta-sub num" style="margin-top: 8px; margin-bottom: 0">
-              今日已冒泡 {{ snapshot.capabilities.fun.petBubbles.firedToday ?? 0 }} / {{ snapshot.capabilities.fun.petBubbles.maxPerDay }} 次 · 通话/播报中自动延后 30 分钟
+              今日已冒泡 {{ snapshot.capabilities.fun.petBubbles.firedToday ?? 0 }} / {{ snapshot.capabilities.fun.petBubbles.maxPerDay }} 次（02:00 起算一天，00:00–02:00 不冒泡）· 通话/播报中自动延后 30 分钟
             </p>
           </template>
         </AmCard>

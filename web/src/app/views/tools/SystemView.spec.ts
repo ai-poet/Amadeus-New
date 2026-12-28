@@ -47,4 +47,11 @@ describe('SystemView 全局快捷键与趣味设置', () => {
     expect(script).not.toContain('bubbles');
     expect(template).not.toContain('bubbles');
   });
+
+  it('今日已冒泡按冒泡日（02:00 起算）展示，并说明 00:00–02:00 不冒泡', () => {
+    expect(template).toContain('今日已冒泡 {{ snapshot.capabilities.fun.petBubbles.firedToday ?? 0 }}');
+    expect(template).toContain('02:00 起算一天');
+    expect(template).toContain('00:00–02:00 不冒泡');
+    expect(template).toContain('通话/播报中自动延后 30 分钟');
+  });
 });
