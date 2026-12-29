@@ -115,6 +115,12 @@ const testing = ref(false);
 const testResult = ref<ProviderTestResult | null>(null);
 /** 被测试结果对应的草稿指纹：输入任意相关字段后旧结果立刻作废（P2 旧 banner 不清）。 */
 const testedDraftSig = ref('');
+/**
+ * 「测试当前连接」的结果标记（DEF-07）：runActiveTest 测的是已保存的当前档案，
+ * 不是草稿，所以 testedDraftSig 保持空串、由 activeTestedAt 单独标记这次结果有效，
+ * 直到用户再次测试、保存、切档案或关闭横幅。
+ */
+const activeTestedAt = ref(0);
 function draftSigOf(d: ProviderDraft): string {
   return JSON.stringify([
     d.kind,
@@ -127,12 +133,20 @@ function draftSigOf(d: ProviderDraft): string {
   ]);
 }
 const currentTestFresh = computed(
-  () => testResult.value !== null && testedDraftSig.value === draftSigOf(draft.value),
+  () =>
+    testResult.value !== null &&
+    (activeTestedAt.value > 0 || testedDraftSig.value === draftSigOf(draft.value)),
 );
-/** 最近一次“针对当前草稿”的测试：只有它才算数（旧结果不挡保存，但也不显示）。 */
+/** 最近一次“针对当前草稿 / 当前连接”的测试：只有它才算数（旧结果不挡保存，但也不显示）。 */
 const freshTestResult = computed<ProviderTestResult | null>(() =>
   currentTestFresh.value ? testResult.value : null,
 );
+/** 清掉测试结果与两种有效标记（换档案/保存/关闭横幅时调用）。 */
+function clearTestResult() {
+  testResult.value = null;
+  testedDraftSig.value = '';
+  activeTestedAt.value = 0;
+}
 const fetchedModels = ref<string[]>([]);
 const showApiKey = ref(false);
 const showTtsApiKey = ref(false);
@@ -757,8 +771,7 @@ function startNew(preset?: ProviderPreset) {
   editingExisting.value = false;
   editingMaskHint.value = '';
   editingTtsMaskHint.value = '';
-  testResult.value = null;
-  testedDraftSig.value = '';
+  clearTestResult();
   fetchedModels.value = [];
   showAdvanced.value = false;
   showApiKey.value = false;
@@ -840,8 +853,7 @@ function editProfile(p: ProviderProfileView, duplicate = false) {
   editingExisting.value = !duplicate;
   editingMaskHint.value = !duplicate && p.hasApiKey ? (p.apiKeyMasked || '已保存在系统钥匙串') : '';
   editingTtsMaskHint.value = !duplicate && p.hasTtsApiKey ? (p.ttsApiKeyMasked || '已保存在系统钥匙串') : '';
-  testResult.value = null;
-  testedDraftSig.value = '';
+  clearTestResult();
   fetchedModels.value = [];
   showAdvanced.value = false;
   showOtherProtocols.value = false;
@@ -925,24 +937,24 @@ function buildPayload(activate = false): ProviderDraft {
   return payload;
 }
 
-/** 测试当前连接：目标档案从草稿切换回“已保存档案”，旧草稿结果随之作废。 */
+/** 测试当前连接：测的是已保存档案，结果用 activeTestedAt 标记有效（DEF-07）。 */
 async function runActiveTest() {
   if (testing.value || !activeProfile.value) return;
   editing.value = false;
-  testResult.value = null;
-  testedDraftSig.value = '';
+  clearTestResult();
   await runTest({ id: activeProfile.value.id, name: activeProfile.value.name, kind: activeProfile.value.kind });
 }
 
 async function runTest(target?: ProviderDraft) {
   if (testing.value) return;
   testing.value = true;
-  testResult.value = null;
+  clearTestResult();
   const sig = target ? '' : draftSigOf(draft.value);
   try {
     const res = await testProvider(target ?? buildPayload(false));
     testResult.value = res;
     testedDraftSig.value = sig;
+    activeTestedAt.value = target ? Date.now() : 0;
     if (res.models && res.models.length > 0) {
       fetchedModels.value = res.models;
     }
@@ -955,19 +967,20 @@ async function runTest(target?: ProviderDraft) {
     const msg = e instanceof Error ? e.message : '连接测试失败';
     testResult.value = { ok: false, latencyMs: 0, message: msg };
     testedDraftSig.value = sig;
+    activeTestedAt.value = target ? Date.now() : 0;
     toast(msg, 'error', 4000);
   } finally {
     testing.value = false;
   }
 }
 
-/** 输入变化让旧测试结果过期。 */
+/** 输入变化让旧测试结果过期（只作废草稿测试结果；当前连接结果由 runActiveTest 单独标记）。 */
 watch(
   () => draftSigOf(draft.value),
   () => {
+    if (activeTestedAt.value > 0) return;
     if (testResult.value && testedDraftSig.value && testedDraftSig.value !== draftSigOf(draft.value)) {
-      testResult.value = null;
-      testedDraftSig.value = '';
+      clearTestResult();
     }
   },
 );
@@ -997,8 +1010,7 @@ async function onSave(andActivate: boolean) {
     activeMode.value = res.activeMode;
     profiles.value = res.profiles;
     // 保存成功后旧测试失效，同时记住新档案 id：再次保存/启用走同一条档案。
-    testResult.value = null;
-    testedDraftSig.value = '';
+    clearTestResult();
     draft.value.id = res.profile.id;
     if (res.profile.voiceClone) {
       draft.value.voiceClone = res.profile.voiceClone;
@@ -1109,7 +1121,7 @@ function kindIcon(kind: ProviderKind) {
 </script>
 
 <template>
-  <div class="page">
+  <div class="page" :class="{ 'page--editing': editing }">
     <AmStatusBar />
     <div class="page__body">
       <AmPageHeader title="连接与模型" eyebrow="Cloud · Local Models">
@@ -1134,7 +1146,7 @@ function kindIcon(kind: ProviderKind) {
         >
           <span>{{ freshTestResult.ok ? '✓' : '✕' }} {{ freshTestResult.message }}</span>
           <span v-if="freshTestResult.latencyMs > 0" class="num">{{ freshTestResult.latencyMs }}ms</span>
-          <button type="button" class="probe-banner__close" aria-label="关闭测试结果" @click="testResult = null">
+          <button type="button" class="probe-banner__close" aria-label="关闭测试结果" @click="clearTestResult()">
             <X :size="13" aria-hidden="true" />
           </button>
         </div>
@@ -1877,6 +1889,11 @@ function kindIcon(kind: ProviderKind) {
    底栏高度（65px + 阴影 + 余量）的滚动内边距，scrollIntoView / Tab 聚焦滚动都会把目标
    停在底栏上方，而不是滚进底栏下面。 */
 .page__body { scroll-padding-bottom: 96px; }
+/* DEF-08：编辑态下 sticky 底栏（bottom:0）贴的是 .page__body 的 padding 盒底边，
+   而 page__body 底部还有 20px(移动)/28px(桌面) 内边距，于是底栏下方漏出约 32px 的
+   滚动内容/页面底色。编辑态把底部内边距归零，让底栏与滚动区底边贴齐；
+   滚动目标的避让由 scroll-padding-bottom 继续保证。 */
+.page--editing .page__body { padding-bottom: 0; }
 
 .active-card__top {
   display: flex;

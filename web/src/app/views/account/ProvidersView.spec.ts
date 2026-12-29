@@ -317,3 +317,40 @@ describe('sticky 底栏不挡滚动目标（scroll-padding-bottom）', () => {
     expect(template).toContain('<div class="page__body">');
   });
 });
+
+describe('DEF-07 测试当前连接的结果顶部横幅', () => {
+  it('runActiveTest 的结果用独立 activeTestedAt 标记，currentTestFresh 不再要求 testedDraftSig 相等', () => {
+    const comp = script.match(/const currentTestFresh = computed\(\s*\(\) =>[\s\S]*?\n\);/)?.[0] ?? '';
+    expect(comp).not.toBe('');
+    expect(comp).toContain('activeTestedAt.value > 0 || testedDraftSig.value === draftSigOf(draft.value)');
+    expect(script).toContain('const activeTestedAt = ref(0);');
+
+    const activeFn = script.match(/async function runActiveTest\(\)\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+    expect(activeFn).toContain('clearTestResult();');
+    expect(activeFn).toContain('await runTest({ id: activeProfile.value.id');
+    // runTest 对 target 目标（已保存档案）打上 activeTestedAt。
+    expect(script).toContain('activeTestedAt.value = target ? Date.now() : 0;');
+  });
+
+  it('草稿输入变化只作废草稿结果，不影响当前连接结果；关横幅/保存/换档案都会清标记', () => {
+    const watchBlock = script.match(/watch\(\s*\(\) => draftSigOf\(draft\.value\),[\s\S]*?\n\);/)?.[0] ?? '';
+    expect(watchBlock).toContain('if (activeTestedAt.value > 0) return;');
+    const clear = script.match(/function clearTestResult\(\)\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+    expect(clear).toContain('testResult.value = null;');
+    expect(clear).toContain("testedDraftSig.value = '';");
+    expect(clear).toContain('activeTestedAt.value = 0;');
+    expect(template).toContain('@click="clearTestResult()"');
+    expect(template).toContain('v-if="freshTestResult && !editing"');
+    expect(template).toContain('class="probe-banner probe-banner--top"');
+  });
+});
+
+describe('DEF-08 编辑态 sticky 底栏与滚动区底边贴齐', () => {
+  it('编辑时 page 加 page--editing，page__body 底部内边距归零', () => {
+    expect(template).toContain('<div class="page" :class="{ \'page--editing\': editing }">');
+    const style = sfc.split('<style scoped>')[1] ?? '';
+    expect(style).toMatch(/\.page--editing \.page__body\s*\{\s*padding-bottom:\s*0;\s*\}/);
+    // 原有 scroll-padding-bottom 仍保留（滚动目标避让底栏）
+    expect(style).toMatch(/\.page__body\s*\{[^}]*scroll-padding-bottom:\s*96px/);
+  });
+});

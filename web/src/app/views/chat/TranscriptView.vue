@@ -7,7 +7,7 @@ import faceImg from '@/app/assets/ui/avatar-kurisu.webp';
 import ImageLightbox from '@/app/components/chat/ImageLightbox.vue';
 import RineBubble from '@/app/components/chat/RineBubble.vue';
 import { useAsyncResource } from '@/app/composables/useAsyncResource';
-import { timeOf } from '@/app/platform/format';
+import { parseServerTime, timeOf } from '@/app/platform/format';
 import { toHistoryMessages, type HistoryMessage } from '@/app/services/chat/historyMapping';
 import { useAmAuthStore } from '@/app/stores/auth';
 import { useAmDeviceStore } from '@/app/stores/device';
@@ -44,8 +44,15 @@ watch(loading, async (v) => {
   scroller.value?.scrollTo({ top: scroller.value.scrollHeight });
 });
 
-/** 消息的「天」，防御坏数据：抽不出日期就归入前一段，不插分隔行 */
-function dayOf(d: string | null | undefined): string {
+/**
+ * 消息的「天」（本地时区，DEF-06）。云端 createdAt 是 UTC，跨零点时必须先换算再分组，
+ * 否则分隔行与气泡上的本地钟点对不上。防御坏数据：抽不出日期就归入前一段，不插分隔行。
+ */
+function localDayKey(d: string | null | undefined): string {
+  const parsed = parseServerTime(d);
+  if (parsed) {
+    return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`;
+  }
   return d?.match(/^\d{4}-\d{2}-\d{2}/)?.[0] ?? '';
 }
 
@@ -61,9 +68,9 @@ const rows = computed<Row[]>(() => {
   const out: Row[] = [];
   let prevDay = '';
   toHistoryMessages(items.value).forEach((item, i) => {
-    // 沿用服务端的日期和钟点，避免时区转换改变跨天分隔。
+    // 日期分隔与钟点统一按本地时区换算（云端 UTC → 本地），与 /history 一致。
     const createdAt = items.value[i].createdAt;
-    const day = dayOf(createdAt);
+    const day = localDayKey(createdAt);
     if (day && day !== prevDay) {
       out.push({ type: 'sep', key: `sep-${day}`, label: fmtDay(day) });
       prevDay = day;

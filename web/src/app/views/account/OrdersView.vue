@@ -14,6 +14,7 @@ import {
 } from '@/app/components/am';
 import { formatOrderAmount } from '@/app/services/account/format';
 import { useAsyncResource } from '@/app/composables/useAsyncResource';
+import { localDateTimeMinuteOf } from '@/app/platform/format';
 import { unwrapPaged } from '@/app/platform/http';
 import { normalizeOrderStatus } from '@/app/services/account/orderStatus';
 import type { Order } from '@/app/types/domain';
@@ -26,9 +27,9 @@ function statusOf(o: Order) {
   return normalizeOrderStatus(o.status);
 }
 
+// 云端 createDate 是 UTC 串，按本地时区显示（DEF-06）
 function fmt(d?: string | null): string {
-  if (!d) return '';
-  return d.replace('T', ' ').slice(0, 16);
+  return d ? localDateTimeMinuteOf(d) : '';
 }
 
 const { loading, error, load, refresh } = useAsyncResource(async () => {

@@ -7,6 +7,7 @@ import {
 } from '@/app/components/am';
 import { useOrderWatch } from '@/app/composables/useOrderWatch';
 import { toast } from '@/app/platform/feedback';
+import { localDateTimeOf } from '@/app/platform/format';
 import { openPaymentWindow } from '@/app/platform/paymentWindow';
 import { formatCreditMagnitude, formatOrderAmount } from '@/app/services/account/format';
 import { formatShippingAddress, parseOrderMetadata } from '@/app/services/account/orderDetail';
@@ -29,8 +30,9 @@ const status = computed(() => normalizeOrderStatus(detail.value?.status));
 const metadata = computed(() => parseOrderMetadata(detail.value ?? {}));
 const address = computed(() => formatShippingAddress(detail.value?.shippingAddress));
 
+// 云端时间是 UTC 串，按本地时区显示（DEF-06）
 function dateText(date?: string | null) {
-  return date ? date.replace('T', ' ').slice(0, 19) : '—';
+  return date ? localDateTimeOf(date) : '—';
 }
 
 const payment = useOrderWatch((outcome) => {

@@ -114,8 +114,9 @@ onUnmounted(() => {
     :class="{ 'pull--anim': !dragging }"
     :style="{ transform: `translateY(${offset}px)` }"
   >
-    <!-- 指示条挂在内容上方，随内容一起被拉下来才露出 -->
-    <div class="pull__hint" aria-hidden="true">
+    <!-- 指示条挂在内容上方，随内容一起被拉下来才露出（DEF-09：静止时 opacity:0，
+         桌面端即使滚到顶也不显示「下拉刷新」） -->
+    <div class="pull__hint" :class="{ 'pull__hint--show': offset > 0 || refreshing }" aria-hidden="true">
       <i class="pull__line" :style="{ width: `${Math.min(offset / THRESHOLD, 1) * 42}%` }" />
       <span class="pull__text">
         {{ refreshing ? '正在同步…' : offset >= THRESHOLD ? '松手刷新' : '下拉刷新' }}
@@ -146,6 +147,19 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   pointer-events: none;
+  /* 静止状态完全透明：原先只是被 top:-34px 推到内容上方，而 .page__body 顶部
+     有 24/32px 内边距，桌面端静止时一直漏出「下拉刷新」（DEF-09）。 */
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--t-fast) ease-out;
+}
+.pull__hint--show {
+  opacity: 1;
+  visibility: visible;
+}
+/* 桌面端（精确指针）不提供下拉手势，彻底不显示提示条 */
+@media (hover: hover) and (pointer: fine) {
+  .pull__hint { display: none; }
 }
 
 /* 金色指示线随下拉进度伸长，到阈值时拉满 —— 不用图标也能读出「快到了」 */

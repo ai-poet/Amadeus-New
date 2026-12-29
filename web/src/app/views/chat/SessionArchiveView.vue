@@ -13,7 +13,7 @@ import {
   AmStatusBar,
 } from '@/app/components/am';
 import { useAsyncResource } from '@/app/composables/useAsyncResource';
-import { timeOf } from '@/app/platform/format';
+import { parseServerTime, timeOf } from '@/app/platform/format';
 import { unwrapPaged } from '@/app/platform/http';
 import { listLocalSessions, type LocalSessionSummary } from '@/app/services/memory/sessionLog';
 import { useAmDeviceStore } from '@/app/stores/device';
@@ -85,8 +85,9 @@ function titleOf(s: ChatSession): string {
 function dayLabel(d: string | null | undefined): string {
   // 服务端可能给 null：一条脏数据不能让整个 grouped computed 抛错白屏
   if (!d) return '未知时间';
-  const t = new Date(d.replace(' ', 'T'));
-  if (Number.isNaN(t.getTime())) return '未知时间';
+  // 云端 createdAt 是 UTC 无时区串，按本地时区换算后再算「今天/昨天」（DEF-06）
+  const t = parseServerTime(d);
+  if (!t || Number.isNaN(t.getTime())) return '未知时间';
   const today = new Date();
   const diff = Math.floor((today.setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / 86_400_000);
   if (diff <= 0) return '今天';

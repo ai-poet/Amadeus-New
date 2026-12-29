@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { Phone, X } from 'lucide-vue-next';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { AmLogo, AmStatusBar } from '@/app/components/am';
@@ -105,16 +104,15 @@ function dismiss() {
 
     <!--
       原版那两枚辉光胶囊键。素材自带常态/按下两张，按下时换图 ——
-      CSS 模拟不出那圈橙色外溢的辉光。
+      CSS 模拟不出那圈橙色外溢的辉光。贴图里已烘焙 CANCEL / CONNECT 英文，
+      所以按钮内容只留无障碍标签（aria-label），不再叠一层中文（DEF-05）。
     -->
     <div class="call__actions">
-      <button class="call__pill call__pill--cancel" @click="dismiss">
-        <X :size="16" aria-hidden="true" />
-        <span>稍后</span>
+      <button type="button" class="call__pill call__pill--cancel" aria-label="稍后，挂断来电" @click="dismiss">
+        <span class="sr-only">稍后</span>
       </button>
-      <button class="call__pill call__pill--connect" @click="accept">
-        <Phone :size="16" aria-hidden="true" />
-        <span>接通</span>
+      <button type="button" class="call__pill call__pill--connect" aria-label="接通通话" @click="accept">
+        <span class="sr-only">接通</span>
       </button>
     </div>
   </div>
@@ -208,31 +206,51 @@ function dismiss() {
   text-wrap: pretty;
 }
 
+/**
+ * 动作区限宽居中：手机上两枚胶囊各占一半；桌面宽屏（1280 宽）不再把
+ * 440×100 的贴图按钮拉成 500px 宽，也不允许贴图与文字叠两层（DEF-05）。
+ */
 .call__actions {
   position: relative;
   display: flex;
+  justify-content: center;
   gap: 12px;
+  width: 100%;
+  max-width: 420px;
+  margin: 0 auto;
   padding: 0 34px 34px;
+  box-sizing: border-box;
 }
 
 /**
  * 原版的辉光胶囊键。背景图是 440×100 的九宫格式贴图，
- * 用 100% 100% 拉伸即可 —— 两端的圆头随宽度等比变形在这个比例下看不出来。
+ * 贴图本身带 2.27:1 比例与烘焙的英文，按原比例定尺、不随容器拉伸。
  */
 .call__pill {
-  flex: 1;
-  height: 52px;
+  flex: 0 1 198px;
+  max-width: 198px;
+  min-width: 0;
+  aspect-ratio: 440 / 100;
+  height: auto;
+  max-height: 52px;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: var(--ls-btn);
   background-size: 100% 100%;
   background-repeat: no-repeat;
   transition: filter 0.1s ease;
+}
+
+.call__pill .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .call__pill--connect {
