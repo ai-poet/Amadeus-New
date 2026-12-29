@@ -2039,51 +2039,76 @@ function cancelLonerPress(e?: PointerEvent) {
 }
 .stage__hand-dot {
   position: absolute;
-  width: 44px;
-  height: 44px;
+  width: 76px;
+  height: 76px;
   border-radius: 50%;
   transform: translate(-50%, -50%);
-  background: radial-gradient(
-    circle,
-    rgba(255, 248, 220, 0.94) 0%,
-    rgba(255, 215, 0, 0.48) 32%,
-    rgba(255, 190, 48, 0.16) 60%,
-    rgba(255, 190, 48, 0) 76%
-  );
-  box-shadow: 0 0 18px rgba(255, 215, 0, 0.32);
-  transition: left 0.06s linear, top 0.06s linear, transform 0.16s ease-out, box-shadow 0.16s ease-out;
+  /* 美工贴纸 touch-ripple（160×160 @2x，逻辑 80×80）：柔光核心 + 暖色光晕 + 两圈波纹 */
+  background: url('/stickers/hand/touch-ripple.png') center / contain no-repeat;
+  filter: drop-shadow(0 0 6px rgba(255, 215, 0, 0.32));
+  transition: left 0.06s linear, top 0.06s linear, transform 0.16s ease-out, filter 0.16s ease-out;
   will-change: left, top, transform;
 }
 .stage__hand-dot--inside {
   transform: translate(-50%, -50%) scale(1.16);
-  box-shadow: 0 0 26px rgba(255, 215, 0, 0.56);
+  filter: drop-shadow(0 0 12px rgba(255, 215, 0, 0.62));
 }
 .stage__hand-dot--pinching {
   transform: translate(-50%, -50%) scale(0.84);
-  background: radial-gradient(
-    circle,
-    rgba(255, 236, 228, 0.96) 0%,
-    rgba(255, 128, 96, 0.58) 38%,
-    rgba(255, 120, 90, 0.16) 64%,
-    rgba(255, 120, 90, 0) 78%
-  );
-  box-shadow: 0 0 22px rgba(255, 120, 90, 0.58);
+  filter: hue-rotate(-28deg) saturate(1.35) drop-shadow(0 0 10px rgba(255, 120, 90, 0.6));
 }
 .stage__hand-ripple {
   position: absolute;
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  border: 1.5px solid rgba(255, 220, 96, 0.85);
-  transform: translate(-50%, -50%) scale(0.6);
-  animation: hand-ripple 0.6s ease-out forwards;
+  width: 52px;
+  height: 52px;
+  transform: translate(-50%, -50%);
+  background: url('/stickers/hand/heart.png') center / contain no-repeat;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.35));
+  animation: hand-heart-float 0.95s ease-out forwards;
+  will-change: transform, opacity;
 }
 .stage__hand-ripple--poke {
-  border-color: rgba(255, 126, 98, 0.9);
+  width: 48px;
+  height: 48px;
+  background: url('/stickers/hand/anger.png') center / contain no-repeat;
+  animation: hand-anger-pop 0.8s cubic-bezier(0.2, 0.9, 0.3, 1.1) forwards;
 }
-@keyframes hand-ripple {
-  to {
-    transform: translate(-50%, -50%) scale(2.8);
+.stage__hand-ripple--stroke {
+  width: 46px;
+  height: 46px;
+  background: url('/stickers/hand/heart.png') center / contain no-repeat;
+  opacity: 0.9;
+  animation: hand-heart-float 0.95s ease-out forwards;
+}
+@keyframes hand-heart-float {
+  0% {
+    transform: translate(-50%, -50%) scale(0.5);
+    opacity: 0;
+  }
+  18% {
+    transform: translate(-50%, -62%) scale(1.05);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, -170%) scale(0.9) rotate(-8deg);
+    opacity: 0;
+  }
+}
+@keyframes hand-anger-pop {
+  0% {
+    transform: translate(-50%, -50%) scale(0.4);
+    opacity: 0;
+  }
+  25% {
+    transform: translate(-50%, -58%) scale(1.18);
+    opacity: 1;
+  }
+  60% {
+    transform: translate(-50%, -58%) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, -72%) scale(0.86);
     opacity: 0;
   }
 }
