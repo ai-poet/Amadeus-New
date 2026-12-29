@@ -134,6 +134,22 @@ export function parseJsonPreservingBigInts<T = unknown>(raw: string): T {
   return JSON.parse(sanitizeBigIntJson(raw)) as T;
 }
 
+/** 从非 2xx 响应体里提取服务端给出的真实错误文案（DEF-02）。 */
+function extractErrorDetail(payload: unknown): string {
+  if (!payload || typeof payload !== 'object') return '';
+  const obj = payload as Record<string, unknown>;
+  for (const key of ['msg', 'message', 'error', 'detail']) {
+    const v = obj[key];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+  }
+  const nested = obj.error;
+  if (nested && typeof nested === 'object') {
+    const m = (nested as Record<string, unknown>).message;
+    if (typeof m === 'string' && m.trim()) return m.trim();
+  }
+  return '';
+}
+
 export function getBaseUrl(): string {
   // 默认走同源相对路径 `/xiaozhi`（由本地 appserver 或 Vite 代理转发），可通过环境变量覆写。
   if (import.meta.env.DEV) return '/xiaozhi';
@@ -209,7 +225,19 @@ async function request<T>(
   // 不遵守这套约定 —— 不看 raw.ok 会把一页 HTML 当 blob 塞给调用方
   if (!raw.ok) {
     if (raw.status === 401) onUnauthorized();
-    const message = `服务暂时不可用（${raw.status}）`;
+    // 网关/代理层的 502/503 若返回 JSON 信封，把真实 msg 透出来，
+    // 而不是一律展示「服务暂时不可用（502）」（DEF-02）。
+    let detail = '';
+    const errType = (raw.headers.get('content-type') ?? '').toLowerCase();
+    if (errType.includes('json')) {
+      try {
+        detail = extractErrorDetail(await raw.json());
+      } catch {
+        detail = '';
+      }
+    }
+    const fallback = `服务暂时不可用（${raw.status}）`;
+    const message = detail ? `${fallback}：${detail}` : fallback;
     if (!options.silent) reportError(message);
     throw new ApiError(raw.status, message, path);
   }

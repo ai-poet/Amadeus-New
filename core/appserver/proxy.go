@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -272,16 +273,27 @@ func (h *Handler) handleCloudHTTP(w http.ResponseWriter, r *http.Request, sub st
 			// Avoid leaking loopback Origin/Referer headers to upstream cloud APIs.
 			pr.Out.Header.Del("Origin")
 			pr.Out.Header.Del("Referer")
+			// Buffer small POST/PUT bodies so a reset idle connection can be replayed once.
+			replayableCloudBody(pr.Out)
 		},
 		// Cloud JSON carries 64-bit Snowflake ids; stringify oversized integer
 		// literals before the WebView's JSON.parse can truncate them (DEF-01).
 		ModifyResponse: func(resp *http.Response) error {
 			return sanitizeCloudResponse(resp)
 		},
-		ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, pErr error) {
+		ErrorHandler: func(rw http.ResponseWriter, outgoing *http.Request, pErr error) {
 			if errors.Is(pErr, context.Canceled) {
 				return
 			}
+			// Keep the real upstream failure in the desktop log so a 502 can be
+			// diagnosed (the by-design envelope hides transport details).
+			method, path := "", ""
+			if outgoing != nil {
+				method, path = outgoing.Method, outgoing.URL.Path
+			} else if r != nil {
+				method, path = r.Method, r.URL.Path
+			}
+			log.Printf("amadeus appserver: 云端代理失败 %s %s: %v", method, path, pErr)
 			rw.Header().Set("Content-Type", "application/json; charset=utf-8")
 			rw.Header().Set("Cache-Control", "no-store")
 			rw.WriteHeader(http.StatusBadGateway)
@@ -292,10 +304,23 @@ func (h *Handler) handleCloudHTTP(w http.ResponseWriter, r *http.Request, sub st
 			})
 		},
 	}
-	if h.opts.CloudHTTPTransport != nil {
-		proxy.Transport = h.opts.CloudHTTPTransport
+	// Custom transport: bounded dial/TLS/header timeouts + shorter idle
+	// lifetime + retry once on connection reset. Tests may inject their own.
+	rt := h.opts.CloudHTTPTransport
+	if rt == nil {
+		rt = h.cloudHTTPTransport()
 	}
+	proxy.Transport = newCloudProxyRetryTransport(rt)
 	proxy.ServeHTTP(w, r)
+}
+
+// cloudHTTPTransport lazily builds (and caches) the dedicated cloud proxy
+// transport for this handler.
+func (h *Handler) cloudHTTPTransport() http.RoundTripper {
+	h.transportOnce.Do(func() {
+		h.transport = NewCloudHTTPTransport()
+	})
+	return h.transport
 }
 
 type wsProxyConn struct {

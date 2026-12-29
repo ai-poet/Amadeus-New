@@ -206,8 +206,29 @@ func retryableDialError(ctx context.Context, err error, resp *http.Response) boo
 		errors.Is(err, syscall.ETIMEDOUT) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) {
 		return true
 	}
-	msg := strings.ToLower(err.Error())
-	for _, hint := range []string{"lookup", "no such host", "timeout", "connection refused", "connection reset", "network is unreachable"} {
+	return retryableDialMessage(err.Error())
+}
+
+// retryableDialMessage 判断拨号错误文案是否属于可重试的瞬时错误。
+// 除 Unix 的 errno 外，Windows 套接字经 net.OpError/syscall.Errno 输出的是
+// 本地化前的系统消息："wsarecv: ..." / "connectex: No connection could be
+// made because the target machine actively refused it."（WSAECONNREFUSED）、
+// "forcibly closed by the remote host"（WSAECONNRESET）、"connection attempt
+// failed"（WSAETIMEDOUT）等，Linux 上 errors.Is(err, syscall.ECONNREFUSED)
+// 的分支永远命中不了，需要按文案兜底；在 Windows 构建里这些 errno 与
+// WSAECONNREFUSED/WSAECONNRESET/WSAETIMEDOUT 是同一组常量，errors.Is 分支同样生效。
+func retryableDialMessage(raw string) bool {
+	msg := strings.ToLower(raw)
+	for _, hint := range []string{
+		"lookup", "no such host",
+		"timeout",
+		"connection refused",
+		"actively refused it",
+		"connection reset",
+		"forcibly closed",
+		"network is unreachable",
+		"wsarecv", "wsaconnect", "wsaetimedout", "wsaeconnrefused", "wsaeconnreset",
+	} {
 		if strings.Contains(msg, hint) {
 			return true
 		}

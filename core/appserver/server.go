@@ -161,6 +161,10 @@ type Handler struct {
 	conns      map[*wsClient]struct{}
 	proxyConns map[*wsProxyConn]struct{}
 	closed     bool
+
+	// Dedicated transport for the cloud HTTP proxy (see cloudHTTPTransport).
+	transportOnce sync.Once
+	transport     http.RoundTripper
 }
 
 // NewHandler builds the HTTP/WS handler without binding a TCP port.

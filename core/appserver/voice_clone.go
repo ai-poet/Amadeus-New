@@ -93,6 +93,12 @@ type voiceCloneManager struct {
 	applyHook func(profileID, name, voiceID, targetModel, region string, create bool) (config.ProviderProfileView, error)
 	// pollHook replaces CloneClient.PollVoice (tests).
 	pollHook voiceClonePollHook
+	// deleteVerifyDelays are the waits between the follow-up query_voice
+	// checks after a successful delete_voice. DashScope's customization API is
+	// eventually consistent: a voice deleted just now keeps answering OK for
+	// a short window, so the first query cannot be trusted on its own.
+	// Tests shorten these to avoid sleeping seconds.
+	deleteVerifyDelays []time.Duration
 }
 
 func newVoiceCloneManager() *voiceCloneManager {
@@ -102,7 +108,22 @@ func newVoiceCloneManager() *voiceCloneManager {
 		newClient: func(cfg map[string]any) *qwenaudio.CloneClient {
 			return qwenaudio.NewCloneClientFromConfig(cfg)
 		},
+		deleteVerifyDelays: defaultDeleteVerifyDelays(),
 	}
+}
+
+// defaultDeleteVerifyDelays is the retry schedule of the post-delete
+// verification query: 300ms/600ms/900ms (3 retries, 1.8s total wait).
+func defaultDeleteVerifyDelays() []time.Duration {
+	return []time.Duration{300 * time.Millisecond, 600 * time.Millisecond, 900 * time.Millisecond}
+}
+
+// deleteVerifyWait returns the configured verification retry schedule.
+func (m *voiceCloneManager) deleteVerifyWait() []time.Duration {
+	if m == nil || len(m.deleteVerifyDelays) == 0 {
+		return defaultDeleteVerifyDelays()
+	}
+	return m.deleteVerifyDelays
 }
 
 // Voices returns the handler's voice-clone job manager (tests inspect jobs).
@@ -859,9 +880,12 @@ func (h *Handler) deleteDraftClonedVoice(w http.ResponseWriter, r *http.Request,
 // id does not find is resolved through list_voice(prefix) → voice_id and the
 // delete is retried before the voice is reported as already gone.
 //
-// After a successful delete_voice the voice is queried once more: a voice
-// that still answers with a status was not actually removed, and that is
-// reported as an error instead of a false "已删除".
+// After a successful delete_voice the voice is queried again: a voice that
+// still answers with a status was not actually removed, and that is reported
+// as an error instead of a false "已删除". DashScope is eventually consistent
+// — a just-deleted voice may keep answering OK briefly — so a still-OK query
+// is retried (300ms/600ms/900ms, 3 retries) before the delete is declared
+// failed; only a voice that is still queryable after the last wait is an 502.
 func (h *Handler) deleteVoiceUpstream(ctx context.Context, client *qwenaudio.CloneClient, remembered *config.VoiceCloneInfo, voiceID string) (string, error) {
 	trimmed := strings.TrimSpace(voiceID)
 	targetModel := client.TargetModel()
@@ -909,16 +933,30 @@ func (h *Handler) deleteVoiceUpstream(ctx context.Context, client *qwenaudio.Clo
 		}
 		return fullID, deleteErr
 	}
-	// Verify: the voice must no longer be queryable.
-	status, qerr := client.QueryVoice(ctx, fullID)
-	if qerr == nil {
-		return fullID, fmt.Errorf("千问账号侧删除音色未生效：delete_voice 返回成功，但该音色仍可查询（状态 %q）", strings.TrimSpace(status))
+	// Verify: the voice must no longer be queryable. A still-OK answer right
+	// after delete_voice is usually the eventual-consistency window, not a
+	// failed delete, so retry the query a few times before giving up.
+	delays := h.Voices().deleteVerifyWait()
+	for attempt := 0; ; attempt++ {
+		status, qerr := client.QueryVoice(ctx, fullID)
+		if qerr != nil {
+			if isNotFoundCloneError(qerr) || ctx.Err() != nil {
+				return fullID, nil
+			}
+			// A transient query error after a successful delete is not a failure.
+			return fullID, nil
+		}
+		if attempt >= len(delays) {
+			return fullID, fmt.Errorf("千问账号侧删除音色未生效：delete_voice 返回成功，但该音色仍可查询（状态 %q）", strings.TrimSpace(status))
+		}
+		timer := time.NewTimer(delays[attempt])
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fullID, nil
+		case <-timer.C:
+		}
 	}
-	if isNotFoundCloneError(qerr) || ctx.Err() != nil {
-		return fullID, nil
-	}
-	// A transient query error after a successful delete is not a failure.
-	return fullID, nil
 }
 
 // isFullCloneVoiceID reports whether voiceID already starts with the

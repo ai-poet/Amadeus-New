@@ -167,6 +167,11 @@ func TestRetryableDialError(t *testing.T) {
 		syscall.ECONNREFUSED, syscall.ECONNRESET, syscall.ETIMEDOUT, syscall.EHOSTUNREACH, syscall.ENETUNREACH,
 		errors.New("lookup"), errors.New("no such host"), errors.New("i/o timeout"), errors.New("TLS handshake timeout"),
 		errors.New("connection refused"), errors.New("connection reset"), errors.New("network is unreachable"),
+		// Windows（WSAECONNREFUSED/WSAECONNRESET/WSAETIMEDOUT）文案
+		errors.New("dial tcp 10.0.0.5:443: connectex: No connection could be made because the target machine actively refused it."),
+		errors.New("read tcp 127.0.0.1:5000->10.0.0.5:443: wsarecv: An existing connection was forcibly closed by the remote host."),
+		errors.New("dial tcp 10.0.0.5:443: i/o timeout"),
+		errors.New("dial tcp: lookup maas.qianwenaiapi.com: no such host"),
 	} {
 		if !retryableDialError(ctx, fmt.Errorf("dial: %w", err), nil) {
 			t.Errorf("应重试: %v", err)
@@ -179,6 +184,71 @@ func TestRetryableDialError(t *testing.T) {
 		retryableDialError(ctx, errors.New("invalid certificate"), nil) {
 		t.Fatal("已取消、已过期或不可恢复的错误不应重试")
 	}
+}
+
+// TestRetryableDialErrorWindowsMessages 单独覆盖 Windows 套接字错误文案：
+// 在 Linux 上 errors.Is(err, syscall.ECONNREFUSED) 分支不会命中，必须靠文案判定。
+func TestRetryableDialErrorWindowsMessages(t *testing.T) {
+	ctx := context.Background()
+	retryable := []string{
+		"dial tcp 192.168.1.20:443: connectex: No connection could be made because the target machine actively refused it.",
+		"wsarecv: An existing connection was forcibly closed by the remote host.",
+		"wsaconnect: connection attempt failed",
+		"dial tcp: WSAECONNREFUSED",
+	}
+	for _, msg := range retryable {
+		if !retryableDialMessage(msg) || !retryableDialError(ctx, errors.New(msg), nil) {
+			t.Errorf("应重试: %q", msg)
+		}
+	}
+	notRetryable := []string{
+		"x509: certificate signed by unknown authority",
+		"tls: failed to verify certificate: x509: certificate has expired",
+		"dial tcp: missing address",
+	}
+	for _, msg := range notRetryable {
+		if retryableDialMessage(msg) || retryableDialError(ctx, errors.New(msg), nil) {
+			t.Errorf("不应重试: %q", msg)
+		}
+	}
+}
+
+// TestOmniSessionStartRetriesRefusedDial 模拟 Windows 上 WebSocket 握手的
+// connectex "actively refused it" 错误：第 1 次被拒，第 2 次建连成功。
+func TestOmniSessionStartRetriesRefusedDial(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var upgrader websocket.Upgrader
+		conn, err := upgrader.Upgrade(w, req, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		_, _, _ = conn.ReadMessage()
+	}))
+	defer server.Close()
+
+	var r dialRecorder
+	policy := &DialRetryPolicy{
+		Sleep: r.sleep,
+		DialOnce: func(ctx context.Context, d *websocket.Dialer, target string, h http.Header) (*websocket.Conn, *http.Response, error) {
+			r.attempts++
+			if r.attempts == 1 {
+				return nil, nil, errors.New("dial tcp 10.0.0.5:443: connectex: No connection could be made because the target machine actively refused it.")
+			}
+			return d.DialContext(ctx, target, h)
+		},
+	}
+	client, err := Dial(context.Background(), ClientConfig{
+		URL: "ws" + strings.TrimPrefix(server.URL, "http"), Retry: policy,
+	})
+	if err != nil || client == nil {
+		t.Fatalf("Windows 拒绝连接文案应重试并成功: %v", err)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r.check(t, 2, 200*time.Millisecond)
 }
 
 func TestOmniDialRetryStopsOnSleepError(t *testing.T) {

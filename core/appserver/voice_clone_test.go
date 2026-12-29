@@ -47,6 +47,9 @@ type fakeQwenCloneServer struct {
 	listVoiceIDs []string
 	// voices holds the full ids that exist upstream → their status.
 	voices map[string]string
+	// staleQueryCount keeps a deleted voice answering OK for N more
+	// query_voice calls (emulates DashScope's eventual consistency window).
+	staleQueryCount map[string]int
 }
 
 func (f *fakeQwenCloneServer) seedVoice(id, status string) {
@@ -104,6 +107,9 @@ func newFakeQwenCloneServer(t *testing.T) *fakeQwenCloneServer {
 				return
 			}
 			delete(f.voices, voiceID)
+			if f.staleQueryCount[voiceID] <= 0 {
+				delete(f.staleQueryCount, voiceID)
+			}
 			f.mu.Unlock()
 			_, _ = w.Write([]byte(`{"output":{}}`))
 			return
@@ -127,6 +133,11 @@ func newFakeQwenCloneServer(t *testing.T) *fakeQwenCloneServer {
 			statusList := append([]string(nil), f.queryStatus...)
 			errCode := f.queryErrCode
 			_, known := f.voices[voiceID]
+			if !known && f.staleQueryCount[voiceID] > 0 {
+				// Eventual consistency: just-deleted voice still answers OK.
+				f.staleQueryCount[voiceID]--
+				known = true
+			}
 			f.mu.Unlock()
 			if errCode != 0 {
 				w.WriteHeader(errCode)
@@ -926,6 +937,127 @@ func TestVoiceCloneDeleteNotVerified(t *testing.T) {
 	}
 	if !e.qwen.hasVoice(voiceID) {
 		t.Fatal("fake delete should have left the voice in the store")
+	}
+}
+
+// TestVoiceCloneDeleteEventualConsistencyRetry: DashScope's delete_voice
+// answers 200 while query_voice keeps returning OK for a short window. The
+// verification query must retry (300ms/600ms/900ms) instead of reporting a
+// false 502; a voice still queryable after the last retry is still an error.
+func TestVoiceCloneDeleteEventualConsistencyRetry(t *testing.T) {
+	t.Run("stale query clears within retries", func(t *testing.T) {
+		e := newVoiceCloneTestEnv(t)
+		e.h.Voices().deleteVerifyDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+		const voiceID = "qwen-audio-3.1-tts-plus-alice-20261227-xyz"
+		view, err := e.mgr.Upsert(config.ProviderProfile{Kind: config.ProviderRealtimeQwen, Name: "千问（Qwen）", APIKey: "sk-ws-clone-eventual-0001"}, config.UpsertOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.mgr.ApplyVoiceClone(view.ID, "alice", voiceID, config.QwenAudioCloneTTSModel, "beijing", false); err != nil {
+			t.Fatal(err)
+		}
+		e.qwen.seedVoice(voiceID, "OK")
+		// First two query_voice calls after the delete still answer OK.
+		e.qwen.mu.Lock()
+		e.qwen.staleQueryCount = map[string]int{voiceID: 2}
+		e.qwen.mu.Unlock()
+
+		rec, parsed := e.do(http.MethodPost, "/api/system/voice-clone/x/delete", map[string]any{"profileId": view.ID, "voiceId": voiceID}, e.token)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("delete with stale queries = %d %s, want 200", rec.Code, rec.Body.String())
+		}
+		if parsed["msg"] != "" {
+			t.Fatalf("msg = %v, want empty", parsed["msg"])
+		}
+		// delete_voice + 3 query_voice (2 stale OK, 1 ResourceNotExist).
+		e.qwen.mu.Lock()
+		var actions []string
+		for _, b := range e.qwen.bodies {
+			if in, _ := b["input"].(map[string]any); in != nil {
+				if a, _ := in["action"].(string); a == "query_voice" || a == "delete_voice" {
+					actions = append(actions, a)
+				}
+			}
+		}
+		e.qwen.mu.Unlock()
+		want := []string{"delete_voice", "query_voice", "query_voice", "query_voice"}
+		if fmt.Sprint(actions) != fmt.Sprint(want) {
+			t.Fatalf("upstream actions = %v, want %v", actions, want)
+		}
+		if got, _ := e.mgr.GetResolved(view.ID); got.VoiceClone != nil {
+			t.Fatalf("local clone not cleaned: %+v", got)
+		}
+	})
+
+	t.Run("still queryable after all retries is 502", func(t *testing.T) {
+		e := newVoiceCloneTestEnv(t)
+		e.h.Voices().deleteVerifyDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+		const voiceID = "qwen-audio-3.1-tts-plus-alice-20261227-xyz"
+		view, err := e.mgr.Upsert(config.ProviderProfile{Kind: config.ProviderRealtimeQwen, Name: "千问（Qwen）", APIKey: "sk-ws-clone-stuck-0001"}, config.UpsertOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.mgr.ApplyVoiceClone(view.ID, "alice", voiceID, config.QwenAudioCloneTTSModel, "beijing", false); err != nil {
+			t.Fatal(err)
+		}
+		e.qwen.seedVoice(voiceID, "OK")
+		// delete_voice answers 200 but leaves the voice in the store forever.
+		e.h.Voices().newClient = func(cfg map[string]any) *qwenaudio.CloneClient {
+			c := fastCloneClient(e.qwen.srv.URL, cfg)
+			c.HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Body != nil {
+					raw, _ := io.ReadAll(r.Body)
+					var body map[string]any
+					_ = json.Unmarshal(raw, &body)
+					r.Body = io.NopCloser(bytes.NewReader(raw))
+					if in, _ := body["input"].(map[string]any); in != nil && in["action"] == "delete_voice" {
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": []string{"application/json"}},
+							Body:       io.NopCloser(strings.NewReader(`{"output":{},"request_id":"r"}`)),
+							Request:    r,
+						}, nil
+					}
+				}
+				return http.DefaultTransport.RoundTrip(r)
+			})}
+			return c
+		}
+		rec, parsed := e.do(http.MethodPost, "/api/system/voice-clone/x/delete", map[string]any{"profileId": view.ID, "voiceId": voiceID}, e.token)
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("stuck delete = %d %s, want 502", rec.Code, rec.Body.String())
+		}
+		if msg, _ := parsed["msg"].(string); !strings.Contains(msg, "未生效") {
+			t.Fatalf("msg = %q", msg)
+		}
+		e.qwen.mu.Lock()
+		queries := 0
+		for _, b := range e.qwen.bodies {
+			if in, _ := b["input"].(map[string]any); in != nil && in["action"] == "query_voice" {
+				queries++
+			}
+		}
+		e.qwen.mu.Unlock()
+		if queries != 4 {
+			t.Fatalf("query_voice calls = %d, want 4 (1 + 3 retries)", queries)
+		}
+	})
+}
+
+// TestDeleteVerifyDelaysDefault pins the production retry schedule.
+func TestDeleteVerifyDelaysDefault(t *testing.T) {
+	got := defaultDeleteVerifyDelays()
+	want := []time.Duration{300 * time.Millisecond, 600 * time.Millisecond, 900 * time.Millisecond}
+	if len(got) != len(want) {
+		t.Fatalf("default delays = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("default delays = %v, want %v", got, want)
+		}
+	}
+	if got := newVoiceCloneManager().deleteVerifyWait(); len(got) != 3 {
+		t.Fatalf("manager default delays = %v, want 3 entries", got)
 	}
 }
 

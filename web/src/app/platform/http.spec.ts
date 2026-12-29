@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  ApiError,
   buildUrl,
   configureHttp,
   http,
@@ -81,6 +82,45 @@ describe('DEF-01 http 响应解析保留 alarm.id 精度', () => {
       'PUT /xiaozhi/alarm/2048620013461188638',
       'DELETE /xiaozhi/alarm/2048620013461188638',
     ]);
+  });
+});
+
+describe('DEF-02 非 2xx 时透出服务端 JSON 里的真实错误', () => {
+  it('502 JSON 信封 → 展示「服务暂时不可用（502）：<msg>」', async () => {
+    const reported: string[] = [];
+    configureHttp({ reportError: (m) => reported.push(m) });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse('{"code":502,"msg":"云端服务连接失败：connection reset by peer","data":null}', 502),
+      ),
+    );
+    const err = await http.get('/user/info').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).code).toBe(502);
+    expect((err as ApiError).message).toBe('服务暂时不可用（502）：云端服务连接失败：connection reset by peer');
+    expect(reported[0]).toContain('connection reset by peer');
+  });
+
+  it('message 字段也识别；非 JSON 响应回落通用文案', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse('{"statusCode":503,"message":"upstream busy"}', 503)),
+    );
+    const err = await http.get('/user/info', { silent: true }).catch((e: unknown) => e);
+    expect((err as ApiError).message).toBe('服务暂时不可用（503）：upstream busy');
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>Bad Gateway</html>', { status: 502, headers: { 'Content-Type': 'text/html' } })));
+    const err2 = await http.get('/user/info', { silent: true }).catch((e: unknown) => e);
+    expect((err2 as ApiError).message).toBe('服务暂时不可用（502）');
+  });
+
+  it('401 仍触发 onUnauthorized', async () => {
+    let unauthorized = 0;
+    configureHttp({ onUnauthorized: () => (unauthorized += 1) });
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse('{"msg":"token expired"}', 401)));
+    await http.get('/user/info', { silent: true }).catch(() => {});
+    expect(unauthorized).toBe(1);
   });
 });
 
