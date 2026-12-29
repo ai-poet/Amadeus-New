@@ -273,6 +273,11 @@ func (h *Handler) handleCloudHTTP(w http.ResponseWriter, r *http.Request, sub st
 			pr.Out.Header.Del("Origin")
 			pr.Out.Header.Del("Referer")
 		},
+		// Cloud JSON carries 64-bit Snowflake ids; stringify oversized integer
+		// literals before the WebView's JSON.parse can truncate them (DEF-01).
+		ModifyResponse: func(resp *http.Response) error {
+			return sanitizeCloudResponse(resp)
+		},
 		ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, pErr error) {
 			if errors.Is(pErr, context.Canceled) {
 				return

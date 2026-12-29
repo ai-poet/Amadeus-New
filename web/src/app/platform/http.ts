@@ -65,6 +65,75 @@ export function configureHttp(opts: {
 
 const DEFAULT_TIMEOUT = 30_000;
 
+/** JS number 能精确表示的最大整数位数（53 bit ≈ 15 位十进制）。 */
+const MAX_SAFE_JSON_INT_DIGITS = 15;
+
+/**
+ * 把超过 15 位的 JSON 整数字面量改写成字符串，再交给 JSON.parse（DEF-01）。
+ *
+ * 云端（manager-api）主键是 64 位 Snowflake，例如闹钟 id `2048620013461188638`。
+ * JS 的 number 只有 53 位精度，`JSON.parse` 会把它悄悄截成 `2048620013461188600`，
+ * 之后按这个 id 做 PUT/DELETE 全部落空。本地 appserver 代理层已对云端响应做同样
+ * 处理（core/appserver/cloud_proxy.go），这里是前端兜底（直连云端或旧版本服务）。
+ *
+ * 只改写「裸数字」形式的整数字面量：字符串内部（含转义）原样保留；小数/指数不动。
+ */
+export function sanitizeBigIntJson(raw: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  let i = 0;
+  while (i < raw.length) {
+    const c = raw[i];
+    if (inString) {
+      out += c;
+      if (escaped) escaped = false;
+      else if (c === '\\') escaped = true;
+      else if (c === '"') inString = false;
+      i += 1;
+      continue;
+    }
+    if (c === '"') {
+      inString = true;
+      out += c;
+      i += 1;
+      continue;
+    }
+    if (c === '-' || (c >= '0' && c <= '9')) {
+      let j = i + 1;
+      while (j < raw.length) {
+        const d = raw[j];
+        if ((d >= '0' && d <= '9') || d === '.' || d === 'e' || d === 'E' || d === '+' || d === '-') j += 1;
+        else break;
+      }
+      const token = raw.slice(i, j);
+      if (isOversizedJsonInteger(token)) out += `"${token}"`;
+      else out += token;
+      i = j;
+      continue;
+    }
+    out += c;
+    i += 1;
+  }
+  return out;
+}
+
+/** 纯整数（无小数/指数）且有效数字超过 15 位才需要保护。 */
+function isOversizedJsonInteger(token: string): boolean {
+  let digits = 0;
+  for (let k = token[0] === '-' ? 1 : 0; k < token.length; k += 1) {
+    const ch = token[k];
+    if (ch < '0' || ch > '9') return false;
+    digits += 1;
+  }
+  return digits > MAX_SAFE_JSON_INT_DIGITS;
+}
+
+/** 解析 JSON 文本，同时保护超长整数字段不被 JS 截断（DEF-01）。 */
+export function parseJsonPreservingBigInts<T = unknown>(raw: string): T {
+  return JSON.parse(sanitizeBigIntJson(raw)) as T;
+}
+
 export function getBaseUrl(): string {
   // 默认走同源相对路径 `/xiaozhi`（由本地 appserver 或 Vite 代理转发），可通过环境变量覆写。
   if (import.meta.env.DEV) return '/xiaozhi';
@@ -153,7 +222,8 @@ async function request<T>(
 
   let envelope: ApiEnvelope<T>;
   try {
-    envelope = (await raw.json()) as ApiEnvelope<T>;
+    // 不能用 raw.json()：它内部的 JSON.parse 会把 64 位 Snowflake id 截断（DEF-01）
+    envelope = parseJsonPreservingBigInts<ApiEnvelope<T>>(await raw.text());
   } catch {
     const message = '服务器返回了无法解析的内容';
     if (!options.silent) reportError(message);

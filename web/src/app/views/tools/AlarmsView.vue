@@ -62,12 +62,18 @@ async function toggle(a: Alarm) {
   const next = a.enabled === false;
   a.enabled = next;
   try {
+    // 64 位 Snowflake id 是字符串（http.ts / 代理层保护过精度），这里始终按字符串透传
     await alarmApi.update(String(a.id), buildAlarmPayload({ ...a, deviceId: device.activeMac, enabled: next }));
   } catch (e) {
     // 服务端没接受就回滚，并且说出来 —— 静默回滚等于让用户以为自己没点到
     a.enabled = !next;
     toast(e instanceof Error ? e.message : '闹钟状态没能保存', 'error');
   }
+}
+
+/** 点卡片主体进入编辑页（/alarms/:id）：查看/改时间/删除都在那里（DEF-01）。 */
+function openEditor(a: Alarm) {
+  void router.push({ name: 'alarm-edit', params: { id: String(a.id) } });
 }
 </script>
 
@@ -111,14 +117,28 @@ async function toggle(a: Alarm) {
           :style="{ '--i': Math.min(i, 8) }"
         >
           <div class="al">
-            <div class="al__main">
+            <!-- 卡片主体可点进编辑页；开关单独拦截点击，避免切开关时顺带跳走 -->
+            <div
+              class="al__main"
+              role="button"
+              tabindex="0"
+              :aria-label="`编辑闹钟 ${clock(a)}`"
+              @click="openEditor(a)"
+              @keydown.enter.prevent="openEditor(a)"
+              @keydown.space.prevent="openEditor(a)"
+            >
               <div class="al__time num">{{ clock(a) }}</div>
               <div class="al__meta">{{ repeatText(a) }}</div>
               <div class="al__msg">「{{ a.message }}」</div>
             </div>
-            <div class="al__side">
+            <div class="al__side" @click.stop>
               <!-- 读屏下开关必须报出是哪只闹钟，否则一列全是无名开关 -->
-              <AmSwitch :model-value="a.enabled !== false" :label="`闹钟 ${clock(a)}`" @update:model-value="toggle(a)" />
+              <AmSwitch
+                :model-value="a.enabled !== false"
+                :label="`闹钟 ${clock(a)}`"
+                @click.stop
+                @update:model-value="toggle(a)"
+              />
               <AmBadge :tone="a.source === 'mcp' ? 'gold' : 'neutral'">
                 {{ a.source === 'mcp' ? '她建的' : '手动' }}
               </AmBadge>
@@ -152,7 +172,8 @@ async function toggle(a: Alarm) {
 .page__list { display: flex; flex-direction: column; gap: 8px; }
 
 .al { display: flex; justify-content: space-between; gap: 12px; }
-.al__main { min-width: 0; }
+.al__main { flex: 1 1 auto; min-width: 0; cursor: pointer; text-align: left; }
+.al__main:focus-visible { outline: 2px solid var(--gold-dim); outline-offset: 4px; border-radius: var(--r-card); }
 .al__time { font-size: 22px; font-weight: 500; letter-spacing: -0.01em; color: var(--text); }
 .al__meta { margin-top: 3px; font-size: 11px; color: var(--text-2); }
 .al__msg { margin-top: 4px; font-size: 11px; color: var(--text-3); text-wrap: pretty; }
