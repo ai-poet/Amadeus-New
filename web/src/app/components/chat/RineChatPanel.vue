@@ -459,8 +459,7 @@ onMounted(async () => {
   // 跨窗口同步（主窗口 ↔ 桌宠透明小窗，DEEP-05）：另一扇同源小窗发出/收到消息时
   // 立刻合入当前时间线，不需要刷新主窗口。
   offCrossWindow = onCrossWindowSessionMessage((entry) => {
-    if (unmounted || switching.value) return;
-    if (entry.sessionId && chat.sessionId && entry.sessionId !== chat.sessionId) return;
+    if (unmounted || switching.value || isLegacySession(chat.sessionId)) return;
     const follow = stickToBottom.value || nearBottom();
     const prevLen = entries.value.length;
     append([entry]);

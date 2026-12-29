@@ -36,6 +36,7 @@ import { mergeSessionRows, type SessionRow } from '@/app/services/chat/sessionLi
 import {
   listLocalSessions,
   markAssistantReplaced,
+  onCrossWindowSessionMessage,
   readSessionEntries,
   type SessionLogEntry,
 } from '@/app/services/memory/sessionLog';
@@ -423,8 +424,20 @@ function newDay(i: number): boolean {
 
 let offDrop: (() => void) | null = null;
 let offFocusRepair: (() => void) | null = null;
+let offCrossWindow: (() => void) | null = null;
 
 onMounted(async () => {
+  // 跨窗口同步（桌宠对话小窗 ↔ 主窗口 /history，DEEP-05）：无需刷新即可实时看到新消息。
+  offCrossWindow = onCrossWindowSessionMessage((entry) => {
+    if (unmounted || switching.value || isLegacySession(chat.sessionId)) return;
+    const follow = stickToBottom.value || nearBottom();
+    const prevLen = entries.value.length;
+    append([entry]);
+    if (entries.value.length !== prevLen) {
+      entries.value.sort((a, b) => a.at - b.at);
+      if (follow) void scrollToBottom();
+    }
+  });
   // P1-1：鼠标点输入框不聚焦（WebKitGTK/GTK IME 吞掉默认聚焦）——捕获阶段显式聚焦。
   offFocusRepair = attachFieldFocusRepair(rootEl.value);
   offDrop = onDroppedFiles((files) => {
@@ -455,6 +468,8 @@ onBeforeUnmount(() => {
   scrollSeq += 1;
   cancelScheduledScroll();
   offDrop?.();
+  offCrossWindow?.();
+  offCrossWindow = null;
   offFocusRepair?.();
   offFocusRepair = null;
 });
