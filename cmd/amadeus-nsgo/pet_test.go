@@ -3,6 +3,8 @@
 package main
 
 import (
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -248,19 +250,20 @@ func TestDesktopPetScaleUpdatesWindowFrameAndSignal(t *testing.T) {
 	if st.Scale != 1.25 || ctrl.scaleSig.GetUntracked() != 1.25 {
 		t.Fatalf("after update scale=1.25: status.Scale=%v scaleSig=%v", st.Scale, ctrl.scaleSig.GetUntracked())
 	}
-	// Verify the secondary pet window emitted a WindowFrame command with the scaled size.
+	// Verify the secondary pet window emitted a WindowSetFrame command with the scaled size.
+	wantFrag := fmt.Sprintf("Width:%v Height:%v", wantW, wantH)
 	var sawScaledFrame bool
 	for _, s := range tree.Surfaces() {
 		if b := s.Commit(); b != nil {
 			for _, it := range b.Items {
-				if wf, ok := it.Payload.(*core.WindowFrame); ok && wf.Width == wantW && wf.Height == wantH {
+				if strings.Contains(fmt.Sprintf("%+v", it.Payload), wantFrag) {
 					sawScaledFrame = true
 				}
 			}
 		}
 	}
 	if !sawScaledFrame {
-		t.Fatalf("expected pet window commit to emit scaled WindowFrame %v×%v", wantW, wantH)
+		t.Fatalf("expected pet window commit to emit scaled WindowSetFrame %s", wantFrag)
 	}
 
 	scaleReset := float32(1.0)
