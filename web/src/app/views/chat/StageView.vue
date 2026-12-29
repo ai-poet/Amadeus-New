@@ -312,6 +312,15 @@ const booting = ref(auth.isLoggedIn);
 const bootError = ref('');
 const guestSubtitle = ref('');
 
+// D1 修复：E2/E3/E5 的订阅式字幕 ref 必须在 fullSubtitle / useTypewriter 之前声明，
+// 否则 useTypewriter 的 immediate watch 首次求值会命中 TDZ，导致 fullSubtitle 永久 undefined。
+const petTouchSubtitle = ref('');
+const petTouchFading = ref(false);
+const focusSubtitle = ref('');
+const focusSubtitleFading = ref(false);
+const screenPlaySubtitle = ref('');
+const screenPlayFading = ref(false);
+
 function promptLogin() {
   openGuestLogin();
 }
@@ -480,8 +489,6 @@ const guestRunner = createGuestGreetingRunner({
 
 // E2 摄像头摸立绘：主窗舞台立绘热区、指尖光点与反馈台词
 const handTracking = useHandTracking();
-const petTouchSubtitle = ref('');
-const petTouchFading = ref(false);
 const petTouchRipple = ref<{ id: number; x: number; y: number; gesture: HandGesture } | null>(null);
 let rippleSeq = 0;
 let rippleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -539,8 +546,6 @@ const handCamIndicatorTitle = computed(() => {
 // E3 专注陪伴模式：胶囊面板、阶段台词与立绘反馈
 const focusDockEl = ref<HTMLElement | null>(null);
 const focusPanelOpen = ref(false);
-const focusSubtitle = ref('');
-const focusSubtitleFading = ref(false);
 let offFocusTransition: (() => void) | null = null;
 let offFocusBack: (() => void) | null = null;
 
@@ -641,8 +646,6 @@ watch(focusPanelOpen, (open) => {
 // E5 看屏陪玩（M4b）：单次「看看我在干嘛」+ 2 分钟陪看会话状态机与舞台反馈
 const screenStatus = ref<SystemScreenStatus | null>(null);
 const screenLookPhase = ref<StageLookPhase>('idle');
-const screenPlaySubtitle = ref('');
-const screenPlayFading = ref(false);
 const screenReplyPending = ref(false);
 let screenReplyBaselineId = '';
 let screenStatusSeq = 0;
