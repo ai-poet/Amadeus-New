@@ -569,7 +569,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 													return core.Style{
 														Color:      col,
 														FontSize:   11,
-														FontWeight: core.WeightSemiBold,
+														FontWeight: core.FontWeightSemibold,
 													}
 												},
 											},
@@ -646,7 +646,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 													return core.Style{
 														Color:      col,
 														FontSize:   11,
-														FontWeight: core.WeightBold,
+														FontWeight: core.FontWeightBold,
 													}
 												},
 											},
@@ -862,14 +862,14 @@ func (c *desktopPetController) chatSwitchNode(isChatVisible func() bool) core.No
 								return core.Style{
 									Color:      core.RGB(0x0B090E),
 									FontSize:   17,
-									FontWeight: core.WeightBold,
+									FontWeight: core.FontWeightBold,
 								}
 							}
 							return core.Style{
 								Color:      core.RGB(0xFFD700),
 								FontSize:   10,
 								LineHeight: 13,
-								FontWeight: core.WeightSemiBold,
+								FontWeight: core.FontWeightSemibold,
 							}
 						},
 					},
