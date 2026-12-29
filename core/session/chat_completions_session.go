@@ -374,6 +374,7 @@ func (c *chatCompletionsSession) buildSystemPrompt(useVoiceStyle bool) string {
 	if useVoiceStyle {
 		prompt = joinInstructions(prompt, voiceStyleSystemPrompt(false))
 	}
+	prompt = joinInstructions(prompt, ScreenUntrustedDataPrompt)
 	return joinInstructions(prompt, CurrentContextPrompt(contextNowFunc(), ""))
 }
 

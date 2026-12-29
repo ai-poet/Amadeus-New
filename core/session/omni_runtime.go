@@ -99,7 +99,9 @@ func qwenSessionConfig(modelCfg map[string]interface{}, textOnly bool) omni.Sess
 func (s *ChatSession) effectiveInstructions() string {
 	cfg := s.clientState.DeviceConfig
 	prompt := EffectiveSystemPrompt(cfg.SystemPrompt, cfg.UserPersona, cfg.UserProfile, cfg.MemoryContext)
-	return joinInstructions(joinInstructions(prompt, voiceStyleSystemPrompt(true)), CurrentContextPrompt(contextNowFunc(), ""))
+	prompt = joinInstructions(prompt, voiceStyleSystemPrompt(true))
+	prompt = joinInstructions(prompt, ScreenUntrustedDataPrompt)
+	return joinInstructions(prompt, CurrentContextPrompt(contextNowFunc(), ""))
 }
 
 func (s *ChatSession) startOmniSession(o Options) error {
