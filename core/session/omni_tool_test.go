@@ -1,17 +1,26 @@
 package session
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image/jpeg"
+	"io"
+	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ai-poet/amadeus-system-new/core/config"
 	"github.com/ai-poet/amadeus-system-new/core/mcp"
 	"github.com/ai-poet/amadeus-system-new/core/omni"
 	"github.com/ai-poet/amadeus-system-new/core/session/intent"
+	"github.com/ai-poet/amadeus-system-new/core/transport"
 )
 
 type omniFakeTool struct {
@@ -234,5 +243,185 @@ func TestUpdateToolsEmptySendsExplicitEmptyToolsField(t *testing.T) {
 	again := readRealtimeEvent(t, events, omni.EventSessionUpdate)
 	if !strings.Contains(string(again["session"]), "self_reminder_list") {
 		t.Fatalf("re-added tool missing: %s", again["session"])
+	}
+}
+
+type fakeMCPScreenBackend struct {
+	res mcp.ScreenCaptureResult
+}
+
+func (f fakeMCPScreenBackend) CaptureScreen(context.Context, mcp.ScreenCaptureParams) (mcp.ScreenCaptureResult, error) {
+	return f.res, nil
+}
+
+func TestMCPToolImageResultAttachesCompressedJPEGToSession(t *testing.T) {
+	// Return an oversized PNG (>190KiB) from self.screen.capture to verify
+	// attachToolImage compresses it to <=190KiB JPEG and queues it in videoFrameBuffer.
+	largePNG := makeLargeTestPNG(t, 1024, 600)
+	if len(largePNG) <= omniInputImageMaxBytes {
+		t.Fatalf("fixture PNG must exceed %d bytes, got %d", omniInputImageMaxBytes, len(largePNG))
+	}
+
+	reg := mcp.NewRegistry()
+	mcp.RegisterScreenTools(reg, fakeMCPScreenBackend{
+		res: mcp.ScreenCaptureResult{
+			ImageBase64: base64.StdEncoding.EncodeToString(largePNG),
+			MIME:        "image/png",
+			Width:       1024,
+			Height:      600,
+			Bytes:       len(largePNG),
+			CapturedAt:  "2026-12-29T12:00:00Z",
+		},
+	}, nil)
+	srv := mcp.NewServer(mcp.ServerOptions{Registry: reg})
+	client := mcp.NewClient(srv)
+	defer client.Close()
+
+	s := &ChatSession{ctx: t.Context(), mcpClient: client}
+	tools, defs, err := s.loadOmniTools(t.Context())
+	if err != nil {
+		t.Fatalf("loadOmniTools: %v", err)
+	}
+	if len(defs) != 1 || defs[0].Name != "self_screen_capture" {
+		t.Fatalf("unexpected screen tool defs: %+v", defs)
+	}
+	s.setOmniTools(tools, defs)
+
+	out, err := executeOmniTool(t.Context(), s.currentOmniTools(), "self_screen_capture", `{"question":"看看报错"}`)
+	if err != nil {
+		t.Fatalf("executeOmniTool: %v", err)
+	}
+	if !strings.Contains(out, `"ok":true`) || !strings.Contains(out, `"includedInContext":true`) {
+		t.Fatalf("unexpected tool text output: %s", out)
+	}
+
+	frames := s.takeCachedVideoFrames()
+	if len(frames) != 1 {
+		t.Fatalf("expected 1 cached screenshot frame, got %d", len(frames))
+	}
+	raw, _, ok := decodeVideoFrame(frames[0].Image)
+	if !ok {
+		t.Fatal("cached frame is not valid base64")
+	}
+	if len(raw) == 0 || len(raw) > omniInputImageMaxBytes {
+		t.Fatalf("cached screenshot size = %d, want 1..%d", len(raw), omniInputImageMaxBytes)
+	}
+	if _, err := jpeg.Decode(bytes.NewReader(raw)); err != nil {
+		t.Fatalf("cached screenshot is not valid JPEG: %v", err)
+	}
+}
+
+func TestChatCompletionsSessionScreenCaptureAttachesImageToNextRoundOnly(t *testing.T) {
+	tinyPNG := makeLargeTestPNG(t, 32, 24)
+	jpegBytes, err := compressOmniImage(tinyPNG, omniInputImageMaxBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b64 := base64.StdEncoding.EncodeToString(jpegBytes)
+	_ = sha256.Sum256(jpegBytes)
+
+	reg := mcp.NewRegistry()
+	mcp.RegisterScreenTools(reg, fakeMCPScreenBackend{
+		res: mcp.ScreenCaptureResult{
+			ImageBase64: b64,
+			MIME:        "image/jpeg",
+			Width:       32,
+			Height:      24,
+			Bytes:       len(jpegBytes),
+			CapturedAt:  "2026-12-29T12:00:00Z",
+		},
+	}, nil)
+	mcpSrv := mcp.NewServer(mcp.ServerOptions{Registry: reg})
+	mcpClient := mcp.NewClient(mcpSrv)
+	defer mcpClient.Close()
+
+	var reqMu sync.Mutex
+	var round int
+	var secondRoundBody string
+	rt := chatRTFunc(func(r *http.Request) (*http.Response, error) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		reqMu.Lock()
+		round++
+		cur := round
+		if cur == 2 {
+			secondRoundBody = string(bodyBytes)
+		}
+		reqMu.Unlock()
+		if cur == 1 {
+			sse := strings.Join([]string{
+				`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"tc_screen","type":"function","function":{"name":"self_screen_capture","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`,
+				`data: [DONE]`,
+				``,
+			}, "\n")
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(sse)),
+			}, nil
+		}
+		sse := strings.Join([]string{
+			`data: {"choices":[{"delta":{"content":"我看到你的屏幕啦！"},"finish_reason":"stop"}]}`,
+			`data: [DONE]`,
+			``,
+		}, "\n")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}, nil
+	})
+
+	doneCh := make(chan struct{}, 2)
+	cfg := config.UConfig{
+		SystemPrompt: "你是红莉栖。",
+		Llm: config.LlmConfig{
+			Provider: "openai_chat",
+			Model:    "vision-chat",
+			Config: map[string]any{
+				"base_url": "https://api.example.com/v1",
+				"api_key":  "sk-test",
+				"model":    "vision-chat",
+			},
+		},
+		Tts: config.TtsConfig{Provider: "off"},
+	}
+	sess, err := Start(t.Context(), staticConfigProvider{cfg: cfg}, transport.LocalTransport{
+		OnEvent: func(e transport.Event) error {
+			if e.Kind == transport.ResponseDone {
+				select {
+				case doneCh <- struct{}{}:
+				default:
+				}
+			}
+			return nil
+		},
+	}, Options{MCP: mcpClient})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer sess.Close()
+	sess.chatSession.client.HTTPClient = &http.Client{Transport: rt}
+
+	if err := sess.SendText(t.Context(), "看看我的屏幕", true); err != nil {
+		t.Fatalf("SendText: %v", err)
+	}
+	select {
+	case <-doneCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ResponseDone")
+	}
+
+	reqMu.Lock()
+	body := secondRoundBody
+	reqMu.Unlock()
+	if !strings.Contains(body, `"role":"tool"`) || !strings.Contains(body, `"image_url"`) || !strings.Contains(body, "data:image/jpeg;base64,"+b64) {
+		t.Fatalf("second round request did not attach screenshot image: %s", body)
+	}
+	// Privacy: screenshot must NOT be persisted in chat history messages.
+	sess.chatSession.mu.Lock()
+	histJSON, _ := json.Marshal(sess.chatSession.messages)
+	sess.chatSession.mu.Unlock()
+	if strings.Contains(string(histJSON), "data:image/jpeg;base64,") {
+		t.Fatalf("screenshot must not persist in chat history: %s", string(histJSON))
 	}
 }

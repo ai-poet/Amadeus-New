@@ -508,6 +508,44 @@ export async function nsgoSystemFetch<T>(
   return env.data;
 }
 
+export interface SystemScreenStatus {
+  supported: boolean;
+  enabled: boolean;
+  permission?: string;
+  modes?: string[];
+  mode?: string;
+  reason?: string;
+  platform: string;
+}
+
+export interface SystemScreenCaptureResult {
+  ok: boolean;
+  imageBase64: string;
+  mime: string;
+  width: number;
+  height: number;
+  bytes: number;
+  capturedAt: string;
+  display?: string;
+}
+
+export async function fetchSystemScreenStatus(): Promise<SystemScreenStatus> {
+  return nsgoSystemFetch<SystemScreenStatus>('GET', '/api/system/screen/status');
+}
+
+export async function captureSystemScreen(opts?: {
+  display?: string;
+  maxWidth?: number;
+  jpegQuality?: number;
+  usePicker?: boolean;
+}): Promise<SystemScreenCaptureResult> {
+  return nsgoSystemFetch<SystemScreenCaptureResult>(
+    'POST',
+    '/api/system/screen/capture',
+    opts ?? {},
+  );
+}
+
 export async function fetchSystemCapabilities(): Promise<SystemCapabilitiesSnapshot> {
   return nsgoSystemFetch<SystemCapabilitiesSnapshot>('GET', '/api/system/capabilities');
 }

@@ -1,6 +1,7 @@
 package appserver
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ type SystemHost interface {
 	UpdateReminder(id string, patch system.ReminderPatch) (system.Reminder, error)
 	DeleteReminder(id string) error
 	RequestPermission(name string) (string, error)
+	CaptureScreen(ctx context.Context, req host.ScreenCaptureRequest) (host.ScreenCaptureResult, error)
 }
 
 func writeSystem(w http.ResponseWriter, status int, data any) {
@@ -81,8 +83,82 @@ func (h *Handler) handleSystem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
+	case sub == "/screen/status":
+		if r.Method != http.MethodGet {
+			writeSystemError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		snap := h.systemHost.Capabilities()
+		sc := snap.Capabilities.ScreenCapture
+		modes := sc.Modes
+		if modes == nil {
+			modes = []string{}
+		}
+		writeSystem(w, http.StatusOK, host.ScreenCaptureStatus{
+			Supported:  sc.Supported,
+			Enabled:    sc.Enabled,
+			Permission: sc.Permission,
+			Modes:      modes,
+			Mode:       sc.Mode,
+			Reason:     sc.Reason,
+			Platform:   snap.Platform,
+		})
+		return
+
+	case sub == "/screen/capture":
+		if r.Method != http.MethodPost {
+			writeSystemError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		snap := h.systemHost.Capabilities()
+		sc := snap.Capabilities.ScreenCapture
+		if !sc.Enabled {
+			writeSystemError(w, http.StatusForbidden, "看屏功能未开启，请先在「系统能力」中打开「看屏」开关")
+			return
+		}
+		if !sc.Supported {
+			reason := strings.TrimSpace(sc.Reason)
+			if reason == "" {
+				reason = "当前平台/会话不支持屏幕捕获"
+			}
+			writeSystemError(w, http.StatusNotImplemented, reason)
+			return
+		}
+		var req host.ScreenCaptureRequest
+		if r.Body != nil {
+			if err := decodeOptionalJSONBody(r, &req); err != nil {
+				writeSystemError(w, http.StatusBadRequest, "invalid screen capture payload")
+				return
+			}
+		}
+		if req.MaxWidth != 0 && (req.MaxWidth < 160 || req.MaxWidth > 7680) {
+			writeSystemError(w, http.StatusBadRequest, "maxWidth must be between 160 and 7680")
+			return
+		}
+		if req.JPEGQuality != 0 && (req.JPEGQuality < 1 || req.JPEGQuality > 100) {
+			writeSystemError(w, http.StatusBadRequest, "jpegQuality must be between 1 and 100")
+			return
+		}
+		if req.MaxWidth == 0 {
+			req.MaxWidth = sc.MaxWidth
+		}
+		if req.JPEGQuality == 0 {
+			req.JPEGQuality = sc.JPEGQuality
+		}
+		res, err := h.systemHost.CaptureScreen(r.Context(), req)
+		if err != nil {
+			writeScreenCaptureError(w, err)
+			return
+		}
+		res.OK = true
+		if res.MIME == "" {
+			res.MIME = "image/jpeg"
+		}
+		writeSystem(w, http.StatusOK, res)
+		return
+
 	case sub == "/screen" || strings.HasPrefix(sub, "/screen/"):
-		writeSystemError(w, http.StatusNotFound, "not implemented in P3-P0")
+		writeSystemError(w, http.StatusNotFound, "not found")
 		return
 	case sub == "/control" || strings.HasPrefix(sub, "/control/"):
 		writeSystemError(w, http.StatusNotFound, "not implemented in P3-P0")
@@ -99,6 +175,10 @@ func (h *Handler) handleSystem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := ValidateCapabilitiesPatch(patch); err != nil {
+			writeSystemError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := ValidateScreenCaptureEnable(patch, h.systemHost.Capabilities().Capabilities.ScreenCapture); err != nil {
 			writeSystemError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -238,6 +318,81 @@ func decodeSystemMap(r *http.Request) (map[string]any, error) {
 		return nil, errors.New("empty JSON object")
 	}
 	return m, nil
+}
+
+func decodeOptionalJSONBody(r *http.Request, dst any) error {
+	if r.Body == nil {
+		return nil
+	}
+	defer r.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return nil
+	}
+	return json.Unmarshal(raw, dst)
+}
+
+func writeScreenCaptureError(w http.ResponseWriter, err error) {
+	var scErr *host.ScreenCaptureError
+	if errors.As(err, &scErr) {
+		status := http.StatusInternalServerError
+		switch scErr.Code {
+		case host.ScreenCaptureErrDisabled, host.ScreenCaptureErrDenied:
+			status = http.StatusForbidden
+		case host.ScreenCaptureErrUnsupported:
+			status = http.StatusNotImplemented
+		case host.ScreenCaptureErrTimeout:
+			status = http.StatusGatewayTimeout
+		case host.ScreenCaptureErrCancelled, host.ScreenCaptureErrInvalid:
+			status = http.StatusBadRequest
+		case host.ScreenCaptureErrNotFound:
+			status = http.StatusNotFound
+		}
+		writeSystemError(w, status, scErr.Error())
+		return
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		writeSystemError(w, http.StatusGatewayTimeout, "屏幕捕获超时，请重试")
+		return
+	}
+	if errors.Is(err, context.Canceled) {
+		writeSystemError(w, http.StatusBadRequest, "屏幕捕获已取消")
+		return
+	}
+	writeSystemError(w, http.StatusInternalServerError, err.Error())
+}
+
+// ValidateScreenCaptureEnable rejects enabling screenCapture when the current
+// platform/session does not support it. Disabling (false) or editing other
+// fields is always allowed.
+func ValidateScreenCaptureEnable(patch map[string]any, cap host.ScreenCaptureCap) error {
+	raw, ok := patch["screenCapture"]
+	if !ok {
+		return nil
+	}
+	obj, ok := raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	v, exists := obj["enabled"]
+	if !exists {
+		return nil
+	}
+	b, ok := v.(bool)
+	if !ok || !b {
+		return nil
+	}
+	if !cap.Supported {
+		reason := strings.TrimSpace(cap.Reason)
+		if reason == "" {
+			reason = "当前平台/会话不支持屏幕捕获"
+		}
+		return system.ValidationError{Msg: "当前环境不支持看屏：" + reason}
+	}
+	return nil
 }
 
 // ValidateCapabilitiesPatch validates that patch only touches whitelisted

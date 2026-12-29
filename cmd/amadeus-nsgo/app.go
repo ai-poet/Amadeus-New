@@ -182,6 +182,10 @@ func bootEmbeddedRuntime(
 		return nil, err
 	}
 
+	// Probe OS screen capture support on this background boot goroutine so
+	// Linux D-Bus/GStreamer discovery never blocks the NSGo engine goroutine.
+	warmPlatformScreenCaptureSupport()
+
 	var sysHost *shellSystemHost
 	scopeHost := newScopeHost(func() host.CapabilitiesSnapshot {
 		if sysHost != nil {
@@ -268,6 +272,28 @@ func bootEmbeddedRuntime(
 			return st.caps.Reminders.Enabled
 		}
 		return true
+	}))
+	mcp.RegisterScreenTools(mcpReg, screenCaptureMCPAdapter{
+		scopeHost: scopeHost,
+		caps: func() config.SystemCapabilities {
+			if st := capsHolder.Load(); st != nil {
+				return st.caps
+			}
+			return config.DefaultSystemCapabilities()
+		},
+	}, mcp.PinningGate(func(gen any, pinned bool) bool {
+		if !scopeHost.ScreenCaptureSupported() {
+			return false
+		}
+		if pinned {
+			if st, isState := gen.(*capabilitiesState); isState && st != nil {
+				return st.caps.ScreenCapture.Enabled
+			}
+		}
+		if st := capsHolder.Load(); st != nil {
+			return st.caps.ScreenCapture.Enabled
+		}
+		return false
 	}))
 	mcpSrv := mcp.NewServer(mcp.ServerOptions{
 		Registry:        mcpReg,
@@ -382,8 +408,9 @@ func bootEmbeddedRuntime(
 		SupportsVoiceInput: activeEv.SupportsVoiceInput,
 		SupportsTTS:        activeEv.SupportsTTS,
 		TTSMode:            string(activeEv.TTSMode),
-		AndroidHost:        androidHost,
-		PetSupported:       petSupported,
+		AndroidHost:            androidHost,
+		PetSupported:           petSupported,
+		ScreenCaptureSupported: scopeHost.ScreenCaptureSupported(),
 	})
 	initJS := bridgeJS
 	if activeMode == appserver.BackendModeLocal {
@@ -697,6 +724,9 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 				scopeHost.SetNativeBridge(nativeBridge)
 				scopeHost.SetStageHub(stageHub)
 				scopeHost.Attach(opsFromScopeFor(cx, scopeHost, trayVisible))
+			}
+			if sysHost != nil && sysHost.mcpRegistry != nil {
+				sysHost.mcpRegistry.Refresh()
 			}
 
 			var capsFn func() host.CapabilitiesSnapshot

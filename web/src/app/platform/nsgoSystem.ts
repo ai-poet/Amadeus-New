@@ -19,6 +19,159 @@ export const SCREEN_AWARE_PRIVACY_NOTE =
 export const PET_TOUCH_PRIVACY_NOTE =
   '摄像头画面只在本机识别手势，不保存、不上传';
 
+/** E4 看屏（截屏只读）的隐私说明。 */
+export const SCREEN_CAPTURE_PRIVACY_NOTE =
+  '只截当前屏幕、由你主动触发、不常驻录屏、不自动上传';
+
+/** E4 「让她看一次」发送给红莉栖的默认附言。 */
+export const SCREEN_CAPTURE_LOOK_PROMPT = '（看看我的屏幕）';
+
+export interface ScreenCaptureCapLike {
+  supported: boolean;
+  enabled: boolean;
+  permission?: string;
+  modes?: string[];
+  reason?: string;
+}
+
+export interface ScreenCaptureGateState {
+  canToggleOn: boolean;
+  canLookOnce: boolean;
+  badgeText: string;
+  badgeTone: 'success' | 'amber' | 'danger' | 'neutral';
+  desc: string;
+  disabledReason: string;
+  permissionDenied: boolean;
+}
+
+export function getScreenCaptureGateState(cap?: ScreenCaptureCapLike | null): ScreenCaptureGateState {
+  if (!cap) {
+    return {
+      canToggleOn: false,
+      canLookOnce: false,
+      badgeText: '未知',
+      badgeTone: 'neutral',
+      desc: '正在获取屏幕捕获能力状态…',
+      disabledReason: '尚未读取到看屏能力状态',
+      permissionDenied: false,
+    };
+  }
+  if (!cap.supported) {
+    const reason = cap.reason?.trim() || '当前平台/会话不支持屏幕捕获';
+    return {
+      canToggleOn: false,
+      canLookOnce: false,
+      badgeText: '不支持',
+      badgeTone: 'amber',
+      desc: reason,
+      disabledReason: reason,
+      permissionDenied: false,
+    };
+  }
+  const permissionDenied = cap.permission === 'denied';
+  if (!cap.enabled) {
+    return {
+      canToggleOn: true,
+      canLookOnce: false,
+      badgeText: '未开启',
+      badgeTone: 'neutral',
+      desc: '已关闭；打开开关后可点击下方按钮主动截屏一次给红莉栖看',
+      disabledReason: '请先开启「看屏（Screen Capture）」开关，再让她看屏幕',
+      permissionDenied,
+    };
+  }
+  if (permissionDenied) {
+    const reason = cap.reason?.trim() || '未授予系统「屏幕录制」权限，请先在系统设置中授权';
+    return {
+      canToggleOn: true,
+      canLookOnce: true,
+      badgeText: '未授权',
+      badgeTone: 'danger',
+      desc: reason,
+      disabledReason: '',
+      permissionDenied: true,
+    };
+  }
+  const pickOnly = Array.isArray(cap.modes) && cap.modes.length === 1 && cap.modes[0] === 'pick';
+  return {
+    canToggleOn: true,
+    canLookOnce: true,
+    badgeText: '已就绪',
+    badgeTone: 'success',
+    desc: pickOnly
+      ? '已开启 · 触发时将弹出系统窗口选择要共享的屏幕或应用'
+      : '已开启 · 仅在你点击或要求时截取当前屏幕一次',
+    disabledReason: '',
+    permissionDenied: false,
+  };
+}
+
+export interface LookAtScreenOnceDeps {
+  cap?: ScreenCaptureCapLike | null;
+  capture: () => Promise<{
+    ok?: boolean;
+    imageBase64: string;
+    mime?: string;
+    width: number;
+    height: number;
+    bytes: number;
+    capturedAt?: string;
+  }>;
+  chat: {
+    isConnected: boolean;
+    speaking: boolean;
+    awaitingReply: boolean;
+    ensureSession?: () => Promise<void>;
+    abort: () => void;
+    sendImage: (dataUrl: string, prompt: string) => void;
+  };
+  prompt?: string;
+  onSent?: () => void | Promise<void>;
+}
+
+/**
+ * E4「让她看一次」：校验开关与支持态 → 调 POST /api/system/screen/capture →
+ * 拼装 data URL 并通过现有聊天发图链路发给红莉栖。
+ */
+export async function lookAtScreenOnce(deps: LookAtScreenOnceDeps): Promise<{
+  width: number;
+  height: number;
+  bytes: number;
+  dataUrl: string;
+}> {
+  const gate = getScreenCaptureGateState(deps.cap);
+  if (!gate.canLookOnce) {
+    throw new Error(gate.disabledReason || '当前无法截屏');
+  }
+  const res = await deps.capture();
+  const base64 = res?.imageBase64?.trim() ?? '';
+  if (!base64) {
+    throw new Error('截屏返回的图片数据为空，请重试');
+  }
+  const mime = (res.mime || 'image/jpeg').trim() || 'image/jpeg';
+  const dataUrl = base64.startsWith('data:') ? base64 : `data:${mime};base64,${base64}`;
+
+  if (!deps.chat.isConnected && typeof deps.chat.ensureSession === 'function') {
+    await deps.chat.ensureSession();
+  }
+  if (!deps.chat.isConnected) {
+    throw new Error('聊天会话尚未连接，请先回到对话页连接后再让她看屏');
+  }
+  if (deps.chat.speaking || deps.chat.awaitingReply) {
+    deps.chat.abort();
+  }
+  deps.chat.sendImage(dataUrl, deps.prompt?.trim() || SCREEN_CAPTURE_LOOK_PROMPT);
+  if (deps.onSent) {
+    await deps.onSent();
+  }
+  return {
+    width: res.width,
+    height: res.height,
+    bytes: res.bytes,
+    dataUrl,
+  };
+}
+
 export function permissionLabel(status?: string): string {
   switch (status) {
     case 'granted':

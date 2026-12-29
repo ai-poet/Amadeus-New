@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildBridgeRequest,
+  captureSystemScreen,
+  fetchSystemScreenStatus,
   isNsgoHost,
   nsgoCall,
   nsgoCapabilities,
@@ -158,5 +160,61 @@ describe('platform/nsgo', () => {
     await expect(
       nsgoSystemFetch('POST', '/api/system/fail', {}),
     ).rejects.toThrow('reminders are disabled');
+  });
+
+  it('fetchSystemScreenStatus and captureSystemScreen hit /api/system/screen/* with token on POST', async () => {
+    (globalThis as Record<string, unknown>).__AMADEUS_NATIVE__ = {
+      version: 1,
+      host: 'nsgo',
+      platform: 'macos',
+      token: 'screen-tok',
+    };
+
+    const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      if (path === '/api/system/screen/status') {
+        expect(init?.method).toBe('GET');
+        expect(headers['X-Amadeus-Token']).toBeUndefined();
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            code: 0,
+            msg: '',
+            data: { supported: true, enabled: true, platform: 'macos', modes: ['pick', 'stream'] },
+          }),
+        };
+      }
+      expect(path).toBe('/api/system/screen/capture');
+      expect(init?.method).toBe('POST');
+      expect(headers['X-Amadeus-Token']).toBe('screen-tok');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          code: 0,
+          msg: '',
+          data: {
+            ok: true,
+            imageBase64: '/9j/4AAQ',
+            mime: 'image/jpeg',
+            width: 1280,
+            height: 720,
+            bytes: 2048,
+            capturedAt: '2026-12-29T12:00:00Z',
+          },
+        }),
+      };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const status = await fetchSystemScreenStatus();
+    expect(status.supported).toBe(true);
+    expect(status.platform).toBe('macos');
+
+    const cap = await captureSystemScreen({ maxWidth: 1280 });
+    expect(cap.ok).toBe(true);
+    expect(cap.mime).toBe('image/jpeg');
+    expect(cap.imageBase64).toBe('/9j/4AAQ');
   });
 });

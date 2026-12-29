@@ -18,7 +18,9 @@ type SystemCapabilities struct {
 	Fun           FunConfig           `json:"fun,omitempty"`
 }
 
-// ScreenCaptureConfig controls screen capture settings (delivery in P3-P1).
+// ScreenCaptureConfig controls one-shot read-only screen capture (E4 / M1).
+// Off by default for privacy: only captures on explicit trigger, never records
+// continuously or uploads automatically.
 type ScreenCaptureConfig struct {
 	Enabled             bool   `json:"enabled"`
 	FPS                 int    `json:"fps,omitempty"`
@@ -144,7 +146,7 @@ func parseHHMM(raw string) (int, bool) {
 func DefaultSystemCapabilities() SystemCapabilities {
 	return SystemCapabilities{
 		ScreenCapture: ScreenCaptureConfig{
-			Enabled:             true,
+			Enabled:             false,
 			FPS:                 2,
 			MaxWidth:            1280,
 			JPEGQuality:         70,
@@ -203,8 +205,8 @@ func DefaultSystemCapabilities() SystemCapabilities {
 // UnmarshalJSON decodes systemCapabilities on top of the defaults, so a
 // partially written block (e.g. only {"reminders":{"sound":false}}) keeps the
 // defaults for every field it omits — including booleans, which would
-// otherwise silently become false (mcp.enabled/reminders.enabled/screenCapture.
-// enabled/inputControl.confirmDangerous). Explicitly written values win.
+// otherwise silently become false (mcp.enabled/reminders.enabled/
+// inputControl.confirmDangerous). Explicitly written values win.
 //
 // Decoding stays strict like the outer config decoder (DisallowUnknownFields):
 // a misspelled nested key (e.g. "mcp":{"enabld":false}) is an error instead of

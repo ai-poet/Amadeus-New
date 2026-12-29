@@ -24,15 +24,20 @@ func systemTestStarter(context.Context, SessionRequest, transport.ServerTranspor
 }
 
 type fakeSystemHost struct {
-	mu   sync.Mutex
-	caps config.SystemCapabilities
-	svc  *system.ReminderService
+	mu              sync.Mutex
+	caps            config.SystemCapabilities
+	svc             *system.ReminderService
+	screenSupported bool
+	screenReason    string
+	screenModes     []string
+	captureFn       func(ctx context.Context, req host.ScreenCaptureRequest) (host.ScreenCaptureResult, error)
 }
 
 func newFakeSystemHost(t *testing.T, reminderPath string) *fakeSystemHost {
 	t.Helper()
 	f := &fakeSystemHost{
-		caps: config.DefaultSystemCapabilities(),
+		caps:         config.DefaultSystemCapabilities(),
+		screenReason: "当前 Linux 会话不支持屏幕捕获（需要 xdg-desktop-portal ScreenCast 与 PipeWire/GStreamer）",
 	}
 	f.svc = system.NewReminderService(system.ReminderOptions{
 		Path: reminderPath,
@@ -56,22 +61,29 @@ func newFakeSystemHost(t *testing.T, reminderPath string) *fakeSystemHost {
 func (f *fakeSystemHost) Capabilities() host.CapabilitiesSnapshot {
 	f.mu.Lock()
 	sc := f.caps
+	screenSupported := f.screenSupported
+	screenReason := f.screenReason
+	screenModes := append([]string(nil), f.screenModes...)
 	f.mu.Unlock()
+	if screenModes == nil {
+		screenModes = []string{}
+	}
 	list := f.svc.List()
 	return host.CapabilitiesSnapshot{
 		Version:  1,
 		Platform: "linux",
 		Capabilities: host.CapabilitiesMap{
 			ScreenCapture: host.ScreenCaptureCap{
-				Supported:   false,
-				Enabled:     sc.ScreenCapture.Enabled,
-				Permission:  "not-gated",
-				Modes:       []string{},
-				FPS:         sc.ScreenCapture.FPS,
-				MaxWidth:    sc.ScreenCapture.MaxWidth,
-				JPEGQuality: sc.ScreenCapture.JPEGQuality,
-				Mode:        sc.ScreenCapture.Mode,
-				Reason:      "P3-P1 未交付",
+				Supported:           screenSupported,
+				Enabled:             sc.ScreenCapture.Enabled,
+				Permission:          "not-gated",
+				Modes:               screenModes,
+				FPS:                 sc.ScreenCapture.FPS,
+				MaxWidth:            sc.ScreenCapture.MaxWidth,
+				JPEGQuality:         sc.ScreenCapture.JPEGQuality,
+				AutoIncludeInVision: sc.ScreenCapture.AutoIncludeInVision,
+				Mode:                sc.ScreenCapture.Mode,
+				Reason:              screenReason,
 			},
 			InputControl: host.InputControlCap{
 				Supported:           false,
@@ -129,6 +141,18 @@ func (f *fakeSystemHost) UpdateReminder(id string, patch system.ReminderPatch) (
 func (f *fakeSystemHost) DeleteReminder(id string) error { return f.svc.Delete(id) }
 func (f *fakeSystemHost) RequestPermission(name string) (string, error) {
 	return "granted", nil
+}
+func (f *fakeSystemHost) CaptureScreen(ctx context.Context, req host.ScreenCaptureRequest) (host.ScreenCaptureResult, error) {
+	f.mu.Lock()
+	fn := f.captureFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req)
+	}
+	return host.ScreenCaptureResult{}, &host.ScreenCaptureError{
+		Code:    host.ScreenCaptureErrUnsupported,
+		Message: "fake screen capture not configured",
+	}
 }
 
 func TestSystemUnavailableWhenNil(t *testing.T) {
@@ -262,12 +286,15 @@ func TestSystemCapabilitiesRemindersAndToken(t *testing.T) {
 		t.Fatalf("POST invalid permission = %d, want 400", rec.Code)
 	}
 
-	// P3-P1/P2 routes return 404 (still token-checked).
+	// E4 screen routes require token on POST and reject when disabled; P3-P2 control routes remain 404.
 	if rec := do(http.MethodPost, "/api/system/screen/capture", `{}`, false); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("screen/capture without token = %d, want 401", rec.Code)
 	}
-	if rec := do(http.MethodPost, "/api/system/screen/capture", `{}`, true); rec.Code != http.StatusNotFound {
-		t.Fatalf("screen/capture = %d, want 404", rec.Code)
+	if rec := do(http.MethodPost, "/api/system/screen/capture", `{}`, true); rec.Code != http.StatusForbidden {
+		t.Fatalf("screen/capture while disabled = %d, want 403", rec.Code)
+	}
+	if rec := do(http.MethodGet, "/api/system/screen/status", "", false); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"supported":false`) {
+		t.Fatalf("screen/status = %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := do(http.MethodPost, "/api/system/control/start", `{}`, true); rec.Code != http.StatusNotFound {
 		t.Fatalf("control/start = %d, want 404", rec.Code)
@@ -364,22 +391,22 @@ func TestFunCapabilitiesPatchValidation(t *testing.T) {
 	}
 
 	for name, patch := range map[string]map[string]any{
-		"bad quietHours":     {"fun": map[string]any{"petBubbles": map[string]any{"quietHours": "25:00-07:00"}}},
-		"zero maxPerDay":     {"fun": map[string]any{"petBubbles": map[string]any{"maxPerDay": 0}}},
-		"max less than min":  {"fun": map[string]any{"petBubbles": map[string]any{"intervalMinMinutes": 200, "intervalMaxMinutes": 100}}},
-		"unknown fun key":    {"fun": map[string]any{"other": map[string]any{}}},
-		"unknown bubble":     {"fun": map[string]any{"petBubbles": map[string]any{"bubbles": []string{"x"}}}},
-		"bad notifyVoice":    {"fun": map[string]any{"notifyVoice": map[string]any{"enabled": "yes"}}},
-		"bad petGestures":    {"fun": map[string]any{"petGestures": map[string]any{"enabled": "on"}}},
-		"unknown petGesture": {"fun": map[string]any{"petGestures": map[string]any{"longPress": true}}},
-		"bad callMe enabled": {"fun": map[string]any{"callMe": map[string]any{"enabled": 1}}},
-		"bad wakingHours":    {"fun": map[string]any{"callMe": map[string]any{"wakingHours": "10:00"}}},
-		"empty wakingHours":  {"fun": map[string]any{"callMe": map[string]any{"wakingHours": "10:00-10:00"}}},
-		"callMe maxPerDay 0": {"fun": map[string]any{"callMe": map[string]any{"maxPerDay": 0}}},
+		"bad quietHours":      {"fun": map[string]any{"petBubbles": map[string]any{"quietHours": "25:00-07:00"}}},
+		"zero maxPerDay":      {"fun": map[string]any{"petBubbles": map[string]any{"maxPerDay": 0}}},
+		"max less than min":   {"fun": map[string]any{"petBubbles": map[string]any{"intervalMinMinutes": 200, "intervalMaxMinutes": 100}}},
+		"unknown fun key":     {"fun": map[string]any{"other": map[string]any{}}},
+		"unknown bubble":      {"fun": map[string]any{"petBubbles": map[string]any{"bubbles": []string{"x"}}}},
+		"bad notifyVoice":     {"fun": map[string]any{"notifyVoice": map[string]any{"enabled": "yes"}}},
+		"bad petGestures":     {"fun": map[string]any{"petGestures": map[string]any{"enabled": "on"}}},
+		"unknown petGesture":  {"fun": map[string]any{"petGestures": map[string]any{"longPress": true}}},
+		"bad callMe enabled":  {"fun": map[string]any{"callMe": map[string]any{"enabled": 1}}},
+		"bad wakingHours":     {"fun": map[string]any{"callMe": map[string]any{"wakingHours": "10:00"}}},
+		"empty wakingHours":   {"fun": map[string]any{"callMe": map[string]any{"wakingHours": "10:00-10:00"}}},
+		"callMe maxPerDay 0":  {"fun": map[string]any{"callMe": map[string]any{"maxPerDay": 0}}},
 		"callMe maxPerDay 11": {"fun": map[string]any{"callMe": map[string]any{"maxPerDay": 11}}},
-		"callMe gap 0":       {"fun": map[string]any{"callMe": map[string]any{"minGapHours": 0}}},
-		"callMe gap 25":      {"fun": map[string]any{"callMe": map[string]any{"minGapHours": 25}}},
-		"unknown callMe":     {"fun": map[string]any{"callMe": map[string]any{"quietHours": "00:00-07:00"}}},
+		"callMe gap 0":        {"fun": map[string]any{"callMe": map[string]any{"minGapHours": 0}}},
+		"callMe gap 25":       {"fun": map[string]any{"callMe": map[string]any{"minGapHours": 25}}},
+		"unknown callMe":      {"fun": map[string]any{"callMe": map[string]any{"quietHours": "00:00-07:00"}}},
 		"bad screenAware":     {"fun": map[string]any{"screenAware": map[string]any{"enabled": "yes"}}},
 		"unknown screenAware": {"fun": map[string]any{"screenAware": map[string]any{"screenshots": true}}},
 		"bad petTouch":        {"fun": map[string]any{"petTouch": map[string]any{"enabled": "yes"}}},
@@ -390,5 +417,134 @@ func TestFunCapabilitiesPatchValidation(t *testing.T) {
 				t.Fatalf("expected validation error for %s", name)
 			}
 		})
+	}
+}
+
+func TestSystemScreenRoutesAndCapabilityGating(t *testing.T) {
+	remPath := filepath.Join(t.TempDir(), "reminders.json")
+	fsh := newFakeSystemHost(t, remPath)
+	const token = "screen-test-token"
+
+	h, err := NewHandler(Options{
+		SessionStarter: systemTestStarter,
+		SystemHost:     fsh,
+		SystemToken:    token,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	do := func(method, path, body string, withToken bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if withToken {
+			req.Header.Set("X-Amadeus-Token", token)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Default status: supported=false, enabled=false, carries reason & platform.
+	rec := do(http.MethodGet, "/api/system/screen/status", "", false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /screen/status = %d %s", rec.Code, rec.Body.String())
+	}
+	var statusResp struct {
+		Code int                      `json:"code"`
+		Data host.ScreenCaptureStatus `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &statusResp); err != nil {
+		t.Fatal(err)
+	}
+	if statusResp.Data.Supported || statusResp.Data.Enabled || statusResp.Data.Reason == "" || statusResp.Data.Platform != "linux" {
+		t.Fatalf("unexpected default screen status: %+v", statusResp.Data)
+	}
+
+	// 2. Enabling while supported=false is rejected with 400 + reason; disabling stays 200.
+	if rec := do(http.MethodPut, "/api/system/capabilities", `{"screenCapture":{"enabled":true}}`, true); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "不支持") {
+		t.Fatalf("enable while unsupported = %d %s, want 400 with reason", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodPut, "/api/system/capabilities", `{"screenCapture":{"enabled":false}}`, true); rec.Code != http.StatusOK {
+		t.Fatalf("disable while unsupported = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+
+	// 3. Mark platform supported, keep enabled=false -> capture returns 403.
+	fsh.mu.Lock()
+	fsh.screenSupported = true
+	fsh.screenReason = ""
+	fsh.screenModes = []string{"pick", "stream"}
+	fsh.mu.Unlock()
+
+	if rec := do(http.MethodPost, "/api/system/screen/capture", `{}`, true); rec.Code != http.StatusForbidden {
+		t.Fatalf("capture while disabled = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+
+	// 4. Enable via PUT /capabilities -> succeeds; inject fake capture -> POST /screen/capture returns 200.
+	if rec := do(http.MethodPut, "/api/system/capabilities", `{"screenCapture":{"enabled":true}}`, true); rec.Code != http.StatusOK {
+		t.Fatalf("enable while supported = %d %s", rec.Code, rec.Body.String())
+	}
+
+	var gotReq host.ScreenCaptureRequest
+	fsh.mu.Lock()
+	fsh.captureFn = func(_ context.Context, req host.ScreenCaptureRequest) (host.ScreenCaptureResult, error) {
+		gotReq = req
+		return host.ScreenCaptureResult{
+			OK:          true,
+			ImageBase64: "/9j/4AAQ",
+			MIME:        "image/jpeg",
+			Width:       1280,
+			Height:      720,
+			Bytes:       4096,
+			CapturedAt:  "2026-12-29T12:00:00Z",
+			Display:     "main",
+		}, nil
+	}
+	fsh.mu.Unlock()
+
+	rec = do(http.MethodPost, "/api/system/screen/capture", `{"maxWidth":1024}`, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /screen/capture = %d %s", rec.Code, rec.Body.String())
+	}
+	var capResp struct {
+		Code int                      `json:"code"`
+		Data host.ScreenCaptureResult `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &capResp); err != nil {
+		t.Fatal(err)
+	}
+	if !capResp.Data.OK || capResp.Data.ImageBase64 != "/9j/4AAQ" || capResp.Data.MIME != "image/jpeg" || capResp.Data.Width != 1280 || capResp.Data.Height != 720 || capResp.Data.Bytes != 4096 || capResp.Data.CapturedAt == "" {
+		t.Fatalf("unexpected capture payload: %+v", capResp.Data)
+	}
+	if gotReq.MaxWidth != 1024 || gotReq.JPEGQuality != 70 {
+		t.Fatalf("unexpected forwarded request: %+v", gotReq)
+	}
+
+	// 5. Invalid maxWidth rejected with 400.
+	if rec := do(http.MethodPost, "/api/system/screen/capture", `{"maxWidth":80}`, true); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid maxWidth = %d, want 400", rec.Code)
+	}
+
+	// 6. Error code mapping: denied -> 403, cancelled -> 400, timeout -> 504, unsupported -> 501.
+	for _, tc := range []struct {
+		code   string
+		status int
+	}{
+		{host.ScreenCaptureErrDenied, http.StatusForbidden},
+		{host.ScreenCaptureErrCancelled, http.StatusBadRequest},
+		{host.ScreenCaptureErrTimeout, http.StatusGatewayTimeout},
+		{host.ScreenCaptureErrUnsupported, http.StatusNotImplemented},
+	} {
+		fsh.mu.Lock()
+		fsh.captureFn = func(context.Context, host.ScreenCaptureRequest) (host.ScreenCaptureResult, error) {
+			return host.ScreenCaptureResult{}, &host.ScreenCaptureError{Code: tc.code, Message: "err-" + tc.code}
+		}
+		fsh.mu.Unlock()
+		rec := do(http.MethodPost, "/api/system/screen/capture", `{}`, true)
+		if rec.Code != tc.status || !strings.Contains(rec.Body.String(), "err-"+tc.code) {
+			t.Fatalf("error %s -> %d %s, want %d", tc.code, rec.Code, rec.Body.String(), tc.status)
+		}
 	}
 }

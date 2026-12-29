@@ -129,4 +129,25 @@ describe('SystemView 全局快捷键与趣味设置', () => {
     expect(template).toContain('handTracking.retry()');
     expect(script).toContain('摄像头已开');
   });
+
+  it('E4 看屏（Screen Capture）：不再写死 P3-P1/P4-2，展示状态与原因、隐私文案与「让她看一次」门控和错误反馈', () => {
+    expect(template).not.toContain('P3-P1');
+    expect(template).not.toContain('P4-2');
+    expect(script).toContain('SCREEN_CAPTURE_PRIVACY_NOTE');
+    expect(script).toContain('SCREEN_CAPTURE_LOOK_PROMPT');
+    expect(script).toContain('captureSystemScreen');
+    expect(script).toContain('lookAtScreenOnce');
+    expect(script).toContain('getScreenCaptureGateState');
+    expect(template).toContain('data-testid="screen-capture-section"');
+    expect(template).toContain("toggle('screenCapture.enabled', $event)");
+    expect(template).toContain(':model-value="snapshot.capabilities.screenCapture.enabled"');
+    expect(template).toContain('SCREEN_CAPTURE_PRIVACY_NOTE');
+    expect(template).toContain('data-testid="screen-capture-look-btn"');
+    expect(template).toContain('让她看一次');
+    expect(template).toContain('截屏中…');
+    expect(template).toContain(':disabled="!screenCaptureGate.canLookOnce || screenCapturing"');
+    expect(template).toContain('data-testid="screen-capture-disabled-hint"');
+    expect(template).toContain('data-testid="screen-capture-error"');
+    expect(template).toContain('screenCaptureError');
+  });
 });

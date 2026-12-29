@@ -15,6 +15,7 @@ import {
 } from '@/app/components/am';
 import { toast } from '@/app/platform/feedback';
 import {
+  captureSystemScreen,
   controlDesktopPet,
   fetchSystemCapabilities,
   isNsgoDesktop,
@@ -27,22 +28,30 @@ import {
   updateSystemCapabilities,
 } from '@/app/platform/nsgo';
 import {
+  getScreenCaptureGateState,
+  lookAtScreenOnce,
   permissionLabel,
   permissionNameLabel,
   PET_TOUCH_PRIVACY_NOTE,
   SCREEN_AWARE_PRIVACY_NOTE,
+  SCREEN_CAPTURE_LOOK_PROMPT,
+  SCREEN_CAPTURE_PRIVACY_NOTE,
   type SystemCapabilityToggleKey,
   toggleCapabilityPatch,
 } from '@/app/platform/nsgoSystem';
 import { useHandTracking } from '@/app/composables/useHandTracking';
+import { useAmChatStore } from '@/app/stores/chat';
 
 const router = useRouter();
+const chat = useAmChatStore();
 const supported = isNsgoHost();
 const isDesktop = isNsgoDesktop();
 const handTracking = useHandTracking();
 
 const loading = ref(false);
 const saving = ref(false);
+const screenCapturing = ref(false);
+const screenCaptureError = ref('');
 const snapshot = ref<SystemCapabilitiesSnapshot | null>(null);
 const petStatus = ref<NsgoPetStatus | null>(null);
 const petSaving = ref(false);
@@ -176,6 +185,40 @@ const screenAwareLaunchMissing = computed(() => {
   const sa = snapshot.value?.capabilities.fun?.screenAware;
   return Boolean(sa) && sa?.launchEnabled !== true;
 });
+
+const screenCaptureGate = computed(() =>
+  getScreenCaptureGateState(snapshot.value?.capabilities.screenCapture),
+);
+
+async function lookOnceAtScreen() {
+  if (!supported || screenCapturing.value) return;
+  if (!screenCaptureGate.value.canLookOnce) {
+    const reason = screenCaptureGate.value.disabledReason || '请先开启看屏开关';
+    screenCaptureError.value = reason;
+    toast(reason, 'info', 4000);
+    return;
+  }
+  screenCapturing.value = true;
+  screenCaptureError.value = '';
+  try {
+    await lookAtScreenOnce({
+      cap: snapshot.value?.capabilities.screenCapture,
+      capture: () => captureSystemScreen(),
+      chat,
+      prompt: SCREEN_CAPTURE_LOOK_PROMPT,
+      onSent: async () => {
+        toast('截图已经发给红莉栖了，看看她怎么说吧', 'success');
+        await router.push({ name: 'history' });
+      },
+    });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '截屏失败，请稍后重试';
+    screenCaptureError.value = msg;
+    toast(msg, 'error', 4500);
+  } finally {
+    screenCapturing.value = false;
+  }
+}
 
 function hotkeyStateTone(state: string): 'success' | 'danger' | 'gold' | 'neutral' {
   switch (state) {
@@ -449,12 +492,21 @@ async function toggle(key: SystemCapabilityToggleKey, value: boolean) {
     toast('输入控制将在 P3-P2 交付后可用', 'info');
     return;
   }
+  if (key === 'screenCapture.enabled' && value && !snapshot.value?.capabilities.screenCapture.supported) {
+    const reason = screenCaptureGate.value.disabledReason || '当前平台/会话不支持屏幕捕获';
+    screenCaptureError.value = reason;
+    toast(reason, 'info', 4000);
+    return;
+  }
   saving.value = true;
   try {
     snapshot.value = await updateSystemCapabilities(toggleCapabilityPatch(key, value));
     syncFunFields(snapshot.value);
     if (key === 'fun.petTouch.enabled') {
       handTracking.setEnabled(value);
+    }
+    if (key === 'screenCapture.enabled') {
+      screenCaptureError.value = '';
     }
   } catch (e) {
     toast(e instanceof Error ? e.message : '保存开关失败', 'error');
@@ -968,18 +1020,79 @@ onUnmounted(() => {
               当前未带 -screen-aware 启动开关，开关打开也不会读取。
             </template>
           </p>
+          <div class="sub-divider" />
+          <div class="meta-row" style="margin-top: 8px; margin-bottom: 4px" data-testid="screen-capture-section">
+            <span class="meta__label">看屏（Screen Capture）</span>
+            <AmBadge :tone="screenCaptureGate.badgeTone">{{ screenCaptureGate.badgeText }}</AmBadge>
+          </div>
           <AmListRow
             bare
-            title="看屏（Screen Capture）"
-            :desc="snapshot.capabilities.screenCapture.supported ? '已就绪' : 'P3-P1 未交付'"
+            title="允许主动看屏"
+            :desc="screenCaptureGate.desc"
           >
             <AmSwitch
               :model-value="snapshot.capabilities.screenCapture.enabled"
               label="看屏开关"
-              :disabled="saving"
+              :disabled="saving || (!snapshot.capabilities.screenCapture.supported && !snapshot.capabilities.screenCapture.enabled)"
               @update:model-value="toggle('screenCapture.enabled', $event)"
             />
           </AmListRow>
+          <p class="meta-sub" style="margin-top: 2px">
+            隐私说明：{{ SCREEN_CAPTURE_PRIVACY_NOTE }}。
+          </p>
+          <p
+            v-if="!snapshot.capabilities.screenCapture.supported"
+            class="pet-restricted"
+            role="status"
+            data-testid="screen-capture-unsupported"
+          >
+            <span class="pet-restricted__lead">暂不可用：</span>{{ screenCaptureGate.disabledReason }}
+          </p>
+          <p
+            v-else-if="screenCaptureGate.permissionDenied"
+            class="pet-restricted"
+            role="status"
+            data-testid="screen-capture-denied"
+          >
+            <span class="pet-restricted__lead">缺少权限：</span>{{ screenCaptureGate.desc }}
+          </p>
+          <div class="screen-capture-acts">
+            <AmButton
+              size="sm"
+              variant="outline"
+              data-testid="screen-capture-look-btn"
+              :disabled="!screenCaptureGate.canLookOnce || screenCapturing"
+              @click="lookOnceAtScreen"
+            >
+              {{ screenCapturing ? '截屏中…' : '让她看一次' }}
+            </AmButton>
+            <AmButton
+              v-if="screenCaptureGate.permissionDenied"
+              size="sm"
+              variant="ghost"
+              @click="openPermSettings('screenRecording')"
+            >
+              打开屏幕录制设置
+            </AmButton>
+            <span
+              v-if="!screenCaptureGate.canLookOnce"
+              class="meta-sub"
+              style="margin: 0"
+              data-testid="screen-capture-disabled-hint"
+            >
+              {{ screenCaptureGate.disabledReason }}
+            </span>
+          </div>
+          <p
+            v-if="screenCaptureError"
+            class="hk-notice"
+            role="alert"
+            style="margin-top: 6px; margin-bottom: 6px"
+            data-testid="screen-capture-error"
+          >
+            {{ screenCaptureError }}
+          </p>
+          <div class="sub-divider" />
           <AmListRow
             bare
             title="输入控制（Input Control）"
@@ -1152,7 +1265,8 @@ onUnmounted(() => {
   line-height: 1.4;
   color: var(--crimson);
 }
-.pet-touch-acts {
+.pet-touch-acts,
+.screen-capture-acts {
   display: flex;
   flex-wrap: wrap;
   align-items: center;

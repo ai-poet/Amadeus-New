@@ -152,10 +152,12 @@ type scopeOps struct {
 	takePhoto           func(opts core.PhotoOptions, done func(*core.PickedFile, error))
 	pickImagesSilent    func() bool
 	notePickSilent      func()
-	canInstallPackages  func(done func(bool))
-	openInstallSettings func(done func(bool))
-	installPackage      func(path string, done func(bool, error))
-	cacheDir            func() string
+	canInstallPackages     func(done func(bool))
+	openInstallSettings    func(done func(bool))
+	installPackage         func(path string, done func(bool, error))
+	cacheDir               func() string
+	screenCaptureSupported func() bool
+	captureScreen          func(req host.ScreenCaptureRequest, done func(host.ScreenCaptureResult, error)) (cancel func())
 }
 
 // pickSilence is the per-hostscope memory of a pick that never answered.
@@ -337,6 +339,12 @@ func opsFromScopeFor(cx *core.Scope, scopeHost *ScopeHost, trayVisible func() bo
 		},
 		cacheDir: func() string {
 			return cx.CacheDir()
+		},
+		screenCaptureSupported: func() bool {
+			return platformScreenCaptureSupported(cx)
+		},
+		captureScreen: func(req host.ScreenCaptureRequest, done func(host.ScreenCaptureResult, error)) (cancel func()) {
+			return startDesktopScreenCapture(cx, req, done)
 		},
 	}
 }
@@ -1580,6 +1588,112 @@ func (h *ScopeHost) AudioBgOpenBackgroundPopupSettings() error {
 	return h.callAndroidHost("audioBg.openPopupSettings", nil, nil)
 }
 
+func (h *ScopeHost) ScreenCaptureSupported() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.RLock()
+	ops := h.ops
+	h.mu.RUnlock()
+	if ops != nil && ops.screenCaptureSupported != nil {
+		return ops.screenCaptureSupported()
+	}
+	return cachedPlatformScreenCap.Load()
+}
+
+func (h *ScopeHost) ScreenCaptureCapability(platformName, screenPerm string) screenCaptureCapability {
+	return resolveScreenCaptureCapability(platformName, screenPerm, h.ScreenCaptureSupported())
+}
+
+// CaptureScreen performs a one-shot screen capture by posting onto the NSGo
+// engine goroutine without blocking it, encoding the first BGRA frame to a
+// <=190 KiB JPEG, and awaiting the result with context/timeout cancellation.
+func (h *ScopeHost) CaptureScreen(ctx context.Context, req host.ScreenCaptureRequest) (host.ScreenCaptureResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancelCtx context.CancelFunc
+		ctx, cancelCtx = context.WithTimeout(ctx, screenCaptureTimeout)
+		defer cancelCtx()
+	}
+	ops, err := h.getOps()
+	if err != nil {
+		return host.ScreenCaptureResult{}, &host.ScreenCaptureError{
+			Code:    host.ScreenCaptureErrUnsupported,
+			Message: "屏幕捕获不可用（宿主未就绪）",
+			Cause:   err,
+		}
+	}
+	if ops.captureScreen == nil {
+		capInfo := resolveScreenCaptureCapability(host.CurrentPlatform(), "", false)
+		return host.ScreenCaptureResult{}, &host.ScreenCaptureError{
+			Code:    host.ScreenCaptureErrUnsupported,
+			Message: capInfo.Reason,
+		}
+	}
+
+	type outcome struct {
+		res host.ScreenCaptureResult
+		err error
+	}
+	resCh := make(chan outcome, 1)
+
+	var cancelMu sync.Mutex
+	var cancelled bool
+	var cancelCapture func()
+	abortCapture := func() {
+		cancelMu.Lock()
+		cancelled = true
+		fn := cancelCapture
+		cancelCapture = nil
+		cancelMu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	}
+
+	if !ops.post(func() {
+		cancelMu.Lock()
+		if cancelled {
+			cancelMu.Unlock()
+			return
+		}
+		cancelMu.Unlock()
+
+		stop := ops.captureScreen(req, func(res host.ScreenCaptureResult, err error) {
+			select {
+			case resCh <- outcome{res: res, err: err}:
+			default:
+			}
+		})
+
+		cancelMu.Lock()
+		if cancelled {
+			cancelMu.Unlock()
+			if stop != nil {
+				stop()
+			}
+			return
+		}
+		cancelCapture = stop
+		cancelMu.Unlock()
+	}) {
+		return host.ScreenCaptureResult{}, &host.ScreenCaptureError{
+			Code:    host.ScreenCaptureErrUnsupported,
+			Message: "屏幕捕获不可用（窗口上下文已释放）",
+		}
+	}
+
+	select {
+	case out := <-resCh:
+		return out.res, out.err
+	case <-ctx.Done():
+		abortCapture()
+		return host.ScreenCaptureResult{}, mapScreenCaptureError(ctx.Err())
+	}
+}
+
 func (h *ScopeHost) Capabilities() host.CapabilitiesSnapshot {
 	if h.capsFn != nil {
 		return h.capsFn()
@@ -1612,22 +1726,27 @@ func buildCapabilitiesSnapshot(
 	notifPerm := pCopy["notifications"]
 	screenPerm := pCopy["screenRecording"]
 	inputPerm := pCopy["accessibility"]
+	screenSupported := false
+	if strings.EqualFold(platformName, host.CurrentPlatform()) {
+		screenSupported = cachedPlatformScreenCap.Load()
+	}
+	screenCapInfo := resolveScreenCaptureCapability(platformName, screenPerm, screenSupported)
 
 	return host.CapabilitiesSnapshot{
 		Version:  host.FormatVersion,
 		Platform: platformName,
 		Capabilities: host.CapabilitiesMap{
 			ScreenCapture: host.ScreenCaptureCap{
-				Supported:           false,
+				Supported:           screenCapInfo.Supported,
 				Enabled:             sc.ScreenCapture.Enabled,
 				Permission:          screenPerm,
-				Modes:               []string{},
+				Modes:               screenCapInfo.Modes,
 				FPS:                 sc.ScreenCapture.FPS,
 				MaxWidth:            sc.ScreenCapture.MaxWidth,
 				JPEGQuality:         sc.ScreenCapture.JPEGQuality,
 				AutoIncludeInVision: sc.ScreenCapture.AutoIncludeInVision,
 				Mode:                sc.ScreenCapture.Mode,
-				Reason:              "P4-2 未交付",
+				Reason:              screenCapInfo.Reason,
 			},
 			InputControl: host.InputControlCap{
 				Supported:           false,
@@ -1699,6 +1818,56 @@ func buildCapabilitiesSnapshot(
 	}
 }
 
+type screenCaptureMCPAdapter struct {
+	scopeHost *ScopeHost
+	caps      func() config.SystemCapabilities
+}
+
+func (a screenCaptureMCPAdapter) CaptureScreen(ctx context.Context, in mcp.ScreenCaptureParams) (mcp.ScreenCaptureResult, error) {
+	sc := config.DefaultSystemCapabilities()
+	if a.caps != nil {
+		sc = a.caps()
+	}
+	if !sc.ScreenCapture.Enabled {
+		return mcp.ScreenCaptureResult{}, &host.ScreenCaptureError{
+			Code:    host.ScreenCaptureErrDisabled,
+			Message: "看屏功能未开启，请先在「系统能力」中打开「看屏」开关",
+		}
+	}
+	if a.scopeHost == nil || !a.scopeHost.ScreenCaptureSupported() {
+		capInfo := resolveScreenCaptureCapability(host.CurrentPlatform(), "", false)
+		return mcp.ScreenCaptureResult{}, &host.ScreenCaptureError{
+			Code:    host.ScreenCaptureErrUnsupported,
+			Message: capInfo.Reason,
+		}
+	}
+	maxW := in.MaxWidth
+	if maxW <= 0 {
+		maxW = sc.ScreenCapture.MaxWidth
+	}
+	quality := in.JPEGQuality
+	if quality <= 0 {
+		quality = sc.ScreenCapture.JPEGQuality
+	}
+	res, err := a.scopeHost.CaptureScreen(ctx, host.ScreenCaptureRequest{
+		Display:     in.Display,
+		MaxWidth:    maxW,
+		JPEGQuality: quality,
+	})
+	if err != nil {
+		return mcp.ScreenCaptureResult{}, err
+	}
+	return mcp.ScreenCaptureResult{
+		ImageBase64: res.ImageBase64,
+		MIME:        res.MIME,
+		Width:       res.Width,
+		Height:      res.Height,
+		Bytes:       res.Bytes,
+		CapturedAt:  res.CapturedAt,
+		Display:     res.Display,
+	}, nil
+}
+
 type reminderMCPAdapter struct {
 	svc *system.ReminderService
 }
@@ -1765,6 +1934,7 @@ type shellSystemHost struct {
 
 	petStatusFn    func() *host.PetCap
 	hotkeysFn      func() []host.HotKeyCap
+	screenCapFn    func(platformName, screenPerm string) screenCaptureCapability
 	petBubbleState func() petBubbleRuntimeStatus
 	petCallState   func() petCallRuntimeStatus
 	onFunChanged   func()
@@ -1833,6 +2003,17 @@ func (s *shellSystemHost) Capabilities() host.CapabilitiesSnapshot {
 		perms,
 		trayVis,
 	)
+	if s.screenCapFn != nil {
+		scCap := s.screenCapFn(snap.Platform, snap.Capabilities.ScreenCapture.Permission)
+		snap.Capabilities.ScreenCapture.Supported = scCap.Supported
+		snap.Capabilities.ScreenCapture.Modes = scCap.Modes
+		snap.Capabilities.ScreenCapture.Reason = scCap.Reason
+	} else if s.scopeHost != nil {
+		scCap := s.scopeHost.ScreenCaptureCapability(snap.Platform, snap.Capabilities.ScreenCapture.Permission)
+		snap.Capabilities.ScreenCapture.Supported = scCap.Supported
+		snap.Capabilities.ScreenCapture.Modes = scCap.Modes
+		snap.Capabilities.ScreenCapture.Reason = scCap.Reason
+	}
 	if s.petStatusFn != nil {
 		snap.Capabilities.Pet = s.petStatusFn()
 	}
@@ -1862,6 +2043,10 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 		return host.CapabilitiesSnapshot{}, fmt.Errorf("local config is invalid (%s): fix the file and restart the app before changing capabilities", problem)
 	}
 	cur := s.currentCaps()
+	if err := appserver.ValidateScreenCaptureEnable(patch, s.Capabilities().Capabilities.ScreenCapture); err != nil {
+		s.mu.Unlock()
+		return host.CapabilitiesSnapshot{}, err
+	}
 	next, err := appserver.ApplyCapabilitiesPatch(cur, patch)
 	if err != nil {
 		s.mu.Unlock()
@@ -1976,4 +2161,38 @@ func (s *shellSystemHost) RequestPermission(name string) (string, error) {
 		return "unavailable", errors.New("host unavailable")
 	}
 	return s.scopeHost.RequestPermission(name)
+}
+
+func (s *shellSystemHost) CaptureScreen(ctx context.Context, req host.ScreenCaptureRequest) (host.ScreenCaptureResult, error) {
+	sc := s.currentCaps()
+	if !sc.ScreenCapture.Enabled {
+		return host.ScreenCaptureResult{}, &host.ScreenCaptureError{
+			Code:    host.ScreenCaptureErrDisabled,
+			Message: "看屏功能未开启，请先在「系统能力」中打开「看屏」开关",
+		}
+	}
+	capSnap := s.Capabilities().Capabilities.ScreenCapture
+	if !capSnap.Supported {
+		reason := strings.TrimSpace(capSnap.Reason)
+		if reason == "" {
+			reason = "当前平台/会话不支持屏幕捕获"
+		}
+		return host.ScreenCaptureResult{}, &host.ScreenCaptureError{
+			Code:    host.ScreenCaptureErrUnsupported,
+			Message: reason,
+		}
+	}
+	if s.scopeHost == nil {
+		return host.ScreenCaptureResult{}, &host.ScreenCaptureError{
+			Code:    host.ScreenCaptureErrUnsupported,
+			Message: "屏幕捕获不可用（宿主未就绪）",
+		}
+	}
+	if req.MaxWidth <= 0 {
+		req.MaxWidth = sc.ScreenCapture.MaxWidth
+	}
+	if req.JPEGQuality <= 0 {
+		req.JPEGQuality = sc.ScreenCapture.JPEGQuality
+	}
+	return s.scopeHost.CaptureScreen(ctx, req)
 }

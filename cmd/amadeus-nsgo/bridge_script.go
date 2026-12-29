@@ -22,8 +22,9 @@ type BridgeScriptOptions struct {
 	SupportsVoiceInput bool
 	SupportsTTS        bool
 	TTSMode            string
-	AndroidHost        bool
-	PetSupported       bool
+	AndroidHost            bool
+	PetSupported           bool
+	ScreenCaptureSupported bool
 }
 
 // NativeBridgeScript generates an idempotent JS snippet injected before page
@@ -87,7 +88,7 @@ func NativeBridgeScript(opts BridgeScriptOptions) string {
 			"filePicker":    "bridge",
 			"fileDrop":      isDesktop,
 			"desktopPet":    isDesktop && opts.PetSupported,
-			"screenCapture": false,
+			"screenCapture": isDesktop && opts.ScreenCaptureSupported,
 			"inputControl":  false,
 			"reminders":     true,
 			"location":      true,

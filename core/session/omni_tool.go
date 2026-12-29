@@ -37,6 +37,7 @@ type mcpInvokableTool struct {
 	sanitizedName string
 	description   string
 	parameters    json.RawMessage
+	onImage       func(mimeType, base64Data string) error
 }
 
 func (t *mcpInvokableTool) Info(context.Context) (*intent.ToolInfo, error) {
@@ -55,6 +56,13 @@ func (t *mcpInvokableTool) InvokableRun(ctx context.Context, arguments string) (
 	res, err := t.client.CallTool(ctx, t.originalName, json.RawMessage(raw))
 	if err != nil {
 		return "", err
+	}
+	if !res.IsError && t.onImage != nil {
+		for _, img := range mcp.ResultImages(res) {
+			if attachErr := t.onImage(img.MIMEType, img.Data); attachErr != nil {
+				log.Warnf("omni: attach MCP tool %s image failed: %v", t.originalName, attachErr)
+			}
+		}
 	}
 	return mcp.ResultText(res), nil
 }
@@ -140,6 +148,7 @@ func (s *ChatSession) fetchMCPTools(ctx context.Context) (map[string]intent.Invo
 			sanitizedName: sanitized,
 			description:   mt.Description,
 			parameters:    params,
+			onImage:       s.attachToolImage,
 		}
 	}
 	names := make([]string, 0, len(tools))

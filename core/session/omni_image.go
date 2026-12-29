@@ -217,11 +217,36 @@ func (s *ChatSession) AppendImage(jpeg []byte) error {
 	if len(jpeg) == 0 || len(jpeg) > omniVideoMaxFrameBytes {
 		return fmt.Errorf("omni: JPEG frame must be between 1 and %d bytes", omniVideoMaxFrameBytes)
 	}
-	if err := s.ctx.Err(); err != nil {
-		return err
+	if s.ctx != nil {
+		if err := s.ctx.Err(); err != nil {
+			return err
+		}
 	}
 	s.cacheVideoFrame(base64.StdEncoding.EncodeToString(jpeg))
 	return nil
+}
+
+// attachToolImage attaches an image content block produced by an MCP tool
+// (e.g. self.screen.capture) to the session's frame buffer (compressed to
+// <=190 KiB JPEG), so the continuation turn (Omni Realtime or Chat
+// Completions) can see it without persisting screenshots into chat history.
+func (s *ChatSession) attachToolImage(mimeType, base64Data string) error {
+	raw, detectedMIME, err := decodeOmniImageInput(base64Data)
+	if err != nil {
+		return err
+	}
+	mime := strings.ToLower(strings.TrimSpace(mimeType))
+	if mime == "" {
+		mime = strings.ToLower(strings.TrimSpace(detectedMIME))
+	}
+	jpegBytes := raw
+	if mime != "image/jpeg" || len(raw) > omniInputImageMaxBytes {
+		jpegBytes, err = compressOmniImage(raw, omniInputImageMaxBytes)
+		if err != nil {
+			return err
+		}
+	}
+	return s.AppendImage(jpegBytes)
 }
 
 func (s *ChatSession) cacheVideoFrame(frame string) {

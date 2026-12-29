@@ -28,10 +28,18 @@ type CallToolResult struct {
 	IsError bool      `json:"isError"`
 }
 
-// Content is one output block inside CallToolResult.
+// Content is one output block inside CallToolResult (text or base64 image).
 type Content struct {
-	Type string `json:"type"`
-	Text string `json:"text,omitempty"`
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MIMEType string `json:"mimeType,omitempty"`
+}
+
+// ImageContent is a decoded-metadata image block inside CallToolResult.
+type ImageContent struct {
+	MIMEType string
+	Data     string
 }
 
 // Gater controls whether a registered tool is currently visible and callable.
@@ -69,14 +77,57 @@ func NewTextResult(text string, isError bool) CallToolResult {
 	}
 }
 
+// NewTextAndImageResult builds a CallToolResult carrying a text summary block
+// and an inline base64 image block (MCP image content).
+func NewTextAndImageResult(text, mimeType, base64Data string, isError bool) CallToolResult {
+	blocks := make([]Content, 0, 2)
+	if text != "" {
+		blocks = append(blocks, Content{Type: "text", Text: text})
+	}
+	if base64Data != "" {
+		if mimeType == "" {
+			mimeType = "image/jpeg"
+		}
+		blocks = append(blocks, Content{
+			Type:     "image",
+			MIMEType: mimeType,
+			Data:     base64Data,
+		})
+	}
+	return CallToolResult{
+		Content: blocks,
+		IsError: isError,
+	}
+}
+
 // ResultText extracts the first text content block from r, or "".
 func ResultText(r CallToolResult) string {
 	for _, c := range r.Content {
-		if c.Type == "text" || c.Text != "" {
+		if c.Type == "text" {
+			return c.Text
+		}
+	}
+	for _, c := range r.Content {
+		if c.Text != "" {
 			return c.Text
 		}
 	}
 	return ""
+}
+
+// ResultImages extracts all image content blocks from r.
+func ResultImages(r CallToolResult) []ImageContent {
+	var out []ImageContent
+	for _, c := range r.Content {
+		if c.Type == "image" && c.Data != "" {
+			mime := c.MIMEType
+			if mime == "" {
+				mime = "image/jpeg"
+			}
+			out = append(out, ImageContent{MIMEType: mime, Data: c.Data})
+		}
+	}
+	return out
 }
 
 var (
