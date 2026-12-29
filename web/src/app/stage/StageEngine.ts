@@ -1,4 +1,4 @@
-import { Application, Assets, Container, Texture } from 'pixi8';
+import { Application, Assets, Container, Sprite, Texture } from 'pixi8';
 import type { Emotion } from '@/app/services/websocket/types';
 import {
   closedEyesEnabled,
@@ -7,12 +7,17 @@ import {
   resolveExpressionName,
 } from './closedEyes';
 import { FadeLayer } from './FadeLayer';
-import { toExpressionList } from './manifest';
+import { normalizeClipsMap, normalizeGazeConfig, toExpressionList } from './manifest';
 import { mouthOffsetFor } from './mouthOffsets';
+import { prefersReducedMotion } from './singingFx';
 import {
   isMotionAction,
+  type ClipEntry,
+  type ClipSuppressLayer,
   type ExpressionEntry,
   type EyeState,
+  type GazeConfig,
+  type GazeDirection,
   type MotionAction,
   type MouthState,
   type ScenePlace,
@@ -270,6 +275,49 @@ const SWAY_MAX_X = 2;
 /** 嘴闭合后摇摆的阻尼归零时长 */
 const SWAY_DECAY_MS = 300;
 
+export type ClipEndReason = 'finished' | 'stopped' | 'cancelled' | 'error';
+
+export interface PlayClipOptions {
+  /** 忽略 cooldownMs（调试或显式重放时使用） */
+  ignoreCooldown?: boolean;
+  /** 忽略系统 prefers-reduced-motion 跳过规则 */
+  ignoreReducedMotion?: boolean;
+  /** 覆盖 manifest 中 clip.loop */
+  loop?: boolean;
+  /** 覆盖 manifest 中 clip.pingpong */
+  pingpong?: boolean;
+  /** 播放结束、手动停止或被打断时的回调 */
+  onComplete?: (reason: ClipEndReason) => void;
+}
+
+interface ActiveClipState {
+  id: string;
+  entry: ClipEntry;
+  token: number;
+  seq: number;
+  phase: 'entering' | 'playing' | 'exiting';
+  sequence: number[];
+  currentSeqPos: number;
+  currentFrameIdx: number;
+  elapsedMs: number;
+  enterElapsedMs: number;
+  enterFadeMs: number;
+  exitElapsedMs: number;
+  exitFadeMs: number;
+  fps: number;
+  loop: boolean;
+  suppress: Set<ClipSuppressLayer>;
+  hidesBaseLayers: boolean;
+  loadedFrames: Map<number, { url: string; texture: Texture }>;
+  inFlightFrames: Set<number>;
+  settled: boolean;
+  onComplete?: (reason: ClipEndReason) => void;
+}
+
+const DEFAULT_CLIP_SUPPRESS: readonly ClipSuppressLayer[] = ['mouth', 'blink', 'breath'];
+const DEFAULT_CLIP_EXIT_FADE_MS = 160;
+const CLIP_PREFETCH_AHEAD = 2;
+
 export class StageEngine {
   private app: Application | null = null;
   private root = new Container();
@@ -279,6 +327,12 @@ export class StageEngine {
   private face = new Container();
   private head = new FadeLayer();
   private mouth = new FadeLayer();
+  /** 视线整图叠层（位于 face 之上、clip 之下；无 gaze 配置时始终隐藏） */
+  private gazeContainer = new Container();
+  private gazeSprite = new Sprite();
+  /** AI 预制动画帧播放层（位于最顶层；无 clips 播放时始终隐藏） */
+  private clipContainer = new Container();
+  private clipSprite = new Sprite();
 
   private manifest: SpriteManifest;
   private baseUrl: string;
@@ -286,6 +340,14 @@ export class StageEngine {
   private defaultBaseUrl: string;
   private thresholds: { small: number; open: number };
   private bottomInset = 0;
+  private clipsMap: Record<string, ClipEntry>;
+  private gazeConfig: GazeConfig | null;
+  private activeClip: ActiveClipState | null = null;
+  private clipCooldownUntil = new Map<string, number>();
+  private clipSeq = 0;
+  private clipListeners = new Set<(clipId: string | null, reason: 'start' | ClipEndReason) => void>();
+  private gazeDirection: GazeDirection | null = null;
+  private gazeVersion = 0;
 
   /**
    * 画布空间 → 贴图像素空间的换算比（canvas.width / packWidth，当前 1024/768）。
@@ -375,6 +437,12 @@ export class StageEngine {
     this.thresholds = opts.mouthThresholds ?? DEFAULT_THRESHOLDS;
     this.defaultRandom = opts.random ?? Math.random;
     this.random = this.defaultRandom;
+    this.clipsMap = normalizeClipsMap(opts.manifest.clips, opts.manifest.transitions);
+    this.gazeConfig = normalizeGazeConfig(opts.manifest.gaze) ?? null;
+    this.gazeContainer.visible = false;
+    this.gazeContainer.addChild(this.gazeSprite);
+    this.clipContainer.visible = false;
+    this.clipContainer.addChild(this.clipSprite);
   }
 
   get currentExpression(): string {
@@ -383,6 +451,44 @@ export class StageEngine {
 
   get currentPose(): string | null {
     return this.pose;
+  }
+
+  get currentClip(): string | null {
+    return this.activeClip?.id ?? null;
+  }
+
+  get currentGaze(): GazeDirection | null {
+    return this.gazeDirection;
+  }
+
+  isPlayingClip(): boolean {
+    return this.activeClip !== null;
+  }
+
+  getClips(): Record<string, ClipEntry> {
+    return { ...this.clipsMap };
+  }
+
+  getClipEntry(id: string): ClipEntry | null {
+    const key = id.trim();
+    return key ? (this.clipsMap[key] ?? null) : null;
+  }
+
+  hasGaze(): boolean {
+    return this.gazeConfig !== null;
+  }
+
+  getGazeConfig(): GazeConfig | null {
+    return this.gazeConfig ? { ...this.gazeConfig } : null;
+  }
+
+  onClipChange(
+    listener: (clipId: string | null, reason: 'start' | ClipEndReason) => void,
+  ): () => void {
+    this.clipListeners.add(listener);
+    return () => {
+      this.clipListeners.delete(listener);
+    };
   }
 
   /** dev 调试钩子：导出当前生效的 emotionMap（当前皮肤覆盖默认皮肤） */
@@ -438,7 +544,7 @@ export class StageEngine {
     // 层序固定，加入顺序即绘制顺序
     // face 容器把 head + mouth 包在一起，呼吸时整体摇摆/点头
     this.face.addChild(this.head, this.mouth);
-    this.root.addChild(this.underlay, this.body, this.face);
+    this.root.addChild(this.underlay, this.body, this.face, this.gazeContainer, this.clipContainer);
     app.stage.addChild(this.root);
 
     app.ticker.add((ticker) => this.onTick(ticker.deltaMS));
@@ -723,6 +829,9 @@ export class StageEngine {
       return;
     }
     const { entry, baseUrl } = src;
+    if (this.activeClip) {
+      this.cancelActiveClip('cancelled', { restoreMouth: false, restoreBlink: true });
+    }
     const token = ++this.version;
 
     // 记下发起加载时的口型/眼态，用它们取贴图；加载期间保持旧 expression/pose，
@@ -775,6 +884,7 @@ export class StageEngine {
     this.head.visible = true;
     this.mouth.visible = !mouthDrifted;
     this.scaleParts();
+    if (this.gazeDirection !== null) this.syncGazeVisibility();
     if (mouthDrifted) void this.refreshMouth();
     if (this.eye !== eye && supportsBlink) {
       const eyeToken = this.eyeVersion;
@@ -819,6 +929,12 @@ export class StageEngine {
     const spec = this.manifest.motionMap?.[action] ?? this.defaultManifest.motionMap?.[action];
     if (!spec) return `动作 ${action} 未配置`;
 
+    const clipId = spec.clip ?? spec.transition;
+    if (clipId && this.clipsMap[clipId] && this.mouthState === 'closed') {
+      const started = await this.playClip(clipId);
+      if (started) return `已执行 ${action}：播放片段 ${clipId}`;
+    }
+
     const expression = resolveExpressionName(spec.expression);
     await this.setExpression(expression);
     if (!spec.pose) return `已切换到 ${expression}`;
@@ -836,6 +952,9 @@ export class StageEngine {
     const src = this.expressionSource(target);
     const pose = src?.entry.poses[poseId];
     if (!src || !pose) return;
+    if (this.activeClip) {
+      this.cancelActiveClip('cancelled', { restoreMouth: false, restoreBlink: true });
+    }
     const token = ++this.version;
 
     const full = await this.texture(this.url(target, pose.files.full, src.baseUrl));
@@ -860,6 +979,7 @@ export class StageEngine {
     this.head.visible = false;
     this.mouth.visible = false;
     this.scaleParts();
+    if (this.gazeDirection !== null) this.syncGazeVisibility();
 
     if (closedEyesEnabled && this.eye === 'closed' && pose.files.eyesClosed) {
       const eyeToken = this.eyeVersion;
@@ -963,6 +1083,7 @@ export class StageEngine {
 
   /** TTS 音量包络驱动。0~1 */
   driveMouth(level: number): void {
+    if (this.isLayerSuppressed('mouth')) return;
     const next: MouthState =
       level >= this.thresholds.open ? 'open'
         : level >= this.thresholds.small ? 'small'
@@ -982,6 +1103,7 @@ export class StageEngine {
 
     this.mouthState = next;
     this.mouthNextChangeAt = now + MOUTH_MIN_INTERVAL_MS;
+    if (this.gazeDirection !== null) this.syncGazeVisibility();
     void this.refreshMouth();
   }
 
@@ -996,10 +1118,13 @@ export class StageEngine {
     this.mouthNextChangeAt = 0;
     if (this.mouthState === 'closed') return;
     this.mouthState = 'closed';
+    if (this.gazeDirection !== null) this.syncGazeVisibility();
+    if (this.isLayerSuppressed('mouth')) return;
     void this.refreshMouth();
   }
 
   private async refreshMouth(): Promise<void> {
+    if (this.isLayerSuppressed('mouth')) return;
     if (this.pose) {
       await this.syncPoseMouth();
       return;
@@ -1010,6 +1135,7 @@ export class StageEngine {
     const token = ++this.mouthVersion;
     const texture = await this.texture(this.url(this.expression, src.entry.rig[mouthKey(this.mouthState)], src.baseUrl));
     if (this.destroyed || token !== this.mouthVersion || formToken !== this.version) return;
+    if (this.isLayerSuppressed('mouth')) return;
     this.mouth.setTextureNow(texture);
     this.mouth.visible = true;
     this.positionMouth();
@@ -1058,6 +1184,7 @@ export class StageEngine {
    */
   private canBlink(): boolean {
     if (!closedEyesEnabled) return false;
+    if (this.isLayerSuppressed('blink')) return false;
     const src = this.expressionSource(this.expression);
     if (this.pose) {
       const pose = src?.entry.poses[this.pose];
@@ -1069,6 +1196,7 @@ export class StageEngine {
 
   private async blinkOnce(): Promise<void> {
     if (!closedEyesEnabled) return;
+    if (this.isLayerSuppressed('blink')) return;
     if (!this.canBlink()) {
       this.scheduleBlink();
       return;
@@ -1083,6 +1211,7 @@ export class StageEngine {
 
   private async setEye(state: EyeState): Promise<void> {
     if (!closedEyesEnabled && state === 'closed') return;
+    if (state === 'closed' && this.isLayerSuppressed('blink')) return;
     if (this.eye === state || this.destroyed) return;
     this.eye = state;
     const formToken = this.version;
@@ -1116,7 +1245,10 @@ export class StageEngine {
     // 淡入先跑：它不属于「呼吸」，关掉呼吸时表情切换仍然要正常淡完，
     // 否则 back 会永远停在半透明状态，画面上叠着两个她
     this.tickFade(deltaMs);
-    if (!this.breathing) return;
+    if (this.activeClip) {
+      this.tickClip(deltaMs);
+    }
+    if (!this.breathing || this.isLayerSuppressed('breath')) return;
     this.elapsed += deltaMs;
     const seconds = this.elapsed / 1000;
 
@@ -1282,7 +1414,7 @@ export class StageEngine {
     // 所以等她说完 —— 但必须重排而不是放弃：直接 return 的话姿势会一直
     // 空着，要等到下一次「表情变化且恰好没在说话」才补上。
     // 重排时保留原 reason，否则一次说话就会把轮换降级成「回代表姿态」
-    if (this.mouthState !== 'closed') {
+    if (this.mouthState !== 'closed' || this.activeClip) {
       this.scheduleIdlePose(POSE_RETRY_MS, reason);
       return;
     }
@@ -1328,6 +1460,503 @@ export class StageEngine {
     // 不再随机重排，只是标记当前忙碌
   }
 
+  // ---------------------------------------------------------------- 帧片段播放（AI 预制动画）与视线切换
+
+  private clipAssetUrl(relPath: string): string {
+    const trimmed = relPath.trim();
+    if (/^(https?:\/\/|data:|\/)/i.test(trimmed)) return trimmed;
+    return `${this.baseUrl}/${trimmed.replace(/^\/+/, '')}`;
+  }
+
+  private isLayerSuppressed(layer: ClipSuppressLayer): boolean {
+    return Boolean(this.activeClip?.suppress.has(layer));
+  }
+
+  private setBaseLayersVisible(visible: boolean): void {
+    this.underlay.visible = visible;
+    this.body.visible = visible;
+    this.face.visible = visible;
+  }
+
+  private emitClipChange(clipId: string | null, reason: 'start' | ClipEndReason): void {
+    for (const listener of this.clipListeners) {
+      try {
+        listener(clipId, reason);
+      } catch {
+        // 单个监听器出错不影响播放器状态机
+      }
+    }
+  }
+
+  private async acquireClipTexture(url: string): Promise<Texture> {
+    textureRefs.set(url, (textureRefs.get(url) ?? 0) + 1);
+    try {
+      return (await Assets.load(url)) as Texture;
+    } catch (err) {
+      const left = (textureRefs.get(url) ?? 1) - 1;
+      if (left > 0) textureRefs.set(url, left);
+      else textureRefs.delete(url);
+      throw err;
+    }
+  }
+
+  private async releaseClipTexture(url: string): Promise<void> {
+    const left = (textureRefs.get(url) ?? 1) - 1;
+    if (left > 0) {
+      textureRefs.set(url, left);
+      return;
+    }
+    textureRefs.delete(url);
+    try {
+      await Assets.unload(url);
+    } catch {
+      // 忽略卸载异常
+    }
+  }
+
+  private releaseAllClipFrames(c: ActiveClipState): void {
+    const urls = [...c.loadedFrames.values()].map((item) => item.url);
+    c.loadedFrames.clear();
+    c.inFlightFrames.clear();
+    for (const url of urls) {
+      void this.releaseClipTexture(url);
+    }
+  }
+
+  /**
+   * 播放一条在 manifest.clips（或兼容 manifest.transitions）声明的帧片段。
+   * - 无配置 / 帧为空 / 唱歌中 / reduced-motion（非 loop）/ 冷却中 / 首帧加载失败：返回 false，不改变现有静态立绘
+   * - 懒加载帧纹理（首帧就绪后立即边播边预取后继帧），按 fps 切帧，支持 loop / pingpong
+   * - 按 suppress 屏蔽 mouth / blink / breath，播完按 to.expression 落定并用 exitFadeMs 淡回静态立绘
+   */
+  async playClip(id: string, opts?: PlayClipOptions): Promise<boolean> {
+    if (this.destroyed) return false;
+    const key = id.trim();
+    const entry = key ? this.clipsMap[key] : undefined;
+    if (!entry || !entry.frames.length) return false;
+    if (this.isSinging()) return false;
+
+    const loop = opts?.loop ?? Boolean(entry.loop);
+    if (!opts?.ignoreReducedMotion && !loop && prefersReducedMotion()) {
+      return false;
+    }
+
+    const cooldownMs = Math.max(0, entry.cooldownMs ?? 0);
+    if (!opts?.ignoreCooldown && cooldownMs > 0) {
+      const readyAt = this.clipCooldownUntil.get(key) ?? 0;
+      if (Date.now() < readyAt) return false;
+    }
+
+    // 中断正在播放的前一条片段（若有）
+    if (this.activeClip) {
+      this.cancelActiveClip('cancelled', { restoreMouth: false, restoreBlink: false });
+    }
+
+    const n = entry.frames.length;
+    const pingpong = Boolean(opts?.pingpong ?? entry.pingpong);
+    const sequence: number[] = [];
+    for (let i = 0; i < n; i++) sequence.push(i);
+    if (loop && pingpong && n > 2) {
+      for (let i = n - 2; i >= 1; i--) sequence.push(i);
+    }
+
+    const token = ++this.version;
+    const seq = ++this.clipSeq;
+    const firstFrameIdx = sequence[0];
+    const firstUrl = this.clipAssetUrl(entry.frames[firstFrameIdx]);
+
+    let firstTexture: Texture;
+    try {
+      firstTexture = await this.acquireClipTexture(firstUrl);
+    } catch {
+      return false;
+    }
+
+    if (this.destroyed || token !== this.version || seq !== this.clipSeq) {
+      void this.releaseClipTexture(firstUrl);
+      return false;
+    }
+
+    if (cooldownMs > 0) {
+      this.clipCooldownUntil.set(key, Date.now() + cooldownMs);
+    }
+
+    const suppressList = entry.suppress !== undefined ? entry.suppress : DEFAULT_CLIP_SUPPRESS;
+    const suppress = new Set<ClipSuppressLayer>(suppressList);
+    const hidesBaseLayers = suppress.size > 0;
+    const enterFadeMs = Math.max(0, entry.enterFadeMs ?? 0);
+    const exitFadeMs = Math.max(0, entry.exitFadeMs ?? DEFAULT_CLIP_EXIT_FADE_MS);
+
+    if (suppress.has('blink') && this.blinkTimer) {
+      clearTimeout(this.blinkTimer);
+      this.blinkTimer = null;
+    }
+
+    const clipPackWidth = entry.packWidth && entry.packWidth > 0 ? entry.packWidth : this.manifest.packWidth;
+    const clipUnit = this.manifest.canvas.width / clipPackWidth;
+    this.clipContainer.scale.set(clipUnit);
+    this.clipContainer.pivot.set(0, 0);
+    this.clipContainer.position.set(0, 0);
+    this.clipContainer.visible = true;
+    this.clipSprite.texture = firstTexture;
+    this.clipSprite.alpha = enterFadeMs > 0 ? 0 : 1;
+
+    // 播放期间隐藏视线叠层；无进场淡入时直接隐藏静态底层避免半透明边缘重影
+    this.gazeContainer.visible = false;
+    if (enterFadeMs === 0 && hidesBaseLayers) {
+      this.setBaseLayersVisible(false);
+    }
+
+    const active: ActiveClipState = {
+      id: key,
+      entry,
+      token,
+      seq,
+      phase: enterFadeMs > 0 ? 'entering' : 'playing',
+      sequence,
+      currentSeqPos: 0,
+      currentFrameIdx: firstFrameIdx,
+      elapsedMs: 0,
+      enterElapsedMs: 0,
+      enterFadeMs,
+      exitElapsedMs: 0,
+      exitFadeMs,
+      fps: entry.fps > 0 ? entry.fps : 12,
+      loop,
+      suppress,
+      hidesBaseLayers,
+      loadedFrames: new Map([[firstFrameIdx, { url: firstUrl, texture: firstTexture }]]),
+      inFlightFrames: new Set(),
+      settled: false,
+      onComplete: opts?.onComplete,
+    };
+    this.activeClip = active;
+    this.emitClipChange(key, 'start');
+
+    // 边播边预取后继帧；若声明了 to.expression，顺手预热目标表情贴图
+    this.prefetchClipAhead(active, 0);
+    if (!loop && entry.to?.expression) {
+      this.prefetchClipTarget(entry.to.expression, entry.to.pose ?? null);
+    }
+    return true;
+  }
+
+  /** 立即停止当前播放中的帧片段并恢复静态立绘与被屏蔽的口型/眨眼/呼吸 */
+  stopClip(): void {
+    ++this.clipSeq;
+    if (!this.activeClip) return;
+    this.cancelActiveClip('stopped', { restoreMouth: true, restoreBlink: true });
+  }
+
+  private loadClipFrame(c: ActiveClipState, frameIdx: number, applyIfCurrent: boolean): void {
+    if (this.destroyed || this.activeClip !== c) return;
+    if (c.loadedFrames.has(frameIdx) || c.inFlightFrames.has(frameIdx)) return;
+    const rel = c.entry.frames[frameIdx];
+    if (!rel) return;
+
+    const url = this.clipAssetUrl(rel);
+    c.inFlightFrames.add(frameIdx);
+    void this.acquireClipTexture(url).then((tex) => {
+      c.inFlightFrames.delete(frameIdx);
+      if (this.destroyed || this.activeClip !== c) {
+        void this.releaseClipTexture(url);
+        return;
+      }
+      c.loadedFrames.set(frameIdx, { url, texture: tex });
+      if (applyIfCurrent && c.currentFrameIdx === frameIdx && c.phase !== 'exiting') {
+        this.clipSprite.texture = tex;
+      }
+    }).catch(() => {
+      c.inFlightFrames.delete(frameIdx);
+      // 单帧加载失败时保留上一帧显示，不闪白
+    });
+  }
+
+  private prefetchClipAhead(c: ActiveClipState, seqPos: number): void {
+    const seqLen = c.sequence.length;
+    if (seqLen <= 1) return;
+    for (let offset = 1; offset <= CLIP_PREFETCH_AHEAD; offset++) {
+      const nextPos = seqPos + offset;
+      if (nextPos >= seqLen) {
+        if (!c.loop) break;
+        this.loadClipFrame(c, c.sequence[nextPos % seqLen], false);
+      } else {
+        this.loadClipFrame(c, c.sequence[nextPos], false);
+      }
+    }
+  }
+
+  private evictPassedClipFrames(c: ActiveClipState, keepFromSeqPos: number): void {
+    if (c.loop) return;
+    const keepSet = new Set<number>();
+    const start = Math.max(0, keepFromSeqPos - 1);
+    const end = Math.min(c.sequence.length - 1, keepFromSeqPos + CLIP_PREFETCH_AHEAD);
+    for (let i = start; i <= end; i++) keepSet.add(c.sequence[i]);
+    for (const [idx, item] of c.loadedFrames) {
+      if (!keepSet.has(idx)) {
+        c.loadedFrames.delete(idx);
+        void this.releaseClipTexture(item.url);
+      }
+    }
+  }
+
+  private prefetchClipTarget(exprName: string, poseId: string | null): void {
+    const target = resolveExpressionName(exprName);
+    const src = this.expressionSource(target);
+    if (!src) return;
+    if (poseId && src.entry.poses[poseId]) {
+      void this.texture(this.url(target, src.entry.poses[poseId].files.full, src.baseUrl)).catch(() => {});
+      return;
+    }
+    const urls = [
+      src.entry.underlay ? this.url(target, src.entry.underlay, src.baseUrl) : null,
+      this.url(target, src.entry.rig.body, src.baseUrl),
+      this.url(target, src.entry.rig.headOpen, src.baseUrl),
+      this.url(target, src.entry.rig[mouthKey(this.mouthState)], src.baseUrl),
+    ].filter((u): u is string => Boolean(u));
+    for (const u of urls) {
+      void this.texture(u).catch(() => {});
+    }
+  }
+
+  private tickClip(deltaMs: number): void {
+    const c = this.activeClip;
+    if (!c) return;
+    const dt = Number.isFinite(deltaMs) && deltaMs > 0 ? deltaMs : 0;
+
+    if (c.phase === 'entering') {
+      c.enterElapsedMs += dt;
+      const p = c.enterFadeMs > 0 ? Math.min(1, c.enterElapsedMs / c.enterFadeMs) : 1;
+      this.clipSprite.alpha = p;
+      if (p >= 1) {
+        c.phase = 'playing';
+        this.clipSprite.alpha = 1;
+        if (c.hidesBaseLayers) this.setBaseLayersVisible(false);
+      }
+      return;
+    }
+
+    if (c.phase === 'playing') {
+      c.elapsedMs += dt;
+      const step = Math.floor((c.elapsedMs / 1000) * c.fps);
+      if (!c.loop && step >= c.sequence.length) {
+        this.beginClipExit(c);
+        return;
+      }
+      const seqPos = c.loop ? (step % c.sequence.length) : step;
+      const frameIdx = c.sequence[seqPos];
+      if (frameIdx !== c.currentFrameIdx || seqPos !== c.currentSeqPos) {
+        c.currentSeqPos = seqPos;
+        c.currentFrameIdx = frameIdx;
+        const cached = c.loadedFrames.get(frameIdx);
+        if (cached) {
+          this.clipSprite.texture = cached.texture;
+        } else {
+          this.loadClipFrame(c, frameIdx, true);
+        }
+        this.prefetchClipAhead(c, seqPos);
+        this.evictPassedClipFrames(c, seqPos);
+      }
+      return;
+    }
+
+    if (c.phase === 'exiting') {
+      if (!c.settled) return;
+      c.exitElapsedMs += dt;
+      const p = c.exitFadeMs > 0 ? Math.min(1, c.exitElapsedMs / c.exitFadeMs) : 1;
+      this.clipSprite.alpha = 1 - p;
+      if (p >= 1) {
+        this.finishClip(c, 'finished');
+      }
+    }
+  }
+
+  private beginClipExit(c: ActiveClipState): void {
+    c.phase = 'exiting';
+    c.exitElapsedMs = 0;
+    const targetExpr = c.entry.to?.expression;
+    const targetPose = c.entry.to?.pose ?? null;
+    if (targetExpr) {
+      c.settled = false;
+      void this.settleClipTarget(c, targetExpr, targetPose);
+      return;
+    }
+    this.setBaseLayersVisible(true);
+    c.settled = true;
+    if (c.exitFadeMs <= 0) {
+      this.finishClip(c, 'finished');
+    }
+  }
+
+  private async settleClipTarget(
+    c: ActiveClipState,
+    exprName: string,
+    poseId: string | null,
+  ): Promise<void> {
+    const target = resolveExpressionName(exprName);
+    const src = this.expressionSource(target);
+    if (src) {
+      const { entry, baseUrl } = src;
+      const pose = poseId ? entry.poses[poseId] : undefined;
+      try {
+        if (pose && poseId) {
+          const full = await this.texture(this.url(target, pose.files.full, baseUrl));
+          if (this.destroyed || this.activeClip !== c) return;
+          this.expression = target;
+          this.pose = poseId;
+          if (!closedEyesEnabled) this.eye = 'open';
+          ++this.mouthVersion;
+          ++this.eyeVersion;
+          this.swapGroup([[this.body, full], [this.underlay, Texture.EMPTY]], 0);
+          this.head.visible = false;
+          this.mouth.visible = false;
+          this.scaleParts();
+        } else {
+          const eye = closedEyesEnabled ? this.eye : 'open';
+          const supportsBlink = effectiveSupportsBlink(entry.supportsBlink);
+          const [underlay, body, head, mouth] = await Promise.all([
+            entry.underlay ? this.texture(this.url(target, entry.underlay, baseUrl)) : Promise.resolve(Texture.EMPTY),
+            this.texture(this.url(target, entry.rig.body, baseUrl)),
+            this.texture(this.url(target, entry.rig[eye === 'closed' && supportsBlink ? 'headClosed' : 'headOpen'], baseUrl)),
+            this.texture(this.url(target, entry.rig[mouthKey(this.mouthState)], baseUrl)),
+          ]);
+          if (this.destroyed || this.activeClip !== c) return;
+          this.expression = target;
+          this.pose = null;
+          if (!closedEyesEnabled) this.eye = 'open';
+          ++this.mouthVersion;
+          ++this.eyeVersion;
+          this.swapGroup([
+            [this.underlay, underlay],
+            [this.body, body],
+            [this.head, head],
+            [this.mouth, mouth],
+          ], 0);
+          this.head.visible = true;
+          this.mouth.visible = true;
+          this.scaleParts();
+        }
+      } catch {
+        // 目标表情贴图加载失败时保持原有静态立绘，避免卡住退出流程
+      }
+    }
+    if (this.destroyed || this.activeClip !== c) return;
+    this.setBaseLayersVisible(true);
+    c.settled = true;
+    if (c.exitFadeMs <= 0) {
+      this.finishClip(c, 'finished');
+    }
+  }
+
+  private finishClip(c: ActiveClipState, reason: ClipEndReason): void {
+    if (this.activeClip !== c) return;
+    this.activeClip = null;
+    this.clipContainer.visible = false;
+    this.clipSprite.texture = Texture.EMPTY;
+    this.clipSprite.alpha = 1;
+    this.releaseAllClipFrames(c);
+
+    this.setBaseLayersVisible(true);
+    if (this.gazeDirection !== null) this.syncGazeVisibility();
+    if (c.suppress.has('mouth')) {
+      void this.refreshMouth();
+    }
+    if (c.suppress.has('blink') && this.autoBlink && closedEyesEnabled) {
+      this.scheduleBlink();
+    }
+
+    this.emitClipChange(null, reason);
+    c.onComplete?.(reason);
+  }
+
+  private cancelActiveClip(
+    reason: ClipEndReason,
+    restore: { restoreMouth: boolean; restoreBlink: boolean },
+  ): void {
+    const c = this.activeClip;
+    if (!c) return;
+    this.activeClip = null;
+    this.clipContainer.visible = false;
+    this.clipSprite.texture = Texture.EMPTY;
+    this.clipSprite.alpha = 1;
+    this.releaseAllClipFrames(c);
+
+    this.setBaseLayersVisible(true);
+    if (this.gazeDirection !== null) this.syncGazeVisibility();
+    if (restore.restoreMouth && c.suppress.has('mouth')) {
+      void this.refreshMouth();
+    }
+    if (restore.restoreBlink && c.suppress.has('blink') && this.autoBlink && closedEyesEnabled) {
+      this.scheduleBlink();
+    }
+
+    this.emitClipChange(null, reason);
+    c.onComplete?.(reason);
+  }
+
+  /**
+   * 切换视线整图（不拆层）。无 gaze 配置时静默返回 false，不改变任何渲染层。
+   * 传 null 清除视线叠层并恢复静态立绘。
+   */
+  async setGaze(direction: GazeDirection | null): Promise<boolean> {
+    if (this.destroyed || !this.gazeConfig) return false;
+    const token = ++this.gazeVersion;
+
+    if (direction === null) {
+      this.gazeDirection = null;
+      this.gazeContainer.visible = false;
+      this.gazeSprite.texture = Texture.EMPTY;
+      if (!this.activeClip) this.setBaseLayersVisible(true);
+      return true;
+    }
+
+    const rel = this.gazeConfig[direction];
+    if (!rel) {
+      if (direction === 'center') {
+        this.gazeDirection = 'center';
+        this.gazeContainer.visible = false;
+        this.gazeSprite.texture = Texture.EMPTY;
+        if (!this.activeClip) this.setBaseLayersVisible(true);
+        return true;
+      }
+      return false;
+    }
+
+    let tex: Texture;
+    try {
+      tex = await this.texture(this.clipAssetUrl(rel));
+    } catch {
+      return false;
+    }
+    if (this.destroyed || token !== this.gazeVersion) return false;
+
+    this.gazeDirection = direction;
+    const gazePackWidth =
+      this.gazeConfig.packWidth && this.gazeConfig.packWidth > 0
+        ? this.gazeConfig.packWidth
+        : this.manifest.packWidth;
+    this.gazeContainer.scale.set(this.manifest.canvas.width / gazePackWidth);
+    this.gazeContainer.pivot.set(0, 0);
+    this.gazeContainer.position.set(0, 0);
+    this.gazeSprite.texture = tex;
+    this.syncGazeVisibility();
+    return true;
+  }
+
+  private syncGazeVisibility(): void {
+    if (this.gazeDirection === null) return;
+    const hasTex = Boolean(this.gazeSprite.texture && this.gazeSprite.texture !== Texture.EMPTY);
+    const showGaze =
+      hasTex &&
+      !this.activeClip &&
+      this.mouthState === 'closed' &&
+      !this.isSinging();
+    this.gazeContainer.visible = showGaze;
+    if (!this.activeClip) {
+      this.setBaseLayersVisible(!showGaze);
+    }
+  }
+
   // ---------------------------------------------------------------- 场景
 
   setScene(place: ScenePlace, time: SceneTime, target: HTMLImageElement): string {
@@ -1354,6 +1983,14 @@ export class StageEngine {
 
   async destroy(): Promise<void> {
     this.destroyed = true;
+    if (this.activeClip) {
+      const c = this.activeClip;
+      this.activeClip = null;
+      this.clipContainer.visible = false;
+      this.clipSprite.texture = Texture.EMPTY;
+      this.releaseAllClipFrames(c);
+    }
+    this.clipListeners.clear();
     if (this.blinkTimer) clearTimeout(this.blinkTimer);
     this.blinkTimer = null;
     if (this.idlePoseTimer) clearTimeout(this.idlePoseTimer);

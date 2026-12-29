@@ -1,0 +1,288 @@
+//go:build (darwin && !ios) || windows || (linux && !android)
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/ai-poet/amadeus-system-new/core/host"
+)
+
+func makeFakePetClipWebP(tag byte) []byte {
+	// Minimal valid RIFF/WEBP VP8X payload with a distinct trailing tag byte so
+	// tests can assert exact frame-to-frame byte transitions.
+	b := []byte{
+		'R', 'I', 'F', 'F', 24, 0, 0, 0,
+		'W', 'E', 'B', 'P',
+		'V', 'P', '8', 'X', 10, 0, 0, 0,
+		0x10, 0, 0, 0,
+		0xff, 0x01, 0x00, // width = 512
+		0xff, 0x01, 0x00, // height = 512
+		tag, 0,
+	}
+	return b
+}
+
+func buildFakePetClipFS() (fstest.MapFS, [][]byte) {
+	frames := make([][]byte, 8)
+	framePaths := make([]string, 8)
+	mfs := fstest.MapFS{
+		"sprites/sprites/normal/body.webp":        {Data: makeFakePetClipWebP('B')},
+		"sprites/sprites/normal/headOpen.webp":    {Data: makeFakePetClipWebP('H')},
+		"sprites/sprites/normal/headClosed.webp":  {Data: makeFakePetClipWebP('C')},
+		"sprites/sprites/normal/mouthClosed.webp": {Data: makeFakePetClipWebP('M')},
+		"sprites/sprites/normal/mouthSmall.webp":  {Data: makeFakePetClipWebP('S')},
+		"sprites/sprites/normal/mouthOpen.webp":   {Data: makeFakePetClipWebP('O')},
+		"sprites/backgrounds/desk-noon.webp":      {Data: makeFakePetClipWebP('D')},
+	}
+	for i := 0; i < 8; i++ {
+		frames[i] = makeFakePetClipWebP(byte('0' + i))
+		rel := fmt.Sprintf("clips/wake_up/f%02d.webp", i)
+		framePaths[i] = rel
+		mfs["sprites/"+rel] = &fstest.MapFile{Data: frames[i]}
+	}
+
+	manifest := map[string]any{
+		"version":   2,
+		"packWidth": 768,
+		"fallback":  map[string]any{"expression": "normal", "eye": "open", "mouth": "closed"},
+		"emotionMap": map[string]any{
+			"neutral": []string{"normal"},
+			"happy":   []string{"normal"},
+		},
+		"expressions": map[string]any{
+			"normal": map[string]any{
+				"supportsBlink": true,
+				"underlay":      "",
+				"rig": map[string]any{
+					"body":        "body.webp",
+					"headOpen":    "headOpen.webp",
+					"headClosed":  "headClosed.webp",
+					"mouthClosed": "mouthClosed.webp",
+					"mouthSmall":  "mouthSmall.webp",
+					"mouthOpen":   "mouthOpen.webp",
+				},
+			},
+		},
+		"backgrounds": map[string]any{
+			"desk": map[string]any{"noon": "backgrounds/desk-noon.webp"},
+		},
+		"clips": map[string]any{
+			"wake_up": map[string]any{
+				"kind":      "frames",
+				"frames":    framePaths,
+				"fps":       12,
+				"loop":      false,
+				"packWidth": 512,
+				"to":        map[string]any{"expression": "normal"},
+				"suppress":  []string{"mouth", "blink", "breath"},
+			},
+			"loop_demo": map[string]any{
+				"kind":      "frames",
+				"frames":    framePaths[:3],
+				"fps":       10,
+				"loop":      true,
+				"packWidth": 512,
+				"suppress":  []string{},
+			},
+		},
+		"transitions": map[string]any{
+			"legacy_clip": map[string]any{
+				"kind":   "morph",
+				"frames": framePaths[:2],
+				"fps":    10,
+				"loop":   false,
+			},
+		},
+	}
+	rawManifest, err := json.Marshal(manifest)
+	if err != nil {
+		panic(err)
+	}
+	mfs["sprites/manifest.json"] = &fstest.MapFile{Data: rawManifest}
+	return mfs, frames
+}
+
+func TestPetSpriteLibraryClipFrame(t *testing.T) {
+	mfs, frames := buildFakePetClipFS()
+	lib := newPetSpriteLibrary(mfs)
+
+	// 12fps: frame 0 at t=0, frame 1 at t=84ms, frame 7 at t=585ms, Done at t=670ms.
+	f0 := lib.ClipFrame("default", "wake_up", 0)
+	if f0.Done || f0.FrameIndex != 0 || !bytes.Equal(f0.Image.Data, frames[0]) {
+		t.Fatalf("t=0 frame invalid: done=%v idx=%d len=%d", f0.Done, f0.FrameIndex, len(f0.Image.Data))
+	}
+	if !f0.SuppressMouth || !f0.SuppressBlink || !f0.SuppressBreath {
+		t.Fatalf("expected wake_up suppress all true, got mouth=%v blink=%v breath=%v",
+			f0.SuppressMouth, f0.SuppressBlink, f0.SuppressBreath)
+	}
+
+	f1 := lib.ClipFrame("default", "wake_up", 84*time.Millisecond)
+	if f1.Done || f1.FrameIndex != 1 || !bytes.Equal(f1.Image.Data, frames[1]) {
+		t.Fatalf("t=84ms frame invalid: done=%v idx=%d", f1.Done, f1.FrameIndex)
+	}
+
+	f7 := lib.ClipFrame("default", "wake_up", 585*time.Millisecond)
+	if f7.Done || f7.FrameIndex != 7 || !bytes.Equal(f7.Image.Data, frames[7]) {
+		t.Fatalf("t=585ms frame invalid: done=%v idx=%d", f7.Done, f7.FrameIndex)
+	}
+
+	fEnd := lib.ClipFrame("default", "wake_up", 670*time.Millisecond)
+	if !fEnd.Done || fEnd.ToExpr != "normal" {
+		t.Fatalf("t=670ms expected Done=true to=normal, got done=%v to=%q", fEnd.Done, fEnd.ToExpr)
+	}
+
+	// Loop clip wraps cleanly and respects explicit empty suppress: [].
+	loopWrap := lib.ClipFrame("default", "loop_demo", 350*time.Millisecond) // step=3 -> 3%3=0
+	if loopWrap.Done || loopWrap.FrameIndex != 0 || !bytes.Equal(loopWrap.Image.Data, frames[0]) {
+		t.Fatalf("loop_demo wrap invalid: done=%v idx=%d", loopWrap.Done, loopWrap.FrameIndex)
+	}
+	if loopWrap.SuppressMouth || loopWrap.SuppressBlink || loopWrap.SuppressBreath {
+		t.Fatalf("expected loop_demo suppress=[] all false, got mouth=%v blink=%v breath=%v",
+			loopWrap.SuppressMouth, loopWrap.SuppressBlink, loopWrap.SuppressBreath)
+	}
+
+	// Legacy transitions compatibility.
+	leg := lib.ClipFrame("default", "legacy_clip", 110*time.Millisecond)
+	if leg.Done || leg.FrameIndex != 1 || !bytes.Equal(leg.Image.Data, frames[1]) {
+		t.Fatalf("legacy_clip invalid: done=%v idx=%d", leg.Done, leg.FrameIndex)
+	}
+
+	// No cross-skin fallback (christmas skin pack doesn't define wake_up).
+	xmasMiss := lib.ClipFrame("christmas", "wake_up", 0)
+	if !xmasMiss.Done {
+		t.Fatalf("expected christmas missing clip to return Done=true, got %+v", xmasMiss)
+	}
+
+	// Unknown clip and nil library return Done=true without panicking.
+	if unknown := lib.ClipFrame("default", "no_such_clip", 0); !unknown.Done {
+		t.Fatalf("expected unknown clip Done=true, got %+v", unknown)
+	}
+	var nilLib *petSpriteLibrary
+	if nilFr := nilLib.ClipFrame("default", "wake_up", 0); !nilFr.Done {
+		t.Fatalf("expected nil lib Done=true")
+	}
+
+	lib.ClearClipCache()
+}
+
+func TestStageHubApplyPatchClipFields(t *testing.T) {
+	hub := newStageStateHub(nil)
+
+	if snap := hub.Snapshot(); snap.Clip != "" || snap.ClipSeq != 0 {
+		t.Fatalf("initial clip = (%q, %d), want empty", snap.Clip, snap.ClipSeq)
+	}
+
+	hub.ApplyPatch(host.StageStatePayload{Clip: "wake_up"})
+	snap := hub.Snapshot()
+	if snap.Clip != "wake_up" || snap.ClipSeq != 1 {
+		t.Fatalf("after clip=wake_up: (%q, %d)", snap.Clip, snap.ClipSeq)
+	}
+
+	// Unrelated patch must preserve Clip and ClipSeq.
+	hub.ApplyPatch(host.StageStatePayload{Expression: "happy"})
+	snap = hub.Snapshot()
+	if snap.Clip != "wake_up" || snap.ClipSeq != 1 || snap.Expression != "happy" {
+		t.Fatalf("unrelated patch clobbered clip: %+v", snap)
+	}
+
+	// Re-triggering the same clip bumps ClipSeq.
+	hub.ApplyPatch(host.StageStatePayload{Clip: "wake_up"})
+	if snap = hub.Snapshot(); snap.Clip != "wake_up" || snap.ClipSeq != 2 {
+		t.Fatalf("re-trigger clip should bump seq: (%q, %d)", snap.Clip, snap.ClipSeq)
+	}
+
+	// Sentinel "none" clears active clip.
+	hub.ApplyPatch(host.StageStatePayload{Clip: "none"})
+	if snap = hub.Snapshot(); snap.Clip != "" || snap.ClipSeq != 3 {
+		t.Fatalf("clip=none should clear clip: (%q, %d)", snap.Clip, snap.ClipSeq)
+	}
+
+	hub.ApplyPatch(host.StageStatePayload{Clip: "wake_up"})
+	hub.ClearClip()
+	if snap = hub.Snapshot(); snap.Clip != "" {
+		t.Fatalf("ClearClip failed: %+v", snap)
+	}
+}
+
+func TestPetClipOverlaySwitchesFramesAndRestoresLayered(t *testing.T) {
+	mfs, frames := buildFakePetClipFS()
+
+	var hub *StageStateHub
+	var ctrl *desktopPetController
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		hub = newStageStateHub(cx)
+		ctrl = newDesktopPetController(cx, mfs, hub, func() {}, func(string) {}, func(string, any) {})
+		return ctrl.renderPetContent(cx)
+	}, petTestEnv(), nsgotest.Size(petTestWindowWidth, petTestWindowHeight))
+
+	// Initially: layered sprite is shown; clip overlay is absent.
+	app.Find("id:pet-layered-sprite")
+	if len(app.Query("id:pet-clip-layer")) != 0 {
+		t.Fatal("pet-clip-layer must not render before a clip starts")
+	}
+
+	// Trigger wake_up via Bridge -> ScopeHost -> StageStateHub.
+	sh := newScopeHost(nil)
+	sh.SetStageHub(hub)
+	bridge := host.NewBridge(host.BridgeOptions{Host: sh})
+	reply, ok := bridge.HandleMessage("http://127.0.0.1:39200", `{"id":"clip-1","op":"stage.syncState","args":{"clip":"wake_up"}}`)
+	if !ok {
+		t.Fatal("bridge dropped stage.syncState clip")
+	}
+	var resp host.Response
+	if err := json.Unmarshal(reply, &resp); err != nil || !resp.OK {
+		t.Fatalf("stage.syncState clip failed: %s", reply)
+	}
+	app.Advance(10 * time.Millisecond)
+
+	// Single-layer clip overlay covers pet-sprite-stage and layered sprite is hidden.
+	clipNode := app.Find("id:pet-clip-layer")
+	if len(app.Query("id:pet-layered-sprite")) != 0 {
+		t.Fatal("pet-layered-sprite should be replaced while clip is playing")
+	}
+	if !bytes.Equal(clipNode.Image.Source.Data, frames[0]) {
+		t.Fatalf("initial clip frame mismatch: got %v, want frame 0", clipNode.Image.Source.Data)
+	}
+
+	// Advance ~100ms (2 display-aligned 42ms ticks) -> 12fps reaches frame 1.
+	app.Advance(100 * time.Millisecond)
+	clipNode = app.Find("id:pet-clip-layer")
+	if !bytes.Equal(clipNode.Image.Source.Data, frames[1]) {
+		t.Fatalf("after 100ms expected frame 1, got tag=%q", clipNode.Image.Source.Data[len(clipNode.Image.Source.Data)-2])
+	}
+
+	// Advance another 100ms -> frame 2.
+	app.Advance(100 * time.Millisecond)
+	clipNode = app.Find("id:pet-clip-layer")
+	if !bytes.Equal(clipNode.Image.Source.Data, frames[2]) {
+		t.Fatalf("after 200ms expected frame 2, got tag=%q", clipNode.Image.Source.Data[len(clipNode.Image.Source.Data)-2])
+	}
+
+	// Advance past remaining clip duration -> finishes and restores layered sprite.
+	app.Advance(800 * time.Millisecond)
+	app.Find("id:pet-layered-sprite")
+	if len(app.Query("id:pet-clip-layer")) != 0 {
+		t.Fatal("pet-clip-layer should unmount once clip finishes")
+	}
+
+	// Start looping clip and verify explicit stop via clip="none" restores layered sprite.
+	hub.ApplyPatch(host.StageStatePayload{Clip: "loop_demo"})
+	app.Advance(10 * time.Millisecond)
+	app.Find("id:pet-clip-layer")
+
+	hub.ApplyPatch(host.StageStatePayload{Clip: "none"})
+	app.Advance(10 * time.Millisecond)
+	app.Find("id:pet-layered-sprite")
+	if len(app.Query("id:pet-clip-layer")) != 0 {
+		t.Fatal("pet-clip-layer should unmount on clip=none")
+	}
+}

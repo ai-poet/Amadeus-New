@@ -40,7 +40,7 @@ import {
 import { useStageScene } from '@/app/composables/useStageScene';
 import { useTypewriter } from '@/app/composables/useTypewriter';
 import { PET_TOUCH_PRIVACY_NOTE } from '@/app/platform/nsgoSystem';
-import { isSingingEmotion, prefersReducedMotion, type SkinId, type StageEngine } from '@/app/stage';
+import { createGazeController, isSingingEmotion, prefersReducedMotion, type SkinId, type StageEngine } from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
 import { tapFeedback, toast } from '@/app/platform/feedback';
 import { attachFieldFocusRepair, focusTextField, resolveClickTarget } from '@/app/platform/inputFocus';
@@ -301,11 +301,47 @@ function answerStageCall() {
 const singing = computed(() => isSingingEmotion(chat.emotion));
 const reducedMotion = prefersReducedMotion();
 
-/** 立绘引擎实例：StageCanvas ready 时拿到，用于重置闲置姿态计时 */
+/** 立绘引擎实例：StageCanvas ready 时拿到，用于重置闲置姿态计时、clip 同步与视线切换 */
 let stageEngine: StageEngine | null = null;
+let offEngineClip: (() => void) | null = null;
+
+// 视线切换（不拆层）：仅在当前皮肤 manifest 配置了 gaze 时生效；无配置时完全静默
+const gazeController = createGazeController({
+  onChange: (dir) => {
+    const eng = stageBus.engine ?? stageEngine;
+    if (eng?.hasGaze()) {
+      void eng.setGaze(dir);
+    }
+  },
+});
+
+function onStagePointerMove(e: PointerEvent) {
+  const eng = stageBus.engine ?? stageEngine;
+  if (!eng?.hasGaze()) return;
+  const el = rootEl.value;
+  if (!el) return;
+  const rect = el.getBoundingClientRect();
+  if (rect.width <= 0) return;
+  gazeController.onPointerMove((e.clientX - rect.left) / rect.width);
+}
+
+function onStagePointerLeave() {
+  const eng = stageBus.engine ?? stageEngine;
+  if (!eng?.hasGaze()) return;
+  gazeController.onPointerLeave();
+}
 
 function onEngineReady(eng: StageEngine) {
   stageEngine = eng;
+  offEngineClip?.();
+  offEngineClip = eng.onClipChange((clipId, reason) => {
+    if (reason === 'start' && clipId) {
+      stageSync.pushImmediate({ clip: clipId });
+    } else if (clipId === null) {
+      stageSync.pushImmediate({ clip: 'none' });
+    }
+  });
+  gazeController.reset();
 }
 
 // 显示偏好同样跟 bus：舞台设置页拨的开关要在这一屏生效
@@ -523,6 +559,16 @@ const showHandCursor = computed(
     handTracking.surface.value === 'stage' &&
     handTracking.status.value === 'active' &&
     handTracking.cursor.value.visible,
+);
+
+// E2 手部追踪指尖位置可作为 gaze 指针源（鼠标最近移动时鼠标优先，无 gaze 配置时静默）
+watch(
+  () => ({ active: showHandCursor.value, x: handTracking.cursor.value.x }),
+  ({ active, x }) => {
+    const eng = stageBus.engine ?? stageEngine;
+    if (!eng?.hasGaze()) return;
+    gazeController.onHandCursor(x, active);
+  },
 );
 
 const handCamIndicatorText = computed(() => {
@@ -999,6 +1045,9 @@ onBeforeUnmount(() => {
   offFocusRepair?.();
   offFocusRepair = null;
   offDropped?.();
+  offEngineClip?.();
+  offEngineClip = null;
+  gazeController.dispose();
 });
 
 function send() {
@@ -1171,7 +1220,13 @@ function cancelLonerPress(e?: PointerEvent) {
 </script>
 
 <template>
-  <div ref="rootEl" class="stage" @paste="onStagePaste">
+  <div
+    ref="rootEl"
+    class="stage"
+    @paste="onStagePaste"
+    @pointermove="onStagePointerMove"
+    @pointerleave="onStagePointerLeave"
+  >
     <!-- 立绘层：PixiJS 分层 rig。level 是 TTS 音量包络，emotion 由服务端 llm 消息下发 -->
     <div class="stage__scene">
       <!-- 层序即绘制序：网格是场景背景，必须垫在立绘**下面**——

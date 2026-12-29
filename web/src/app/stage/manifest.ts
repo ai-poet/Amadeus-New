@@ -1,12 +1,20 @@
 import type { Emotion } from '@/app/services/websocket/types';
-import type { SkinId, SpriteManifest, StageContent } from './types';
+import type {
+  ClipEndpoint,
+  ClipEntry,
+  ClipQaMetrics,
+  ClipSuppressLayer,
+  GazeConfig,
+  SkinId,
+  SpriteManifest,
+  StageContent,
+} from './types';
 
 /**
  * 立绘素材 manifest 的唯一取数入口。
  *
  * 曾经 StageCanvas / 舞台设置 / 设置页三处各写一遍 fetch + 各一套错误文案，
- * 属于 view 层在做数据访问。manifest 由 scripts/build-sprites.mjs 生成、
- * 不入库，改素材后重跑 pnpm sprites。
+ * 属于 view 层在做数据访问。manifest 由 scripts/build-sprites.mjs 生成/校验。
  */
 
 export const SPRITES_BASE = '/sprites';
@@ -14,6 +22,137 @@ export const CHRISTMAS_SPRITES_BASE = '/sprites/christmas';
 
 export function spritesBase(skin: SkinId = 'default'): string {
   return skin === 'christmas' ? CHRISTMAS_SPRITES_BASE : SPRITES_BASE;
+}
+
+const VALID_SUPPRESS: ReadonlySet<string> = new Set(['mouth', 'blink', 'breath']);
+
+function finiteNumber(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+function normalizeClipEndpoint(raw: unknown): ClipEndpoint | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const out: ClipEndpoint = {};
+  if (typeof obj.expression === 'string' && obj.expression.trim()) {
+    out.expression = obj.expression.trim();
+  }
+  const expressions = toExpressionList(obj.expressions);
+  if (expressions.length) out.expressions = expressions;
+  if (typeof obj.pose === 'string' && obj.pose.trim()) {
+    out.pose = obj.pose.trim();
+  } else if (obj.pose === null) {
+    out.pose = null;
+  }
+  const poses = toExpressionList(obj.poses);
+  if (poses.length) out.poses = poses;
+  return Object.keys(out).length ? out : undefined;
+}
+
+function normalizeClipQa(raw: unknown): ClipQaMetrics | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const out: ClipQaMetrics = {};
+  for (const key of ['iouStart', 'iouEnd', 'driftPct', 'faceSsim', 'alphaJitterPct'] as const) {
+    const num = finiteNumber(obj[key]);
+    if (num !== undefined) out[key] = num;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+export function normalizeClipEntry(raw: unknown): ClipEntry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const frames = toExpressionList(obj.frames);
+  if (!frames.length) return null;
+
+  const rawFps = finiteNumber(obj.fps);
+  const fps = rawFps && rawFps > 0 ? rawFps : 12;
+  const kind: ClipEntry['kind'] = obj.kind === 'morph' ? 'morph' : 'frames';
+
+  const entry: ClipEntry = {
+    kind,
+    frames,
+    fps,
+    loop: Boolean(obj.loop),
+  };
+
+  if (obj.pingpong) entry.pingpong = true;
+
+  const packWidth = finiteNumber(obj.packWidth);
+  if (packWidth && packWidth > 0) entry.packWidth = packWidth;
+
+  const from = normalizeClipEndpoint(obj.from);
+  if (from) entry.from = from;
+
+  const to = normalizeClipEndpoint(obj.to);
+  if (to) entry.to = to;
+
+  if (Array.isArray(obj.suppress)) {
+    const filtered: ClipSuppressLayer[] = [];
+    for (const item of obj.suppress) {
+      if (typeof item === 'string' && VALID_SUPPRESS.has(item)) {
+        const layer = item as ClipSuppressLayer;
+        if (!filtered.includes(layer)) filtered.push(layer);
+      }
+    }
+    entry.suppress = filtered;
+  }
+
+  const enterFadeMs = finiteNumber(obj.enterFadeMs);
+  if (enterFadeMs !== undefined && enterFadeMs >= 0) entry.enterFadeMs = enterFadeMs;
+
+  const exitFadeMs = finiteNumber(obj.exitFadeMs);
+  if (exitFadeMs !== undefined && exitFadeMs >= 0) entry.exitFadeMs = exitFadeMs;
+
+  const cooldownMs = finiteNumber(obj.cooldownMs);
+  if (cooldownMs !== undefined && cooldownMs >= 0) entry.cooldownMs = cooldownMs;
+
+  if (typeof obj.source === 'string' && obj.source.trim()) {
+    entry.source = obj.source.trim();
+  }
+
+  const qa = normalizeClipQa(obj.qa);
+  if (qa) entry.qa = qa;
+
+  return entry;
+}
+
+/**
+ * 合并并归一 manifest 里的 clips 与兼容字段 transitions（同名时 clips 优先）。
+ */
+export function normalizeClipsMap(
+  rawClips?: unknown,
+  rawTransitions?: unknown,
+): Record<string, ClipEntry> {
+  const out: Record<string, ClipEntry> = {};
+  const ingest = (source: unknown) => {
+    if (!source || typeof source !== 'object') return;
+    for (const [rawId, val] of Object.entries(source as Record<string, unknown>)) {
+      const id = rawId.trim();
+      if (!id) continue;
+      const entry = normalizeClipEntry(val);
+      if (entry) out[id] = entry;
+    }
+  };
+  ingest(rawTransitions);
+  ingest(rawClips);
+  return out;
+}
+
+export function normalizeGazeConfig(raw: unknown): GazeConfig | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const out: GazeConfig = {};
+  for (const dir of ['left', 'center', 'right'] as const) {
+    if (typeof obj[dir] === 'string' && obj[dir].trim()) {
+      out[dir] = obj[dir].trim();
+    }
+  }
+  const packWidth = finiteNumber(obj.packWidth);
+  if (packWidth && packWidth > 0) out.packWidth = packWidth;
+  if (!out.left && !out.center && !out.right) return undefined;
+  return out;
 }
 
 /**
@@ -64,6 +203,9 @@ export function toExpressionList(value: unknown): string[] {
 export function normalizeSpriteManifest(raw: unknown, baseUrl?: string): SpriteManifest {
   const input = (raw && typeof raw === 'object' ? raw : {}) as Partial<SpriteManifest> & {
     emotionMap?: Record<string, unknown>;
+    clips?: unknown;
+    transitions?: unknown;
+    gaze?: unknown;
   };
 
   const normalizedEmotionMap: Record<string, string[]> = {};
@@ -72,6 +214,9 @@ export function normalizeSpriteManifest(raw: unknown, baseUrl?: string): SpriteM
       normalizedEmotionMap[emotion] = toExpressionList(val);
     }
   }
+
+  const clips = normalizeClipsMap(input.clips, input.transitions);
+  const gaze = normalizeGazeConfig(input.gaze);
 
   return {
     version: input.version ?? 2,
@@ -83,6 +228,8 @@ export function normalizeSpriteManifest(raw: unknown, baseUrl?: string): SpriteM
     motionMap: input.motionMap ?? {},
     expressions: input.expressions ?? {},
     backgrounds: input.backgrounds ?? {},
+    clips,
+    ...(gaze ? { gaze } : {}),
     content: input.content ?? LEGACY_CONTENT,
     ...(baseUrl ? { baseUrl } : {}),
   };

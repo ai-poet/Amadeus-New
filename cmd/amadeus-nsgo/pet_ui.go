@@ -28,9 +28,10 @@ const (
 	petBaseWidth  = petPhoneWidth + petSwitchWidth
 	petBaseHeight = petPhoneHeight
 	// Sprite 渲染尺寸（逻辑 1x）：铺满手机屏幕内宽（268 减去左右各 4 内边距）。
-	petSpriteWidth    = petPhoneScreenW - 8
-	petSpriteHeight   = petSpriteWidth
-	petBubbleDuration = 6 * time.Second
+	petSpriteWidth      = petPhoneScreenW - 8
+	petSpriteHeight     = petSpriteWidth
+	petBubbleDuration   = 6 * time.Second
+	petAnimTickInterval = 42 * time.Millisecond
 
 	// 对话态整窗尺寸：加宽手机 380 + 右侧 34pt 切换列。
 	petChatWidth  = petChatPhoneWidth + petSwitchWidth
@@ -67,12 +68,103 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 	breathY := core.NewSignal[core.Points](petScope, 0)
 	blinking := core.NewSignal(petScope, false)
 	hovered := core.NewSignal(petScope, false)
+	clipActiveSig := core.NewSignal(petScope, false)
+	clipRevSig := core.NewSignal(petScope, uint64(0))
 	draft := core.NewSignal(petScope, "")
 	composing := core.NewSignal(petScope, false)
 	pendingSubmit := core.NewSignal(petScope, false)
 	inputRef := &core.Ref{}
 
-	// Lightweight ~24fps breathing loop + periodic natural blinking + bubble expiry.
+	// Engine-goroutine-only pre-rendered clip playback state.
+	var (
+		clipPlaying        bool
+		clipID             string
+		clipSkin           string
+		clipImage          core.ImageSource
+		clipElapsed        time.Duration
+		clipLastFrameIdx   = -1
+		clipSuppressBlink  bool
+		clipSuppressBreath bool
+		lastHubClipSeq     uint64
+		clipEffectInited   bool
+	)
+
+	stopClipPlayback := func() {
+		if clipPlaying {
+			clipPlaying = false
+			clipID = ""
+			clipSkin = ""
+			clipElapsed = 0
+			clipLastFrameIdx = -1
+			clipSuppressBlink = false
+			clipSuppressBreath = false
+			c.sprites.ClearClipCache()
+		}
+		if !clipImage.Empty() {
+			clipImage = core.ImageSource{}
+			clipRevSig.Set(clipRevSig.GetUntracked() + 1)
+		}
+		if clipActiveSig.GetUntracked() {
+			clipActiveSig.Set(false)
+		}
+	}
+
+	startClipPlayback := func(skin, id string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			stopClipPlayback()
+			return
+		}
+		fr := c.sprites.ClipFrame(skin, id, 0)
+		if fr.Done || fr.Image.Empty() {
+			stopClipPlayback()
+			return
+		}
+		clipPlaying = true
+		clipID = id
+		clipSkin = skin
+		clipImage = fr.Image
+		clipElapsed = 0
+		clipLastFrameIdx = fr.FrameIndex
+		clipSuppressBlink = fr.SuppressBlink
+		clipSuppressBreath = fr.SuppressBreath
+		if clipSuppressBreath {
+			breathY.Set(0)
+		}
+		if clipSuppressBlink && blinking.GetUntracked() {
+			blinking.Set(false)
+		}
+		clipRevSig.Set(clipRevSig.GetUntracked() + 1)
+		clipActiveSig.Set(true)
+	}
+
+	if c.hub != nil && c.hub.Signal() != nil {
+		petScope.Effect(func() {
+			snap := c.hub.Signal().Get()
+			skin := c.skinOverrideSig.Get()
+			if skin == "" {
+				skin = snap.Skin
+			}
+			if skin == "" {
+				skin = "default"
+			}
+			if clipEffectInited && snap.ClipSeq == lastHubClipSeq {
+				if clipPlaying && skin != clipSkin {
+					stopClipPlayback()
+				}
+				return
+			}
+			clipEffectInited = true
+			lastHubClipSeq = snap.ClipSeq
+			if strings.TrimSpace(snap.Clip) == "" {
+				stopClipPlayback()
+				return
+			}
+			startClipPlayback(skin, snap.Clip)
+		})
+	}
+
+	// Lightweight ~24fps breathing loop + periodic natural blinking + clip frame advance + bubble expiry.
 	var phase float64
 	nextBlinkAt := time.Now().Add(time.Duration(2600+rand.IntN(3600)) * time.Millisecond)
 	var blinkEndAt time.Time
@@ -84,27 +176,47 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 			return
 		}
 		petScope.Run(func() {
-			animStop = petScope.AfterFunc(42*time.Millisecond, func() {
+			animStop = petScope.AfterFunc(petAnimTickInterval, func() {
 				if petScope.Disposed() {
 					return
 				}
 				if !desktop.Minimized(petScope) {
-					phase += 0.105
-					if phase > math.Pi*2 {
-						phase -= math.Pi * 2
+					if clipPlaying {
+						clipElapsed += petAnimTickInterval
+						fr := c.sprites.ClipFrame(clipSkin, clipID, clipElapsed)
+						if fr.Done || fr.Image.Empty() {
+							stopClipPlayback()
+						} else if fr.FrameIndex != clipLastFrameIdx {
+							clipLastFrameIdx = fr.FrameIndex
+							clipImage = fr.Image
+							clipRevSig.Set(clipRevSig.GetUntracked() + 1)
+						}
 					}
-					amp := 2.5
-					if c.hub != nil && c.hub.Snapshot().Focus {
-						amp = 1.4
+
+					if clipPlaying && clipSuppressBreath {
+						breathY.Set(0)
+					} else {
+						phase += 0.105
+						if phase > math.Pi*2 {
+							phase -= math.Pi * 2
+						}
+						amp := 2.5
+						if c.hub != nil && c.hub.Snapshot().Focus {
+							amp = 1.4
+						}
+						offset := core.Points(math.Sin(phase) * amp)
+						if hovered.GetUntracked() {
+							offset -= 2.0
+						}
+						breathY.Set(offset)
 					}
-					offset := core.Points(math.Sin(phase) * amp)
-					if hovered.GetUntracked() {
-						offset -= 2.0
-					}
-					breathY.Set(offset)
 
 					now := time.Now()
-					if blinking.GetUntracked() {
+					if clipPlaying && clipSuppressBlink {
+						if blinking.GetUntracked() {
+							blinking.Set(false)
+						}
+					} else if blinking.GetUntracked() {
 						if now.After(blinkEndAt) {
 							blinking.Set(false)
 							nextBlinkAt = now.Add(time.Duration(2600+rand.IntN(3600)) * time.Millisecond)
@@ -140,6 +252,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 		if saveStop != nil {
 			saveStop()
 		}
+		c.sprites.ClearClipCache()
 	})
 
 	// Escape collapses the quick input capsule (对话态由右侧按钮或右键菜单收起).
@@ -573,25 +686,63 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 											}
 										},
 										Children: []core.Node{
-											spriteLayer(func() core.ImageSource { return activeFrame.Get().Underlay }, nil),
-											spriteLayer(func() core.ImageSource { return activeFrame.Get().Body }, nil),
-											spriteLayer(func() core.ImageSource { return activeFrame.Get().Head }, nil),
-											spriteLayer(
-												func() core.ImageSource { return activeFrame.Get().Mouth },
-												func() core.Transform {
-													fr := activeFrame.Get()
-													if fr.MouthOffsetX == 0 && fr.MouthOffsetY == 0 {
-														return core.Transform{}
-													}
-													// Mouth offsets are normalized to the sprite box, so
-													// multiply by the actual rendered side (not the old 236pt).
-													side := float32(petSpriteRenderSize(c.petScreenScale()))
-													return core.Transform{
-														TranslateX: core.Points(fr.MouthOffsetX * side),
-														TranslateY: core.Points(fr.MouthOffsetY * side),
+											core.Show{
+												When: func() bool { return !clipActiveSig.Get() },
+												Then: func(*core.Scope) core.Node {
+													return core.View{
+														TestID: "pet-layered-sprite",
+														Style: core.Style{
+															Position: core.Absolute,
+															Top:      core.Pt(0),
+															Left:     core.Pt(0),
+															Width:    core.Pct(100),
+															Height:   core.Pct(100),
+														},
+														Children: []core.Node{
+															spriteLayer(func() core.ImageSource { return activeFrame.Get().Underlay }, nil),
+															spriteLayer(func() core.ImageSource { return activeFrame.Get().Body }, nil),
+															spriteLayer(func() core.ImageSource { return activeFrame.Get().Head }, nil),
+															spriteLayer(
+																func() core.ImageSource { return activeFrame.Get().Mouth },
+																func() core.Transform {
+																	fr := activeFrame.Get()
+																	if fr.MouthOffsetX == 0 && fr.MouthOffsetY == 0 {
+																		return core.Transform{}
+																	}
+																	// Mouth offsets are normalized to the sprite box, so
+																	// multiply by the actual rendered side (not the old 236pt).
+																	side := float32(petSpriteRenderSize(c.petScreenScale()))
+																	return core.Transform{
+																		TranslateX: core.Points(fr.MouthOffsetX * side),
+																		TranslateY: core.Points(fr.MouthOffsetY * side),
+																	}
+																},
+															),
+														},
 													}
 												},
-											),
+											},
+											core.Show{
+												When: clipActiveSig.Get,
+												Then: func(*core.Scope) core.Node {
+													return core.Image{
+														TestID: "pet-clip-layer",
+														SourceFunc: func() core.ImageSource {
+															_ = clipRevSig.Get()
+															return clipImage
+														},
+														ResizeMode:   core.Contain,
+														HitTestAlpha: 0.08,
+														Style: core.Style{
+															Position: core.Absolute,
+															Top:      core.Pt(0),
+															Left:     core.Pt(0),
+															Width:    core.Pct(100),
+															Height:   core.Pct(100),
+														},
+													}
+												},
+											},
 										},
 									},
 

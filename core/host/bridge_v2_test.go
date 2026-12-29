@@ -76,14 +76,14 @@ func TestBridgeReplayBufferAndStageOps(t *testing.T) {
 		t.Fatalf("unexpected replayed event order: %v", replayedEvents)
 	}
 
-	// Test stage.syncState (including E3 focus flag and scenePlace/sceneTime) and pet.control ops.
-	_, ok = b.HandleMessage("http://127.0.0.1:39200", `{"id":"r2","op":"stage.syncState","args":{"skin":"christmas","expression":"happy","mouthLevel":0.6,"focus":true,"scenePlace":"lounge","sceneTime":"night"}}`)
-	if !ok || sh.lastStage.Skin != "christmas" || sh.lastStage.Expression != "happy" || sh.lastStage.MouthLevel == nil || *sh.lastStage.MouthLevel != 0.6 || sh.lastStage.Focus == nil || !*sh.lastStage.Focus || sh.lastStage.ScenePlace != "lounge" || sh.lastStage.SceneTime != "night" {
+	// Test stage.syncState (including E3 focus flag, scenePlace/sceneTime, and clip) and pet.control ops.
+	_, ok = b.HandleMessage("http://127.0.0.1:39200", `{"id":"r2","op":"stage.syncState","args":{"skin":"christmas","expression":"happy","mouthLevel":0.6,"focus":true,"scenePlace":"lounge","sceneTime":"night","clip":"wake_up"}}`)
+	if !ok || sh.lastStage.Skin != "christmas" || sh.lastStage.Expression != "happy" || sh.lastStage.MouthLevel == nil || *sh.lastStage.MouthLevel != 0.6 || sh.lastStage.Focus == nil || !*sh.lastStage.Focus || sh.lastStage.ScenePlace != "lounge" || sh.lastStage.SceneTime != "night" || sh.lastStage.Clip != "wake_up" {
 		t.Fatalf("stage.syncState failed: %+v", sh.lastStage)
 	}
-	_, ok = b.HandleMessage("http://127.0.0.1:39200", `{"id":"r2b","op":"stage.syncState","args":{"focus":false}}`)
-	if !ok || sh.lastStage.Focus == nil || *sh.lastStage.Focus {
-		t.Fatalf("stage.syncState focus=false failed: %+v", sh.lastStage)
+	_, ok = b.HandleMessage("http://127.0.0.1:39200", `{"id":"r2b","op":"stage.syncState","args":{"focus":false,"clip":"none"}}`)
+	if !ok || sh.lastStage.Focus == nil || *sh.lastStage.Focus || sh.lastStage.Clip != "none" {
+		t.Fatalf("stage.syncState focus=false/clip=none failed: %+v", sh.lastStage)
 	}
 
 	_, ok = b.HandleMessage("http://127.0.0.1:39200", `{"id":"r3","op":"pet.control","args":{"action":"show"}}`)

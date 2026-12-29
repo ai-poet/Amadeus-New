@@ -16,6 +16,8 @@ type StageSnapshot struct {
 	Skin          string    `json:"skin"`        // "default" | "christmas"
 	Expression    string    `json:"expression"`  // "normal" | "happy" | "blush" | ...
 	Pose          string    `json:"pose"`        // optional pose key
+	Clip          string    `json:"clip"`        // active pre-rendered clip id ("" when idle)
+	ClipSeq       uint64    `json:"clipSeq,omitempty"`
 	Speaking      bool      `json:"speaking"`
 	Recording     bool      `json:"recording"`
 	InCall        bool      `json:"inCall"`
@@ -112,6 +114,14 @@ func (h *StageStateHub) ApplyPatch(p host.StageStatePayload) {
 	if p.Pose != "" {
 		h.snap.Pose = strings.TrimSpace(p.Pose)
 	}
+	if rawClip := strings.TrimSpace(p.Clip); rawClip != "" {
+		if rawClip == "-" || strings.EqualFold(rawClip, "none") {
+			h.snap.Clip = ""
+		} else {
+			h.snap.Clip = rawClip
+		}
+		h.snap.ClipSeq++
+	}
 	if p.Speaking != nil {
 		h.snap.Speaking = *p.Speaking
 	}
@@ -169,6 +179,18 @@ func (h *StageStateHub) SetSkin(skin string) {
 	}
 	h.mu.Lock()
 	h.snap.Skin = skin
+	h.publishLocked()
+	h.mu.Unlock()
+}
+
+// ClearClip clears the active pre-rendered clip on the hub and bumps ClipSeq.
+func (h *StageStateHub) ClearClip() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.snap.Clip = ""
+	h.snap.ClipSeq++
 	h.publishLocked()
 	h.mu.Unlock()
 }

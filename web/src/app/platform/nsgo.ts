@@ -36,6 +36,7 @@ export interface NsgoStageSyncPayload {
   skin?: string;
   expression?: string;
   pose?: string;
+  clip?: string;
   speaking?: boolean;
   recording?: boolean;
   inCall?: boolean;

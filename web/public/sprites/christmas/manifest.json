@@ -911,6 +911,7 @@
       "night": "backgrounds/desk-night.webp"
     }
   },
+  "clips": {},
   "content": {
     "widthRatio": 0.577,
     "heightRatio": 0.956,

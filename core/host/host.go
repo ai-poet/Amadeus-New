@@ -218,6 +218,7 @@ type StageStatePayload struct {
 	Skin        string   `json:"skin,omitempty"`
 	Expression  string   `json:"expression,omitempty"`
 	Pose        string   `json:"pose,omitempty"`
+	Clip        string   `json:"clip,omitempty"`
 	Speaking    *bool    `json:"speaking,omitempty"`
 	Recording   *bool    `json:"recording,omitempty"`
 	InCall      *bool    `json:"inCall,omitempty"`

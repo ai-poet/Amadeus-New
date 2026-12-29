@@ -124,12 +124,20 @@ class StageBus {
           setSeed: (seed: number | null) => void;
           setForcedExpression: (expression: string | null) => void;
           currentExpression: () => string;
+          clips: () => string[];
+          playClip: (id: string) => Promise<boolean>;
+          stopClip: () => void;
+          isPlayingClip: () => boolean;
         };
       }).__amadeusDebug = {
         emotionMap: () => engine.getEmotionMap(),
         setSeed: (seed: number | null) => engine.setRandomSeed(seed),
         setForcedExpression: (expression: string | null) => engine.setForcedExpression(expression),
         currentExpression: () => engine.currentExpression,
+        clips: () => Object.keys(engine.getClips()),
+        playClip: (id: string) => engine.playClip(id, { ignoreCooldown: true }),
+        stopClip: () => engine.stopClip(),
+        isPlayingClip: () => engine.isPlayingClip(),
       };
     }
   }

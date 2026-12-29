@@ -2,6 +2,55 @@ import type { Emotion } from '@/app/services/websocket/types';
 
 export type SkinId = 'default' | 'christmas';
 
+export type ClipSuppressLayer = 'mouth' | 'blink' | 'breath';
+
+export interface ClipEndpoint {
+  expression?: string;
+  expressions?: string[];
+  pose?: string | null;
+  poses?: string[];
+}
+
+export interface ClipQaMetrics {
+  iouStart?: number;
+  iouEnd?: number;
+  driftPct?: number;
+  faceSsim?: number;
+  alphaJitterPct?: number;
+}
+
+/** AI 预制帧动画片段（或历史 transitions 条目） */
+export interface ClipEntry {
+  kind: 'frames' | 'morph';
+  /** 相对皮肤包 baseUrl 的帧序列路径，如 ["clips/wake_up/f00.webp", ...] */
+  frames: string[];
+  fps: number;
+  loop?: boolean;
+  /** 往返循环（0..n-1..1..0），仅 loop=true 时生效 */
+  pingpong?: boolean;
+  /** 帧图边长（缺省取 manifest.packWidth），引擎按 canvas.width / packWidth 缩放 */
+  packWidth?: number;
+  from?: ClipEndpoint;
+  to?: ClipEndpoint;
+  /** 播放期间屏蔽的实时层；缺省默认 ["mouth", "blink", "breath"]，背景循环显式传 [] */
+  suppress?: ClipSuppressLayer[];
+  enterFadeMs?: number;
+  exitFadeMs?: number;
+  cooldownMs?: number;
+  source?: string;
+  qa?: ClipQaMetrics;
+}
+
+export type GazeDirection = 'left' | 'center' | 'right';
+
+/** 视线整图配置（不拆层，缺省时不切换） */
+export interface GazeConfig {
+  left?: string;
+  center?: string;
+  right?: string;
+  packWidth?: number;
+}
+
 /** scripts/build-sprites.mjs 产出的运行时清单 */
 export interface SpriteManifest {
   version: number;
@@ -10,9 +59,15 @@ export interface SpriteManifest {
   layerOrder: string[];
   fallback: { expression: string; eye: EyeState; mouth: MouthState };
   emotionMap: Record<Emotion, string[]>;
-  motionMap: Record<string, { expression: string; pose: string | null }>;
+  motionMap: Record<string, { expression: string; pose: string | null; clip?: string; transition?: string }>;
   expressions: Record<string, ExpressionEntry>;
   backgrounds: Record<string, Record<string, string>>;
+  /** AI 预制动画帧片段（无素材时可缺省或为空对象） */
+  clips?: Record<string, ClipEntry>;
+  /** 兼容历史 transitions 字段（normalizeSpriteManifest 会合并到 clips） */
+  transitions?: Record<string, ClipEntry>;
+  /** 视线切换整图配置（无素材时缺省） */
+  gaze?: GazeConfig;
   /** 布局校准，由打包器实测写入。旧素材包没有，loadSpriteManifest 会补兜底 */
   content: StageContent;
   /** 实际加载到的素材包根路径（由 loadSpriteManifest 填充；圣诞包 404 回落时为 default 路径） */
