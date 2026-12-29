@@ -15,8 +15,9 @@ const (
 	MethodInitialize               = "initialize"
 	MethodToolsList                = "tools/list"
 	MethodToolsCall                = "tools/call"
-	MethodNotificationInitialized  = "notifications/initialized"
-	MethodNotificationToolsUpdated = "notifications/tools/updated"
+	MethodNotificationInitialized      = "notifications/initialized"
+	MethodNotificationToolsUpdated     = "notifications/tools/updated"
+	MethodNotificationToolsListChanged = "notifications/tools/list_changed"
 )
 
 // Envelope wraps a JSON-RPC message in the chat WebSocket {"type":"mcp","payload":...} format.

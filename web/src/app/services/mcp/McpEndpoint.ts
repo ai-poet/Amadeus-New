@@ -120,9 +120,14 @@ export class McpEndpoint {
     this.send?.({ jsonrpc: '2.0', id, error: { code, message } });
   }
 
-  /** 工具集变化（权限开关拨动）时通知服务端重拉。这是 notification，没有 id */
+  /**
+   * 工具集变化（权限开关拨动 / 本地记忆更新）时通知服务端重拉（DEEP-02）。
+   * 同时发标准 MCP 通知名（notifications/tools/list_changed）与旧版 xiaozhi 通知名
+   * （notifications/tools/updated），兼容云端与本地内置 MCP 桥。
+   */
   private notifyToolsUpdated(): void {
     if (!this.initialized) return;
+    this.send?.({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
     this.send?.({ jsonrpc: '2.0', method: 'notifications/tools/updated' });
   }
 }

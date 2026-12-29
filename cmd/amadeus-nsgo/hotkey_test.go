@@ -308,3 +308,74 @@ func TestHotKeyCapReportsSharedSystemBindings(t *testing.T) {
 		t.Fatalf("plain hotkey cap = %+v, want ctrl+shift+a without sharedCombination", sd)
 	}
 }
+
+func TestUpdateHotKeyDoesNotResetUnrelatedHotKeysToPending(t *testing.T) {
+	var mgr *desktopMenuManager
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		mgr = setupDesktopMenuAndHotKeys(
+			cx,
+			nil,
+			func() {},
+			func(string) {},
+			nil,
+			nil,
+		)
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{OS: core.OSWindows}))
+	app.Settle()
+
+	// All 3 hotkeys start registered.
+	for _, id := range []string{"summon", "toggle_pet", "summon_dialog"} {
+		c, ok := findHotKeyCap(mgr.Capabilities(), id)
+		if !ok || c.State != "registered" {
+			t.Fatalf("initial %s = %+v (ok=%v), want registered", id, c, ok)
+		}
+	}
+
+	// Rebinding toggle_pet must return ALL 3 hotkeys settled (registered),
+	// never leaving summon or summon_dialog in "pending" (DEEP-07).
+	newPetCombo := "alt+shift+o"
+	caps, err := runUpdateHotKey(t, app, mgr, host.HotKeyUpdateRequest{
+		ID:          "toggle_pet",
+		Combination: &newPetCombo,
+	})
+	if err != nil {
+		t.Fatalf("UpdateHotKey toggle_pet failed: %v", err)
+	}
+	for _, id := range []string{"summon", "toggle_pet", "summon_dialog"} {
+		c, ok := findHotKeyCap(caps, id)
+		if !ok || c.State != "registered" {
+			t.Fatalf("after toggle_pet rebind, %s = %+v (ok=%v), want registered", id, c, ok)
+		}
+	}
+
+	// Disabling toggle_pet leaves remaining enabled hotkeys settled (registered).
+	off := false
+	caps, err = runUpdateHotKey(t, app, mgr, host.HotKeyUpdateRequest{ID: "toggle_pet", Enabled: &off})
+	if err != nil {
+		t.Fatalf("disable toggle_pet failed: %v", err)
+	}
+	if tp, _ := findHotKeyCap(caps, "toggle_pet"); tp.State != "disabled" {
+		t.Fatalf("disabled toggle_pet = %+v", tp)
+	}
+	for _, id := range []string{"summon", "summon_dialog"} {
+		c, _ := findHotKeyCap(caps, id)
+		if c.State != "registered" {
+			t.Fatalf("after disabling toggle_pet, %s = %+v, want registered", id, c)
+		}
+	}
+
+	// Re-enabling toggle_pet returns all 3 hotkeys registered (not pending).
+	on := true
+	caps, err = runUpdateHotKey(t, app, mgr, host.HotKeyUpdateRequest{ID: "toggle_pet", Enabled: &on})
+	if err != nil {
+		t.Fatalf("re-enable toggle_pet failed: %v", err)
+	}
+	for _, id := range []string{"summon", "toggle_pet", "summon_dialog"} {
+		c, _ := findHotKeyCap(caps, id)
+		if c.State != "registered" {
+			t.Fatalf("after re-enabling toggle_pet, %s = %+v, want registered", id, c)
+		}
+	}
+}

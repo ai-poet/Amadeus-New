@@ -183,3 +183,92 @@ func TestWebProcessRecoveryBackoff(t *testing.T) {
 		t.Fatalf("after 60s cooldown: got (%v, %v), want (500ms, true)", got, ok)
 	}
 }
+
+func TestDesktopPetScaleUpdatesWindowFrameAndSignal(t *testing.T) {
+	if w, h := petScaledWindowSize(1.0); w != petBaseWidth || h != petBaseHeight {
+		t.Fatalf("scale 1.0 = (%v, %v), want (%v, %v)", w, h, petBaseWidth, petBaseHeight)
+	}
+	wantW, wantH := petScaledWindowSize(1.25)
+	if wantW <= petBaseWidth || wantH <= petBaseHeight {
+		t.Fatalf("scale 1.25 = (%v, %v), expected strictly larger than (%v, %v)", wantW, wantH, petBaseWidth, petBaseHeight)
+	}
+	if w, h := petScaledWindowSize(0.5); w < 160 || h < 200 {
+		t.Fatalf("scale 0.5 = (%v, %v), expected min clamp >= (160, 200)", w, h)
+	}
+
+	webFS, err := web.Dist()
+	if err != nil {
+		t.Fatalf("web.Dist: %v", err)
+	}
+
+	root := core.NewRoot(core.RootOptions{
+		Post:    func(fn func()) { fn() },
+		Windows: &core.WindowOptions{Width: 400, Height: 300},
+	})
+	tree := core.NewTree(root, core.ApproxTextEngine{})
+	tree.SetEnvironment(core.Environment{
+		OS: core.OSWindows,
+		WindowCapabilities: core.WindowCapabilities{
+			Transparent: true,
+			Place:       true,
+			Level:       true,
+			Workspaces:  true,
+			SkipTaskbar: true,
+		},
+	})
+	defer root.Dispose()
+
+	var ctrl *desktopPetController
+	tree.Mount(core.AppRoot(func(cx *core.Scope) {
+		hub := newStageStateHub(cx)
+		ctrl = newDesktopPetController(cx, webFS, hub, func() {}, func(string) {}, func(string, any) {})
+	}))
+	tree.Commit()
+
+	st, err := ctrl.Control(host.PetControlRequest{Action: "show"})
+	if err != nil {
+		t.Fatalf("Control(show): %v", err)
+	}
+	if !st.Visible || st.Scale != 1.0 {
+		t.Fatalf("after show: %+v", st)
+	}
+	if got := ctrl.scaleSig.GetUntracked(); got != 1.0 {
+		t.Fatalf("initial scaleSig = %v, want 1.0", got)
+	}
+	// Drain initial mount commit before testing scale update.
+	for _, s := range tree.Surfaces() {
+		s.Commit()
+	}
+
+	scaleUp := float32(1.25)
+	st, err = ctrl.Control(host.PetControlRequest{Action: "update", Scale: &scaleUp})
+	if err != nil {
+		t.Fatalf("Control(update 1.25): %v", err)
+	}
+	if st.Scale != 1.25 || ctrl.scaleSig.GetUntracked() != 1.25 {
+		t.Fatalf("after update scale=1.25: status.Scale=%v scaleSig=%v", st.Scale, ctrl.scaleSig.GetUntracked())
+	}
+	// Verify the secondary pet window emitted a WindowFrame command with the scaled size.
+	var sawScaledFrame bool
+	for _, s := range tree.Surfaces() {
+		if b := s.Commit(); b != nil {
+			for _, it := range b.Items {
+				if wf, ok := it.Payload.(*core.WindowFrame); ok && wf.Width == wantW && wf.Height == wantH {
+					sawScaledFrame = true
+				}
+			}
+		}
+	}
+	if !sawScaledFrame {
+		t.Fatalf("expected pet window commit to emit scaled WindowFrame %v×%v", wantW, wantH)
+	}
+
+	scaleReset := float32(1.0)
+	st, err = ctrl.Control(host.PetControlRequest{Action: "update", Scale: &scaleReset})
+	if err != nil {
+		t.Fatalf("Control(update 1.0): %v", err)
+	}
+	if st.Scale != 1.0 || ctrl.scaleSig.GetUntracked() != 1.0 {
+		t.Fatalf("after reset scale=1.0: status.Scale=%v scaleSig=%v", st.Scale, ctrl.scaleSig.GetUntracked())
+	}
+}

@@ -64,7 +64,7 @@ async function searchContext(args: Record<string, unknown>): Promise<string> {
 /** add 工具的描述 = 使用说明 + 记忆全文。记忆变了描述就得跟着变 */
 export function memoryAddDescription(): string {
   const base =
-    '把长期有用的信息记进这台手机的本地记忆（不经过服务器）。\n' +
+    '把长期有用的信息记进这台设备的本地记忆（不经过服务器）。\n' +
     '用户透露身份、偏好、约定、纠正你的说法时，**主动**记录，无需征求同意。\n' +
     '分档：user=用户档案（只记对方是谁：身份/偏好/沟通风格，不要把你自己的人设或你的回复写进去）；' +
     'notes=她的笔记（环境事实/你们之间的约定/纠正过的事）。\n' +
@@ -119,7 +119,7 @@ export function createMemoryTools(): ToolDefinition[] {
     {
       name: 'self.memory.search_sessions',
       description:
-        '搜索这台手机上的历史对话**原文**（最近数月，最新优先）。\n' +
+        '搜索这台设备上的历史对话**原文**（最近数月，最新优先）。\n' +
         '本地记忆里没有、但你们以前聊过的细节，用它找当时的原话。\n' +
         '例：用户说「上次我说的那家餐厅叫什么」→ 用「餐厅」搜。',
       inputSchema: {
@@ -181,8 +181,17 @@ export function createMemoryTools(): ToolDefinition[] {
         },
         required: ['content'],
       },
-      // 未指定档案时，用户原话归用户档案，助手等其它角色的消息归她的笔记。
-      handler: (args) => addMemory(args.target ?? (args.role === 'user' ? 'user' : 'notes'), args.content),
+      // DEEP-06：云端记忆模块会在每轮对话后用原始聊天文本调用 memory_add（不带 target）。
+      // 原始流水已由 sessionLog 持久化并可被 self.memory.search_sessions 检索，直接塞进
+      // 1200/2000 字的长期档案会迅速污染并撑爆记忆上限；仅在显式指定 target 时才写入长期档案。
+      handler: (args) => {
+        if (args.target === 'user' || args.target === 'notes') {
+          return addMemory(args.target, args.content);
+        }
+        const content = String(args.content ?? '').trim();
+        if (!content) return '记忆内容不能为空';
+        return '已归档对话';
+      },
     },
     {
       name: 'memory_delete',

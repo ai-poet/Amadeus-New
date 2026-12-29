@@ -45,8 +45,9 @@ async function connectIfNeeded() {
 }
 
 onMounted(() => {
+  // 必须保留 data-am-app，确保全套 Amadeus 暗金设计令牌、按钮重置与 100% 视口布局生效
+  document.documentElement.setAttribute('data-am-app', '');
   document.documentElement.setAttribute('data-pet-chat', '');
-  document.documentElement.removeAttribute('data-am-app');
   ready.value = true;
   void connectIfNeeded();
   // 连接就绪那一刻输入框才可用：补一次聚焦。
@@ -61,7 +62,6 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.documentElement.removeAttribute('data-pet-chat');
-  document.documentElement.setAttribute('data-am-app', '');
 });
 </script>
 
@@ -87,15 +87,28 @@ onBeforeUnmount(() => {
 .petchat {
   width: 100%;
   height: 100%;
+  max-height: 100%;
   min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
-  background: var(--bg);
+  border-radius: 14px;
+  border: 1px solid rgba(255, 215, 0, 0.36);
+  background: #0a090e;
+  box-shadow: inset 0 1px 0 rgba(255, 215, 0, 0.14);
+  box-sizing: border-box;
 }
 .petchat__panel {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
   width: 100%;
   height: 100%;
 }
 .petchat__gate {
+  flex: 1 1 0;
+  min-height: 0;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -125,11 +138,13 @@ onBeforeUnmount(() => {
 .petchat__gate-btn {
   margin-top: 6px;
   min-height: 36px;
-  padding: 0 16px;
+  padding: 0 18px;
   border: 1px solid var(--gold);
   border-radius: var(--r-pill);
+  background: rgba(255, 215, 0, 0.08);
   color: var(--gold);
   font-size: 12.5px;
+  font-weight: 600;
   cursor: pointer;
 }
 </style>

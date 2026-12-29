@@ -147,11 +147,25 @@ function explainPetRestricted() {
   if (reason) toast(`透明桌宠不可用：${reason}`, 'info', 5000);
 }
 
+const PET_SCALE_PRESETS = [
+  { label: '小', value: 0.8 },
+  { label: '标准', value: 1.0 },
+  { label: '大', value: 1.25 },
+  { label: '超大', value: 1.5 },
+] as const;
+
+const PET_SKIN_PRESETS = [
+  { label: '白大褂', value: 'default' },
+  { label: '圣诞装', value: 'christmas' },
+] as const;
+
 async function updatePet(patch: {
   action?: 'show' | 'hide' | 'toggle' | 'update';
   alwaysOnTop?: boolean;
   allWorkspaces?: boolean;
   clickThroughLocked?: boolean;
+  scale?: number;
+  skin?: string;
 }) {
   if (!isDesktop || petSaving.value) return;
   petSaving.value = true;
@@ -161,6 +175,8 @@ async function updatePet(patch: {
       alwaysOnTop: patch.alwaysOnTop,
       allWorkspaces: patch.allWorkspaces,
       clickThroughLocked: patch.clickThroughLocked,
+      scale: patch.scale,
+      skin: patch.skin,
     });
     if (petStatus.value && !petStatus.value.supported && petStatus.value.reason) {
       toast(petStatus.value.reason, 'info', 4000);
@@ -529,6 +545,36 @@ onUnmounted(() => {
               @disabled-click="explainPetRestricted"
             />
           </AmListRow>
+          <AmListRow bare title="桌宠大小" desc="实时缩放透明桌宠立绘与窗口尺寸">
+            <div class="pet-seg" role="group" aria-label="桌宠缩放大小">
+              <button
+                v-for="preset in PET_SCALE_PRESETS"
+                :key="preset.value"
+                type="button"
+                class="pet-seg__btn num"
+                :class="{ 'pet-seg__btn--active': Math.abs((petStatus?.scale ?? 1) - preset.value) < 0.05 }"
+                :disabled="petSaving || !petStatus?.supported"
+                @click="updatePet({ scale: preset.value })"
+              >
+                {{ preset.label }}
+              </button>
+            </div>
+          </AmListRow>
+          <AmListRow bare title="桌宠服装" desc="右键桌宠也可随时一键换装">
+            <div class="pet-seg" role="group" aria-label="桌宠服装">
+              <button
+                v-for="skin in PET_SKIN_PRESETS"
+                :key="skin.value"
+                type="button"
+                class="pet-seg__btn"
+                :class="{ 'pet-seg__btn--active': (petStatus?.skin || 'default') === skin.value }"
+                :disabled="petSaving || !petStatus?.supported"
+                @click="updatePet({ skin: skin.value })"
+              >
+                {{ skin.label }}
+              </button>
+            </div>
+          </AmListRow>
           <template v-if="snapshot.capabilities.fun">
             <div class="sub-divider" />
             <AmListRow
@@ -875,6 +921,38 @@ onUnmounted(() => {
   cursor: help;
 }
 .pet-restricted__lead { font-weight: 600; }
+.pet-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+}
+.pet-seg__btn {
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: var(--r-pill);
+  font-size: 11.5px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background-color var(--t-fast) ease-out, color var(--t-fast) ease-out;
+}
+@media (hover: hover) {
+  .pet-seg__btn:not(:disabled):hover {
+    color: var(--gold);
+  }
+}
+.pet-seg__btn--active {
+  background: var(--gold);
+  color: var(--bg-bar);
+  font-weight: 600;
+}
+.pet-seg__btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .perm-item {
   display: flex;
   align-items: center;

@@ -15,6 +15,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
+	"github.com/ai-poet/amadeus-system-new/core/mcp"
 	"github.com/ai-poet/amadeus-system-new/core/opus"
 	"github.com/ai-poet/amadeus-system-new/core/transport"
 )
@@ -83,6 +84,11 @@ type wsClient struct {
 	deviceID  string
 	listen    string
 
+	// Per-connection WebView MCP bridge + composite MCP client (DEEP-03).
+	mcpPeer        *wsMCPPeer
+	mcpClient      *mcp.Client
+	mcpClientClose func()
+
 	// audioMu serializes downlink opus framing and event ordering across
 	// realtime and TTS callbacks.
 	audioMu     sync.Mutex
@@ -141,10 +147,14 @@ type wsInbound struct {
 	Silent      bool   `json:"silent"`
 	SuppressTTS bool   `json:"suppress_tts"`
 	Reason      string `json:"reason"`
-	Image       string `json:"image"`
-	ImageData   string `json:"image_data"`
-	ImageURL    string `json:"image_url"`
-	ImageFormat string `json:"image_format"`
+	Image       string          `json:"image"`
+	ImageData   string          `json:"image_data"`
+	ImageURL    string          `json:"image_url"`
+	ImageFormat string          `json:"image_format"`
+	Features    struct {
+		MCP bool `json:"mcp"`
+	} `json:"features"`
+	Payload json.RawMessage `json:"payload"`
 }
 
 type imageSenderSession interface {
@@ -202,6 +212,14 @@ func (h *Handler) handleWS(w http.ResponseWriter, r *http.Request) {
 		lastEmotion:   "neutral",
 		debugf:        diag.Debugf,
 	}
+	client.mcpPeer = newWSMCPPeer(func(payload json.RawMessage) error {
+		return client.sendJSON(map[string]any{
+			"type":       "mcp",
+			"session_id": client.currentSessionID(),
+			"payload":    payload,
+		})
+	}, nil)
+	client.mcpClient, client.mcpClientClose = newCompositeMCPClient(h.opts.SessionOptions.MCP, client.mcpPeer)
 
 	h.connMu.Lock()
 	if h.closed {
@@ -245,7 +263,13 @@ func (c *wsClient) markSessionEnded(reason string) {
 func (c *wsClient) shutdown() {
 	c.closeOnce.Do(func() {
 		c.cancel()
+		if c.mcpPeer != nil {
+			c.mcpPeer.Close()
+		}
 		c.closeSession()
+		if c.mcpClientClose != nil {
+			c.mcpClientClose()
+		}
 		_ = c.conn.Close()
 		<-c.writeDone
 		c.audioMu.Lock()
@@ -514,7 +538,11 @@ func (c *wsClient) handleText(raw []byte) bool {
 		})
 		c.sendCloseAndWait(websocket.CloseNormalClosure, "goodbye")
 		return false
-	case "mcp", "presence", "screen_state":
+	case "mcp":
+		if c.mcpPeer != nil {
+			c.mcpPeer.HandleInbound(msg.Payload)
+		}
+	case "presence", "screen_state":
 		// Accepted as no-op in P2.
 	}
 	return true
@@ -569,6 +597,33 @@ func (c *wsClient) handleHello(msg wsInbound) {
 			FrameDuration: opusFrameMS,
 		},
 	})
+
+	// WebSocketManager attaches mcpEndpoint synchronously upon receiving our
+	// hello frame. Start the WebView MCP handshake immediately after so the
+	// local session receives all frontend MCP tools via notifications/tools/updated.
+	if msg.Features.MCP && c.mcpPeer != nil {
+		c.mcpPeer.setEnabled(true)
+		go c.initWebViewMCP()
+	}
+}
+
+func (c *wsClient) initWebViewMCP() {
+	if c.mcpPeer == nil {
+		return
+	}
+	if err := c.mcpPeer.Initialize(c.ctx); err != nil {
+		// Retry once briefly in case the client attached its MCP endpoint async.
+		select {
+		case <-c.ctx.Done():
+			return
+		case <-time.After(200 * time.Millisecond):
+		}
+		if err := c.mcpPeer.Initialize(c.ctx); err != nil {
+			c.logDebugf("ws: webview mcp initialize skipped: %v", err)
+			return
+		}
+	}
+	c.mcpPeer.notifyToolsChanged()
 }
 
 func (c *wsClient) handleListen(msg wsInbound) {
@@ -735,6 +790,7 @@ func (c *wsClient) startFreshSession() error {
 		AgentID:    c.agentID,
 		SessionID:  c.sessionID,
 		ListenMode: c.listen,
+		MCP:        c.mcpClient,
 	}
 	c.sessMu.Unlock()
 

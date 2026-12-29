@@ -1,3 +1,4 @@
+import { parseServerTime } from '@/app/platform/format';
 import type { SessionLogEntry } from '@/app/services/memory/sessionLog';
 import type { ChatHistoryItem } from '@/app/types/domain';
 import { parseHistoryImage } from './historyMapping';
@@ -44,6 +45,14 @@ export function parseHistoryTimestamp(
     return parsed <= 9_999_999_999 ? parsed * 1000 : parsed;
   }
 
+  // 云端 MySQL DATETIME / 无时区 ISO 约定为 UTC（DEEP-01），统一按 UTC 换算成本地时间戳，
+  // 保证服务端补拉的历史与客户端 Date.now() 落在同一时间轴上，不会因差 8 小时导致去重失效。
+  const serverParsed = parseServerTime(trimmed);
+  if (serverParsed) {
+    const ms = serverParsed.getTime();
+    return Number.isFinite(ms) ? ms : fallback;
+  }
+
   const localMatch = MYSQL_DATETIME_RE.exec(trimmed);
   if (localMatch) {
     const year = Number(localMatch[1]);
@@ -53,7 +62,7 @@ export function parseHistoryTimestamp(
     const minute = Number(localMatch[5]);
     const second = Number(localMatch[6]);
     const millis = localMatch[7] ? Number(localMatch[7].padEnd(3, '0')) : 0;
-    const ms = new Date(year, month - 1, day, hour, minute, second, millis).getTime();
+    const ms = Date.UTC(year, month - 1, day, hour, minute, second, millis);
     return Number.isFinite(ms) ? ms : fallback;
   }
 

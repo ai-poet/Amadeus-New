@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"log"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,6 +62,7 @@ type desktopPetController struct {
 
 	quickInputSig   *core.Signal[bool]
 	skinOverrideSig *core.Signal[string]
+	scaleSig        *core.Signal[float32]
 	// chatOpenSig toggles the widget between the sprite state (立绘态) and the
 	// expanded RINE chat state (对话态, a WebView on /pet-chat inside the same
 	// transparent window). Driven by the right-hand switch button and the
@@ -113,6 +115,7 @@ func newDesktopPetController(
 		prefs:           prefs,
 		quickInputSig:   core.NewSignal(cx, false),
 		skinOverrideSig: core.NewSignal(cx, prefs.Skin),
+		scaleSig:        core.NewSignal(cx, normalizePetScale(prefs.Scale)),
 		chatOpenSig:     core.NewSignal(cx, false),
 		chatVisibleSig:  core.NewSignal(cx, false),
 		localBubbleSig:  core.NewSignal(cx, ""),
@@ -145,13 +148,41 @@ func loadPetPrefs(cx *core.Scope) petPrefs {
 	if err := json.Unmarshal([]byte(raw), &saved); err != nil {
 		return def
 	}
-	if saved.Scale <= 0 {
-		saved.Scale = 1.0
-	}
+	saved.Scale = normalizePetScale(saved.Scale)
 	if saved.Skin != "christmas" {
 		saved.Skin = "default"
 	}
 	return saved
+}
+
+func normalizePetScale(scale float32) float32 {
+	if scale <= 0 {
+		return 1.0
+	}
+	if scale < 0.5 {
+		return 0.5
+	}
+	if scale > 2.0 {
+		return 2.0
+	}
+	return scale
+}
+
+// petScaledWindowSize computes the sprite-state window dimensions for scale.
+// The right-hand 44pt switch column stays constant while the sprite body scales
+// proportionally, matching petBaseWidth×petBaseHeight exactly at scale=1.0.
+func petScaledWindowSize(scale float32) (core.Points, core.Points) {
+	s := normalizePetScale(scale)
+	bodyW := float32(petBaseWidth - petSwitchWidth)
+	w := core.Points(math.Round(float64(bodyW*s))) + petSwitchWidth
+	h := core.Points(math.Round(float64(float32(petBaseHeight)*s)))
+	if w < 160 {
+		w = 160
+	}
+	if h < 200 {
+		h = 200
+	}
+	return w, h
 }
 
 func (c *desktopPetController) savePrefsLocked() {
@@ -301,12 +332,15 @@ func (c *desktopPetController) syncChatVisible() {
 	})
 }
 
-// applyShapeOnEngine resizes the pet window to match the current chat state.
+// applyShapeOnEngine resizes the pet window to match the current chat state and scale.
 func (c *desktopPetController) applyShapeOnEngine(win *desktop.Window) {
 	if win == nil || win.Closed() {
 		return
 	}
-	w, h := petBaseWidth, petBaseHeight
+	c.mu.RLock()
+	scale := c.prefs.Scale
+	c.mu.RUnlock()
+	w, h := petScaledWindowSize(scale)
 	if c.chatVisible.Load() {
 		w, h = petChatWidth, petChatHeight
 	}
@@ -409,14 +443,15 @@ func (c *desktopPetController) openWindowOnEngine() {
 		return
 	}
 
-	frame := c.defaultPetFrame(petBaseWidth, petBaseHeight)
+	baseW, baseH := petScaledWindowSize(prefs.Scale)
+	frame := c.defaultPetFrame(baseW, baseH)
 	if prefs.HasPosition && check.caps.Place {
 		frame = desktop.WindowFrame{
 			X:      core.Points(prefs.X),
 			Y:      core.Points(prefs.Y),
 			Move:   true,
-			Width:  petBaseWidth,
-			Height: petBaseHeight,
+			Width:  baseW,
+			Height: baseH,
 		}
 	}
 	if c.chatExpanded() {
@@ -432,7 +467,7 @@ func (c *desktopPetController) openWindowOnEngine() {
 		ptrMode = desktop.WindowPointerNone
 	}
 
-	winW, winH := petBaseWidth, petBaseHeight
+	winW, winH := baseW, baseH
 	if c.chatExpanded() {
 		winW, winH = petChatWidth, petChatHeight
 	}
@@ -448,8 +483,8 @@ func (c *desktopPetController) openWindowOnEngine() {
 		Workspaces:    ws,
 		PointerEvents: ptrMode,
 		Constraints: core.WindowConstraints{
-			MinWidth:   200,
-			MinHeight:  260,
+			MinWidth:   150,
+			MinHeight:  190,
 			NoMaximize: true,
 		},
 	}, c.renderPetContent)
@@ -782,6 +817,12 @@ func (c *desktopPetController) Control(req host.PetControlRequest) (host.PetStat
 		}
 		check := c.capabilitiesCheck()
 
+		var (
+			skinChanged  bool
+			nextSkin     string
+			scaleChanged bool
+			nextScale    float32
+		)
 		c.mu.Lock()
 		if req.AlwaysOnTop != nil {
 			c.prefs.AlwaysOnTop = *req.AlwaysOnTop
@@ -794,14 +835,24 @@ func (c *desktopPetController) Control(req host.PetControlRequest) (host.PetStat
 		}
 		if req.Skin != nil && (*req.Skin == "default" || *req.Skin == "christmas") {
 			c.prefs.Skin = *req.Skin
-			c.skinOverrideSig.Set(*req.Skin)
+			skinChanged = true
+			nextSkin = *req.Skin
 		}
 		if req.Scale != nil && *req.Scale >= 0.5 && *req.Scale <= 2.0 {
 			c.prefs.Scale = *req.Scale
+			scaleChanged = true
+			nextScale = *req.Scale
 		}
 		c.savePrefsLocked()
 		win := c.win
 		c.mu.Unlock()
+
+		if skinChanged && c.skinOverrideSig != nil {
+			c.skinOverrideSig.Set(nextSkin)
+		}
+		if scaleChanged && c.scaleSig != nil {
+			c.scaleSig.Set(nextScale)
+		}
 
 		switch strings.ToLower(strings.TrimSpace(req.Action)) {
 		case "show":
@@ -846,6 +897,7 @@ func (c *desktopPetController) Control(req host.PetControlRequest) (host.PetStat
 		case "update":
 			if win != nil && !win.Closed() {
 				c.applyWindowFlagsOnEngine(win)
+				c.applyShapeOnEngine(win)
 			}
 		case "chaturl":
 			// Internal hook used by integration tests / harnesses that render

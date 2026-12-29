@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { parseHistoryImage, restoreSessionImages, toHistoryMessages, toSessionEntries, toSessionMessages } from './historyMapping';
 
 describe('toHistoryMessages', () => {
-  it('按原顺序映射角色、正文和本地时间', () => {
+  it('按原顺序映射角色、正文和云端 UTC 换算后的时间戳（DEEP-01）', () => {
     const items = toHistoryMessages([
       { createdAt: '2026-10-24 12:34:56', chatType: 1, content: '你好' },
       { createdAt: '2026-10-24T12:34:56', chatType: 2, content: '早' },
     ]);
-    expect(items[0]).toMatchObject({ role: 'user', text: '你好', at: new Date(2026, 9, 24, 12, 34, 56).getTime() });
+    expect(items[0]).toMatchObject({ role: 'user', text: '你好', at: Date.UTC(2026, 9, 24, 12, 34, 56) });
     expect(items[1]).toMatchObject({ role: 'assistant', text: '早', at: items[0].at });
     expect(items[0].id).not.toBe(items[1].id);
   });

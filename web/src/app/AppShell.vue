@@ -59,7 +59,10 @@ watch(() => auth.isLoggedIn, (loggedIn) => {
 });
 
 const BOOT_KEY = 'amadeus.bootPlayed';
-const showBoot = ref(!sessionStorage.getItem(BOOT_KEY));
+const isPetChatBoot =
+  typeof window !== 'undefined' &&
+  (window.location.search.includes('pet=1') || window.location.hash.includes('/pet-chat'));
+const showBoot = ref(!isPetChatBoot && !sessionStorage.getItem(BOOT_KEY));
 if (showBoot.value) sessionStorage.setItem(BOOT_KEY, '1');
 
 function goToCall(call: IncomingCall) {

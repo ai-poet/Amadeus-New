@@ -1,3 +1,4 @@
+import { parseServerTime } from '@/app/platform/format';
 import type { SessionLogEntry } from '../memory/sessionLog';
 
 export interface HistoryMessage {
@@ -36,7 +37,9 @@ export function toHistoryMessages(items: Array<{
   extra?: string | null;
 }>): HistoryMessage[] {
   return items.map((item, i) => {
-    const at = Date.parse(item.createdAt?.replace(' ', 'T') ?? '');
+    // 云端无时区日期串按 UTC 解析为本地 epoch（DEEP-01），与本机 Date.now() 对齐，避免重载后重复显示。
+    const parsed = parseServerTime(item.createdAt);
+    const at = parsed ? parsed.getTime() : Date.parse(item.createdAt?.replace(' ', 'T') ?? '');
     const image = parseHistoryImage(item.extra);
     return {
       id: `msg-${i}`,

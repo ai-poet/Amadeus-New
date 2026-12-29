@@ -17,6 +17,7 @@ import (
 
 	"github.com/ai-poet/amadeus-system-new/core/config"
 	"github.com/ai-poet/amadeus-system-new/core/host"
+	"github.com/ai-poet/amadeus-system-new/core/mcp"
 	"github.com/ai-poet/amadeus-system-new/core/session"
 	"github.com/ai-poet/amadeus-system-new/core/transport"
 )
@@ -51,6 +52,9 @@ type SessionRequest struct {
 	AgentID    string
 	SessionID  string
 	ListenMode string
+	// MCP overrides SessionOptions.MCP for this WebSocket connection when set
+	// (used by the composite Go built-in + WebView MCP bridge, DEEP-03).
+	MCP *mcp.Client
 }
 
 // SessionStarter creates a realtime session bound to output.
@@ -229,14 +233,22 @@ func NewHandler(opts Options) (*Handler, error) {
 	} else if opts.ProviderManager != nil {
 		provider := opts.ProviderManager
 		sessionOpts := opts.SessionOptions
-		h.starter = func(ctx context.Context, _ SessionRequest, output transport.ServerTransport) (Session, error) {
-			return session.Start(ctx, provider, output, sessionOpts)
+		h.starter = func(ctx context.Context, req SessionRequest, output transport.ServerTransport) (Session, error) {
+			curOpts := sessionOpts
+			if req.MCP != nil {
+				curOpts.MCP = req.MCP
+			}
+			return session.Start(ctx, provider, output, curOpts)
 		}
 	} else if opts.ConfigProvider != nil {
 		provider := opts.ConfigProvider
 		sessionOpts := opts.SessionOptions
-		h.starter = func(ctx context.Context, _ SessionRequest, output transport.ServerTransport) (Session, error) {
-			return session.Start(ctx, provider, output, sessionOpts)
+		h.starter = func(ctx context.Context, req SessionRequest, output transport.ServerTransport) (Session, error) {
+			curOpts := sessionOpts
+			if req.MCP != nil {
+				curOpts.MCP = req.MCP
+			}
+			return session.Start(ctx, provider, output, curOpts)
 		}
 	}
 

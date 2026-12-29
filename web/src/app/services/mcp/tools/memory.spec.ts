@@ -72,21 +72,27 @@ it('self.memory.remove 唯一命中时仅删除匹配的记忆', async () => {
   expect(getMemory('notes')).toBe('- 周三开会');
 });
 
-it('memory_add 按角色分档，显式 target 优先', async () => {
-  expect(await callText('memory_add', { agent_id, role: 'user', content: '我喜欢蓝色' })).toBe('已记住');
-  await callText('memory_add', { agent_id, role: 'assistant', content: '记得带伞' });
+it('DEEP-06：memory_add 仅在显式 target 时写入长期档案；无 target 的原始聊天流水不污染档案', async () => {
+  // 云端原始聊天钩子不传 target，不应把原始对话塞进 1200/2000 字的长期档案
+  expect(await callText('memory_add', { agent_id, role: 'user', content: '红莉栖，测试一下' })).toBe('已归档对话');
+  expect(await callText('memory_add', { agent_id, role: 'assistant', content: '收到，教授。' })).toBe('已归档对话');
+  expect(getMemory('user')).toBe('');
+  expect(getMemory('notes')).toBe('');
+
+  // 显式指定 target 时照常写入对应长期档案
+  expect(await callText('memory_add', { agent_id, role: 'user', target: 'user', content: '我喜欢蓝色' })).toBe('已记住');
   await callText('memory_add', { agent_id, role: 'user', target: 'notes', content: '明天有雨' });
   expect(getMemory('user')).toBe('- 我喜欢蓝色');
-  expect(getMemory('notes')).toBe('- 记得带伞\n- 明天有雨');
+  expect(getMemory('notes')).toBe('- 明天有雨');
   expect(renderMemory()).toContain('我喜欢蓝色');
 });
 
-it('memory_add 与原工具对空内容、重复和超限返回相同提示，不改写档案', async () => {
+it('memory_add 显式 target 时与原工具对空内容、重复和超限返回相同提示，不改写档案', async () => {
   setMemory('user', '- 已有');
   for (const content of ['  ', '已有', '字'.repeat(1200)]) {
     const original = await callText('self.memory.add', { target: 'user', content });
     expect(original).not.toBe('已记住');
-    expect(await callText('memory_add', { agent_id, role: 'user', content })).toBe(original);
+    expect(await callText('memory_add', { agent_id, role: 'user', target: 'user', content })).toBe(original);
   }
   expect(getMemory('user')).toBe('- 已有');
 });

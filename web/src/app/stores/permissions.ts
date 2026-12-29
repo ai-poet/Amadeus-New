@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia';
+import { activeBackendState } from '@/app/platform/nsgoProviders';
 import { getStorageJson, setStorageJson } from '@/app/platform/storage';
 import { toolRegistry } from '@/app/services/mcp';
+import { wsManager } from '@/app/services/websocket';
 
 /**
  * 工具授权。
@@ -73,6 +75,24 @@ export const PERMISSION_CATALOG: PermissionMeta[] = [
 ];
 
 const STORAGE_KEY = 'toolPermissions';
+let cloudToolsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * 云端服务端会在单条 WebSocket 生命周期内缓存 tools/list，对在线发出的
+ * notifications/tools/updated 未必重拉（DEEP-02）。用户在权限页开关工具后，
+ * 防抖 250ms 触发一次沿用同一 sessionId 的无感重连，让新开启/关闭的剪贴板等工具立刻生效。
+ */
+function scheduleCloudToolsRefresh() {
+  if (activeBackendState.mode === 'local') return;
+  if (wsManager.currentState !== 'connected') return;
+  if (cloudToolsReconnectTimer) clearTimeout(cloudToolsReconnectTimer);
+  cloudToolsReconnectTimer = setTimeout(() => {
+    cloudToolsReconnectTimer = null;
+    if (activeBackendState.mode !== 'local' && wsManager.currentState === 'connected') {
+      wsManager.reconnectNow();
+    }
+  }, 250);
+}
 
 function defaults(): Record<string, boolean> {
   return Object.fromEntries(PERMISSION_CATALOG.map((p) => [p.key, p.defaultOn]));
@@ -95,10 +115,14 @@ export const useAmPermissionStore = defineStore('am-permissions', {
     },
 
     set(key: string, value: boolean) {
+      const prev = this.granted[key] !== false;
       this.granted = { ...this.granted, [key]: value };
       setStorageJson(STORAGE_KEY, this.granted);
       // 通知服务端重新拉 tools/list，否则 LLM 手里还是旧的工具集
       toolRegistry.notifyChanged();
+      if (prev !== value) {
+        scheduleCloudToolsRefresh();
+      }
     },
 
     toggle(key: string) {

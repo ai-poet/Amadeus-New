@@ -38,6 +38,7 @@ import { mergeSessionRows, type SessionRow } from '@/app/services/chat/sessionLi
 import {
   listLocalSessions,
   markAssistantReplaced,
+  onCrossWindowSessionMessage,
   readSessionEntries,
   type SessionLogEntry,
 } from '@/app/services/memory/sessionLog';
@@ -452,8 +453,23 @@ watch(dialogFocusSeq, (seq) => {
 });
 
 let offDrop: (() => void) | null = null;
+let offCrossWindow: (() => void) | null = null;
 
 onMounted(async () => {
+  // 跨窗口同步（主窗口 ↔ 桌宠透明小窗，DEEP-05）：另一扇同源小窗发出/收到消息时
+  // 立刻合入当前时间线，不需要刷新主窗口。
+  offCrossWindow = onCrossWindowSessionMessage((entry) => {
+    if (unmounted || switching.value) return;
+    if (entry.sessionId && chat.sessionId && entry.sessionId !== chat.sessionId) return;
+    const follow = stickToBottom.value || nearBottom();
+    const prevLen = entries.value.length;
+    append([entry]);
+    if (entries.value.length !== prevLen) {
+      entries.value.sort((a, b) => a.at - b.at);
+      if (follow) void scrollToBottom();
+    }
+  });
+
   // Standalone HistoryView handles dropped images directly; in embedded mode StageView forwards drops here.
   if (!props.embedded) {
     offDrop = onDroppedFiles((files) => {
@@ -492,6 +508,8 @@ onBeforeUnmount(() => {
   scrollSeq += 1;
   cancelScheduledScroll();
   offDrop?.();
+  offCrossWindow?.();
+  offCrossWindow = null;
   offFocusRepair?.();
   offFocusRepair = null;
 });
@@ -552,7 +570,7 @@ async function clearAll() {
 <template>
   <div class="rine" :class="{ 'rine--embedded': embedded, 'rine--compact': compact }">
     <header class="rine__bar">
-      <button v-if="!embedded" class="rine__back" aria-label="返回" @click="backOrChat(router)">
+      <button v-if="!embedded && !compact" class="rine__back" aria-label="返回" @click="backOrChat(router)">
         <ChevronLeft :size="26" aria-hidden="true" />
       </button>
       <div class="rine__avatar" aria-hidden="true">
@@ -699,7 +717,7 @@ async function clearAll() {
       >{{ processing ? '处理中…' : '送信' }}</button>
     </div>
 
-    <AmNavDrawer v-if="!embedded" />
+    <AmNavDrawer v-if="!embedded && !compact" />
     <SessionSheet
       :open="sheetOpen"
       :sessions="rows"
@@ -730,36 +748,107 @@ async function clearAll() {
 <style scoped>
 .rine {
   height: 100%;
+  max-height: 100%;
   min-width: 0;
+  min-height: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
   background: var(--bg);
+  box-sizing: border-box;
 }
 .rine--embedded {
   border-left: 1px solid var(--line-gold);
   background: rgba(8, 7, 10, 0.96);
 }
-/* 桌宠小组件对话态：手机竖屏宽度，铺满不留金边，头部压缩一行 */
+/* 桌宠小组件对话态：固定顶栏 + 中间独立滚动 + 底部固定输入栏，暗金浮窗质感 */
 .rine--compact {
-  background: var(--bg);
+  background: #0a090e;
 }
 .rine--compact .rine__bar {
-  gap: 6px;
-  padding: 8px 8px 7px;
+  gap: 8px;
+  padding: 10px 12px 9px;
+  background: linear-gradient(180deg, rgba(28, 23, 17, 0.94) 0%, rgba(12, 11, 16, 0.96) 100%);
+  border-bottom: 1px solid rgba(255, 215, 0, 0.22);
 }
 .rine--compact .rine__avatar {
-  width: 24px;
-  height: 24px;
-  margin-right: 2px;
+  width: 28px;
+  height: 28px;
+  margin-right: 0;
 }
-.rine--compact .rine__name { font-size: 12.5px; }
-.rine--compact .rine__act { padding: 3px 6px; font-size: 10px; }
-.rine--compact .rine__scroll { padding: 10px 10px 12px; gap: 10px; }
-.rine--compact .rine__input { padding: 8px 8px; gap: 6px; }
-.rine--compact .rine__attach { flex-basis: 34px; }
-.rine--compact .rine__field { height: 36px; padding: 0 12px; font-size: 13px; }
-.rine--compact .rine__send { padding: 0 12px; }
+.rine--compact .rine__who { flex: 1; }
+.rine--compact .rine__name { font-size: 13px; font-weight: 600; }
+.rine--compact .rine__act {
+  padding: 4px 10px;
+  font-size: 10.5px;
+  border-color: rgba(255, 215, 0, 0.28);
+  border-radius: var(--r-pill);
+  background: rgba(255, 215, 0, 0.05);
+  color: var(--gold-dim);
+}
+.rine--compact .rine__scroll {
+  padding: 12px 10px 14px;
+  gap: 11px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(212, 175, 55, 0.34) transparent;
+}
+.rine--compact .rine__scroll::-webkit-scrollbar {
+  width: 5px;
+}
+.rine--compact .rine__scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.rine--compact .rine__scroll::-webkit-scrollbar-thumb {
+  background: rgba(212, 175, 55, 0.32);
+  border-radius: 999px;
+}
+.rine--compact .rine__scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 215, 0, 0.55);
+}
+.rine--compact :deep(.rb) {
+  max-width: 90%;
+  gap: 7px;
+}
+.rine--compact :deep(.rb__bubble) {
+  padding: 7px 11px;
+  font-size: 12.5px;
+  line-height: 1.62;
+  border-radius: 4px;
+}
+.rine--compact .rine__input {
+  padding: 9px 10px 10px;
+  gap: 7px;
+  align-items: center;
+  background: rgba(14, 12, 18, 0.98);
+  border-top: 1px solid rgba(255, 215, 0, 0.2);
+}
+.rine--compact .rine__attach {
+  flex: 0 0 34px;
+  height: 34px;
+  border-color: rgba(255, 215, 0, 0.26);
+  background: rgba(255, 215, 0, 0.04);
+}
+.rine--compact .rine__field {
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 18px;
+  border-color: rgba(255, 215, 0, 0.24);
+  background: #141219;
+  font-size: 13px;
+}
+.rine--compact .rine__send {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 18px;
+  background: var(--grad-cta);
+  color: #0b090e;
+  font-size: 11.5px;
+  letter-spacing: 0.1em;
+}
+.rine--compact .rine__send--stop {
+  background: var(--crimson);
+  color: #fff;
+}
 
 .rine__bar {
   flex: 0 0 auto;
@@ -866,7 +955,7 @@ async function clearAll() {
 .rine__empty { margin: 40px 20px; text-align: center; font-size: 13px; color: var(--text-2); line-height: 1.75; text-wrap: pretty; }
 
 .rine__scroll {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
   min-height: 0;
   overflow-x: hidden;

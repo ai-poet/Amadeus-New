@@ -13,17 +13,31 @@ import {
 } from './chatHistory';
 
 describe('parseHistoryTimestamp / parseServerId / normalizeHistoryContent', () => {
-  it('解析 MySQL DATETIME、ISO、秒/毫秒时间戳与非法值兜底', () => {
+  it('解析 MySQL DATETIME（云端 UTC → 本地 epoch）、ISO、秒/毫秒时间戳与非法值兜底', () => {
     expect(parseHistoryTimestamp('2026-12-22 08:30:15')).toBe(
-      new Date(2026, 11, 22, 8, 30, 15, 0).getTime(),
+      Date.UTC(2026, 11, 22, 8, 30, 15, 0),
     );
     expect(parseHistoryTimestamp('2026-12-22 08:30:15.25')).toBe(
-      new Date(2026, 11, 22, 8, 30, 15, 250).getTime(),
+      Date.UTC(2026, 11, 22, 8, 30, 15, 250),
+    );
+    expect(parseHistoryTimestamp('2026-12-22T08:30:15+08:00')).toBe(
+      Date.UTC(2026, 11, 22, 0, 30, 15, 0),
     );
     expect(parseHistoryTimestamp('1700000000')).toBe(1_700_000_000_000);
     expect(parseHistoryTimestamp('1700000000123')).toBe(1_700_000_000_123);
     expect(parseHistoryTimestamp('invalid', 42)).toBe(42);
     expect(parseHistoryTimestamp(null, 99)).toBe(99);
+  });
+
+  it('DEEP-01：云端 UTC 历史与本地 Date.now() 消息对齐后合并去重，不重复显示两条', () => {
+    const cloudAt = parseHistoryTimestamp('2026-12-29 10:39:00');
+    const localAt = Date.UTC(2026, 11, 29, 10, 39, 3);
+    const merged = mergeChatMessages(
+      [{ id: 'local-1', role: 'assistant', text: '教授，晚上好。', at: localAt, sessionId: 's1', pending: false }],
+      [{ id: 'history-1', serverId: 1, role: 'assistant', text: '教授，晚上好。', at: cloudAt, sessionId: 's1', pending: false }],
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0].text).toBe('教授，晚上好。');
   });
 
   it('解析有效正整数 serverId 并过滤 0/负数/空值', () => {

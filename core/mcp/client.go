@@ -201,7 +201,7 @@ func (c *Client) handleInbound(msg []byte) {
 	}
 	// Notification from server (method present, no id).
 	if parsed.Method != "" && !hasValidID(parsed.ID) {
-		if parsed.Method == MethodNotificationToolsUpdated {
+		if parsed.Method == MethodNotificationToolsUpdated || parsed.Method == MethodNotificationToolsListChanged {
 			c.scheduleToolsChanged()
 		}
 		return

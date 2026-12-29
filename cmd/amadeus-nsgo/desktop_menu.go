@@ -117,7 +117,10 @@ type desktopMenuManager struct {
 	navigateTo     func(string)
 	emitEvent      func(string, any)
 	onStateChanged func()
-	prefsSig       *core.Signal[[]hotKeyPref]
+	// Per-hotkey reactive signals (DEEP-07): updating one shortcut only
+	// disposes and re-registers that shortcut's own Effect, never flickering
+	// unrelated hotkeys back to "pending".
+	prefSigs map[string]*core.Signal[hotKeyPref]
 
 	mu            sync.RWMutex
 	prefs         []hotKeyPref
@@ -125,6 +128,7 @@ type desktopMenuManager struct {
 	shared        map[string]bool
 	pendingRebind map[string]*rebindAttempt
 	rebindSeq     uint64
+	settleWaiters []chan struct{}
 }
 
 func setupDesktopMenuAndHotKeys(
@@ -139,6 +143,10 @@ func setupDesktopMenuAndHotKeys(
 		return nil
 	}
 	initial := loadHotKeyPrefs(cx)
+	prefSigs := make(map[string]*core.Signal[hotKeyPref], len(initial))
+	for _, p := range initial {
+		prefSigs[p.ID] = core.NewSignal(cx, p)
+	}
 	mgr := &desktopMenuManager{
 		cx:             cx,
 		pet:            pet,
@@ -146,7 +154,7 @@ func setupDesktopMenuAndHotKeys(
 		navigateTo:     navigateTo,
 		emitEvent:      emitEvent,
 		onStateChanged: onStateChanged,
-		prefsSig:       core.NewSignalFunc(cx, append([]hotKeyPref(nil), initial...), nil),
+		prefSigs:       prefSigs,
 		prefs:          initial,
 		states:         make(map[string]string),
 		shared:         make(map[string]bool),
@@ -296,86 +304,92 @@ func (m *desktopMenuManager) installMenu() {
 	desktop.SetApplicationMenu(m.cx, items)
 }
 
+func (m *desktopMenuManager) actionForHotKey(id string) func() {
+	switch id {
+	case "summon":
+		return func() {
+			if m.pet != nil {
+				m.pet.ToggleQuickInputOrShowMain(m.showWindow)
+				return
+			}
+			if m.showWindow != nil {
+				m.showWindow()
+			}
+		}
+	case "toggle_pet":
+		return func() {
+			if m.pet != nil {
+				_ = m.pet.Toggle()
+			}
+		}
+	case "summon_dialog":
+		return func() {
+			// Non-disruptive: if the main window is already active and
+			// visible in the foreground, only focus the chat input.
+			alreadyFront := false
+			if m.cx != nil && !m.cx.Disposed() {
+				w := m.cx.MainWindow()
+				alreadyFront = m.cx.Env().Lifecycle() == core.LifecycleActive && (w == nil || w.Visible())
+			}
+			if !alreadyFront && m.showWindow != nil {
+				m.showWindow()
+			}
+			if m.emitEvent != nil {
+				m.emitEvent("dialog.focusInput", map[string]any{
+					"source": "hotkey",
+					"id":     "summon_dialog",
+				})
+			}
+		}
+	default:
+		return nil
+	}
+}
+
 func (m *desktopMenuManager) bindHotKeysEffect() {
 	if m.cx == nil || m.cx.Disposed() {
 		return
 	}
-	// Each time prefsSig changes, NSGo disposes the previous effect owner
-	// (unregistering old global shortcuts) before registering the new set.
-	m.cx.Effect(func() {
-		curPrefs := m.prefsSig.Get()
-		m.mu.Lock()
-		m.states = make(map[string]string, len(curPrefs))
-		m.shared = make(map[string]bool, len(curPrefs))
-		for _, p := range curPrefs {
-			if !p.Enabled || strings.TrimSpace(p.Combination) == "" {
-				m.states[p.ID] = "disabled"
-			} else {
-				m.states[p.ID] = "pending"
-			}
+	// Each hotkey gets its own independent Effect keyed to prefSigs[id], so
+	// updating or rolling back one hotkey never disposes or resets unrelated
+	// hotkeys to "pending" (DEEP-07).
+	for _, initPref := range m.prefs {
+		id := initPref.ID
+		sig := m.prefSigs[id]
+		action := m.actionForHotKey(id)
+		if sig == nil || action == nil {
+			continue
 		}
-		m.mu.Unlock()
+		m.cx.Effect(func() {
+			p := sig.Get()
+			comb := strings.TrimSpace(p.Combination)
+			m.mu.Lock()
+			if !p.Enabled || comb == "" {
+				m.states[id] = "disabled"
+				m.shared[id] = false
+				m.notifySettleWaitersLocked()
+				m.mu.Unlock()
+				return
+			}
+			m.states[id] = "pending"
+			m.shared[id] = false
+			m.mu.Unlock()
 
-		for _, pref := range curPrefs {
-			p := pref
-			if !p.Enabled || strings.TrimSpace(p.Combination) == "" {
-				continue
-			}
-			var action func()
-			switch p.ID {
-			case "summon":
-				action = func() {
-					if m.pet != nil {
-						m.pet.ToggleQuickInputOrShowMain(m.showWindow)
-						return
-					}
-					if m.showWindow != nil {
-						m.showWindow()
-					}
-				}
-			case "toggle_pet":
-				action = func() {
-					if m.pet != nil {
-						_ = m.pet.Toggle()
-					}
-				}
-			case "summon_dialog":
-				action = func() {
-					// Non-disruptive: if the main window is already active and
-					// visible in the foreground, only focus the chat input.
-					alreadyFront := false
-					if m.cx != nil && !m.cx.Disposed() {
-						w := m.cx.MainWindow()
-						alreadyFront = m.cx.Env().Lifecycle() == core.LifecycleActive && (w == nil || w.Visible())
-					}
-					if !alreadyFront && m.showWindow != nil {
-						m.showWindow()
-					}
-					if m.emitEvent != nil {
-						m.emitEvent("dialog.focusInput", map[string]any{
-							"source": "hotkey",
-							"id":     "summon_dialog",
-						})
-					}
-				}
-			default:
-				continue
-			}
-			hk := desktop.RegisterHotKey(m.cx, p.Combination, action)
+			hk := desktop.RegisterHotKey(m.cx, comb, action)
 			if hk == nil {
-				m.handleHotKeyState(p.ID, p.Combination, "unsupported")
-				continue
+				m.handleHotKeyState(id, comb, "unsupported")
+				return
 			}
 			m.cx.Effect(func() {
 				st := mapHotKeyState(hk.State())
-				m.handleHotKeyState(p.ID, p.Combination, st)
+				m.handleHotKeyState(id, comb, st)
 			})
-		}
-	})
+		})
+	}
 }
 
 func (m *desktopMenuManager) handleHotKeyState(id, combination, st string) {
-	var rollbackCopy []hotKeyPref
+	var rollbackPref *hotKeyPref
 	var notifyChanged bool
 
 	m.mu.Lock()
@@ -401,13 +415,14 @@ func (m *desktopMenuManager) handleHotKeyState(id, combination, st string) {
 					if m.prefs[i].ID == id {
 						m.prefs[i].Combination = att.oldCombination
 						m.prefs[i].Enabled = att.oldEnabled
+						if st == "taken" || att.oldState == "registered" || !att.oldEnabled {
+							cp := m.prefs[i]
+							rollbackPref = &cp
+						}
 						break
 					}
 				}
 				m.savePrefsLocked()
-				if st == "taken" || att.oldState == "registered" || !att.oldEnabled {
-					rollbackCopy = append([]hotKeyPref(nil), m.prefs...)
-				}
 				select {
 				case att.resultCh <- st:
 				default:
@@ -415,13 +430,17 @@ func (m *desktopMenuManager) handleHotKeyState(id, combination, st string) {
 			}
 		}
 	}
+	m.notifySettleWaitersLocked()
 	onChanged := m.onStateChanged
 	m.mu.Unlock()
 
-	if len(rollbackCopy) > 0 && m.cx != nil && !m.cx.Disposed() {
+	if rollbackPref != nil && m.cx != nil && !m.cx.Disposed() {
+		rp := *rollbackPref
 		m.cx.Post(func() {
 			if !m.cx.Disposed() {
-				m.prefsSig.Set(rollbackCopy)
+				if sig := m.prefSigs[rp.ID]; sig != nil {
+					sig.Set(rp)
+				}
 			}
 		})
 	}
@@ -538,7 +557,7 @@ func (m *desktopMenuManager) UpdateHotKey(req host.HotKeyUpdateRequest) ([]host.
 
 		var attempt *rebindAttempt
 		combChanged := nextComb != oldComb
-		if combChanged && nextEnabled {
+		if nextEnabled && (combChanged || !oldEnabled) {
 			m.rebindSeq++
 			attempt = &rebindAttempt{
 				id:             id,
@@ -564,10 +583,12 @@ func (m *desktopMenuManager) UpdateHotKey(req host.HotKeyUpdateRequest) ([]host.
 		if attempt == nil {
 			m.savePrefsLocked()
 		}
-		nextCopy := append([]hotKeyPref(nil), m.prefs...)
+		updatedPref := m.prefs[idx]
 		m.mu.Unlock()
 
-		m.prefsSig.Set(nextCopy)
+		if sig := m.prefSigs[id]; sig != nil {
+			sig.Set(updatedPref)
+		}
 		done <- scheduleRes{attempt: attempt}
 	})
 
@@ -580,8 +601,10 @@ func (m *desktopMenuManager) UpdateHotKey(req host.HotKeyUpdateRequest) ([]host.
 		case outcome := <-res.attempt.resultCh:
 			switch outcome {
 			case "taken":
+				m.waitAllEnabledSettled(500 * time.Millisecond)
 				return m.Capabilities(), fmt.Errorf("%w（%s）", ErrHotKeyTaken, res.attempt.newCombination)
 			case "unsupported":
+				m.waitAllEnabledSettled(500 * time.Millisecond)
 				return m.Capabilities(), fmt.Errorf("%w（%s）", ErrHotKeyUnsupported, res.attempt.newCombination)
 			}
 		case <-time.After(hotKeyRebindTimeout):
@@ -589,5 +612,49 @@ func (m *desktopMenuManager) UpdateHotKey(req host.HotKeyUpdateRequest) ([]host.
 			// pendingRebind stays armed to rollback if declined later.
 		}
 	}
+	// NSGo's rt.sendHotKeys() momentarily resets every registered hotkey to
+	// Pending and re-applies the batch; wait briefly for all enabled hotkeys
+	// to finish reporting their state so UpdateHotKey never returns an
+	// unrelated shortcut stuck in "pending" (DEEP-07).
+	m.waitAllEnabledSettled(500 * time.Millisecond)
 	return m.Capabilities(), nil
+}
+
+func (m *desktopMenuManager) allEnabledSettledLocked() bool {
+	for _, p := range m.prefs {
+		if !p.Enabled || strings.TrimSpace(p.Combination) == "" {
+			continue
+		}
+		st := m.states[p.ID]
+		if st == "" || st == "pending" {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *desktopMenuManager) notifySettleWaitersLocked() {
+	if !m.allEnabledSettledLocked() || len(m.settleWaiters) == 0 {
+		return
+	}
+	for _, ch := range m.settleWaiters {
+		close(ch)
+	}
+	m.settleWaiters = nil
+}
+
+func (m *desktopMenuManager) waitAllEnabledSettled(timeout time.Duration) {
+	m.mu.Lock()
+	if m.allEnabledSettledLocked() {
+		m.mu.Unlock()
+		return
+	}
+	ch := make(chan struct{})
+	m.settleWaiters = append(m.settleWaiters, ch)
+	m.mu.Unlock()
+
+	select {
+	case <-ch:
+	case <-time.After(timeout):
+	}
 }

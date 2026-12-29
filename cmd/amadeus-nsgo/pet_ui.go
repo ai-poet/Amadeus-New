@@ -31,7 +31,7 @@ const (
 )
 
 // petSwitchWidth is the width of the right-hand 立绘态↔对话态 switch column.
-const petSwitchWidth = core.Points(44)
+const petSwitchWidth = core.Points(34)
 
 func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node {
 	// Persist dragged window position automatically whenever desktop.Frame changes.
@@ -318,14 +318,16 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 			return core.View{
 				TestID: "pet-sprite-state",
 				Style: core.Style{
+					Position:       core.Relative,
 					Width:          core.Pct(100),
 					Height:         core.Pct(100),
 					Direction:      core.Column,
 					AlignItems:     core.AlignCenter,
 					JustifyContent: core.JustifyEnd,
-					// 右侧再让出 44pt 给原生的切换按钮列（与 petSwitchWidth 一致）
-					Padding: core.Edges{Top: 6, Right: 8 + petSwitchWidth, Bottom: 8, Left: 8},
-					Gap:     4,
+					// pet-layer 已在右侧独立排布 chatSwitchNode，不再重复预留 petSwitchWidth，
+					// 避免立绘和底部快捷输入栏被挤偏或裁剪。
+					Padding: core.Edges{Top: 8, Right: 4, Bottom: 8, Left: 6},
+					Gap:     6,
 				},
 				Children: []core.Node{
 					// Top dark-gold subtitle / reminder bubble (auto-fades after 6s).
@@ -342,25 +344,48 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 										c.showMain()
 									}
 								},
-								Style: core.Style{
-									MaxWidth:     core.Pt(236),
-									Padding:      core.Symmetric(7, 11),
-									Background:   core.RGBA(0x120E18, 0.90),
-									BorderWidth:  1,
-									BorderColor:  core.RGBA(0xFFD700, 0.55),
-									CornerRadius: 10,
-									ShadowColor:  core.RGBA(0x000000, 0.55),
-									ShadowRadius: 10,
+								StyleFunc: func() core.Style {
+									scale := float32(1.0)
+									if c.scaleSig != nil {
+										scale = normalizePetScale(c.scaleSig.Get())
+									}
+									maxW := core.Points(math.Round(float64(float32(petSpriteWidth) * scale)))
+									if maxW < 148 {
+										maxW = 148
+									}
+									return core.Style{
+										MaxWidth:     core.Pt(maxW),
+										Direction:    core.Row,
+										AlignItems:   core.AlignStart,
+										Gap:          7,
+										Padding:      core.Symmetric(8, 12),
+										Background:   core.RGBA(0x14111B, 0.94),
+										BorderWidth:  1,
+										BorderColor:  core.RGBA(0xFFD700, 0.50),
+										CornerRadius: 12,
+										ShadowColor:  core.RGBA(0x000000, 0.58),
+										ShadowRadius: 12,
+									}
 								},
 								Children: []core.Node{
+									core.View{
+										Style: core.Style{
+											Width:        core.Pt(3),
+											Height:       core.Pt(14),
+											Margin:       core.Edges{Top: 2},
+											CornerRadius: 2,
+											Background:   core.RGB(0xFFD700),
+										},
+									},
 									core.Text{
 										TestID:      "pet-bubble-text",
 										ContentFunc: bubbleText.Get,
 										MaxLines:    3,
 										Style: core.Style{
-											Color:        core.RGB(0xF5EFE0),
-											FontSize:     11,
-											LineHeight:   16,
+											FlexShrink:   core.Shrink(1),
+											Color:        core.RGB(0xF6F0E2),
+											FontSize:     12,
+											LineHeight:   17,
 											TextOverflow: core.EllipsizeTail,
 										},
 									},
@@ -393,10 +418,16 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 							}
 						},
 						StyleFunc: func() core.Style {
+							scale := float32(1.0)
+							if c.scaleSig != nil {
+								scale = normalizePetScale(c.scaleSig.Get())
+							}
+							sw := core.Points(math.Round(float64(float32(petSpriteWidth) * scale)))
+							sh := core.Points(math.Round(float64(float32(petSpriteHeight) * scale)))
 							return core.Style{
 								Position: core.Relative,
-								Width:    core.Pt(petSpriteWidth),
-								Height:   core.Pt(petSpriteHeight),
+								Width:    core.Pt(sw),
+								Height:   core.Pt(sh),
 								Transform: core.Transform{
 									TranslateY: breathY.Get(),
 								},
@@ -413,16 +444,58 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 									if fr.MouthOffsetX == 0 && fr.MouthOffsetY == 0 {
 										return core.Transform{}
 									}
+									scale := float32(1.0)
+									if c.scaleSig != nil {
+										scale = normalizePetScale(c.scaleSig.Get())
+									}
 									return core.Transform{
-										TranslateX: core.Points(fr.MouthOffsetX * float32(petSpriteWidth)),
-										TranslateY: core.Points(fr.MouthOffsetY * float32(petSpriteHeight)),
+										TranslateX: core.Points(fr.MouthOffsetX * float32(petSpriteWidth) * scale),
+										TranslateY: core.Points(fr.MouthOffsetY * float32(petSpriteHeight) * scale),
 									}
 								},
 							),
 						},
 					},
 
-					// Bottom mini quick-voice / quick-text input capsule.
+					// Subtle hover discovery hint pinned cleanly at bottom when capsule is closed.
+					core.Show{
+						When: func() bool { return hovered.Get() && !c.quickInputSig.Get() },
+						Then: func(*core.Scope) core.Node {
+							return core.View{
+								TestID: "pet-hover-hint",
+								Desktop: core.DesktopViewProps{
+									WindowDrag: core.WindowDragOff,
+								},
+								OnPress: func(core.PressEvent) {
+									c.quickInputSig.Set(true)
+								},
+								Style: core.Style{
+									Position:     core.Absolute,
+									Bottom:       core.Pt(6),
+									Padding:      core.Symmetric(4, 11),
+									Background:   core.RGBA(0x13101A, 0.88),
+									BorderWidth:  1,
+									BorderColor:  core.RGBA(0xFFD700, 0.38),
+									CornerRadius: 11,
+									ShadowColor:  core.RGBA(0x000000, 0.55),
+									ShadowRadius: 8,
+								},
+								Children: []core.Node{
+									core.Text{
+										Content: "点我快捷输入 · 右键更多",
+										Style: core.Style{
+											Color:    core.RGBA(0xEAE2CF, 0.92),
+											FontSize: 10,
+										},
+									},
+								},
+							}
+						},
+					},
+
+					// Bottom mini quick-voice / quick-text input capsule:
+					// anchored absolutely at the bottom edge so toggling never jumps Kurisu vertically
+					// and the bar always spans the clean available width without clipping.
 					core.Show{
 						When: c.quickInputSig.Get,
 						Then: func(*core.Scope) core.Node {
@@ -432,18 +505,21 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 									WindowDrag: core.WindowDragOff,
 								},
 								Style: core.Style{
-									Width:        core.Pt(240),
-									Height:       core.Pt(38),
+									Position:     core.Absolute,
+									Left:         core.Pt(4),
+									Right:        core.Pt(4),
+									Bottom:       core.Pt(4),
+									Height:       core.Pt(40),
 									Direction:    core.Row,
 									AlignItems:   core.AlignCenter,
-									Gap:          6,
+									Gap:          5,
 									Padding:      core.Symmetric(4, 6),
-									Background:   core.RGBA(0x110E16, 0.94),
+									Background:   core.RGBA(0x13101A, 0.96),
 									BorderWidth:  1,
 									BorderColor:  core.RGBA(0xFFD700, 0.62),
-									CornerRadius: 19,
-									ShadowColor:  core.RGBA(0x000000, 0.65),
-									ShadowRadius: 12,
+									CornerRadius: 20,
+									ShadowColor:  core.RGBA(0x000000, 0.68),
+									ShadowRadius: 14,
 								},
 								Children: []core.Node{
 									// Left: one-tap voice listen toggle
@@ -460,7 +536,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 										StyleFunc: func() core.Style {
 											rec := isRecording()
 											bg := core.RGBA(0xFFD700, 0.14)
-											border := core.RGBA(0xFFD700, 0.55)
+											border := core.RGBA(0xFFD700, 0.50)
 											if rec {
 												bg = core.RGB(0xDC143C)
 												border = core.RGB(0xFF6B81)
@@ -468,6 +544,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 											return core.Style{
 												Width:          core.Pt(28),
 												Height:         core.Pt(28),
+												FlexShrink:     core.Shrink(0),
 												CornerRadius:   14,
 												Background:     bg,
 												BorderWidth:    1,
@@ -482,11 +559,18 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 													if isRecording() {
 														return "■"
 													}
-													return "🎙"
+													return "麦"
 												},
-												Style: core.Style{
-													Color:    core.RGB(0xFFD700),
-													FontSize: 12,
+												StyleFunc: func() core.Style {
+													col := core.RGB(0xFFD700)
+													if isRecording() {
+														col = core.RGB(0xFFFFFF)
+													}
+													return core.Style{
+														Color:      col,
+														FontSize:   11,
+														FontWeight: core.WeightSemiBold,
+													}
 												},
 											},
 										},
@@ -515,11 +599,57 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 										},
 										Style: core.Style{
 											FlexGrow:         1,
-											Height:           core.Pt(28),
-											Color:            core.RGB(0xF5EFE0),
-											PlaceholderColor: core.RGBA(0xB8AE9E, 0.7),
+											Height:           core.Pt(30),
+											Color:            core.RGB(0xF6F0E2),
+											PlaceholderColor: core.RGBA(0xB8AE9E, 0.72),
 											FontSize:         12,
 											Padding:          core.Symmetric(0, 4),
+										},
+									},
+									// Send button: crisp solid-gold pill when text is present
+									core.View{
+										TestID: "pet-send-btn",
+										Desktop: core.DesktopViewProps{
+											WindowDrag: core.WindowDragOff,
+										},
+										OnPress: func(core.PressEvent) {
+											triggerSubmit()
+										},
+										StyleFunc: func() core.Style {
+											hasText := strings.TrimSpace(draft.Get()) != ""
+											bg := core.RGBA(0xFFD700, 0.14)
+											border := core.RGBA(0xFFD700, 0.36)
+											if hasText {
+												bg = core.RGB(0xFFD700)
+												border = core.RGB(0xFFD700)
+											}
+											return core.Style{
+												Width:          core.Pt(32),
+												Height:         core.Pt(28),
+												FlexShrink:     core.Shrink(0),
+												CornerRadius:   14,
+												Background:     bg,
+												BorderWidth:    1,
+												BorderColor:    border,
+												AlignItems:     core.AlignCenter,
+												JustifyContent: core.JustifyCenter,
+											}
+										},
+										Children: []core.Node{
+											core.Text{
+												Content: "发",
+												StyleFunc: func() core.Style {
+													col := core.RGBA(0xFFD700, 0.72)
+													if strings.TrimSpace(draft.Get()) != "" {
+														col = core.RGB(0x0B090E)
+													}
+													return core.Style{
+														Color:      col,
+														FontSize:   11,
+														FontWeight: core.WeightBold,
+													}
+												},
+											},
 										},
 									},
 									// Right: expand main workbench window
@@ -535,12 +665,13 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 											}
 										},
 										Style: core.Style{
-											Width:          core.Pt(28),
-											Height:         core.Pt(28),
-											CornerRadius:   14,
+											Width:          core.Pt(26),
+											Height:         core.Pt(26),
+											FlexShrink:     core.Shrink(0),
+											CornerRadius:   13,
 											Background:     core.RGBA(0xFFFFFF, 0.06),
 											BorderWidth:    1,
-											BorderColor:    core.RGBA(0xFFD700, 0.35),
+											BorderColor:    core.RGBA(0xFFD700, 0.32),
 											AlignItems:     core.AlignCenter,
 											JustifyContent: core.JustifyCenter,
 										},
@@ -549,7 +680,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 												Content: "↗",
 												Style: core.Style{
 													Color:    core.RGB(0xFFD700),
-													FontSize: 13,
+													FontSize: 12,
 												},
 											},
 										},
@@ -697,21 +828,24 @@ func (c *desktopPetController) chatSwitchNode(isChatVisible func() bool) core.No
 				TestID: "pet-chat-toggle-pill",
 				Role:   core.RoleButton,
 				StyleFunc: func() core.Style {
-					bg := core.RGBA(0x110E16, 0.92)
-					border := core.RGBA(0xFFD700, 0.55)
+					bg := core.RGBA(0x14111B, 0.94)
+					border := core.RGBA(0xFFD700, 0.50)
 					if isChatVisible() {
-						bg = core.RGBA(0xFFD700, 0.92)
+						bg = core.RGBA(0xFFD700, 0.95)
 						border = core.RGB(0xFFD700)
 					}
 					return core.Style{
-						Width:          core.Pt(32),
-						Height:         core.Pt(44),
+						Width:          core.Pt(26),
+						Height:         core.Pt(56),
+						Margin:         core.Edges{Left: 4},
 						AlignItems:     core.AlignCenter,
 						JustifyContent: core.JustifyCenter,
 						Background:     bg,
 						BorderWidth:    1,
 						BorderColor:    border,
-						CornerRadius:   16,
+						CornerRadius:   13,
+						ShadowColor:    core.RGBA(0x000000, 0.55),
+						ShadowRadius:   8,
 					}
 				},
 				Children: []core.Node{
@@ -721,14 +855,22 @@ func (c *desktopPetController) chatSwitchNode(isChatVisible func() bool) core.No
 							if isChatVisible() {
 								return "‹"
 							}
-							return "💬"
+							return "对\n话"
 						},
 						StyleFunc: func() core.Style {
-							col := core.RGB(0xFFD700)
 							if isChatVisible() {
-								col = core.RGB(0x0A0A0A)
+								return core.Style{
+									Color:      core.RGB(0x0B090E),
+									FontSize:   17,
+									FontWeight: core.WeightBold,
+								}
 							}
-							return core.Style{Color: col, FontSize: 15}
+							return core.Style{
+								Color:      core.RGB(0xFFD700),
+								FontSize:   10,
+								LineHeight: 13,
+								FontWeight: core.WeightSemiBold,
+							}
 						},
 					},
 				},

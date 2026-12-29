@@ -401,13 +401,20 @@ func TestWSHandshakeAudioEventsAndControls(t *testing.T) {
 	mu.Unlock()
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 
-	// 2. Ping -> Pong
+	// 2. Ping -> Pong (skip any post-hello MCP initialize frame emitted because features.mcp=true)
 	if err := conn.WriteJSON(map[string]any{"type": "ping"}); err != nil {
 		t.Fatal(err)
 	}
 	var pong map[string]any
-	if err := conn.ReadJSON(&pong); err != nil {
-		t.Fatal(err)
+	for i := 0; i < 4; i++ {
+		pong = nil
+		if err := conn.ReadJSON(&pong); err != nil {
+			t.Fatal(err)
+		}
+		if pong["type"] == "mcp" {
+			continue
+		}
+		break
 	}
 	if pong["type"] != "pong" {
 		t.Fatalf("expected pong, got %+v", pong)
