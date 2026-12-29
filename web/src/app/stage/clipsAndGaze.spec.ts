@@ -186,12 +186,12 @@ afterEach(() => {
 });
 
 describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
-  it('默认 manifest 已接入 wake_up / pet_react 且全部帧文件存在有效，圣诞 manifest clips 为空、gaze 缺省', () => {
+  it('默认 manifest 已接入 wake_up / pet_react + gaze 三图，圣诞 manifest clips 为空、gaze 缺省', () => {
     const def = normalizeSpriteManifest(baseManifest, '/sprites');
     const xmas = normalizeSpriteManifest(christmasManifest, '/sprites/christmas');
 
     expect(Object.keys(def.clips ?? {}).sort()).toEqual(['pet_react', 'wake_up']);
-    expect(def.gaze).toBeUndefined();
+    expect(def.gaze).toEqual({ left: 'gaze/left.webp', center: 'gaze/center.webp', right: 'gaze/right.webp', packWidth: 768 });
     expect(xmas.clips).toEqual({});
     expect(xmas.gaze).toBeUndefined();
 
@@ -262,7 +262,7 @@ describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
 
 describe('StageEngine 帧片段播放器（playClip / stopClip / isPlayingClip）', () => {
   it('无 clips/gaze 配置时 playClip / setGaze 静默返回 false，行为与现在完全一致', async () => {
-    const emptyManifest: SpriteManifest = { ...structuredClone(baseManifest), clips: {} };
+    const emptyManifest: SpriteManifest = { ...structuredClone(baseManifest), clips: {}, gaze: undefined };
     const engine = new StageEngine({ manifest: emptyManifest, baseUrl: '/sprites' });
     await engine.setExpression('normal');
     const loadsBefore = vi.mocked(Assets.load).mock.calls.length;
