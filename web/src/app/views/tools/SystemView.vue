@@ -29,14 +29,17 @@ import {
 import {
   permissionLabel,
   permissionNameLabel,
+  PET_TOUCH_PRIVACY_NOTE,
   SCREEN_AWARE_PRIVACY_NOTE,
   type SystemCapabilityToggleKey,
   toggleCapabilityPatch,
 } from '@/app/platform/nsgoSystem';
+import { useHandTracking } from '@/app/composables/useHandTracking';
 
 const router = useRouter();
 const supported = isNsgoHost();
 const isDesktop = isNsgoDesktop();
+const handTracking = useHandTracking();
 
 const loading = ref(false);
 const saving = ref(false);
@@ -68,7 +71,71 @@ function syncFunFields(snap: SystemCapabilitiesSnapshot | null) {
     callMaxPerDay.value = cm.maxPerDay || 1;
     callMinGapHours.value = cm.minGapHours || 6;
   }
+  const pt = snap?.capabilities.fun?.petTouch;
+  if (pt) {
+    handTracking.setEnabled(Boolean(pt.enabled));
+  }
 }
+
+const petTouchBadgeText = computed(() => {
+  if (!snapshot.value?.capabilities.fun?.petTouch?.enabled) return '未开启';
+  switch (handTracking.status.value) {
+    case 'active':
+      return '摄像头已开';
+    case 'starting':
+      return '开启中…';
+    case 'denied':
+      return '未授权';
+    case 'unavailable':
+    case 'error':
+      return '不可用';
+    default:
+      return '已开启';
+  }
+});
+
+const petTouchBadgeTone = computed<'success' | 'gold' | 'amber' | 'danger' | 'neutral'>(() => {
+  if (!snapshot.value?.capabilities.fun?.petTouch?.enabled) return 'neutral';
+  switch (handTracking.status.value) {
+    case 'active':
+      return 'success';
+    case 'starting':
+      return 'gold';
+    case 'denied':
+      return 'danger';
+    case 'unavailable':
+    case 'error':
+      return 'amber';
+    default:
+      return 'gold';
+  }
+});
+
+const petTouchStatusText = computed(() => {
+  if (!snapshot.value?.capabilities.fun?.petTouch?.enabled) {
+    return '关闭中，不会访问摄像头。';
+  }
+  switch (handTracking.status.value) {
+    case 'active':
+      return handTracking.surface.value === 'pet'
+        ? '摄像头已开 · 正在识别手势并响应透明桌宠（切回舞台页将自动切到主窗立绘）。'
+        : '摄像头已开 · 本地手势识别已就绪（回到舞台立绘或显示透明桌宠即可隔空摸摸/戳一下）。';
+    case 'starting':
+      return '正在开启摄像头并加载本地手势识别模型…';
+    case 'denied':
+    case 'unavailable':
+    case 'error':
+      return handTracking.reason.value || '摄像头当前不可用，请检查设备连接与系统权限。';
+    default:
+      return '已开启，切到舞台或显示透明桌宠时自动开启摄像头识别。';
+  }
+});
+
+const petTouchHasProblem = computed(() => {
+  if (!snapshot.value?.capabilities.fun?.petTouch?.enabled) return false;
+  const st = handTracking.status.value;
+  return st === 'denied' || st === 'unavailable' || st === 'error';
+});
 
 function hotkeyStateLabel(state: string): string {
   switch (state) {
@@ -386,6 +453,9 @@ async function toggle(key: SystemCapabilityToggleKey, value: boolean) {
   try {
     snapshot.value = await updateSystemCapabilities(toggleCapabilityPatch(key, value));
     syncFunFields(snapshot.value);
+    if (key === 'fun.petTouch.enabled') {
+      handTracking.setEnabled(value);
+    }
   } catch (e) {
     toast(e instanceof Error ? e.message : '保存开关失败', 'error');
     await load();
@@ -833,6 +903,50 @@ onUnmounted(() => {
           />
         </AmCard>
 
+        <AmCard v-if="snapshot.capabilities.fun?.petTouch" class="card" data-testid="pet-touch-card">
+          <div class="meta-row">
+            <h2 class="section__title" style="margin: 0">摄像头摸立绘</h2>
+            <AmBadge :tone="petTouchBadgeTone">{{ petTouchBadgeText }}</AmBadge>
+          </div>
+          <AmListRow
+            bare
+            title="开启摄像头摸立绘（Hand-to-Pet）"
+            desc="隔空伸手停留摸头、快进或捏合戳一下、滑动连摸；主窗舞台立绘与透明桌宠均支持"
+          >
+            <AmSwitch
+              :model-value="snapshot.capabilities.fun.petTouch.enabled"
+              label="摄像头摸立绘开关"
+              :disabled="saving"
+              @update:model-value="toggle('fun.petTouch.enabled', $event)"
+            />
+          </AmListRow>
+          <p class="meta-sub" style="margin-top: 4px">
+            隐私说明：{{ PET_TOUCH_PRIVACY_NOTE }}。
+          </p>
+          <p
+            v-if="petTouchHasProblem"
+            class="pet-restricted"
+            role="status"
+            data-testid="pet-touch-error"
+          >
+            <span class="pet-restricted__lead">摄像头状态：</span>{{ petTouchStatusText }}
+          </p>
+          <p v-else class="meta-sub" style="margin-bottom: 0" data-testid="pet-touch-status">
+            摄像头状态：{{ petTouchStatusText }}
+          </p>
+          <div v-if="petTouchHasProblem" class="pet-touch-acts">
+            <AmButton size="sm" variant="outline" @click="handTracking.retry()">重新检测摄像头</AmButton>
+            <AmButton
+              v-if="handTracking.status.value === 'denied'"
+              size="sm"
+              variant="ghost"
+              @click="requestPerm('camera')"
+            >
+              申请摄像头权限
+            </AmButton>
+          </div>
+        </AmCard>
+
         <AmCard class="card">
           <h2 class="section__title">看屏与输入控制</h2>
           <AmListRow
@@ -1037,5 +1151,12 @@ onUnmounted(() => {
   font-size: 11.5px;
   line-height: 1.4;
   color: var(--crimson);
+}
+.pet-touch-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
 }
 </style>

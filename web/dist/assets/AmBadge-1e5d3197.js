@@ -1,1 +1,0 @@
-import{m as a,e as s,f as e,h as t,E as o,_ as d}from"./index-07de4618.js";const n=d(a({__name:"AmBadge",props:{tone:{default:"neutral"}},setup:a=>(d,n)=>(s(),e("span",{class:o(["badge",`badge--${a.tone}`])},[t(d.$slots,"default",{},void 0,!0)],2))}),[["__scopeId","data-v-39e7c994"]]);export{n as A};

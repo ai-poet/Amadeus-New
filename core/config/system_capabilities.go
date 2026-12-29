@@ -54,14 +54,22 @@ type MCPConfig struct {
 }
 
 // FunConfig controls playful companion features (time-aware desktop pet bubbles,
-// persona-voiced reminder notifications, pet gestures, her incoming call, and
-// the lightweight screen awareness).
+// persona-voiced reminder notifications, pet gestures, her incoming call,
+// lightweight screen awareness, and camera hand-to-pet touch).
 type FunConfig struct {
 	PetBubbles  PetBubblesConfig  `json:"petBubbles,omitempty"`
 	NotifyVoice NotifyVoiceConfig `json:"notifyVoice,omitempty"`
 	PetGestures PetGesturesConfig `json:"petGestures,omitempty"` // 2-3 桌宠手势
 	CallMe      CallMeConfig      `json:"callMe,omitempty"`      // 2-1 她主动来电
 	ScreenAware ScreenAwareConfig `json:"screenAware,omitempty"` // 2-2 看屏轻量版
+	PetTouch    PetTouchConfig    `json:"petTouch,omitempty"`    // E2 摄像头摸立绘
+}
+
+// PetTouchConfig controls E2 camera hand-to-pet tracking (摄像头摸立绘).
+// Off by default for privacy: camera frames stay local in memory, never saved
+// or uploaded.
+type PetTouchConfig struct {
+	Enabled bool `json:"enabled"`
 }
 
 // PetGesturesConfig controls the desktop pet's right-click gestures
@@ -183,6 +191,9 @@ func DefaultSystemCapabilities() SystemCapabilities {
 				MinGapHours: 6,
 			},
 			ScreenAware: ScreenAwareConfig{
+				Enabled: false,
+			},
+			PetTouch: PetTouchConfig{
 				Enabled: false,
 			},
 		},

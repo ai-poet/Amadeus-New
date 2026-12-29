@@ -33,6 +33,10 @@ import { useAmAuthStore } from '@/app/stores/auth';
 import { useAmChatStore } from '@/app/stores/chat';
 import { useAmDeviceStore } from '@/app/stores/device';
 import { useAmSkinStore } from '@/app/stores/skin';
+import {
+  attachHandTrackingCoordinator,
+  setHandTrackingRoute,
+} from '@/app/composables/useHandTracking';
 import type { SkinId } from '@/app/stage';
 
 const route = useRoute();
@@ -57,6 +61,14 @@ watch(() => auth.isLoggedIn, (loggedIn) => {
   if (loggedIn) void skin.load();
   else skin.resetToDefault();
 });
+
+watch(
+  () => String(route.name ?? ''),
+  (name) => {
+    setHandTrackingRoute(name);
+  },
+  { immediate: true },
+);
 
 const BOOT_KEY = 'amadeus.bootPlayed';
 const isPetChatBoot =
@@ -229,6 +241,10 @@ onMounted(() => {
     // All listeners are registered: signal Go shell to replay buffered startup events.
     void signalBridgeReady();
   }
+
+  // E2 摄像头摸立绘：主 WebView 统一协调单路摄像头（舞台路由驱动 StageView，
+  // 非舞台路由或隐藏且桌宠可见时通过 pet.hand 转发给桌面挂件）。
+  cleanups.push(attachHandTrackingCoordinator(String(route.name ?? '')));
 
   stageBus.startAutoTick();
   cleanups.push(() => stageBus.stopAutoTick());

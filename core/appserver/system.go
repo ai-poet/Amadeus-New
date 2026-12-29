@@ -506,6 +506,19 @@ func ApplyCapabilitiesPatch(cur config.SystemCapabilities, patch map[string]any)
 							return cur, system.ValidationError{Msg: fmt.Sprintf("unknown field fun.screenAware.%s", sk)}
 						}
 					}
+				case "petTouch":
+					for pk, pv := range subObj {
+						switch pk {
+						case "enabled":
+							b, ok := pv.(bool)
+							if !ok {
+								return cur, system.ValidationError{Msg: "fun.petTouch.enabled must be boolean"}
+							}
+							next.Fun.PetTouch.Enabled = b
+						default:
+							return cur, system.ValidationError{Msg: fmt.Sprintf("unknown field fun.petTouch.%s", pk)}
+						}
+					}
 				default:
 					return cur, system.ValidationError{Msg: fmt.Sprintf("unknown field fun.%s", k)}
 				}

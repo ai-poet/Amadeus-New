@@ -9,6 +9,7 @@ type stubStagePetHost struct {
 	Backend
 	lastStage StageStatePayload
 	lastPet   PetControlRequest
+	lastHand  PetHandRequest
 }
 
 func (s *stubStagePetHost) Notify(NotifyRequest) (bool, error)         { return true, nil }
@@ -29,6 +30,10 @@ func (s *stubStagePetHost) SyncStageState(p StageStatePayload) error {
 func (s *stubStagePetHost) ControlPet(r PetControlRequest) (PetStatus, error) {
 	s.lastPet = r
 	return PetStatus{Supported: true, Visible: r.Action == "show"}, nil
+}
+func (s *stubStagePetHost) HandlePetHand(r PetHandRequest) (PetHandResult, error) {
+	s.lastHand = r
+	return PetHandResult{Accepted: r.Gesture == "pet" || r.Gesture == "poke"}, nil
 }
 
 func TestBridgeReplayBufferAndStageOps(t *testing.T) {
@@ -80,5 +85,25 @@ func TestBridgeReplayBufferAndStageOps(t *testing.T) {
 	_, ok = b.HandleMessage("http://127.0.0.1:39200", `{"id":"r3","op":"pet.control","args":{"action":"show"}}`)
 	if !ok || sh.lastPet.Action != "show" {
 		t.Fatalf("pet.control failed: %+v", sh.lastPet)
+	}
+
+	// Test pet.hand op dispatch & SupportedBridgeOps registration.
+	foundPetHand := false
+	for _, op := range SupportedBridgeOps() {
+		if op == "pet.hand" {
+			foundPetHand = true
+			break
+		}
+	}
+	if !foundPetHand {
+		t.Fatalf("SupportedBridgeOps missing pet.hand: %v", SupportedBridgeOps())
+	}
+	handReply, ok := b.HandleMessage("http://127.0.0.1:39200", `{"id":"r4","op":"pet.hand","args":{"x":0.42,"y":0.68,"gesture":"pet","inside":true,"confidence":0.92}}`)
+	if !ok || sh.lastHand.Gesture != "pet" || sh.lastHand.X != 0.42 || sh.lastHand.Y != 0.68 || !sh.lastHand.Inside {
+		t.Fatalf("pet.hand failed: ok=%v hand=%+v reply=%s", ok, sh.lastHand, handReply)
+	}
+	var parsedHand Response
+	if err := json.Unmarshal(handReply, &parsedHand); err != nil || !parsedHand.OK {
+		t.Fatalf("pet.hand reply invalid: err=%v resp=%+v", err, parsedHand)
 	}
 }

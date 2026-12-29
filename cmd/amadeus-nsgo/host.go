@@ -354,6 +354,7 @@ type ScopeHost struct {
 	capsFn       func() host.CapabilitiesSnapshot
 	stageHub     *StageStateHub
 	petControlFn func(host.PetControlRequest) (host.PetStatus, error)
+	petHandFn    func(host.PetHandRequest) (host.PetHandResult, error)
 	hotKeyFn     func(host.HotKeyUpdateRequest) ([]host.HotKeyCap, error)
 }
 
@@ -365,6 +366,7 @@ var (
 	_ host.AndroidHostBackend = (*ScopeHost)(nil)
 	_ host.StageSyncBackend   = (*ScopeHost)(nil)
 	_ host.PetControlBackend  = (*ScopeHost)(nil)
+	_ host.PetHandBackend     = (*ScopeHost)(nil)
 	_ host.HotKeyBackend      = (*ScopeHost)(nil)
 )
 
@@ -431,6 +433,12 @@ func (h *ScopeHost) SetPetController(fn func(host.PetControlRequest) (host.PetSt
 	h.mu.Unlock()
 }
 
+func (h *ScopeHost) SetPetHandHandler(fn func(host.PetHandRequest) (host.PetHandResult, error)) {
+	h.mu.Lock()
+	h.petHandFn = fn
+	h.mu.Unlock()
+}
+
 func (h *ScopeHost) SetHotKeyController(fn func(host.HotKeyUpdateRequest) ([]host.HotKeyCap, error)) {
 	h.mu.Lock()
 	h.hotKeyFn = fn
@@ -463,6 +471,16 @@ func (h *ScopeHost) ControlPet(req host.PetControlRequest) (host.PetStatus, erro
 	h.mu.RUnlock()
 	if fn == nil {
 		return host.PetStatus{Supported: false, Reason: "当前平台不支持透明桌宠"}, nil
+	}
+	return fn(req)
+}
+
+func (h *ScopeHost) HandlePetHand(req host.PetHandRequest) (host.PetHandResult, error) {
+	h.mu.RLock()
+	fn := h.petHandFn
+	h.mu.RUnlock()
+	if fn == nil {
+		return host.PetHandResult{Accepted: false, Reason: "当前平台不支持透明桌宠"}, nil
 	}
 	return fn(req)
 }
@@ -1666,6 +1684,9 @@ func buildCapabilitiesSnapshot(
 				ScreenAware: host.ScreenAwareCap{
 					Enabled:       sc.Fun.ScreenAware.Enabled,
 					LaunchEnabled: screenAwareLaunchEnabled,
+				},
+				PetTouch: host.PetTouchCap{
+					Enabled: sc.Fun.PetTouch.Enabled,
 				},
 			},
 		},

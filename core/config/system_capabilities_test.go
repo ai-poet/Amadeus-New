@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 // 2-1 她主动来电：wakingHours 归一化。
 //   - start > end 是跨零点窗口（23:00-02:00）：保留原样（跨天语义与
@@ -33,5 +36,46 @@ func TestCallMeWakingHoursNormalization(t *testing.T) {
 		if again := sc.Normalized().Normalized().Fun.CallMe.WakingHours; again != got {
 			t.Errorf("Normalized not idempotent for %q: %q -> %q", tc.in, got, again)
 		}
+	}
+}
+
+func TestPetTouchConfigDefaultAndNormalized(t *testing.T) {
+	def := DefaultSystemCapabilities()
+	if def.Fun.PetTouch.Enabled {
+		t.Fatal("Fun.PetTouch.Enabled must default to false")
+	}
+
+	// Normalized preserves both false and true idempotently.
+	if def.Normalized().Fun.PetTouch.Enabled {
+		t.Fatal("Normalized default must keep PetTouch.Enabled=false")
+	}
+	on := def
+	on.Fun.PetTouch.Enabled = true
+	if !on.Normalized().Fun.PetTouch.Enabled || !on.Normalized().Normalized().Fun.PetTouch.Enabled {
+		t.Fatal("Normalized must preserve PetTouch.Enabled=true idempotently")
+	}
+
+	// Partial JSON omitting petTouch stays false.
+	var omitted SystemCapabilities
+	if err := json.Unmarshal([]byte(`{"fun":{"petGestures":{"enabled":true}}}`), &omitted); err != nil {
+		t.Fatalf("unmarshal omitted petTouch: %v", err)
+	}
+	if omitted.Fun.PetTouch.Enabled {
+		t.Fatal("omitted fun.petTouch must default to false")
+	}
+
+	// Explicit JSON enables petTouch.
+	var enabled SystemCapabilities
+	if err := json.Unmarshal([]byte(`{"fun":{"petTouch":{"enabled":true}}}`), &enabled); err != nil {
+		t.Fatalf("unmarshal explicit petTouch: %v", err)
+	}
+	if !enabled.Normalized().Fun.PetTouch.Enabled {
+		t.Fatal("explicit fun.petTouch.enabled=true must survive UnmarshalJSON + Normalized")
+	}
+
+	// Misspelled field under fun.petTouch fails strict decoding.
+	var typo SystemCapabilities
+	if err := json.Unmarshal([]byte(`{"fun":{"petTouch":{"enabld":true}}}`), &typo); err == nil {
+		t.Fatal("expected error for unknown field under fun.petTouch")
 	}
 }

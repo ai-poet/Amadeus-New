@@ -134,6 +134,7 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 	}
 	if rt.scopeHost != nil && petCtrl != nil {
 		rt.scopeHost.SetPetController(petCtrl.Control)
+		rt.scopeHost.SetPetHandHandler(petCtrl.HandleHandRequest)
 	}
 	if rt.sysHost != nil && petCtrl != nil {
 		rt.sysHost.petStatusFn = petCtrl.CapabilitySnapshot

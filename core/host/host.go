@@ -271,6 +271,29 @@ type PetControlBackend interface {
 	ControlPet(req PetControlRequest) (PetStatus, error)
 }
 
+// PetHandRequest carries a normalized hand-to-pet gesture from the WebView
+// hand tracker to the native desktop pet window (E2 摄像头摸立绘).
+type PetHandRequest struct {
+	X          float64 `json:"x"`
+	Y          float64 `json:"y"`
+	Gesture    string  `json:"gesture"` // "pet" | "poke" | "stroke"
+	Inside     bool    `json:"inside,omitempty"`
+	Confidence float64 `json:"confidence,omitempty"`
+	TS         int64   `json:"ts,omitempty"`
+}
+
+// PetHandResult reports whether the desktop pet accepted the hand gesture.
+type PetHandResult struct {
+	Accepted bool   `json:"accepted"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// PetHandBackend is an optional Backend extension forwarding hand-to-pet
+// gestures to the native desktop pet.
+type PetHandBackend interface {
+	HandlePetHand(req PetHandRequest) (PetHandResult, error)
+}
+
 // HotKeyUpdateRequest toggles or rebinds a global desktop hotkey.
 type HotKeyUpdateRequest struct {
 	ID          string  `json:"id"`
@@ -881,6 +904,21 @@ func (b *Bridge) dispatch(req Request) Response {
 			return errResp("failed", err.Error())
 		}
 		return Response{OK: true, Result: st}
+
+	case "pet.hand":
+		ph, ok := b.host.(PetHandBackend)
+		if !ok {
+			return Response{OK: true, Result: PetHandResult{Accepted: false, Reason: "仅桌面端支持透明桌宠"}}
+		}
+		var args PetHandRequest
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		res, err := ph.HandlePetHand(args)
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: res}
 
 	case "hotkeys.update":
 		hk, ok := b.host.(HotKeyBackend)

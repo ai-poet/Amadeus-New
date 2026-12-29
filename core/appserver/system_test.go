@@ -333,7 +333,7 @@ func TestFunCapabilitiesPatchValidation(t *testing.T) {
 		t.Fatalf("unexpected patched fun config: %+v", next.Fun)
 	}
 
-	// Phase 2 fun switches: petGestures (2-3), callMe (2-1), screenAware (2-2).
+	// Phase 2 fun switches: petGestures (2-3), callMe (2-1), screenAware (2-2), petTouch (E2).
 	p2, err := ApplyCapabilitiesPatch(cur, map[string]any{
 		"fun": map[string]any{
 			"petGestures": map[string]any{"enabled": false},
@@ -344,19 +344,22 @@ func TestFunCapabilitiesPatchValidation(t *testing.T) {
 				"minGapHours": 8,
 			},
 			"screenAware": map[string]any{"enabled": true},
+			"petTouch":    map[string]any{"enabled": true},
 		},
 	})
 	if err != nil {
 		t.Fatalf("valid phase-2 fun patch failed: %v", err)
 	}
 	if p2.Fun.PetGestures.Enabled || !p2.Fun.CallMe.Enabled || p2.Fun.CallMe.WakingHours != "09:30-22:00" ||
-		p2.Fun.CallMe.MaxPerDay != 2 || p2.Fun.CallMe.MinGapHours != 8 || !p2.Fun.ScreenAware.Enabled {
+		p2.Fun.CallMe.MaxPerDay != 2 || p2.Fun.CallMe.MinGapHours != 8 || !p2.Fun.ScreenAware.Enabled ||
+		!p2.Fun.PetTouch.Enabled {
 		t.Fatalf("unexpected phase-2 fun patch: %+v", p2.Fun)
 	}
-	// Defaults: petGestures on, callMe off (10:00-21:00, 1/day, 6h gap), screenAware off.
+	// Defaults: petGestures on, callMe off (10:00-21:00, 1/day, 6h gap), screenAware off, petTouch off.
 	def := config.DefaultSystemCapabilities()
 	if !def.Fun.PetGestures.Enabled || def.Fun.CallMe.Enabled || def.Fun.CallMe.WakingHours != "10:00-21:00" ||
-		def.Fun.CallMe.MaxPerDay != 1 || def.Fun.CallMe.MinGapHours != 6 || def.Fun.ScreenAware.Enabled {
+		def.Fun.CallMe.MaxPerDay != 1 || def.Fun.CallMe.MinGapHours != 6 || def.Fun.ScreenAware.Enabled ||
+		def.Fun.PetTouch.Enabled {
 		t.Fatalf("unexpected phase-2 fun defaults: %+v", def.Fun)
 	}
 
@@ -377,8 +380,10 @@ func TestFunCapabilitiesPatchValidation(t *testing.T) {
 		"callMe gap 0":       {"fun": map[string]any{"callMe": map[string]any{"minGapHours": 0}}},
 		"callMe gap 25":      {"fun": map[string]any{"callMe": map[string]any{"minGapHours": 25}}},
 		"unknown callMe":     {"fun": map[string]any{"callMe": map[string]any{"quietHours": "00:00-07:00"}}},
-		"bad screenAware":    {"fun": map[string]any{"screenAware": map[string]any{"enabled": "yes"}}},
+		"bad screenAware":     {"fun": map[string]any{"screenAware": map[string]any{"enabled": "yes"}}},
 		"unknown screenAware": {"fun": map[string]any{"screenAware": map[string]any{"screenshots": true}}},
+		"bad petTouch":        {"fun": map[string]any{"petTouch": map[string]any{"enabled": "yes"}}},
+		"unknown petTouch":    {"fun": map[string]any{"petTouch": map[string]any{"fps": 30}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ApplyCapabilitiesPatch(cur, patch); err == nil {

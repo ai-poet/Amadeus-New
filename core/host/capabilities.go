@@ -33,6 +33,12 @@ type FunCap struct {
 	PetGestures PetGesturesCap `json:"petGestures"`
 	CallMe      CallMeCap      `json:"callMe"`
 	ScreenAware ScreenAwareCap `json:"screenAware"`
+	PetTouch    PetTouchCap    `json:"petTouch"`
+}
+
+// PetTouchCap reports whether camera hand-to-pet tracking (摄像头摸立绘) is enabled.
+type PetTouchCap struct {
+	Enabled bool `json:"enabled"`
 }
 
 // PetGesturesCap reports whether the desktop pet's right-click gestures
@@ -226,6 +232,7 @@ func SupportedBridgeOps() []string {
 		"permission.request",
 		"permission.status",
 		"pet.control",
+		"pet.hand",
 		"stage.syncState",
 		"statusBar.set",
 		"system.capabilities",

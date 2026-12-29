@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  Camera,
   Check,
   CircleStop,
   Cpu,
@@ -23,8 +24,14 @@ import ImageLightbox from '@/app/components/chat/ImageLightbox.vue';
 import SingingOverlay from '@/app/components/stage/SingingOverlay.vue';
 import StageCanvas from '@/app/components/stage/StageCanvas.vue';
 import { useChatImage } from '@/app/composables/useChatImage';
+import {
+  STAGE_SPRITE_BBOX,
+  useHandTracking,
+  type HandGesture,
+} from '@/app/composables/useHandTracking';
 import { useStageScene } from '@/app/composables/useStageScene';
 import { useTypewriter } from '@/app/composables/useTypewriter';
+import { PET_TOUCH_PRIVACY_NOTE } from '@/app/platform/nsgoSystem';
 import { isSingingEmotion, prefersReducedMotion, type SkinId, type StageEngine } from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
 import { tapFeedback, toast } from '@/app/platform/feedback';
@@ -59,6 +66,7 @@ import {
   openGuestLogin,
   shouldOpenGuestLoginOnKey,
 } from './stageGuest';
+import { createStageHandTouchHandler } from './stageHandTouch';
 
 const route = useRoute();
 const router = useRouter();
@@ -362,6 +370,9 @@ watch(showSubtitles, (visible) => {
 
 const fullSubtitle = computed(() => {
   if (!showSubtitles.value) return '';
+  if (petTouchSubtitle.value && !chat.awaitingReply && !chat.speaking) {
+    return petTouchSubtitle.value;
+  }
   return isGuest.value ? guestSubtitle.value : (chat.lastAssistant?.text || '');
 });
 
@@ -423,6 +434,65 @@ const guestRunner = createGuestGreetingRunner({
   onEmotion: (emotion) => { chat.emotion = emotion; },
 });
 
+// E2 摄像头摸立绘：主窗舞台立绘热区、指尖光点与反馈台词
+const handTracking = useHandTracking();
+const petTouchSubtitle = ref('');
+const petTouchFading = ref(false);
+const petTouchRipple = ref<{ id: number; x: number; y: number; gesture: HandGesture } | null>(null);
+let rippleSeq = 0;
+let rippleTimer: ReturnType<typeof setTimeout> | null = null;
+
+const handTouchHandler = createStageHandTouchHandler({
+  getEngine: () => stageBus.engine ?? stageEngine,
+  getEmotion: () => chat.emotion,
+  setEmotion: (emotion) => chat.setEmotion(emotion),
+  isSpeaking: () => chat.speaking,
+  isRecording: () => chat.recording,
+  onSubtitle: (text, fading) => {
+    petTouchSubtitle.value = text;
+    petTouchFading.value = fading;
+  },
+  onRipple: ({ x, y, gesture }) => {
+    petTouchRipple.value = { id: ++rippleSeq, x, y, gesture };
+    if (rippleTimer !== null) clearTimeout(rippleTimer);
+    rippleTimer = setTimeout(() => {
+      rippleTimer = null;
+      petTouchRipple.value = null;
+    }, 620);
+  },
+});
+
+const showHandCursor = computed(
+  () =>
+    handTracking.enabled.value &&
+    handTracking.surface.value === 'stage' &&
+    handTracking.status.value === 'active' &&
+    handTracking.cursor.value.visible,
+);
+
+const handCamIndicatorText = computed(() => {
+  switch (handTracking.status.value) {
+    case 'active':
+      return '摄像头使用中';
+    case 'starting':
+      return '摄像头开启中';
+    case 'denied':
+    case 'unavailable':
+    case 'error':
+      return '摄像头不可用';
+    default:
+      return '';
+  }
+});
+
+const handCamIndicatorTitle = computed(() => {
+  if (handTracking.reason.value) {
+    return `${handTracking.reason.value}（点击前往系统设置）`;
+  }
+  return `${PET_TOUCH_PRIVACY_NOTE}（点击前往系统设置）`;
+});
+
+let offHandGesture: (() => void) | null = null;
 let offDropped: (() => void) | null = null;
 let offFocusRepair: (() => void) | null = null;
 
@@ -462,6 +532,11 @@ onMounted(async () => {
     showSubtitles.value = p.showSubtitles;
   });
 
+  handTracking.setStageBbox(STAGE_SPRITE_BBOX);
+  offHandGesture = handTracking.onStageGesture((sample) => {
+    handTouchHandler.trigger(sample);
+  });
+
   // 预热 RINE 页 chunk：懒加载页首次进入的黑帧就是这一下的下载时间，
   // 在舞台闲着的时候先取回来，点「记录」时零等待
   void import('@/app/views/chat/HistoryView.vue');
@@ -492,6 +567,13 @@ onBeforeUnmount(() => {
   }
   cancelLonerPress();
   guestRunner.stop();
+  offHandGesture?.();
+  offHandGesture = null;
+  handTouchHandler.dispose();
+  if (rippleTimer !== null) {
+    clearTimeout(rippleTimer);
+    rippleTimer = null;
+  }
   closeGuestLogin();
   offSkinBack?.();
   offSkinBack = null;
@@ -697,6 +779,50 @@ function cancelLonerPress(e?: PointerEvent) {
       <div class="stage__veil" aria-hidden="true" />
     </div>
 
+    <!-- E2 摄像头摸立绘：舞台上层的柔光指尖光点与轻微拖尾（完全透传指针） -->
+    <div
+      v-if="showHandCursor || petTouchRipple"
+      class="stage__hand-layer"
+      aria-hidden="true"
+      data-testid="stage-hand-layer"
+    >
+      <div v-if="showHandCursor" class="stage__hand-cursor">
+        <span
+          v-for="(pt, idx) in handTracking.trail.value"
+          :key="pt.id"
+          class="stage__hand-trail"
+          :style="{
+            left: `${pt.x * 100}%`,
+            top: `${pt.y * 100}%`,
+            '--trail-scale': `${Math.max(0.35, 0.85 - idx * 0.16)}`,
+            '--trail-opacity': `${Math.max(0.06, 0.34 - idx * 0.08)}`,
+          }"
+        />
+        <span
+          class="stage__hand-dot"
+          :class="{
+            'stage__hand-dot--inside': handTracking.cursor.value.inside,
+            'stage__hand-dot--pinching': handTracking.cursor.value.pinching,
+          }"
+          :style="{
+            left: `${handTracking.cursor.value.x * 100}%`,
+            top: `${handTracking.cursor.value.y * 100}%`,
+          }"
+          data-testid="stage-hand-dot"
+        />
+      </div>
+      <span
+        v-if="petTouchRipple"
+        :key="petTouchRipple.id"
+        class="stage__hand-ripple"
+        :class="`stage__hand-ripple--${petTouchRipple.gesture}`"
+        :style="{
+          left: `${petTouchRipple.x * 100}%`,
+          top: `${petTouchRipple.y * 100}%`,
+        }"
+      />
+    </div>
+
     <AmStatusBar />
 
     <!-- 顶部 HUD -->
@@ -705,6 +831,22 @@ function cancelLonerPress(e?: PointerEvent) {
         <span class="stage__connection"><AmStatusDot :tone="stateTone" />{{ stateLabel }}</span>
         <span v-if="activityLabel" class="stage__activity">{{ activityLabel }}</span>
         <span v-if="chat.loner" class="stage__loner">独处中</span>
+        <button
+          v-if="handTracking.enabled.value && handCamIndicatorText"
+          type="button"
+          class="stage__cam-pill"
+          :class="{
+            'stage__cam-pill--active': handTracking.status.value === 'active',
+            'stage__cam-pill--warn': handTracking.status.value === 'denied' || handTracking.status.value === 'unavailable' || handTracking.status.value === 'error',
+          }"
+          :title="handCamIndicatorTitle"
+          data-testid="stage-cam-indicator"
+          @click="router.push({ name: 'system' })"
+        >
+          <span class="stage__cam-dot" aria-hidden="true" />
+          <Camera :size="11" aria-hidden="true" />
+          <span>{{ handCamIndicatorText }}</span>
+        </button>
         <button
           v-if="inNsgo"
           type="button"
@@ -877,7 +1019,11 @@ function cancelLonerPress(e?: PointerEvent) {
     </div>
 
     <!-- 字幕条：她最近一句话 / 等回复光标 -->
-    <div v-if="subtitle || waitingCaret" class="stage__subtitle">
+    <div
+      v-if="subtitle || waitingCaret"
+      class="stage__subtitle"
+      :class="{ 'stage__subtitle--fading': petTouchFading && Boolean(petTouchSubtitle) && !chat.awaitingReply && !chat.speaking }"
+    >
       <div class="stage__who">{{ device.agentName }}</div>
       <!-- 等回复时只闪光标，不留上一轮的旧答案在屏上 -->
       <p v-if="waitingCaret" class="stage__say"><i class="stage__caret" aria-hidden="true" /></p>
@@ -1075,6 +1221,131 @@ function cancelLonerPress(e?: PointerEvent) {
 .stage__provider-pill:active { transform: scale(0.96); }
 
 .stage__scene { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
+
+/* E2 摄像头摸立绘：柔光指尖光点、拖尾与命中涟漪（pointer-events:none 绝不挡点击） */
+.stage__hand-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  overflow: hidden;
+}
+.stage__hand-cursor {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.stage__hand-trail {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%) scale(var(--trail-scale, 0.7));
+  opacity: var(--trail-opacity, 0.25);
+  background: radial-gradient(
+    circle,
+    rgba(255, 232, 160, 0.75) 0%,
+    rgba(255, 200, 72, 0.26) 52%,
+    rgba(255, 196, 18, 0) 76%
+  );
+  will-change: left, top, opacity;
+}
+.stage__hand-dot {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(
+    circle,
+    rgba(255, 248, 220, 0.94) 0%,
+    rgba(255, 215, 0, 0.48) 32%,
+    rgba(255, 190, 48, 0.16) 60%,
+    rgba(255, 190, 48, 0) 76%
+  );
+  box-shadow: 0 0 18px rgba(255, 215, 0, 0.32);
+  transition: left 0.06s linear, top 0.06s linear, transform 0.16s ease-out, box-shadow 0.16s ease-out;
+  will-change: left, top, transform;
+}
+.stage__hand-dot--inside {
+  transform: translate(-50%, -50%) scale(1.16);
+  box-shadow: 0 0 26px rgba(255, 215, 0, 0.56);
+}
+.stage__hand-dot--pinching {
+  transform: translate(-50%, -50%) scale(0.84);
+  background: radial-gradient(
+    circle,
+    rgba(255, 236, 228, 0.96) 0%,
+    rgba(255, 128, 96, 0.58) 38%,
+    rgba(255, 120, 90, 0.16) 64%,
+    rgba(255, 120, 90, 0) 78%
+  );
+  box-shadow: 0 0 22px rgba(255, 120, 90, 0.58);
+}
+.stage__hand-ripple {
+  position: absolute;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 220, 96, 0.85);
+  transform: translate(-50%, -50%) scale(0.6);
+  animation: hand-ripple 0.6s ease-out forwards;
+}
+.stage__hand-ripple--poke {
+  border-color: rgba(255, 126, 98, 0.9);
+}
+@keyframes hand-ripple {
+  to {
+    transform: translate(-50%, -50%) scale(2.8);
+    opacity: 0;
+  }
+}
+
+.stage__cam-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid rgba(72, 209, 178, 0.45);
+  border-radius: var(--r-pill);
+  background: rgba(16, 28, 26, 0.72);
+  color: var(--teal);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  cursor: pointer;
+}
+.stage__cam-pill--warn {
+  border-color: rgba(255, 196, 18, 0.5);
+  background: rgba(34, 24, 12, 0.78);
+  color: var(--amber);
+}
+.stage__cam-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.stage__cam-pill--active .stage__cam-dot {
+  box-shadow: 0 0 6px currentColor;
+  animation: cam-dot-breath 2s ease-in-out infinite;
+}
+@keyframes cam-dot-breath {
+  50% { opacity: 0.4; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stage__hand-dot,
+  .stage__hand-ripple,
+  .stage__cam-pill--active .stage__cam-dot {
+    animation: none;
+    transition: none;
+  }
+}
+.stage__subtitle--fading {
+  opacity: 0.12;
+  transition: opacity 0.42s ease-out;
+}
 
 /* 两段式纱：顶部给 HUD、底部给字幕/输入让对比度，**中段完全透明**——
    人物主体不再被半黑纱压暗（旧版 32%-78% 一路 0.14→0.86，她站在纱后面） */

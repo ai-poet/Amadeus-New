@@ -69,6 +69,20 @@ export interface NsgoPetControlRequest {
   chatOpen?: boolean;
 }
 
+export interface NsgoPetHandRequest {
+  x: number;
+  y: number;
+  gesture: 'pet' | 'poke' | 'stroke' | '';
+  inside?: boolean;
+  confidence?: number;
+  ts?: number;
+}
+
+export interface NsgoPetHandResult {
+  accepted: boolean;
+  reason?: string;
+}
+
 export interface NsgoHotKeyCap {
   id: string;
   label: string;
@@ -178,6 +192,10 @@ export interface NsgoFunCap {
   screenAware?: {
     enabled: boolean;
     launchEnabled?: boolean;
+  };
+  /** E2 摄像头摸立绘（默认关；画面只在本机识别手势，不保存、不上传） */
+  petTouch?: {
+    enabled: boolean;
   };
 }
 
@@ -575,4 +593,12 @@ export async function controlDesktopPet(req: NsgoPetControlRequest): Promise<Nsg
     };
   }
   return nsgoCall<NsgoPetStatus>('pet.control', req as unknown as Record<string, unknown>);
+}
+
+/** Forwards a camera hand-to-pet hit to the native desktop pet controller. */
+export async function sendDesktopPetHand(req: NsgoPetHandRequest): Promise<NsgoPetHandResult> {
+  if (!isNsgoHost()) {
+    return { accepted: false, reason: '仅桌面端支持透明桌宠' };
+  }
+  return nsgoCall<NsgoPetHandResult>('pet.hand', req as unknown as Record<string, unknown>);
 }

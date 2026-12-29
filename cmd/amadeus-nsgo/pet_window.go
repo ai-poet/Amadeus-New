@@ -21,7 +21,20 @@ import (
 	"github.com/ai-poet/amadeus-system-new/core/host"
 )
 
-const petPrefsStorageKey = "desktop.pet.prefs.v1"
+const (
+	petPrefsStorageKey = "desktop.pet.prefs.v1"
+	// petHandCooldown is Go-side debounce for camera hand-to-pet events so
+	// rapid bridge bursts cannot spam TriggerGesture.
+	petHandCooldown    = 1600 * time.Millisecond
+	petHandDotDuration = 650 * time.Millisecond
+)
+
+type petHandDot struct {
+	Visible bool
+	X       float32
+	Y       float32
+	Gesture string
+}
 
 type petPrefs struct {
 	Enabled            bool    `json:"enabled"`
@@ -59,6 +72,13 @@ type desktopPetController struct {
 	// gestureLastText remembers the last line shown per gesture so the next
 	// same gesture does not repeat it (engine goroutine only).
 	gestureLastText map[string]string
+	// handCooldown / handNow / lastHandAt gate E2 camera hand-to-pet gestures
+	// on the engine goroutine so rapid bridge events cannot bypass cooldown.
+	handCooldown     time.Duration
+	handNow          func() time.Time
+	lastHandAt       time.Time
+	handDotSig       *core.Signal[petHandDot]
+	handDotExpireSig *core.Signal[time.Time]
 
 	quickInputSig   *core.Signal[bool]
 	skinOverrideSig *core.Signal[string]
@@ -120,9 +140,12 @@ func newDesktopPetController(
 		chatVisibleSig:  core.NewSignal(cx, false),
 		localBubbleSig:  core.NewSignal(cx, ""),
 		localEmotionSig: core.NewSignal(cx, ""),
-		localBubbleAt:   core.NewSignal(cx, time.Time{}),
-		bubbleExpireSig: core.NewSignal(cx, time.Time{}),
-		gestureLastText: make(map[string]string),
+		localBubbleAt:    core.NewSignal(cx, time.Time{}),
+		bubbleExpireSig:  core.NewSignal(cx, time.Time{}),
+		gestureLastText:  make(map[string]string),
+		handCooldown:     petHandCooldown,
+		handDotSig:       core.NewSignal(cx, petHandDot{}),
+		handDotExpireSig: core.NewSignal(cx, time.Time{}),
 	}
 	check := c.capabilitiesCheck()
 	c.mu.Lock()
@@ -730,6 +753,121 @@ func (c *desktopPetController) triggerGestureOnEngine(gesture string) string {
 		})
 	}
 	return text
+}
+
+func mapHandGesture(gesture string) string {
+	switch strings.ToLower(strings.TrimSpace(gesture)) {
+	case petGesturePet, "stroke":
+		return petGesturePet
+	case petGesturePoke:
+		return petGesturePoke
+	default:
+		return ""
+	}
+}
+
+func (c *desktopPetController) handTimeNow() time.Time {
+	if c != nil && c.handNow != nil {
+		return c.handNow()
+	}
+	return time.Now()
+}
+
+func (c *desktopPetController) handCooldownDuration() time.Duration {
+	if c != nil && c.handCooldown > 0 {
+		return c.handCooldown
+	}
+	return petHandCooldown
+}
+
+// handleHandOnEngine runs E2 camera hand-to-pet on the engine goroutine:
+// checks fun.petTouch.enabled (when funCaps is wired), rejects while in chat
+// state, applies Go-side cooldown debounce, and delegates to TriggerGesture.
+func (c *desktopPetController) handleHandOnEngine(gesture string) (bool, string) {
+	if c == nil {
+		return false, "透明桌宠不可用"
+	}
+	mapped := mapHandGesture(gesture)
+	if mapped == "" {
+		return false, "未知手势"
+	}
+	if c.funCaps != nil && !c.funCaps().PetTouch.Enabled {
+		return false, "摄像头摸立绘未开启"
+	}
+	if c.chatExpanded() {
+		return false, "桌宠处于对话态"
+	}
+	now := c.handTimeNow()
+	if !c.lastHandAt.IsZero() && now.Sub(c.lastHandAt) < c.handCooldownDuration() {
+		return false, "冷却中"
+	}
+	if c.triggerGestureOnEngine(mapped) == "" {
+		return false, "手势未触发"
+	}
+	c.lastHandAt = now
+	return true, ""
+}
+
+func (c *desktopPetController) updateHandDotOnEngine(x, y float64, inside bool, gesture string) {
+	if c == nil || c.handDotSig == nil || c.handDotExpireSig == nil {
+		return
+	}
+	if !inside || math.IsNaN(x) || math.IsNaN(y) || x < 0 || x > 1 || y < 0 || y > 1 {
+		if c.handDotSig.GetUntracked().Visible {
+			c.handDotSig.Set(petHandDot{})
+			c.handDotExpireSig.Set(time.Time{})
+		}
+		return
+	}
+	c.handDotSig.Set(petHandDot{
+		Visible: true,
+		X:       float32(x),
+		Y:       float32(y),
+		Gesture: strings.ToLower(strings.TrimSpace(gesture)),
+	})
+	c.handDotExpireSig.Set(c.handTimeNow().Add(petHandDotDuration))
+}
+
+// HandleHand triggers a hand-to-pet gesture ("pet" | "poke" | "stroke") on the
+// engine goroutine with Go-side cooldown debounce, delegating to TriggerGesture.
+// Safe to call from any non-engine goroutine (such as the bridge dispatcher).
+func (c *desktopPetController) HandleHand(gesture string) bool {
+	res, _ := c.HandleHandRequest(host.PetHandRequest{Gesture: gesture})
+	return res.Accepted
+}
+
+// HandleHandRequest handles the pet.hand bridge op from any non-engine goroutine.
+func (c *desktopPetController) HandleHandRequest(req host.PetHandRequest) (host.PetHandResult, error) {
+	if c == nil || c.cx == nil || c.cx.Disposed() {
+		return host.PetHandResult{Accepted: false, Reason: "透明桌宠不可用"}, nil
+	}
+	ch := make(chan host.PetHandResult, 1)
+	c.cx.Post(func() {
+		if c.cx.Disposed() {
+			ch <- host.PetHandResult{Accepted: false, Reason: "应用已退出"}
+			return
+		}
+		if c.funCaps != nil && !c.funCaps().PetTouch.Enabled {
+			c.updateHandDotOnEngine(0, 0, false, "")
+			ch <- host.PetHandResult{Accepted: false, Reason: "摄像头摸立绘未开启"}
+			return
+		}
+		if c.chatExpanded() {
+			c.updateHandDotOnEngine(0, 0, false, "")
+			ch <- host.PetHandResult{Accepted: false, Reason: "桌宠处于对话态"}
+			return
+		}
+		if req.Inside {
+			c.updateHandDotOnEngine(req.X, req.Y, true, req.Gesture)
+		}
+		if strings.TrimSpace(req.Gesture) == "" {
+			ch <- host.PetHandResult{Accepted: true}
+			return
+		}
+		ok, reason := c.handleHandOnEngine(req.Gesture)
+		ch <- host.PetHandResult{Accepted: ok, Reason: reason}
+	})
+	return <-ch, nil
 }
 
 func (c *desktopPetController) ToggleAlwaysOnTop() {

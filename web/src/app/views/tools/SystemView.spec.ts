@@ -116,4 +116,17 @@ describe('SystemView 全局快捷键与趣味设置', () => {
     expect(template).toContain('00:00–02:00 不冒泡');
     expect(template).toContain('通话/播报中自动延后 30 分钟');
   });
+
+  it('E2 摄像头摸立绘：默认关，有开关 + 隐私文案 + 开启后摄像头状态/不可用原因与重试入口', () => {
+    expect(script).toContain('PET_TOUCH_PRIVACY_NOTE');
+    expect(script).toContain('useHandTracking');
+    expect(template).toContain('data-testid="pet-touch-card"');
+    expect(template).toContain('摄像头摸立绘');
+    expect(template).toContain("toggle('fun.petTouch.enabled', $event)");
+    expect(template).toContain(':model-value="snapshot.capabilities.fun.petTouch.enabled"');
+    expect(template).toContain('PET_TOUCH_PRIVACY_NOTE');
+    expect(template).toContain('petTouchStatusText');
+    expect(template).toContain('handTracking.retry()');
+    expect(script).toContain('摄像头已开');
+  });
 });

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   permissionLabel,
   permissionNameLabel,
+  PET_TOUCH_PRIVACY_NOTE,
   SCREEN_AWARE_PRIVACY_NOTE,
   toggleCapabilityPatch,
 } from './nsgoSystem';
@@ -45,9 +46,16 @@ describe('platform/nsgoSystem', () => {
     expect(toggleCapabilityPatch('fun.screenAware.enabled', true)).toEqual({
       fun: { screenAware: { enabled: true } },
     });
+    expect(toggleCapabilityPatch('fun.petTouch.enabled', true)).toEqual({
+      fun: { petTouch: { enabled: true } },
+    });
+    expect(toggleCapabilityPatch('fun.petTouch.enabled', false)).toEqual({
+      fun: { petTouch: { enabled: false } },
+    });
   });
 
-  it('看屏轻量版隐私文案照抄产品口径', () => {
+  it('看屏轻量版与摄像头摸立绘隐私文案照抄产品口径', () => {
     expect(SCREEN_AWARE_PRIVACY_NOTE).toBe('只读应用名 + 是否全屏 + 空闲时长；不截屏、不读窗口标题');
+    expect(PET_TOUCH_PRIVACY_NOTE).toBe('摄像头画面只在本机识别手势，不保存、不上传');
   });
 });

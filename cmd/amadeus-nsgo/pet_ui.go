@@ -110,6 +110,13 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 						c.localEmotionSig.Set("")
 						c.bubbleExpireSig.Set(time.Time{})
 					}
+					// Expire transient camera fingertip glow on pet screen.
+					if c.handDotExpireSig != nil {
+						if until := c.handDotExpireSig.GetUntracked(); !until.IsZero() && now.After(until) {
+							c.handDotSig.Set(petHandDot{})
+							c.handDotExpireSig.Set(time.Time{})
+						}
+					}
 				}
 				scheduleTick()
 			})
@@ -374,6 +381,47 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 									}
 								},
 								Children: []core.Node{
+									// Subtle fingertip glow dot for E2 camera hand-to-pet on the phone screen.
+									core.Show{
+										When: func() bool { return c.handDotSig != nil && c.handDotSig.Get().Visible },
+										Then: func(*core.Scope) core.Node {
+											return core.View{
+												TestID: "pet-hand-dot",
+												Desktop: core.DesktopViewProps{
+													WindowDrag: core.WindowDragOff,
+												},
+												StyleFunc: func() core.Style {
+													d := c.handDotSig.Get()
+													s := c.petScreenScale()
+													dotSize := core.Points(18) * s
+													left := core.Points(d.X)*petPhoneScreenW*s - dotSize/2
+													top := core.Points(d.Y)*petPhoneScreenH*s - dotSize/2
+													bg := core.RGBA(0xFFD700, 0.55)
+													border := core.RGBA(0xFFF4C2, 0.90)
+													if d.Gesture == petGesturePoke {
+														bg = core.RGBA(0xFF7A59, 0.62)
+														border = core.RGBA(0xFFD2C4, 0.95)
+													}
+													return core.Style{
+														Position:      core.Absolute,
+														Left:          core.Pt(left),
+														Top:           core.Pt(top),
+														Width:         core.Pt(dotSize),
+														Height:        core.Pt(dotSize),
+														ZIndex:        5,
+														CornerRadius:  dotSize / 2,
+														Background:    bg,
+														BorderWidth:   1.5,
+														BorderColor:   border,
+														ShadowColor:   core.RGBA(0xFFD700, 0.75),
+														ShadowRadius:  12,
+														PointerEvents: core.PointerEventsNone,
+													}
+												},
+											}
+										},
+									},
+
 									// Top dark-gold subtitle / reminder bubble pinned inside the top of the screen.
 									core.Show{
 										When: func() bool { return bubbleText.Get() != "" },
