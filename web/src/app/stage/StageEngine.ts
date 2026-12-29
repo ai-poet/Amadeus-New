@@ -343,6 +343,7 @@ export class StageEngine {
   private clipsMap: Record<string, ClipEntry>;
   private gazeConfig: GazeConfig | null;
   private activeClip: ActiveClipState | null = null;
+  private pendingClip: { seq: number; toExpression: string | null } | null = null;
   private clipCooldownUntil = new Map<string, number>();
   private clipSeq = 0;
   private clipListeners = new Set<(clipId: string | null, reason: 'start' | ClipEndReason) => void>();
@@ -771,6 +772,19 @@ export class StageEngine {
       candidates = this.resolveEmotionCandidates(emotion);
     }
     if (!candidates.length) return;
+
+    // 正在播放（或首帧加载中）的预制片段终点表情本身就是该情绪时，
+    // 不应被紧随其后的同目标 chat.setEmotion 立即打断（例如摸摸头同时触发 pet_react 与 happy）。
+    const activeToExpr = this.activeClip?.entry.to?.expression
+      ? resolveExpressionName(this.activeClip.entry.to.expression)
+      : null;
+    const pendingToExpr = this.pendingClip?.toExpression ?? null;
+    if (
+      (activeToExpr && candidates.includes(activeToExpr)) ||
+      (pendingToExpr && candidates.includes(pendingToExpr))
+    ) {
+      return;
+    }
 
     let target: string;
     // 当前表情已在候选组内：保持当前（不重掷），沿用原有短路与动作保护期逻辑
@@ -1564,14 +1578,20 @@ export class StageEngine {
     const seq = ++this.clipSeq;
     const firstFrameIdx = sequence[0];
     const firstUrl = this.clipAssetUrl(entry.frames[firstFrameIdx]);
+    this.pendingClip = {
+      seq,
+      toExpression: entry.to?.expression ? resolveExpressionName(entry.to.expression) : null,
+    };
 
     let firstTexture: Texture;
     try {
       firstTexture = await this.acquireClipTexture(firstUrl);
     } catch {
+      if (this.pendingClip?.seq === seq) this.pendingClip = null;
       return false;
     }
 
+    if (this.pendingClip?.seq === seq) this.pendingClip = null;
     if (this.destroyed || token !== this.version || seq !== this.clipSeq) {
       void this.releaseClipTexture(firstUrl);
       return false;
@@ -1644,6 +1664,7 @@ export class StageEngine {
   /** 立即停止当前播放中的帧片段并恢复静态立绘与被屏蔽的口型/眨眼/呼吸 */
   stopClip(): void {
     ++this.clipSeq;
+    this.pendingClip = null;
     if (!this.activeClip) return;
     this.cancelActiveClip('stopped', { restoreMouth: true, restoreBlink: true });
   }
@@ -1983,6 +2004,7 @@ export class StageEngine {
 
   async destroy(): Promise<void> {
     this.destroyed = true;
+    this.pendingClip = null;
     if (this.activeClip) {
       const c = this.activeClip;
       this.activeClip = null;

@@ -761,6 +761,23 @@ func (c *desktopPetController) TriggerGesture(gesture string) {
 	})
 }
 
+func (c *desktopPetController) activeSkinOnEngine() string {
+	if c == nil {
+		return "default"
+	}
+	skin := ""
+	if c.skinOverrideSig != nil {
+		skin = strings.TrimSpace(c.skinOverrideSig.GetUntracked())
+	}
+	if skin == "" && c.hub != nil {
+		skin = strings.TrimSpace(c.hub.Snapshot().Skin)
+	}
+	if skin != "christmas" {
+		return "default"
+	}
+	return skin
+}
+
 // triggerGestureOnEngine is TriggerGesture on the engine goroutine; returns
 // the picked line ("" for an unknown gesture).
 func (c *desktopPetController) triggerGestureOnEngine(gesture string) string {
@@ -784,6 +801,18 @@ func (c *desktopPetController) triggerGestureOnEngine(gesture string) string {
 	c.localEmotionSig.Set(expr)
 	c.localBubbleAt.Set(now)
 	c.bubbleExpireSig.Set(now.Add(petGestureBubbleDuration))
+	if c.hub != nil {
+		if clipID := petGestureClip(gesture); clipID != "" {
+			skin := c.activeSkinOnEngine()
+			if c.sprites != nil && !c.sprites.ClipFrame(skin, clipID, 0).Done {
+				c.hub.ApplyPatch(host.StageStatePayload{Clip: clipID})
+			}
+		} else if c.hub.Snapshot().Clip != "" {
+			// Non-clip gestures (e.g. poke) immediately restore layered sprite so
+			// the reaction expression is visible right away.
+			c.hub.ClearClip()
+		}
+	}
 	if c.emitEvent != nil {
 		c.emitEvent("pet.quickAction", map[string]any{
 			"action":  "gesture",

@@ -23,6 +23,9 @@ const (
 	// ResolveFrame maps emotion -> expression per skin; christmas gets xmas_*).
 	petGesturePetExpression  = "happy"
 	petGesturePokeExpression = "angry"
+
+	// Pre-rendered AI clip played by the desktop pet on 「摸摸她」(default skin).
+	petGesturePetClip = "pet_react"
 )
 
 // Built-in Kurisu-voiced gesture lines (3-5 per gesture, not user-editable).
@@ -60,6 +63,15 @@ func petGestureExpression(gesture string) string {
 	default:
 		return ""
 	}
+}
+
+// petGestureClip returns the pre-rendered clip id to play on the desktop pet
+// for a gesture, or "" when the gesture only swaps static expressions.
+func petGestureClip(gesture string) string {
+	if gesture == petGesturePet {
+		return petGesturePetClip
+	}
+	return ""
 }
 
 // pickPetGestureQuote randomly picks one line for gesture, avoiding lastText

@@ -1,6 +1,6 @@
 import { playSfx } from '@/app/services/audio/sfx';
 import type { Emotion } from '@/app/services/websocket/types';
-import { isSingingEmotion } from '@/app/stage';
+import { isSingingEmotion, prefersReducedMotion } from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
 import {
   pickPetTouchQuote,
@@ -11,8 +11,15 @@ import {
   type HandTrackingSample,
 } from '@/app/composables/useHandTracking';
 
+export const STAGE_PET_TOUCH_CLIP: Partial<Record<HandGesture, string>> = {
+  pet: 'pet_react',
+  stroke: 'pet_react',
+};
+
 export interface StageHandTouchEngine {
   playMotion: (action: string) => unknown;
+  playClip?: (id: string, opts?: { ignoreCooldown?: boolean; ignoreReducedMotion?: boolean }) => unknown;
+  isPlayingClip?: () => boolean;
   resetIdleTimer?: () => void;
 }
 
@@ -85,15 +92,50 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
     lastQuote[gesture] = text;
 
     const motion = STAGE_PET_TOUCH_MOTION[gesture];
+    const clipId = STAGE_PET_TOUCH_CLIP[gesture];
     const emotion = STAGE_PET_TOUCH_EMOTION[gesture];
     const sfx = STAGE_PET_TOUCH_SFX[gesture];
 
+    const curEmotion = opts.getEmotion();
+    const canPlayClip =
+      Boolean(clipId) &&
+      !opts.isSpeaking() &&
+      !isSingingEmotion(curEmotion) &&
+      !prefersReducedMotion();
+
     const engine = getEngine();
-    if (engine && typeof engine.playMotion === 'function') {
-      try {
-        void Promise.resolve(engine.playMotion(motion)).catch(() => {});
-      } catch {
-        // 引擎异常不影响气泡与表情反馈
+    if (engine) {
+      let clipAttempted = false;
+      if (canPlayClip && clipId && typeof engine.playClip === 'function') {
+        clipAttempted = true;
+        try {
+          if (!engine.isPlayingClip?.()) {
+            void Promise.resolve(engine.playClip(clipId))
+              .then((played) => {
+                if (
+                  played === false &&
+                  !engine.isPlayingClip?.() &&
+                  typeof engine.playMotion === 'function'
+                ) {
+                  void Promise.resolve(engine.playMotion(motion)).catch(() => {});
+                }
+              })
+              .catch(() => {
+                if (!engine.isPlayingClip?.() && typeof engine.playMotion === 'function') {
+                  void Promise.resolve(engine.playMotion(motion)).catch(() => {});
+                }
+              });
+          }
+        } catch {
+          clipAttempted = false;
+        }
+      }
+      if (!clipAttempted && typeof engine.playMotion === 'function') {
+        try {
+          void Promise.resolve(engine.playMotion(motion)).catch(() => {});
+        } catch {
+          // 引擎异常不影响气泡与表情反馈
+        }
       }
       try {
         engine.resetIdleTimer?.();
@@ -102,7 +144,6 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
       }
     }
 
-    const curEmotion = opts.getEmotion();
     if (!opts.isSpeaking() && !isSingingEmotion(curEmotion)) {
       if (restoreEmotion === null) {
         restoreEmotion = curEmotion;

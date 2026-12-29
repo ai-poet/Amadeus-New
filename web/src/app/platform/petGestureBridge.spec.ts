@@ -4,6 +4,7 @@ import { isMotionAction, MOTION_ACTIONS } from '@/app/stage/types';
 import { stageBus } from '@/app/stage/bus';
 import { onNsgoEvent } from './nsgo';
 import {
+  PET_GESTURE_CLIP,
   PET_GESTURE_MOTION,
   playPetGestureMotion,
   type PetQuickActionPayload,
@@ -86,5 +87,54 @@ describe('2-3 桌宠手势 pet.quickAction(gesture)', () => {
     // The real AppShell.vue carries the same branch.
     expect(appShell).toContain("ev.action === 'gesture'");
     expect(appShell).toContain('playPetGestureMotion(ev.gesture)');
+  });
+
+  it('pet 手势在支持 playClip 的引擎上优先播 pet_react 且不重复调 playMotion，poke 仍走 surprise', async () => {
+    expect(PET_GESTURE_CLIP.pet).toBe('pet_react');
+    const playClip = vi.fn(async () => true);
+    const playMotion = vi.fn(async () => '');
+    const engine = { playClip, playMotion, isPlayingClip: () => false } as unknown as NonNullable<
+      typeof stageBus.engine
+    >;
+    stageBus.engine = engine;
+
+    expect(playPetGestureMotion('pet')).toBe(true);
+    await Promise.resolve();
+    expect(playClip).toHaveBeenCalledTimes(1);
+    expect(playClip).toHaveBeenCalledWith('pet_react');
+    expect(playMotion).not.toHaveBeenCalled();
+
+    expect(playPetGestureMotion('poke')).toBe(true);
+    expect(playMotion).toHaveBeenCalledWith('surprise');
+    expect(playClip).toHaveBeenCalledTimes(1);
+  });
+
+  it('prefersReducedMotion 下 pet 手势不播 pet_react；playClip 返回 false 时回落 playMotion', async () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    const playClip = vi.fn(async () => true);
+    const playMotion = vi.fn(async () => '');
+    const engine = { playClip, playMotion, isPlayingClip: () => false } as unknown as NonNullable<
+      typeof stageBus.engine
+    >;
+
+    expect(playPetGestureMotion('pet', engine)).toBe(true);
+    expect(playClip).not.toHaveBeenCalled();
+    expect(playMotion).toHaveBeenCalledWith('cheer');
+
+    // 取消 reduced-motion，模拟 playClip 返回 false（例如冷却中或圣诞皮肤无片段）→ 优雅回落 playMotion
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
+    const playClipMiss = vi.fn(async () => false);
+    const playMotionFallback = vi.fn(async () => '');
+    expect(
+      playPetGestureMotion('pet', {
+        playClip: playClipMiss,
+        playMotion: playMotionFallback,
+        isPlayingClip: () => false,
+      }),
+    ).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(playClipMiss).toHaveBeenCalledWith('pet_react');
+    expect(playMotionFallback).toHaveBeenCalledWith('cheer');
   });
 });

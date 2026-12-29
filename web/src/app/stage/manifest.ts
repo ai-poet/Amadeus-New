@@ -53,7 +53,18 @@ function normalizeClipQa(raw: unknown): ClipQaMetrics | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const obj = raw as Record<string, unknown>;
   const out: ClipQaMetrics = {};
-  for (const key of ['iouStart', 'iouEnd', 'driftPct', 'faceSsim', 'alphaJitterPct'] as const) {
+  for (const key of [
+    'iouStart',
+    'iouEnd',
+    'driftPct',
+    'faceSsim',
+    'faceSsimStart',
+    'faceSsimEnd',
+    'alphaJitterPct',
+    'alphaAreaJitterPct',
+    'bytesTotal',
+    'nFrames',
+  ] as const) {
     const num = finiteNumber(obj[key]);
     if (num !== undefined) out[key] = num;
   }

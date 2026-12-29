@@ -156,11 +156,17 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 			}
 			clipEffectInited = true
 			lastHubClipSeq = snap.ClipSeq
-			if strings.TrimSpace(snap.Clip) == "" {
+			nextClip := strings.TrimSpace(snap.Clip)
+			if nextClip == "" {
 				stopClipPlayback()
 				return
 			}
-			startClipPlayback(skin, snap.Clip)
+			// Avoid restarting from frame 0 when the main window echoes stage.syncState
+			// right after TriggerGesture("pet") already started the same clip locally.
+			if clipPlaying && clipID == nextClip && clipSkin == skin && clipElapsed < 500*time.Millisecond {
+				return
+			}
+			startClipPlayback(skin, nextClip)
 		})
 	}
 
@@ -185,7 +191,11 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 						clipElapsed += petAnimTickInterval
 						fr := c.sprites.ClipFrame(clipSkin, clipID, clipElapsed)
 						if fr.Done || fr.Image.Empty() {
+							finishedID := clipID
 							stopClipPlayback()
+							if c.hub != nil && finishedID != "" && c.hub.Snapshot().Clip == finishedID {
+								c.hub.ClearClip()
+							}
 						} else if fr.FrameIndex != clipLastFrameIdx {
 							clipLastFrameIdx = fr.FrameIndex
 							clipImage = fr.Image

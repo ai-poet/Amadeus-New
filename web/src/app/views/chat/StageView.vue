@@ -89,6 +89,7 @@ import {
 } from './stageGuest';
 import { createStageFocusVisualHandler } from './stageFocus';
 import { createStageHandTouchHandler } from './stageHandTouch';
+import { createStageWakeUpController } from './stageWakeUp';
 import {
   createScreenWatchSession,
   createStageScreenPlayVisualHandler,
@@ -553,6 +554,14 @@ const handTouchHandler = createStageHandTouchHandler({
   },
 });
 
+// P1 试点：页面隐藏/主窗最小化 ≥5 分钟后恢复可见时播一次「她醒来」片段（wake_up）
+const wakeUpController = createStageWakeUpController({
+  getEngine: () => stageBus.engine ?? stageEngine,
+  getEmotion: () => chat.emotion,
+  isSpeaking: () => chat.speaking,
+  isRecording: () => chat.recording,
+});
+
 const showHandCursor = computed(
   () =>
     handTracking.enabled.value &&
@@ -970,6 +979,7 @@ onMounted(async () => {
   offHandGesture = handTracking.onStageGesture((sample) => {
     handTouchHandler.trigger(sample);
   });
+  wakeUpController.attach();
 
   if (!focus.hydrated) {
     focus.hydrate();
@@ -1018,6 +1028,7 @@ onBeforeUnmount(() => {
   offHandGesture?.();
   offHandGesture = null;
   handTouchHandler.dispose();
+  wakeUpController.dispose();
   offFocusTransition?.();
   offFocusTransition = null;
   focusVisualHandler.dispose();

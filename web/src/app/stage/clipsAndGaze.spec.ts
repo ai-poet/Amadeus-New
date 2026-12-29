@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -186,13 +186,46 @@ afterEach(() => {
 });
 
 describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
-  it('默认与圣诞两份现网 manifest 无素材时 clips 为空、gaze 缺省且正常归一化', () => {
+  it('默认 manifest 已接入 wake_up / pet_react 且全部帧文件存在有效，圣诞 manifest clips 为空、gaze 缺省', () => {
     const def = normalizeSpriteManifest(baseManifest, '/sprites');
     const xmas = normalizeSpriteManifest(christmasManifest, '/sprites/christmas');
-    expect(def.clips).toEqual({});
+
+    expect(Object.keys(def.clips ?? {}).sort()).toEqual(['pet_react', 'wake_up']);
     expect(def.gaze).toBeUndefined();
     expect(xmas.clips).toEqual({});
     expect(xmas.gaze).toBeUndefined();
+
+    const spritesRoot = fileURLToPath(new URL('../../../public/sprites', import.meta.url));
+    const checkRes = checkManifestFile(path.join(spritesRoot, 'manifest.json'));
+    expect(checkRes.ok, checkRes.errors.join('\n')).toBe(true);
+    expect(checkRes.stats.clips).toBe(2);
+
+    for (const [clipId, expectedFrom, expectedTo] of [
+      ['wake_up', 'eyes_closed', 'normal'],
+      ['pet_react', 'normal', 'happy'],
+    ] as const) {
+      const clip = def.clips?.[clipId];
+      expect(clip).toBeDefined();
+      expect(clip?.kind).toBe('frames');
+      expect(clip?.fps).toBe(12);
+      expect(clip?.loop).toBe(false);
+      expect(clip?.packWidth).toBe(512);
+      expect(clip?.from?.expression).toBe(expectedFrom);
+      expect(clip?.to?.expression).toBe(expectedTo);
+      expect(clip?.cooldownMs).toBe(20000);
+      expect(clip?.frames).toHaveLength(24);
+
+      let totalBytes = 0;
+      for (const rel of clip?.frames ?? []) {
+        expect(rel.startsWith(`clips/${clipId}/`)).toBe(true);
+        const abs = path.join(spritesRoot, rel);
+        expect(existsSync(abs), `缺少帧文件: ${rel}`).toBe(true);
+        const buf = readFileSync(abs);
+        totalBytes += buf.length;
+        expect(readWebpDimensions(buf)).toMatchObject({ width: 512, height: 512 });
+      }
+      expect(totalBytes).toBeLessThanOrEqual(MAX_CLIP_BYTES);
+    }
   });
 
   it('同时兼容读取 transitions 与 clips，同名时 clips 优先，显式 suppress:[] 保留为空数组', () => {
@@ -229,7 +262,8 @@ describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
 
 describe('StageEngine 帧片段播放器（playClip / stopClip / isPlayingClip）', () => {
   it('无 clips/gaze 配置时 playClip / setGaze 静默返回 false，行为与现在完全一致', async () => {
-    const engine = new StageEngine({ manifest: baseManifest, baseUrl: '/sprites' });
+    const emptyManifest: SpriteManifest = { ...structuredClone(baseManifest), clips: {} };
+    const engine = new StageEngine({ manifest: emptyManifest, baseUrl: '/sprites' });
     await engine.setExpression('normal');
     const loadsBefore = vi.mocked(Assets.load).mock.calls.length;
 
@@ -240,6 +274,33 @@ describe('StageEngine 帧片段播放器（playClip / stopClip / isPlayingClip�
     expect(engine.isPlayingClip()).toBe(false);
     expect(engine.currentExpression).toBe('normal');
     expect(vi.mocked(Assets.load).mock.calls.length).toBe(loadsBefore);
+
+    await engine.destroy();
+  });
+
+  it('播放或首帧加载 pet_react（to=happy）期间，同目标 applyEmotion(happy) 不打断片段，异目标情绪正常打断', async () => {
+    const engine = new StageEngine({ manifest: baseManifest, baseUrl: '/sprites' });
+    await engine.setExpression('normal');
+
+    const deferred = pixiMock.deferLoad('/sprites/clips/pet_react/f00.webp');
+    const playPromise = engine.playClip('pet_react', { ignoreCooldown: true });
+    await deferred.requested;
+
+    // 首帧加载期间收到同目标 happy 情绪（例如 stageHandTouch 同步调用 chat.setEmotion('happy')）不作废片段
+    await engine.applyEmotion('happy');
+    deferred.resolve();
+    expect(await playPromise).toBe(true);
+    expect(engine.isPlayingClip()).toBe(true);
+    expect(engine.currentClip).toBe('pet_react');
+
+    // 播放期间再次收到 happy 情绪同样不打断
+    await engine.applyEmotion('happy');
+    expect(engine.isPlayingClip()).toBe(true);
+
+    // 切换到不同目标情绪 sad 时仍正常打断片段
+    await engine.applyEmotion('sad');
+    expect(engine.isPlayingClip()).toBe(false);
+    expect(engine.currentExpression).toBe('sad');
 
     await engine.destroy();
   });

@@ -15,6 +15,7 @@ describe('E2 舞台摄像头摸立绘（StageView 集成与触发映射）', () 
 
   afterEach(() => {
     stageBus.engine = null;
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
@@ -138,5 +139,65 @@ describe('E2 舞台摄像头摸立绘（StageView 集成与触发映射）', () 
   it('AppShell 挂载单摄像头协调器并在路由变化时同步给 useHandTracking（含桌宠转发）', () => {
     expect(appShellSfc).toContain('attachHandTrackingCoordinator');
     expect(appShellSfc).toContain('setHandTrackingRoute');
+  });
+
+  it('pet 手势在支持 playClip 的引擎上优先调 playClip(pet_react) 且不重复调 playMotion，prefersReducedMotion 不播', async () => {
+    const playClip = vi.fn(async () => true);
+    const playMotion = vi.fn(async () => '');
+    const resetIdleTimer = vi.fn();
+    stageBus.engine = {
+      playClip,
+      playMotion,
+      isPlayingClip: () => false,
+      resetIdleTimer,
+    } as unknown as NonNullable<typeof stageBus.engine>;
+
+    let emotion: Emotion = 'neutral';
+    const handler = createStageHandTouchHandler({
+      getEmotion: () => emotion,
+      setEmotion: (e) => { emotion = e; },
+      isSpeaking: () => false,
+      isRecording: () => false,
+      onSubtitle: () => {},
+      playAudio: vi.fn(),
+      random: () => 0,
+    });
+
+    handler.trigger({ gesture: 'pet', x: 0.5, y: 0.62 });
+    await Promise.resolve();
+    expect(playClip).toHaveBeenCalledTimes(1);
+    expect(playClip).toHaveBeenCalledWith('pet_react');
+    expect(playMotion).not.toHaveBeenCalled();
+    expect(resetIdleTimer).toHaveBeenCalledTimes(1);
+
+    // poke 仍走 surprise，不播 pet_react
+    handler.trigger({ gesture: 'poke', x: 0.5, y: 0.55 });
+    expect(playMotion).toHaveBeenCalledWith('surprise');
+    expect(playClip).toHaveBeenCalledTimes(1);
+
+    // prefersReducedMotion 时不调 playClip
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    playClip.mockClear();
+    playMotion.mockClear();
+    handler.trigger({ gesture: 'pet', x: 0.5, y: 0.62 });
+    expect(playClip).not.toHaveBeenCalled();
+    expect(playMotion).toHaveBeenCalledWith('cheer');
+
+    // 非 reduced-motion 且 playClip 返回 false（如冷却/无素材）时回落 playMotion
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
+    const playClipFalse = vi.fn(async () => false);
+    const playMotionFb = vi.fn(async () => '');
+    stageBus.engine = {
+      playClip: playClipFalse,
+      playMotion: playMotionFb,
+      isPlayingClip: () => false,
+    } as unknown as NonNullable<typeof stageBus.engine>;
+    handler.trigger({ gesture: 'pet', x: 0.5, y: 0.62 });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(playClipFalse).toHaveBeenCalledWith('pet_react');
+    expect(playMotionFb).toHaveBeenCalledWith('cheer');
+
+    handler.dispose();
   });
 });

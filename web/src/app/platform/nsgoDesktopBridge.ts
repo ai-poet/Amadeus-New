@@ -1,5 +1,6 @@
 import { ref } from 'vue';
 import { stageBus } from '@/app/stage/bus';
+import { prefersReducedMotion } from '@/app/stage/singingFx';
 import { fetchPickedAsFile } from './filePicker';
 import {
   isNsgoHost,
@@ -27,17 +28,59 @@ export const PET_GESTURE_MOTION: Record<string, 'cheer' | 'surprise'> = {
   poke: 'surprise',
 };
 
+/** 桌宠手势优先播放的 AI 预制动画片段（不可用或 reduced-motion 时优雅回落到 playMotion）。 */
+export const PET_GESTURE_CLIP: Record<string, string> = {
+  pet: 'pet_react',
+};
+
+export interface PetGestureStageEngine {
+  playMotion: (action: string) => unknown;
+  playClip?: (id: string, opts?: { ignoreCooldown?: boolean; ignoreReducedMotion?: boolean }) => unknown;
+  isPlayingClip?: () => boolean;
+}
+
 /**
- * 把桌宠手势事件落到舞台引擎：只在舞台引擎已挂载时调 playMotion；
- * 主窗没开 / 舞台没挂 / 动作不存在一律静默忽略，绝不抛错影响桌宠本身。
- * 返回是否真的调用了 playMotion（便于测试断言）。
+ * 把桌宠手势事件落到舞台引擎：
+ * - 「摸摸她」（pet）在非 prefers-reduced-motion 且引擎支持 playClip 时优先播 `pet_react`
+ *   （避免与 playMotion 重复触发；片段不可用或冷却中返回 false 时回落到 playMotion('cheer')）
+ * - 其它手势或不支持 playClip 时直接调 playMotion
+ * - 主窗没开 / 舞台没挂 / 动作不存在一律静默忽略，绝不抛错影响桌宠本身
+ * 返回是否真的触发了动作/片段（便于测试断言）。
  */
 export function playPetGestureMotion(
   gesture: string | undefined,
-  engine: { playMotion: (action: string) => unknown } | null | undefined = stageBus.engine,
+  engine: PetGestureStageEngine | null | undefined = stageBus.engine,
 ): boolean {
   const action = gesture ? PET_GESTURE_MOTION[gesture] : undefined;
-  if (!action || !engine || typeof engine.playMotion !== 'function') return false;
+  if (!action || !engine) return false;
+
+  const clipId = gesture ? PET_GESTURE_CLIP[gesture] : undefined;
+  if (clipId && typeof engine.playClip === 'function' && !prefersReducedMotion()) {
+    try {
+      if (engine.isPlayingClip?.()) return true;
+      const res = engine.playClip(clipId);
+      void Promise.resolve(res)
+        .then((played) => {
+          if (
+            played === false &&
+            !engine.isPlayingClip?.() &&
+            typeof engine.playMotion === 'function'
+          ) {
+            void Promise.resolve(engine.playMotion(action)).catch(() => {});
+          }
+        })
+        .catch(() => {
+          if (!engine.isPlayingClip?.() && typeof engine.playMotion === 'function') {
+            void Promise.resolve(engine.playMotion(action)).catch(() => {});
+          }
+        });
+      return true;
+    } catch {
+      // playClip 同步抛错时继续尝试回落到 playMotion
+    }
+  }
+
+  if (typeof engine.playMotion !== 'function') return false;
   try {
     void Promise.resolve(engine.playMotion(action)).catch(() => {});
     return true;

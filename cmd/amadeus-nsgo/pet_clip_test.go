@@ -14,6 +14,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/ai-poet/amadeus-system-new/core/host"
+	"github.com/ai-poet/amadeus-system-new/web"
 )
 
 func makeFakePetClipWebP(tag byte) []byte {
@@ -284,5 +285,117 @@ func TestPetClipOverlaySwitchesFramesAndRestoresLayered(t *testing.T) {
 	app.Find("id:pet-layered-sprite")
 	if len(app.Query("id:pet-clip-layer")) != 0 {
 		t.Fatal("pet-clip-layer should unmount on clip=none")
+	}
+}
+
+func TestPetTriggerGesturePetPlaysPetReactClipAndRestoresLayered(t *testing.T) {
+	webFS, err := web.Dist()
+	if err != nil {
+		t.Fatalf("web.Dist: %v", err)
+	}
+
+	// Embedded web/dist manifest must expose both wake_up and pet_react with 24 frames each.
+	lib := newPetSpriteLibrary(webFS)
+	for _, clipID := range []string{"wake_up", "pet_react"} {
+		f0 := lib.ClipFrame("default", clipID, 0)
+		if f0.Done || f0.Image.Empty() || f0.Total != 24 {
+			t.Fatalf("embedded clip %q frame 0 invalid: done=%v empty=%v total=%d",
+				clipID, f0.Done, f0.Image.Empty(), f0.Total)
+		}
+		fLast := lib.ClipFrame("default", clipID, 1950*time.Millisecond)
+		if fLast.Done || fLast.Image.Empty() || fLast.FrameIndex != 23 {
+			t.Fatalf("embedded clip %q last frame invalid: done=%v idx=%d", clipID, fLast.Done, fLast.FrameIndex)
+		}
+		if fEnd := lib.ClipFrame("default", clipID, 2050*time.Millisecond); !fEnd.Done {
+			t.Fatalf("embedded clip %q expected Done at 2050ms", clipID)
+		}
+	}
+
+	var hub *StageStateHub
+	var ctrl *desktopPetController
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		hub = newStageStateHub(cx)
+		ctrl = newDesktopPetController(cx, webFS, hub, func() {}, func(string) {}, func(string, any) {})
+		return ctrl.renderPetContent(cx)
+	}, petTestEnv(), nsgotest.Size(petTestWindowWidth, petTestWindowHeight))
+
+	// Starts in layered sprite state.
+	app.Find("id:pet-layered-sprite")
+
+	// TriggerGesture("pet") plays pet_react on the desktop pet.
+	ctrl.TriggerGesture(petGesturePet)
+	app.Advance(20 * time.Millisecond)
+
+	if snap := hub.Snapshot(); snap.Clip != petGesturePetClip {
+		t.Fatalf("hub clip after TriggerGesture(pet) = %q, want %q", snap.Clip, petGesturePetClip)
+	}
+	clipNode0 := app.Find("id:pet-clip-layer")
+	if len(app.Query("id:pet-layered-sprite")) != 0 {
+		t.Fatal("pet-layered-sprite should hide while pet_react plays")
+	}
+	frame0Bytes := append([]byte(nil), clipNode0.Image.Source.Data...)
+
+	frameIdxOf := func(data []byte) int {
+		for i := 0; i < 24; i++ {
+			fr := lib.ClipFrame("default", petGesturePetClip, time.Duration(i*84)*time.Millisecond)
+			if bytes.Equal(fr.Image.Data, data) {
+				return fr.FrameIndex
+			}
+		}
+		return -1
+	}
+	if frameIdxOf(frame0Bytes) != 0 {
+		t.Fatalf("initial pet_react frame = %d, want 0", frameIdxOf(frame0Bytes))
+	}
+
+	// Advance ~170ms: frame advances past 0, and a quick main-window echo
+	// of stage.syncState({clip:"pet_react"}) within 500ms must NOT reset playback to frame 0.
+	app.Advance(170 * time.Millisecond)
+	clipNodeMid := app.Find("id:pet-clip-layer")
+	midIdx := frameIdxOf(clipNodeMid.Image.Source.Data)
+	if midIdx < 1 {
+		t.Fatalf("pet_react frame should have advanced after 170ms, got %d", midIdx)
+	}
+	hub.ApplyPatch(host.StageStatePayload{Clip: petGesturePetClip})
+	app.Advance(10 * time.Millisecond)
+	clipNodeAfterEcho := app.Find("id:pet-clip-layer")
+	afterEchoIdx := frameIdxOf(clipNodeAfterEcho.Image.Source.Data)
+	if afterEchoIdx < midIdx {
+		t.Fatalf("echoed pet_react sync within 500ms reset playback: mid=%d afterEcho=%d", midIdx, afterEchoIdx)
+	}
+
+	// Advance past the 2.0s clip duration (48 display-aligned 42ms ticks ~= 2.4s)
+	// -> restores layered sprite and clears hub.Clip.
+	app.Advance(2500 * time.Millisecond)
+	app.Find("id:pet-layered-sprite")
+	if len(app.Query("id:pet-clip-layer")) != 0 {
+		t.Fatal("pet-clip-layer should unmount after pet_react finishes")
+	}
+	if snap := hub.Snapshot(); snap.Clip != "" {
+		t.Fatalf("hub clip should clear after pet_react finishes, got %q", snap.Clip)
+	}
+
+	// TriggerGesture("poke") while pet_react is playing immediately cancels the clip.
+	ctrl.TriggerGesture(petGesturePet)
+	app.Advance(20 * time.Millisecond)
+	app.Find("id:pet-clip-layer")
+
+	ctrl.TriggerGesture(petGesturePoke)
+	app.Advance(20 * time.Millisecond)
+	app.Find("id:pet-layered-sprite")
+	if len(app.Query("id:pet-clip-layer")) != 0 {
+		t.Fatal("TriggerGesture(poke) should clear pet_react and restore layered sprite")
+	}
+
+	// Christmas skin has no pet_react clip: TriggerGesture("pet") stays on layered sprite.
+	app.Post(func() {
+		ctrl.skinOverrideSig.Set("christmas")
+	})
+	app.Advance(10 * time.Millisecond)
+	ctrl.TriggerGesture(petGesturePet)
+	app.Advance(20 * time.Millisecond)
+	app.Find("id:pet-layered-sprite")
+	if len(app.Query("id:pet-clip-layer")) != 0 {
+		t.Fatal("christmas skin should not mount pet-clip-layer when no pet_react clip exists")
 	}
 }

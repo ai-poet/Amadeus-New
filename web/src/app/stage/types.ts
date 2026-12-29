@@ -16,7 +16,12 @@ export interface ClipQaMetrics {
   iouEnd?: number;
   driftPct?: number;
   faceSsim?: number;
+  faceSsimStart?: number;
+  faceSsimEnd?: number;
   alphaJitterPct?: number;
+  alphaAreaJitterPct?: number;
+  bytesTotal?: number;
+  nFrames?: number;
 }
 
 /** AI 预制帧动画片段（或历史 transitions 条目） */
