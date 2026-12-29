@@ -46,7 +46,7 @@ func TestPetChatToggleButtonSwitchesStates(t *testing.T) {
 			mu.Unlock()
 		}, func(string) {}, func(string, any) {})
 		return ctrl.renderPetContent(cx)
-	}, petTestEnv(), nsgotest.Size(260, 356))
+	}, petTestEnv(), nsgotest.Size(petTestWindowWidth, petTestWindowHeight))
 
 	// Runtime booted (as in a real launch): the chat page URL becomes known.
 	ctrl.cx.Post(func() { ctrl.setChatPageURL("http://127.0.0.1:39200") })

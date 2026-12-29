@@ -23,11 +23,18 @@ var petIdleQuips = []string{
 }
 
 const (
-	petBaseWidth      = core.Points(260)
-	petBaseHeight     = core.Points(356)
-	petSpriteWidth    = core.Points(236)
-	petSpriteHeight   = core.Points(236)
+	// 整窗尺寸 = 手机本体 + 右侧 34pt 切换列；pet-layer 内容层恰好是手机逻辑尺寸
+	// 300×520 / 380×520（见 petScaledWindowSize 与 pet_phone.go 的几何常量）。
+	petBaseWidth  = petPhoneWidth + petSwitchWidth
+	petBaseHeight = petPhoneHeight
+	// Sprite 渲染尺寸（逻辑 1x）：铺满手机屏幕内宽（268 减去左右各 4 内边距）。
+	petSpriteWidth    = petPhoneScreenW - 8
+	petSpriteHeight   = petSpriteWidth
 	petBubbleDuration = 6 * time.Second
+
+	// 对话态整窗尺寸：加宽手机 380 + 右侧 34pt 切换列。
+	petChatWidth  = petChatPhoneWidth + petSwitchWidth
+	petChatHeight = petChatPhoneHeight
 )
 
 // petSwitchWidth is the width of the right-hand 立绘态↔对话态 switch column.
@@ -315,379 +322,425 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 	spriteState := core.Show{
 		When: func() bool { return !c.chatOpenSig.Get() },
 		Then: func(*core.Scope) core.Node {
+			frameNodes := phoneFrameNodes(
+				"pet-phone-frame",
+				phoneFrameSource,
+				petPhoneWidth, petPhoneHeight,
+				petPhoneScreenX, petPhoneScreenY, petPhoneScreenW, petPhoneScreenH,
+				c.petScreenScale,
+				true,
+				openContextMenu,
+			)
 			return core.View{
 				TestID: "pet-sprite-state",
 				Style: core.Style{
-					Position:       core.Relative,
-					Width:          core.Pct(100),
-					Height:         core.Pct(100),
-					Direction:      core.Column,
-					AlignItems:     core.AlignCenter,
-					JustifyContent: core.JustifyEnd,
-					// pet-layer 已在右侧独立排布 chatSwitchNode，不再重复预留 petSwitchWidth，
-					// 避免立绘和底部快捷输入栏被挤偏或裁剪。
-					Padding: core.Edges{Top: 8, Right: 4, Bottom: 8, Left: 6},
-					Gap:     6,
+					Position: core.Relative,
+					Width:    core.Pct(100),
+					Height:   core.Pct(100),
 				},
 				Children: []core.Node{
-					// Top dark-gold subtitle / reminder bubble (auto-fades after 6s).
-					core.Show{
-						When: func() bool { return bubbleText.Get() != "" },
-						Then: func(*core.Scope) core.Node {
-							return core.View{
-								TestID: "pet-bubble",
-								Desktop: core.DesktopViewProps{
-									WindowDrag: core.WindowDragOff,
-								},
-								OnPress: func(core.PressEvent) {
-									if c.showMain != nil {
-										c.showMain()
-									}
-								},
-								StyleFunc: func() core.Style {
-									scale := float32(1.0)
-									if c.scaleSig != nil {
-										scale = normalizePetScale(c.scaleSig.Get())
-									}
-									maxW := core.Points(math.Round(float64(float32(petSpriteWidth) * scale)))
-									if maxW < 148 {
-										maxW = 148
-									}
-									return core.Style{
-										MaxWidth:     core.Pt(maxW),
-										Direction:    core.Row,
-										AlignItems:   core.AlignStart,
-										Gap:          7,
-										Padding:      core.Symmetric(8, 12),
-										Background:   core.RGBA(0x14111B, 0.94),
-										BorderWidth:  1,
-										BorderColor:  core.RGBA(0xFFD700, 0.50),
-										CornerRadius: 12,
-										ShadowColor:  core.RGBA(0x000000, 0.58),
-										ShadowRadius: 12,
-									}
-								},
-								Children: []core.Node{
-									core.View{
-										Style: core.Style{
-											Width:        core.Pt(3),
-											Height:       core.Pt(14),
-											Margin:       core.Edges{Top: 2},
-											CornerRadius: 2,
-											Background:   core.RGB(0xFFD700),
-										},
-									},
-									core.Text{
-										TestID:      "pet-bubble-text",
-										ContentFunc: bubbleText.Get,
-										MaxLines:    3,
-										Style: core.Style{
-											FlexShrink:   core.Shrink(1),
-											Color:        core.RGB(0xF6F0E2),
-											FontSize:     12,
-											LineHeight:   17,
-											TextOverflow: core.EllipsizeTail,
-										},
-									},
-								},
-							}
-						},
-					},
-
-					// Layered WebP character silhouette with pixel alpha hit-testing,
-					// borderless WindowDrag, hover reaction, tap-to-toggle capsule, and native right-click menu.
 					core.View{
-						TestID: "pet-sprite-stage",
-						Desktop: core.DesktopViewProps{
-							WindowDrag: core.WindowDragOn,
+						TestID: "pet-phone",
+						Style: core.Style{
+							Position: core.Relative,
+							Width:    core.Pct(100),
+							Height:   core.Pct(100),
 						},
-						OnMouseEnter:  func(core.MouseEvent) { hovered.Set(true) },
-						OnMouseLeave:  func(core.MouseEvent) { hovered.Set(false) },
-						OnContextMenu: openContextMenu,
-						OnPress: func(ev core.PressEvent) {
-							if ev.Clicks >= 2 {
-								if c.showMain != nil {
-									c.showMain()
-								}
-								return
-							}
-							next := !c.quickInputSig.GetUntracked()
-							c.quickInputSig.Set(next)
-							if !next && bubbleText.GetUntracked() == "" {
-								c.showLocalBubble(petIdleQuips[rand.IntN(len(petIdleQuips))], 4*time.Second)
-							}
-						},
-						StyleFunc: func() core.Style {
-							scale := float32(1.0)
-							if c.scaleSig != nil {
-								scale = normalizePetScale(c.scaleSig.Get())
-							}
-							sw := core.Points(math.Round(float64(float32(petSpriteWidth) * scale)))
-							sh := core.Points(math.Round(float64(float32(petSpriteHeight) * scale)))
-							return core.Style{
-								Position: core.Relative,
-								Width:    core.Pt(sw),
-								Height:   core.Pt(sh),
-								Transform: core.Transform{
-									TranslateY: breathY.Get(),
-								},
-							}
-						},
-						Children: []core.Node{
-							spriteLayer(func() core.ImageSource { return activeFrame.Get().Underlay }, nil),
-							spriteLayer(func() core.ImageSource { return activeFrame.Get().Body }, nil),
-							spriteLayer(func() core.ImageSource { return activeFrame.Get().Head }, nil),
-							spriteLayer(
-								func() core.ImageSource { return activeFrame.Get().Mouth },
-								func() core.Transform {
-									fr := activeFrame.Get()
-									if fr.MouthOffsetX == 0 && fr.MouthOffsetY == 0 {
-										return core.Transform{}
+						Children: append([]core.Node{
+							// 1) 屏幕内容层：按手机屏幕开窗裁剪；立绘、气泡、hover 提示、
+							//    快捷输入胶囊都包在屏幕里，四角由外框遮住。
+							core.View{
+								TestID: "pet-phone-screen",
+								StyleFunc: func() core.Style {
+									s := c.petScreenScale()
+									return core.Style{
+										Position:       core.Absolute,
+										Left:           core.Pt(petPhoneScreenX * s),
+										Top:            core.Pt(petPhoneScreenY * s),
+										Width:          core.Pt(petPhoneScreenW * s),
+										Height:         core.Pt(petPhoneScreenH * s),
+										CornerRadius:   petPhoneScreenRadius * s,
+										Overflow:       core.Hidden,
+										Direction:      core.Column,
+										AlignItems:     core.AlignCenter,
+										JustifyContent: core.JustifyEnd,
+										Padding: core.Edges{
+											Top:    6 * s,
+											Right:  4 * s,
+											Bottom: 8 * s,
+											Left:   4 * s,
+										},
+										Gap: 4,
 									}
-									scale := float32(1.0)
-									if c.scaleSig != nil {
-										scale = normalizePetScale(c.scaleSig.Get())
-									}
-									return core.Transform{
-										TranslateX: core.Points(fr.MouthOffsetX * float32(petSpriteWidth) * scale),
-										TranslateY: core.Points(fr.MouthOffsetY * float32(petSpriteHeight) * scale),
-									}
-								},
-							),
-						},
-					},
-
-					// Subtle hover discovery hint pinned cleanly at bottom when capsule is closed.
-					core.Show{
-						When: func() bool { return hovered.Get() && !c.quickInputSig.Get() },
-						Then: func(*core.Scope) core.Node {
-							return core.View{
-								TestID: "pet-hover-hint",
-								Desktop: core.DesktopViewProps{
-									WindowDrag: core.WindowDragOff,
-								},
-								OnPress: func(core.PressEvent) {
-									c.quickInputSig.Set(true)
-								},
-								Style: core.Style{
-									Position:     core.Absolute,
-									Bottom:       core.Pt(6),
-									Padding:      core.Symmetric(4, 11),
-									Background:   core.RGBA(0x13101A, 0.88),
-									BorderWidth:  1,
-									BorderColor:  core.RGBA(0xFFD700, 0.38),
-									CornerRadius: 11,
-									ShadowColor:  core.RGBA(0x000000, 0.55),
-									ShadowRadius: 8,
 								},
 								Children: []core.Node{
-									core.Text{
-										Content: "点我快捷输入 · 右键更多",
-										Style: core.Style{
-											Color:    core.RGBA(0xEAE2CF, 0.92),
-											FontSize: 10,
+									// Top dark-gold subtitle / reminder bubble pinned inside the top of the screen.
+									core.Show{
+										When: func() bool { return bubbleText.Get() != "" },
+										Then: func(*core.Scope) core.Node {
+											return core.View{
+												TestID: "pet-bubble",
+												Desktop: core.DesktopViewProps{
+													WindowDrag: core.WindowDragOff,
+												},
+												OnPress: func(core.PressEvent) {
+													if c.showMain != nil {
+														c.showMain()
+													}
+												},
+												StyleFunc: func() core.Style {
+													s := c.petScreenScale()
+													maxW := core.Points(math.Round(float64(petPhoneScreenW-12) * float64(s)))
+													if maxW < 80 {
+														maxW = 80
+													}
+													return core.Style{
+														Position:     core.Absolute,
+														Top:          core.Pt(6 * s),
+														Left:         core.Pt(6 * s),
+														Right:        core.Pt(6 * s),
+														ZIndex:       2,
+														MaxWidth:     core.Pt(maxW),
+														Direction:    core.Row,
+														AlignItems:   core.AlignStart,
+														Gap:          7,
+														Padding:      core.Symmetric(8, 12),
+														Background:   core.RGBA(0x14111B, 0.94),
+														BorderWidth:  1,
+														BorderColor:  core.RGBA(0xFFD700, 0.50),
+														CornerRadius: 12,
+														ShadowColor:  core.RGBA(0x000000, 0.58),
+														ShadowRadius: 12,
+													}
+												},
+												Children: []core.Node{
+													core.View{
+														Style: core.Style{
+															Width:        core.Pt(3),
+															Height:       core.Pt(14),
+															Margin:       core.Edges{Top: 2},
+															CornerRadius: 2,
+															Background:   core.RGB(0xFFD700),
+														},
+													},
+													core.Text{
+														TestID:      "pet-bubble-text",
+														ContentFunc: bubbleText.Get,
+														MaxLines:    3,
+														Style: core.Style{
+															FlexShrink:   core.Shrink(1),
+															Color:        core.RGB(0xF6F0E2),
+															FontSize:     12,
+															LineHeight:   17,
+															TextOverflow: core.EllipsizeTail,
+														},
+													},
+												},
+											}
 										},
 									},
-								},
-							}
-						},
-					},
 
-					// Bottom mini quick-voice / quick-text input capsule:
-					// anchored absolutely at the bottom edge so toggling never jumps Kurisu vertically
-					// and the bar always spans the clean available width without clipping.
-					core.Show{
-						When: c.quickInputSig.Get,
-						Then: func(*core.Scope) core.Node {
-							return core.View{
-								TestID: "pet-quick-capsule",
-								Desktop: core.DesktopViewProps{
-									WindowDrag: core.WindowDragOff,
-								},
-								Style: core.Style{
-									Position:     core.Absolute,
-									Left:         core.Pt(4),
-									Right:        core.Pt(4),
-									Bottom:       core.Pt(4),
-									Height:       core.Pt(40),
-									Direction:    core.Row,
-									AlignItems:   core.AlignCenter,
-									Gap:          5,
-									Padding:      core.Symmetric(4, 6),
-									Background:   core.RGBA(0x13101A, 0.96),
-									BorderWidth:  1,
-									BorderColor:  core.RGBA(0xFFD700, 0.62),
-									CornerRadius: 20,
-									ShadowColor:  core.RGBA(0x000000, 0.68),
-									ShadowRadius: 14,
-								},
-								Children: []core.Node{
-									// Left: one-tap voice listen toggle
+									// Layered WebP character silhouette with pixel alpha hit-testing,
+									// borderless WindowDrag, hover reaction, tap-to-toggle capsule, and native right-click menu.
+									// It fills the phone screen width and sits at the bottom of the screen.
 									core.View{
-										TestID: "pet-voice-btn",
+										TestID: "pet-sprite-stage",
 										Desktop: core.DesktopViewProps{
-											WindowDrag: core.WindowDragOff,
+											WindowDrag: core.WindowDragOn,
 										},
-										OnPress: func(core.PressEvent) {
-											if c.emitEvent != nil {
-												c.emitEvent("pet.quickAction", map[string]any{"action": "toggleListen"})
+										OnMouseEnter:  func(core.MouseEvent) { hovered.Set(true) },
+										OnMouseLeave:  func(core.MouseEvent) { hovered.Set(false) },
+										OnContextMenu: openContextMenu,
+										OnPress: func(ev core.PressEvent) {
+											if ev.Clicks >= 2 {
+												if c.showMain != nil {
+													c.showMain()
+												}
+												return
+											}
+											next := !c.quickInputSig.GetUntracked()
+											c.quickInputSig.Set(next)
+											if !next && bubbleText.GetUntracked() == "" {
+												c.showLocalBubble(petIdleQuips[rand.IntN(len(petIdleQuips))], 4*time.Second)
 											}
 										},
 										StyleFunc: func() core.Style {
-											rec := isRecording()
-											bg := core.RGBA(0xFFD700, 0.14)
-											border := core.RGBA(0xFFD700, 0.50)
-											if rec {
-												bg = core.RGB(0xDC143C)
-												border = core.RGB(0xFF6B81)
-											}
+											side := petSpriteRenderSize(c.petScreenScale())
 											return core.Style{
-												Width:          core.Pt(28),
-												Height:         core.Pt(28),
-												FlexShrink:     core.Shrink(0),
-												CornerRadius:   14,
-												Background:     bg,
-												BorderWidth:    1,
-												BorderColor:    border,
-												AlignItems:     core.AlignCenter,
-												JustifyContent: core.JustifyCenter,
+												Position: core.Relative,
+												Width:    core.Pt(side),
+												Height:   core.Pt(side),
+												Transform: core.Transform{
+													TranslateY: breathY.Get(),
+												},
 											}
 										},
 										Children: []core.Node{
-											core.Text{
-												ContentFunc: func() string {
-													if isRecording() {
-														return "■"
+											spriteLayer(func() core.ImageSource { return activeFrame.Get().Underlay }, nil),
+											spriteLayer(func() core.ImageSource { return activeFrame.Get().Body }, nil),
+											spriteLayer(func() core.ImageSource { return activeFrame.Get().Head }, nil),
+											spriteLayer(
+												func() core.ImageSource { return activeFrame.Get().Mouth },
+												func() core.Transform {
+													fr := activeFrame.Get()
+													if fr.MouthOffsetX == 0 && fr.MouthOffsetY == 0 {
+														return core.Transform{}
 													}
-													return "麦"
+													// Mouth offsets are normalized to the sprite box, so
+													// multiply by the actual rendered side (not the old 236pt).
+													side := float32(petSpriteRenderSize(c.petScreenScale()))
+													return core.Transform{
+														TranslateX: core.Points(fr.MouthOffsetX * side),
+														TranslateY: core.Points(fr.MouthOffsetY * side),
+													}
+												},
+											),
+										},
+									},
+
+									// Subtle hover discovery hint pinned cleanly at the bottom of the screen when capsule is closed.
+									core.Show{
+										When: func() bool { return hovered.Get() && !c.quickInputSig.Get() },
+										Then: func(*core.Scope) core.Node {
+											return core.View{
+												TestID: "pet-hover-hint",
+												Desktop: core.DesktopViewProps{
+													WindowDrag: core.WindowDragOff,
+												},
+												OnPress: func(core.PressEvent) {
+													c.quickInputSig.Set(true)
 												},
 												StyleFunc: func() core.Style {
-													col := core.RGB(0xFFD700)
-													if isRecording() {
-														col = core.RGB(0xFFFFFF)
-													}
+													s := c.petScreenScale()
 													return core.Style{
-														Color:      col,
-														FontSize:   11,
-														FontWeight: core.FontWeightSemibold,
+														Position:     core.Absolute,
+														Bottom:       core.Pt(8 * s),
+														ZIndex:       3,
+														Padding:      core.Symmetric(4, 11),
+														Background:   core.RGBA(0x13101A, 0.88),
+														BorderWidth:  1,
+														BorderColor:  core.RGBA(0xFFD700, 0.38),
+														CornerRadius: 11,
+														ShadowColor:  core.RGBA(0x000000, 0.55),
+														ShadowRadius: 8,
 													}
 												},
-											},
+												Children: []core.Node{
+													core.Text{
+														Content: "点我快捷输入 · 右键更多",
+														Style: core.Style{
+															Color:    core.RGBA(0xEAE2CF, 0.92),
+															FontSize: 10,
+														},
+													},
+												},
+											}
 										},
 									},
-									// Middle: native quick-text core.Input with IME safety
-									core.Input{
-										TestID:         "pet-quick-input",
-										Ref:            inputRef,
-										Value:          draft.Get,
-										Placeholder:    "跟红莉栖说一句…",
-										AutoFocus:      true,
-										SubmitBehavior: core.SubmitBehaviorSubmit,
-										ReturnKeyType:  core.ReturnKeySend,
-										OnChange: func(v string) {
-											draft.Set(v)
-										},
-										OnCompositionChange: func(ev core.Composition) {
-											composing.Set(ev.Composing)
-											if !ev.Composing && pendingSubmit.GetUntracked() {
-												pendingSubmit.Set(false)
-												submitText(draft.GetUntracked())
-											}
-										},
-										OnSubmit: func(string) {
-											triggerSubmit()
-										},
-										Style: core.Style{
-											FlexGrow:         1,
-											Height:           core.Pt(30),
-											Color:            core.RGB(0xF6F0E2),
-											PlaceholderColor: core.RGBA(0xB8AE9E, 0.72),
-											FontSize:         12,
-											Padding:          core.Symmetric(0, 4),
-										},
-									},
-									// Send button: crisp solid-gold pill when text is present
-									core.View{
-										TestID: "pet-send-btn",
-										Desktop: core.DesktopViewProps{
-											WindowDrag: core.WindowDragOff,
-										},
-										OnPress: func(core.PressEvent) {
-											triggerSubmit()
-										},
-										StyleFunc: func() core.Style {
-											hasText := strings.TrimSpace(draft.Get()) != ""
-											bg := core.RGBA(0xFFD700, 0.14)
-											border := core.RGBA(0xFFD700, 0.36)
-											if hasText {
-												bg = core.RGB(0xFFD700)
-												border = core.RGB(0xFFD700)
-											}
-											return core.Style{
-												Width:          core.Pt(32),
-												Height:         core.Pt(28),
-												FlexShrink:     core.Shrink(0),
-												CornerRadius:   14,
-												Background:     bg,
-												BorderWidth:    1,
-												BorderColor:    border,
-												AlignItems:     core.AlignCenter,
-												JustifyContent: core.JustifyCenter,
-											}
-										},
-										Children: []core.Node{
-											core.Text{
-												Content: "发",
+
+									// Bottom mini quick-voice / quick-text input capsule:
+									// anchored inside the phone screen bottom edge so toggling never jumps Kurisu vertically.
+									core.Show{
+										When: c.quickInputSig.Get,
+										Then: func(*core.Scope) core.Node {
+											return core.View{
+												TestID: "pet-quick-capsule",
+												Desktop: core.DesktopViewProps{
+													WindowDrag: core.WindowDragOff,
+												},
 												StyleFunc: func() core.Style {
-													col := core.RGBA(0xFFD700, 0.72)
-													if strings.TrimSpace(draft.Get()) != "" {
-														col = core.RGB(0x0B090E)
-													}
+													s := c.petScreenScale()
 													return core.Style{
-														Color:      col,
-														FontSize:   11,
-														FontWeight: core.FontWeightBold,
+														Position:     core.Absolute,
+														Left:         core.Pt(6 * s),
+														Right:        core.Pt(6 * s),
+														Bottom:       core.Pt(6 * s),
+														ZIndex:       4,
+														Height:       core.Pt(40),
+														Direction:    core.Row,
+														AlignItems:   core.AlignCenter,
+														Gap:          5,
+														Padding:      core.Symmetric(4, 6),
+														Background:   core.RGBA(0x13101A, 0.96),
+														BorderWidth:  1,
+														BorderColor:  core.RGBA(0xFFD700, 0.62),
+														CornerRadius: 20,
+														ShadowColor:  core.RGBA(0x000000, 0.68),
+														ShadowRadius: 14,
 													}
 												},
-											},
-										},
-									},
-									// Right: expand main workbench window
-									core.View{
-										TestID: "pet-open-main-btn",
-										Desktop: core.DesktopViewProps{
-											WindowDrag: core.WindowDragOff,
-										},
-										OnPress: func(core.PressEvent) {
-											c.quickInputSig.Set(false)
-											if c.showMain != nil {
-												c.showMain()
-											}
-										},
-										Style: core.Style{
-											Width:          core.Pt(26),
-											Height:         core.Pt(26),
-											FlexShrink:     core.Shrink(0),
-											CornerRadius:   13,
-											Background:     core.RGBA(0xFFFFFF, 0.06),
-											BorderWidth:    1,
-											BorderColor:    core.RGBA(0xFFD700, 0.32),
-											AlignItems:     core.AlignCenter,
-											JustifyContent: core.JustifyCenter,
-										},
-										Children: []core.Node{
-											core.Text{
-												Content: "↗",
-												Style: core.Style{
-													Color:    core.RGB(0xFFD700),
-													FontSize: 12,
+												Children: []core.Node{
+													// Left: one-tap voice listen toggle
+													core.View{
+														TestID: "pet-voice-btn",
+														Desktop: core.DesktopViewProps{
+															WindowDrag: core.WindowDragOff,
+														},
+														OnPress: func(core.PressEvent) {
+															if c.emitEvent != nil {
+																c.emitEvent("pet.quickAction", map[string]any{"action": "toggleListen"})
+															}
+														},
+														StyleFunc: func() core.Style {
+															rec := isRecording()
+															bg := core.RGBA(0xFFD700, 0.14)
+															border := core.RGBA(0xFFD700, 0.50)
+															if rec {
+																bg = core.RGB(0xDC143C)
+																border = core.RGB(0xFF6B81)
+															}
+															return core.Style{
+																Width:          core.Pt(28),
+																Height:         core.Pt(28),
+																FlexShrink:     core.Shrink(0),
+																CornerRadius:   14,
+																Background:     bg,
+																BorderWidth:    1,
+																BorderColor:    border,
+																AlignItems:     core.AlignCenter,
+																JustifyContent: core.JustifyCenter,
+															}
+														},
+														Children: []core.Node{
+															core.Text{
+																ContentFunc: func() string {
+																	if isRecording() {
+																		return "■"
+																	}
+																	return "麦"
+																},
+																StyleFunc: func() core.Style {
+																	col := core.RGB(0xFFD700)
+																	if isRecording() {
+																		col = core.RGB(0xFFFFFF)
+																	}
+																	return core.Style{
+																		Color:      col,
+																		FontSize:   11,
+																		FontWeight: core.FontWeightSemibold,
+																	}
+																},
+															},
+														},
+													},
+													// Middle: native quick-text core.Input with IME safety
+													core.Input{
+														TestID:         "pet-quick-input",
+														Ref:            inputRef,
+														Value:          draft.Get,
+														Placeholder:    "跟红莉栖说一句…",
+														AutoFocus:      true,
+														SubmitBehavior: core.SubmitBehaviorSubmit,
+														ReturnKeyType:  core.ReturnKeySend,
+														OnChange: func(v string) {
+															draft.Set(v)
+														},
+														OnCompositionChange: func(ev core.Composition) {
+															composing.Set(ev.Composing)
+															if !ev.Composing && pendingSubmit.GetUntracked() {
+																pendingSubmit.Set(false)
+																submitText(draft.GetUntracked())
+															}
+														},
+														OnSubmit: func(string) {
+															triggerSubmit()
+														},
+														Style: core.Style{
+															FlexGrow:         1,
+															FlexShrink:       core.Shrink(1),
+															Height:           core.Pt(30),
+															Color:            core.RGB(0xF6F0E2),
+															PlaceholderColor: core.RGBA(0xB8AE9E, 0.72),
+															FontSize:         12,
+															Padding:          core.Symmetric(0, 4),
+														},
+													},
+													// Send button: crisp solid-gold pill when text is present
+													core.View{
+														TestID: "pet-send-btn",
+														Desktop: core.DesktopViewProps{
+															WindowDrag: core.WindowDragOff,
+														},
+														OnPress: func(core.PressEvent) {
+															triggerSubmit()
+														},
+														StyleFunc: func() core.Style {
+															hasText := strings.TrimSpace(draft.Get()) != ""
+															bg := core.RGBA(0xFFD700, 0.14)
+															border := core.RGBA(0xFFD700, 0.36)
+															if hasText {
+																bg = core.RGB(0xFFD700)
+																border = core.RGB(0xFFD700)
+															}
+															return core.Style{
+																Width:          core.Pt(32),
+																Height:         core.Pt(28),
+																FlexShrink:     core.Shrink(0),
+																CornerRadius:   14,
+																Background:     bg,
+																BorderWidth:    1,
+																BorderColor:    border,
+																AlignItems:     core.AlignCenter,
+																JustifyContent: core.JustifyCenter,
+															}
+														},
+														Children: []core.Node{
+															core.Text{
+																Content: "发",
+																StyleFunc: func() core.Style {
+																	col := core.RGBA(0xFFD700, 0.72)
+																	if strings.TrimSpace(draft.Get()) != "" {
+																		col = core.RGB(0x0B090E)
+																	}
+																	return core.Style{
+																		Color:      col,
+																		FontSize:   11,
+																		FontWeight: core.FontWeightBold,
+																	}
+																},
+															},
+														},
+													},
+													// Right: expand main workbench window
+													core.View{
+														TestID: "pet-open-main-btn",
+														Desktop: core.DesktopViewProps{
+															WindowDrag: core.WindowDragOff,
+														},
+														OnPress: func(core.PressEvent) {
+															c.quickInputSig.Set(false)
+															if c.showMain != nil {
+																c.showMain()
+															}
+														},
+														Style: core.Style{
+															Width:          core.Pt(26),
+															Height:         core.Pt(26),
+															FlexShrink:     core.Shrink(0),
+															CornerRadius:   13,
+															Background:     core.RGBA(0xFFFFFF, 0.06),
+															BorderWidth:    1,
+															BorderColor:    core.RGBA(0xFFD700, 0.32),
+															AlignItems:     core.AlignCenter,
+															JustifyContent: core.JustifyCenter,
+														},
+														Children: []core.Node{
+															core.Text{
+																Content: "↗",
+																Style: core.Style{
+																	Color:    core.RGB(0xFFD700),
+																	FontSize: 12,
+																},
+															},
+														},
+													},
 												},
-											},
+											}
 										},
 									},
 								},
-							}
-						},
+							},
+						}, frameNodes...),
 					},
 				},
 			}
@@ -698,8 +751,9 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 		When: func() bool { return c.chatOpenSig.Get() },
 		Then: func(chatScope *core.Scope) core.Node {
 			url := c.chatPageURL()
+			var screenChild core.Node
 			if url == "" {
-				return core.View{
+				screenChild = core.View{
 					TestID: "pet-chat-unavailable",
 					Style: core.Style{
 						Width:          core.Pct(100),
@@ -716,27 +770,61 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 						},
 					},
 				}
+			} else {
+				origin := strings.TrimSuffix(strings.TrimSuffix(url, "/#/pet-chat"), "/?pet=1")
+				shim := ""
+				if p := c.chatBridgeJS.Load(); p != nil {
+					shim = *p
+				}
+				chatRef := &core.Ref{}
+				screenChild = core.WebView{
+					TestID:                          "pet-chat-webview",
+					Source:                          core.WebSrc(url),
+					InjectedJavaScriptBeforeContent: shim,
+					MessageOrigins:                  []string{origin},
+					Ref:                             chatRef,
+					OnMessageFrom: func(msg core.WebMessage) {
+						c.handleChatBridgeMessage(chatScope, chatRef, msg.Data)
+					},
+					Style: core.Style{
+						Width:  core.Pct(100),
+						Height: core.Pct(100),
+					},
+				}
 			}
-			origin := strings.TrimSuffix(strings.TrimSuffix(url, "/#/pet-chat"), "/?pet=1")
-			shim := ""
-			if p := c.chatBridgeJS.Load(); p != nil {
-				shim = *p
-			}
-			chatRef := &core.Ref{}
-			return core.WebView{
-				TestID:                          "pet-chat-webview",
-				Source:                          core.WebSrc(url),
-				InjectedJavaScriptBeforeContent: shim,
-				MessageOrigins:                  []string{origin},
-				Ref:                             chatRef,
-				OnMessageFrom: func(msg core.WebMessage) {
-					c.handleChatBridgeMessage(chatScope, chatRef, msg.Data)
-				},
+			frameNodes := phoneFrameNodes(
+				"pet-chat-phone-frame",
+				chatPhoneFrameSource,
+				petChatPhoneWidth, petChatPhoneHeight,
+				petPhoneScreenX, petPhoneScreenY, petChatPhoneScreenW, petPhoneScreenH,
+				nil,
+				false,
+				nil,
+			)
+			return core.View{
+				TestID: "pet-chat-phone",
 				Style: core.Style{
-					FlexGrow: 1,
+					Position: core.Relative,
 					Width:    core.Pct(100),
 					Height:   core.Pct(100),
 				},
+				Children: append([]core.Node{
+					// 对话态屏幕开窗：348×420 圆角 14，WebView 填满并裁剪在屏幕内，
+					// 外层 chat 手机框遮住四角。
+					core.View{
+						TestID: "pet-chat-screen",
+						Style: core.Style{
+							Position:     core.Absolute,
+							Left:         core.Pt(petPhoneScreenX),
+							Top:          core.Pt(petPhoneScreenY),
+							Width:        core.Pt(petChatPhoneScreenW),
+							Height:       core.Pt(petPhoneScreenH),
+							CornerRadius: petPhoneScreenRadius,
+							Overflow:     core.Hidden,
+						},
+						Children: []core.Node{screenChild},
+					},
+				}, frameNodes...),
 			}
 		},
 	}

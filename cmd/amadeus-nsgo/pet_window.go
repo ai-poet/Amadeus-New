@@ -168,19 +168,22 @@ func normalizePetScale(scale float32) float32 {
 	return scale
 }
 
-// petScaledWindowSize computes the sprite-state window dimensions for scale.
-// The right-hand 44pt switch column stays constant while the sprite body scales
-// proportionally, matching petBaseWidth×petBaseHeight exactly at scale=1.0.
+// petScaledWindowSize computes the sprite-state window dimensions for scale:
+// the 300×520 phone body scales proportionally while the right-hand 34pt
+// switch column stays constant, matching petBaseWidth×petBaseHeight exactly
+// at scale=1.0.
 func petScaledWindowSize(scale float32) (core.Points, core.Points) {
 	s := normalizePetScale(scale)
 	bodyW := float32(petBaseWidth - petSwitchWidth)
 	w := core.Points(math.Round(float64(bodyW*s))) + petSwitchWidth
-	h := core.Points(math.Round(float64(float32(petBaseHeight)*s)))
-	if w < 160 {
-		w = 160
+	h := core.Points(math.Round(float64(float32(petBaseHeight) * s)))
+	// 0.5 is the smallest normalized scale (300*0.5+34 = 184, 520*0.5 = 260);
+	// keep the clamps aligned with it so the phone frame never gets cropped.
+	if w < 184 {
+		w = 184
 	}
-	if h < 200 {
-		h = 200
+	if h < 260 {
+		h = 260
 	}
 	return w, h
 }
@@ -265,13 +268,6 @@ func (c *desktopPetController) defaultPetFrame(w, h core.Points) desktop.WindowF
 	}
 	return desktop.WindowFrame{Width: w, Height: h}
 }
-
-const (
-	// 手机竖屏小组件：立绘态 260×356；对话态加宽加高到 380×520，
-	// 右边另有一列 44pt 的原生切换按钮（立绘态 ↔ 对话态）。
-	petChatWidth  = core.Points(380)
-	petChatHeight = core.Points(520)
-)
 
 // chatExpanded reports whether the widget is actually in the chat state
 // (对话态 with the chat page known). Safe from any goroutine.
@@ -471,6 +467,7 @@ func (c *desktopPetController) openWindowOnEngine() {
 	if c.chatExpanded() {
 		winW, winH = petChatWidth, petChatHeight
 	}
+	minW, minH := petScaledWindowSize(0.5)
 	win := desktop.OpenWindow(c.cx, desktop.WindowOptions{
 		Key:           "amadeus-desktop-pet",
 		Title:         "Amadeus Pet",
@@ -483,8 +480,8 @@ func (c *desktopPetController) openWindowOnEngine() {
 		Workspaces:    ws,
 		PointerEvents: ptrMode,
 		Constraints: core.WindowConstraints{
-			MinWidth:   150,
-			MinHeight:  190,
+			MinWidth:   minW,
+			MinHeight:  minH,
 			NoMaximize: true,
 		},
 	}, c.renderPetContent)

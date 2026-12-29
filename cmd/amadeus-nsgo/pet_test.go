@@ -79,7 +79,7 @@ func TestDesktopPetHeadlessRenderHubAndQuickInput(t *testing.T) {
 			Workspaces:  true,
 			SkipTaskbar: true,
 		},
-	}), nsgotest.Size(260, 356))
+	}), nsgotest.Size(petTestWindowWidth, petTestWindowHeight))
 
 	// Sprite stage mounts immediately.
 	app.Find("id:pet-sprite-stage")

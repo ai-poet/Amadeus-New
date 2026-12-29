@@ -85,7 +85,7 @@ func TestPetGestureQuotesAndNoRepeat(t *testing.T) {
 		WindowCapabilities: core.WindowCapabilities{
 			Transparent: true, Place: true, Level: true, Workspaces: true, SkipTaskbar: true,
 		},
-	}), nsgotest.Size(260, 356))
+	}), nsgotest.Size(petTestWindowWidth, petTestWindowHeight))
 
 	var first, second string
 	var firstEmo string
@@ -141,7 +141,7 @@ func TestPetGestureContextMenuItemsAndSwitch(t *testing.T) {
 		WindowCapabilities: core.WindowCapabilities{
 			Transparent: true, Place: true, Level: true, Workspaces: true, SkipTaskbar: true,
 		},
-	}), nsgotest.Size(260, 356))
+	}), nsgotest.Size(petTestWindowWidth, petTestWindowHeight))
 
 	labels := func() []string {
 		if app.PopupMenu == nil {
