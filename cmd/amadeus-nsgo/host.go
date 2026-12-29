@@ -472,6 +472,11 @@ func (h *ScopeHost) ControlPet(req host.PetControlRequest) (host.PetStatus, erro
 	if fn == nil {
 		return host.PetStatus{Supported: false, Reason: "当前平台不支持透明桌宠"}, nil
 	}
+	if strings.EqualFold(strings.TrimSpace(req.Action), host.PetControlActionBubble) {
+		if req.Text == nil || strings.TrimSpace(*req.Text) == "" {
+			return host.PetStatus{}, errors.New("bubble text is required")
+		}
+	}
 	return fn(req)
 }
 

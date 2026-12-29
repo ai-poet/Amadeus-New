@@ -19,6 +19,7 @@ type StageSnapshot struct {
 	Speaking      bool      `json:"speaking"`
 	Recording     bool      `json:"recording"`
 	InCall        bool      `json:"inCall"`
+	Focus         bool      `json:"focus"`
 	MouthLevel    float32   `json:"mouthLevel"`  // 0.0 ~ 1.0
 	Subtitle      string    `json:"subtitle"`    // current spoken line for pet bubble
 	SubtitleAt    time.Time `json:"subtitleAt"`
@@ -26,6 +27,13 @@ type StageSnapshot struct {
 	ReminderAt    time.Time `json:"reminderAt"`
 	Connection    string    `json:"connection"`  // "connected" | "connecting" | "offline"
 	BackendName   string    `json:"backendName"` // active Provider name
+}
+
+// IsBusyForProactive reports whether proactive desktop pet interruptions
+// (time-aware bubbles and proactive incoming calls) must be temporarily
+// suppressed and deferred. Covers Speaking, Recording, InCall, and E3 Focus.
+func (s StageSnapshot) IsBusyForProactive() bool {
+	return s.Speaking || s.Recording || s.InCall || s.Focus
 }
 
 // StageStateHub holds a cross-window reactive NSGo Signal alongside a
@@ -108,6 +116,9 @@ func (h *StageStateHub) ApplyPatch(p host.StageStatePayload) {
 	}
 	if p.InCall != nil {
 		h.snap.InCall = *p.InCall
+	}
+	if p.Focus != nil {
+		h.snap.Focus = *p.Focus
 	}
 	if p.MouthLevel != nil {
 		lvl := *p.MouthLevel

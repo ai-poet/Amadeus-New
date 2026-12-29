@@ -221,6 +221,7 @@ type StageStatePayload struct {
 	Speaking    *bool    `json:"speaking,omitempty"`
 	Recording   *bool    `json:"recording,omitempty"`
 	InCall      *bool    `json:"inCall,omitempty"`
+	Focus       *bool    `json:"focus,omitempty"`
 	MouthLevel  *float32 `json:"mouthLevel,omitempty"`
 	Subtitle    *string  `json:"subtitle,omitempty"`
 	Connection  string   `json:"connection,omitempty"`
@@ -233,11 +234,14 @@ type StageSyncBackend interface {
 	SyncStageState(payload StageStatePayload) error
 }
 
-// PetControlRequest queries or mutates desktop pet window settings.
+// PetControlRequest queries or mutates desktop pet window settings, or
+// displays a transient local bubble above the desktop pet.
 type PetControlRequest struct {
-	// Action: "status" | "show" | "hide" | "toggle" | "update" | "toggleChat".
+	// Action: "status" | "show" | "hide" | "toggle" | "update" | "toggleChat" | "bubble".
 	// "toggleChat" flips the pet widget between the sprite state and the
 	// expanded chat state; ChatOpen (when set) pins the state instead.
+	// "bubble" shows a local bubble via showLocalBubbleWithEmotion using Text,
+	// optional Emotion, and optional DurationMs (milliseconds; defaults to 5000ms).
 	Action             string   `json:"action"`
 	AlwaysOnTop        *bool    `json:"alwaysOnTop,omitempty"`
 	AllWorkspaces      *bool    `json:"allWorkspaces,omitempty"`
@@ -245,6 +249,12 @@ type PetControlRequest struct {
 	Skin               *string  `json:"skin,omitempty"`
 	Scale              *float32 `json:"scale,omitempty"`
 	ChatOpen           *bool    `json:"chatOpen,omitempty"`
+	// Bubble payload (used when Action == "bubble").
+	Text       *string `json:"text,omitempty"`
+	Emotion    *string `json:"emotion,omitempty"`
+	DurationMs *int    `json:"durationMs,omitempty"`
+	// Duration is an optional millisecond alias accepted when DurationMs is omitted.
+	Duration *int `json:"duration,omitempty"`
 	// ChatURL is only used by the internal "chaturl" action: it tells the pet
 	// widget where the #/pet-chat page lives (the shell sets it itself after
 	// the embedded runtime boots; test harnesses pass it through here).
@@ -898,6 +908,11 @@ func (b *Bridge) dispatch(req Request) Response {
 		var args PetControlRequest
 		if err := unmarshalArgs(req.Args, &args); err != nil {
 			return errResp("invalid_args", err.Error())
+		}
+		if strings.EqualFold(strings.TrimSpace(args.Action), PetControlActionBubble) {
+			if args.Text == nil || strings.TrimSpace(*args.Text) == "" {
+				return errResp("invalid_args", "text is required for bubble action")
+			}
 		}
 		st, err := pet.ControlPet(args)
 		if err != nil {

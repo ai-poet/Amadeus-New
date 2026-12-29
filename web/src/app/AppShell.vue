@@ -37,6 +37,7 @@ import {
   attachHandTrackingCoordinator,
   setHandTrackingRoute,
 } from '@/app/composables/useHandTracking';
+import { attachFocusCompanionCoordinator } from '@/app/views/chat/stageFocus';
 import type { SkinId } from '@/app/stage';
 
 const route = useRoute();
@@ -245,6 +246,9 @@ onMounted(() => {
   // E2 摄像头摸立绘：主 WebView 统一协调单路摄像头（舞台路由驱动 StageView，
   // 非舞台路由或隐藏且桌宠可见时通过 pet.hand 转发给桌面挂件）。
   cleanups.push(attachHandTrackingCoordinator(String(route.name ?? '')));
+
+  // E3 专注陪伴模式：全局恢复倒计时/统计，并在跨路由期间继续同步不打扰与桌宠气泡。
+  cleanups.push(attachFocusCompanionCoordinator());
 
   stageBus.startAutoTick();
   cleanups.push(() => stageBus.stopAutoTick());

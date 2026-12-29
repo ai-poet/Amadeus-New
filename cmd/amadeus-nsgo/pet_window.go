@@ -27,7 +27,31 @@ const (
 	// rapid bridge bursts cannot spam TriggerGesture.
 	petHandCooldown    = 1600 * time.Millisecond
 	petHandDotDuration = 650 * time.Millisecond
+
+	petControlBubbleDefaultDuration = 5 * time.Second
+	petControlBubbleMinDuration     = 1500 * time.Millisecond
+	petControlBubbleMaxDuration     = 15 * time.Second
 )
+
+func resolvePetBubbleDuration(durationMs, duration *int) time.Duration {
+	ms := 0
+	if durationMs != nil && *durationMs > 0 {
+		ms = *durationMs
+	} else if duration != nil && *duration > 0 {
+		ms = *duration
+	}
+	if ms <= 0 {
+		return petControlBubbleDefaultDuration
+	}
+	d := time.Duration(ms) * time.Millisecond
+	if d < petControlBubbleMinDuration {
+		return petControlBubbleMinDuration
+	}
+	if d > petControlBubbleMaxDuration {
+		return petControlBubbleMaxDuration
+	}
+	return d
+}
 
 type petHandDot struct {
 	Visible bool
@@ -576,6 +600,24 @@ func (c *desktopPetController) showLocalBubble(text string, d time.Duration) {
 	c.showLocalBubbleWithEmotion(text, "", d)
 }
 
+func (c *desktopPetController) showLocalBubbleWithEmotionOnEngine(text, emotion string, d time.Duration) {
+	if c == nil {
+		return
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	if d <= 0 {
+		d = petControlBubbleDefaultDuration
+	}
+	now := time.Now()
+	c.localBubbleSig.Set(text)
+	c.localEmotionSig.Set(strings.TrimSpace(emotion))
+	c.localBubbleAt.Set(now)
+	c.bubbleExpireSig.Set(now.Add(d))
+}
+
 func (c *desktopPetController) showLocalBubbleWithEmotion(text, emotion string, d time.Duration) {
 	if c == nil || c.cx == nil || c.cx.Disposed() {
 		return
@@ -584,11 +626,7 @@ func (c *desktopPetController) showLocalBubbleWithEmotion(text, emotion string, 
 		if c.cx.Disposed() {
 			return
 		}
-		now := time.Now()
-		c.localBubbleSig.Set(text)
-		c.localEmotionSig.Set(strings.TrimSpace(emotion))
-		c.localBubbleAt.Set(now)
-		c.bubbleExpireSig.Set(now.Add(d))
+		c.showLocalBubbleWithEmotionOnEngine(text, emotion, d)
 	})
 }
 
@@ -1057,6 +1095,17 @@ func (c *desktopPetController) Control(req host.PetControlRequest) (host.PetStat
 				c.applyShapeOnEngine(curWin)
 				if next {
 					curWin.Focus()
+				}
+			}
+		case host.PetControlActionBubble:
+			if req.Text != nil {
+				if text := strings.TrimSpace(*req.Text); text != "" {
+					emotion := ""
+					if req.Emotion != nil {
+						emotion = strings.TrimSpace(*req.Emotion)
+					}
+					dur := resolvePetBubbleDuration(req.DurationMs, req.Duration)
+					c.showLocalBubbleWithEmotionOnEngine(text, emotion, dur)
 				}
 			}
 		}

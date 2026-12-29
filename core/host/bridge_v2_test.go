@@ -76,15 +76,40 @@ func TestBridgeReplayBufferAndStageOps(t *testing.T) {
 		t.Fatalf("unexpected replayed event order: %v", replayedEvents)
 	}
 
-	// Test stage.syncState and pet.control ops.
-	_, ok = b.HandleMessage("http://127.0.0.1:39200", `{"id":"r2","op":"stage.syncState","args":{"skin":"christmas","expression":"happy","mouthLevel":0.6}}`)
-	if !ok || sh.lastStage.Skin != "christmas" || sh.lastStage.Expression != "happy" || sh.lastStage.MouthLevel == nil || *sh.lastStage.MouthLevel != 0.6 {
+	// Test stage.syncState (including E3 focus flag) and pet.control ops.
+	_, ok = b.HandleMessage("http://127.0.0.1:39200", `{"id":"r2","op":"stage.syncState","args":{"skin":"christmas","expression":"happy","mouthLevel":0.6,"focus":true}}`)
+	if !ok || sh.lastStage.Skin != "christmas" || sh.lastStage.Expression != "happy" || sh.lastStage.MouthLevel == nil || *sh.lastStage.MouthLevel != 0.6 || sh.lastStage.Focus == nil || !*sh.lastStage.Focus {
 		t.Fatalf("stage.syncState failed: %+v", sh.lastStage)
+	}
+	_, ok = b.HandleMessage("http://127.0.0.1:39200", `{"id":"r2b","op":"stage.syncState","args":{"focus":false}}`)
+	if !ok || sh.lastStage.Focus == nil || *sh.lastStage.Focus {
+		t.Fatalf("stage.syncState focus=false failed: %+v", sh.lastStage)
 	}
 
 	_, ok = b.HandleMessage("http://127.0.0.1:39200", `{"id":"r3","op":"pet.control","args":{"action":"show"}}`)
 	if !ok || sh.lastPet.Action != "show" {
 		t.Fatalf("pet.control failed: %+v", sh.lastPet)
+	}
+
+	// Test pet.control bubble action (E3) with text/emotion/durationMs and empty-text validation.
+	if PetControlActionBubble != "bubble" {
+		t.Fatalf("PetControlActionBubble = %q, want bubble", PetControlActionBubble)
+	}
+	bubbleReply, ok := b.HandleMessage("http://127.0.0.1:39200", `{"id":"r3b","op":"pet.control","args":{"action":"bubble","text":"辛苦了，喝口水吧","emotion":"happy","durationMs":6000}}`)
+	if !ok || sh.lastPet.Action != PetControlActionBubble || sh.lastPet.Text == nil || *sh.lastPet.Text != "辛苦了，喝口水吧" || sh.lastPet.Emotion == nil || *sh.lastPet.Emotion != "happy" || sh.lastPet.DurationMs == nil || *sh.lastPet.DurationMs != 6000 {
+		t.Fatalf("pet.control bubble failed: ok=%v pet=%+v reply=%s", ok, sh.lastPet, bubbleReply)
+	}
+	var parsedBubble Response
+	if err := json.Unmarshal(bubbleReply, &parsedBubble); err != nil || !parsedBubble.OK {
+		t.Fatalf("pet.control bubble reply invalid: err=%v resp=%+v", err, parsedBubble)
+	}
+	badBubbleReply, ok := b.HandleMessage("http://127.0.0.1:39200", `{"id":"r3c","op":"pet.control","args":{"action":"bubble","text":"   "}}`)
+	if !ok {
+		t.Fatal("expected error reply for empty bubble text")
+	}
+	var parsedBad Response
+	if err := json.Unmarshal(badBubbleReply, &parsedBad); err != nil || parsedBad.OK || parsedBad.Error == nil || parsedBad.Error.Code != "invalid_args" {
+		t.Fatalf("expected invalid_args for empty bubble text, got %+v", parsedBad)
 	}
 
 	// Test pet.hand op dispatch & SupportedBridgeOps registration.

@@ -154,9 +154,12 @@ type petCallOptions struct {
 	Config    func() config.CallMeConfig
 	// QuietHours returns the bubble quiet hours shared with pet bubbles.
 	QuietHours func() string
-	// Busy reports an in-call / recording / speaking state: the call is
+	// Busy reports an in-call / recording / speaking / focus state: the call is
 	// skipped and re-scheduled.
 	Busy func() bool
+	// Focus reports E3 focus-companion DND mode (optional; when true the call
+	// is skipped and re-scheduled without mutating user settings).
+	Focus func() bool
 	// SkipNow reports another reason the call must not go out right now
 	// (optional; e.g. stage.inCall while Busy is false).
 	SkipNow func() bool
@@ -179,6 +182,7 @@ type petCallScheduler struct {
 	configFn   func() config.CallMeConfig
 	quietFn    func() string
 	busyFn     func() bool
+	focusFn    func() bool
 	skipNowFn  func() bool
 	agentName  func() string
 	fireFn     func(n petCallNotice) error
@@ -218,6 +222,7 @@ func newPetCallScheduler(opts petCallOptions) *petCallScheduler {
 		configFn:   opts.Config,
 		quietFn:    opts.QuietHours,
 		busyFn:     opts.Busy,
+		focusFn:    opts.Focus,
 		skipNowFn:  opts.SkipNow,
 		agentName:  opts.AgentName,
 		fireFn:     opts.Fire,
@@ -976,6 +981,7 @@ func (s *petCallScheduler) validCallMoment(t time.Time, cfg config.CallMeConfig)
 
 func (s *petCallScheduler) onTimer(gen uint64) {
 	busy := s.busyFn != nil && s.busyFn()
+	focus := s.focusFn != nil && s.focusFn()
 	skipNow := s.skipNowFn != nil && s.skipNowFn()
 
 	var fire *petCallNotice
@@ -996,8 +1002,8 @@ func (s *petCallScheduler) onTimer(gen uint64) {
 	s.rollDayCountLocked(now)
 
 	switch {
-	case busy || skipNow:
-		// 不打断：通话中 / 说话中 / 录着音：跳过这次并重排（这段可打扰时段里稍后随机，时段已过则跳过去）。
+	case busy || focus || skipNow:
+		// 不打断：通话中 / 说话中 / 录着音 / 专注模式中：跳过这次并重排（这段可打扰时段里稍后随机，时段已过则跳过去）。
 		sm, em, _ := parseCallWindow(cfg.WakingHours)
 		hi := now
 		if seg, ok := firstCallableAfter(now, sm, em); ok {

@@ -88,7 +88,26 @@ type NotifyVoiceCap struct {
 	Enabled bool `json:"enabled"`
 }
 
+// PetControlAction* constants enumerate the supported actions for the
+// "pet.control" bridge op (PetControlRequest.Action):
+//   - "status" / "show" / "hide" / "toggle" / "update": query or mutate desktop pet window prefs.
+//   - "toggleChat": flip (or pin via ChatOpen) between sprite and RINE chat states.
+//   - "bubble": display a transient local Kurisu bubble on the desktop pet via
+//     PetControlRequest.{Text, Emotion, DurationMs} (backed by showLocalBubbleWithEmotion).
+const (
+	PetControlActionStatus     = "status"
+	PetControlActionShow       = "show"
+	PetControlActionHide       = "hide"
+	PetControlActionToggle     = "toggle"
+	PetControlActionUpdate     = "update"
+	PetControlActionToggleChat = "toggleChat"
+	PetControlActionBubble     = "bubble"
+)
+
 // PetCap describes desktop transparent pet support and state.
+// Frontend controls the pet via bridge op "pet.control" (PetControlRequest),
+// supporting window actions (status/show/hide/toggle/update/toggleChat) and
+// transient local bubbles (action:"bubble" with text/emotion/durationMs).
 type PetCap struct {
 	Supported          bool    `json:"supported"`
 	Visible            bool    `json:"visible"`

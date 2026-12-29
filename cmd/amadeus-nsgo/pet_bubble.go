@@ -229,6 +229,7 @@ type petBubbleOptions struct {
 	StatePath    string
 	Config       func() config.PetBubblesConfig
 	Busy         func() bool
+	Focus        func() bool
 	Show         func(text, emotion string, dur time.Duration)
 	Now          func() time.Time
 	After        func(d time.Duration, fn func()) (stop func())
@@ -244,6 +245,7 @@ type petBubbleScheduler struct {
 	statePath    string
 	configFn     func() config.PetBubblesConfig
 	busyFn       func() bool
+	focusFn      func() bool
 	showFn       func(text, emotion string, dur time.Duration)
 	nowFn        func() time.Time
 	afterFn      func(d time.Duration, fn func()) (stop func())
@@ -280,6 +282,7 @@ func newPetBubbleScheduler(opts petBubbleOptions) *petBubbleScheduler {
 		statePath:    strings.TrimSpace(opts.StatePath),
 		configFn:     opts.Config,
 		busyFn:       opts.Busy,
+		focusFn:      opts.Focus,
 		showFn:       opts.Show,
 		nowFn:        nowFn,
 		afterFn:      afterFn,
@@ -690,9 +693,19 @@ func (s *petBubbleScheduler) scheduleInitialLocked() {
 	s.armAtLocked(now, s.computeNextWakeLocked(now, cfg))
 }
 
+func (s *petBubbleScheduler) isBusy() bool {
+	if s.busyFn != nil && s.busyFn() {
+		return true
+	}
+	if s.focusFn != nil && s.focusFn() {
+		return true
+	}
+	return false
+}
+
 func (s *petBubbleScheduler) onTimer(gen uint64) {
-	// Check busy status outside s.mu to keep lock ordering clean.
-	busy := s.busyFn != nil && s.busyFn()
+	// Check busy/focus status outside s.mu to keep lock ordering clean.
+	busy := s.isBusy()
 
 	var emitText, emitEmotion string
 

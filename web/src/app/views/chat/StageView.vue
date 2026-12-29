@@ -2,6 +2,7 @@
 import {
   Camera,
   Check,
+  ChevronDown,
   CircleStop,
   Cpu,
   Gift,
@@ -9,9 +10,12 @@ import {
   MessageSquare,
   Mic,
   MicOff,
+  Pause,
   Phone,
+  Play,
   SendHorizontal,
   Shirt,
+  SkipForward,
   Sparkles,
   Square,
   X,
@@ -56,6 +60,12 @@ import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
 import { useAmAuthStore } from '@/app/stores/auth';
 import { useAmChatStore } from '@/app/stores/chat';
 import { useAmDeviceStore } from '@/app/stores/device';
+import {
+  FOCUS_PRESETS,
+  formatFocusDurationText,
+  onFocusTransition,
+  useAmFocusStore,
+} from '@/app/stores/focus';
 import { useAmSkinStore } from '@/app/stores/skin';
 import {
   bootStageSession,
@@ -66,6 +76,7 @@ import {
   openGuestLogin,
   shouldOpenGuestLoginOnKey,
 } from './stageGuest';
+import { createStageFocusVisualHandler } from './stageFocus';
 import { createStageHandTouchHandler } from './stageHandTouch';
 
 const route = useRoute();
@@ -73,6 +84,7 @@ const router = useRouter();
 const auth = useAmAuthStore();
 const chat = useAmChatStore();
 const device = useAmDeviceStore();
+const focus = useAmFocusStore();
 const skin = useAmSkinStore();
 
 const isGuest = computed(() => !auth.isLoggedIn);
@@ -89,16 +101,18 @@ watch(
     () => chat.emotion,
     () => chat.speaking,
     () => chat.recording,
+    () => focus.isFocusing,
     () => chat.connection,
     () => chat.lastAssistant?.text ?? '',
     () => activeBackendState.profileName,
   ],
-  ([effSkin, emotion, speaking, recording, connection, sub, backendName]) => {
+  ([effSkin, emotion, speaking, recording, isFocusing, connection, sub, backendName]) => {
     stageSync.pushImmediate({
       skin: effSkin,
       expression: emotion || 'neutral',
       speaking,
       recording,
+      focus: isFocusing,
       connection,
       subtitle: sub,
       backendName,
@@ -373,6 +387,9 @@ const fullSubtitle = computed(() => {
   if (petTouchSubtitle.value && !chat.awaitingReply && !chat.speaking) {
     return petTouchSubtitle.value;
   }
+  if (focusSubtitle.value && !chat.awaitingReply && !chat.speaking) {
+    return focusSubtitle.value;
+  }
   return isGuest.value ? guestSubtitle.value : (chat.lastAssistant?.text || '');
 });
 
@@ -492,6 +509,108 @@ const handCamIndicatorTitle = computed(() => {
   return `${PET_TOUCH_PRIVACY_NOTE}（点击前往系统设置）`;
 });
 
+// E3 专注陪伴模式：胶囊面板、阶段台词与立绘反馈
+const focusDockEl = ref<HTMLElement | null>(null);
+const focusPanelOpen = ref(false);
+const focusSubtitle = ref('');
+const focusSubtitleFading = ref(false);
+let offFocusTransition: (() => void) | null = null;
+let offFocusBack: (() => void) | null = null;
+
+const focusVisualHandler = createStageFocusVisualHandler({
+  getEngine: () => stageBus.engine ?? stageEngine,
+  getEmotion: () => chat.emotion,
+  setEmotion: (emotion) => chat.setEmotion(emotion),
+  isSpeaking: () => chat.speaking,
+  isRecording: () => chat.recording,
+  onSubtitle: (text, fading) => {
+    focusSubtitle.value = text;
+    focusSubtitleFading.value = fading;
+  },
+});
+
+const focusStickerSrc = computed(() =>
+  focus.isBreak ? '/stickers/focus/focus-coffee.png' : '/stickers/focus/focus-badge.png',
+);
+const focusTodayLabel = computed(() => formatFocusDurationText(focus.todayFocusSeconds));
+
+function toggleFocusPanel() {
+  focusPanelOpen.value = !focusPanelOpen.value;
+}
+
+function startFocus() {
+  void tapFeedback();
+  focus.start();
+  focusPanelOpen.value = false;
+}
+
+function pauseFocus() {
+  void tapFeedback();
+  focus.pause();
+  toast('专注已暂停，随时可以继续', 'info', 2200);
+}
+
+function resumeFocus() {
+  void tapFeedback();
+  focus.resume();
+  toast('继续专注，保持节奏', 'info', 2200);
+}
+
+function skipFocusBreak() {
+  void tapFeedback();
+  focus.skipBreak();
+}
+
+function stopFocus() {
+  void tapFeedback();
+  focus.stop();
+  focusPanelOpen.value = false;
+}
+
+function selectFocusPreset(focusMinutes: number, breakMinutes: number) {
+  void tapFeedback();
+  const active = focus.isActive;
+  focus.setDurations(focusMinutes, breakMinutes);
+  if (active) {
+    toast(`已设为 ${focusMinutes}/${breakMinutes} 分钟，将在下一轮生效`, 'info', 2400);
+  }
+}
+
+function onFocusPanelKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && focusPanelOpen.value) {
+    e.preventDefault();
+    focusPanelOpen.value = false;
+  }
+}
+
+function onFocusOutsidePointerDown(e: Event) {
+  if (!focusPanelOpen.value) return;
+  const target = e.target as Node | null;
+  if (target && focusDockEl.value && !focusDockEl.value.contains(target)) {
+    focusPanelOpen.value = false;
+  }
+}
+
+watch(focusPanelOpen, (open) => {
+  if (open) {
+    offFocusBack = onBackButton(() => {
+      focusPanelOpen.value = false;
+      return true;
+    });
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', onFocusPanelKeydown);
+      window.addEventListener('pointerdown', onFocusOutsidePointerDown, true);
+    }
+  } else {
+    offFocusBack?.();
+    offFocusBack = null;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('keydown', onFocusPanelKeydown);
+      window.removeEventListener('pointerdown', onFocusOutsidePointerDown, true);
+    }
+  }
+});
+
 let offHandGesture: (() => void) | null = null;
 let offDropped: (() => void) | null = null;
 let offFocusRepair: (() => void) | null = null;
@@ -537,6 +656,13 @@ onMounted(async () => {
     handTouchHandler.trigger(sample);
   });
 
+  if (!focus.hydrated) {
+    focus.hydrate();
+  }
+  offFocusTransition = onFocusTransition((ev) => {
+    focusVisualHandler.handle(ev);
+  });
+
   // 预热 RINE 页 chunk：懒加载页首次进入的黑帧就是这一下的下载时间，
   // 在舞台闲着的时候先取回来，点「记录」时零等待
   void import('@/app/views/chat/HistoryView.vue');
@@ -570,6 +696,16 @@ onBeforeUnmount(() => {
   offHandGesture?.();
   offHandGesture = null;
   handTouchHandler.dispose();
+  offFocusTransition?.();
+  offFocusTransition = null;
+  focusVisualHandler.dispose();
+  offFocusBack?.();
+  offFocusBack = null;
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', onFocusPanelKeydown);
+    window.removeEventListener('pointerdown', onFocusOutsidePointerDown, true);
+  }
+  focusPanelOpen.value = false;
   if (rippleTimer !== null) {
     clearTimeout(rippleTimer);
     rippleTimer = null;
@@ -901,6 +1037,239 @@ function cancelLonerPress(e?: PointerEvent) {
       </span>
     </div>
 
+    <!-- E3 专注陪伴胶囊：位于顶部 HUD 下方右上角，不挡立绘与输入框；休息态切换暖青咖啡样式 -->
+    <div ref="focusDockEl" class="stage__focus-dock" data-testid="stage-focus-dock">
+      <div
+        class="stage__focus-pill"
+        :class="{
+          'stage__focus-pill--idle': focus.phase === 'idle',
+          'stage__focus-pill--focus': focus.phase === 'focus' && !focus.paused,
+          'stage__focus-pill--paused': focus.paused,
+          'stage__focus-pill--break': focus.phase === 'break' && !focus.paused,
+        }"
+        data-testid="stage-focus-pill"
+        :data-phase="focus.status"
+      >
+        <div v-if="focus.phase === 'idle'" class="stage__focus-row">
+          <button
+            type="button"
+            class="stage__focus-main"
+            :title="`开始 ${focus.focusMinutes} 分钟专注陪伴（自动开启不打扰）`"
+            aria-label="开始专注"
+            data-testid="focus-start-btn"
+            @click="startFocus"
+          >
+            <img
+              src="/stickers/focus/focus-badge.png"
+              alt=""
+              class="stage__focus-sticker"
+              aria-hidden="true"
+            />
+            <span class="stage__focus-status">专注</span>
+            <span class="stage__focus-time num" data-testid="focus-timer">{{ focus.formattedRemaining }}</span>
+          </button>
+          <button
+            type="button"
+            class="stage__focus-btn stage__focus-btn--chevron"
+            :class="{ 'stage__focus-btn--open': focusPanelOpen }"
+            title="查看今日专注统计与时长预设"
+            aria-label="展开专注面板"
+            :aria-expanded="focusPanelOpen"
+            data-testid="focus-panel-toggle"
+            @click="toggleFocusPanel"
+          >
+            <ChevronDown :size="13" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div v-else class="stage__focus-row">
+          <button
+            type="button"
+            class="stage__focus-main"
+            :title="focus.isFocusing ? '专注免打扰中：暂不冒泡与来电（点击查看统计）' : '点击查看专注统计与设置'"
+            :aria-expanded="focusPanelOpen"
+            data-testid="focus-panel-toggle"
+            @click="toggleFocusPanel"
+          >
+            <span class="stage__focus-dot" aria-hidden="true" />
+            <img
+              :src="focusStickerSrc"
+              alt=""
+              class="stage__focus-sticker"
+              aria-hidden="true"
+            />
+            <span class="stage__focus-status" data-testid="focus-status-label">{{ focus.statusLabel }}</span>
+            <span class="stage__focus-time num" data-testid="focus-timer">{{ focus.formattedRemaining }}</span>
+          </button>
+
+          <div class="stage__focus-acts">
+            <button
+              v-if="!focus.paused"
+              type="button"
+              class="stage__focus-btn"
+              title="暂停计时"
+              aria-label="暂停专注"
+              data-testid="focus-pause-btn"
+              @click="pauseFocus"
+            >
+              <Pause :size="12" aria-hidden="true" />
+              <span class="stage__focus-btn-label">暂停</span>
+            </button>
+            <button
+              v-else
+              type="button"
+              class="stage__focus-btn stage__focus-btn--accent"
+              title="继续计时"
+              aria-label="继续专注"
+              data-testid="focus-resume-btn"
+              @click="resumeFocus"
+            >
+              <Play :size="12" aria-hidden="true" />
+              <span class="stage__focus-btn-label">继续</span>
+            </button>
+            <button
+              v-if="focus.isBreak"
+              type="button"
+              class="stage__focus-btn stage__focus-btn--accent"
+              title="跳过休息，立即开始下一轮专注"
+              aria-label="跳过休息"
+              data-testid="focus-skip-btn"
+              @click="skipFocusBreak"
+            >
+              <SkipForward :size="12" aria-hidden="true" />
+              <span class="stage__focus-btn-label">跳过</span>
+            </button>
+            <button
+              type="button"
+              class="stage__focus-btn stage__focus-btn--stop"
+              title="结束专注并结算今日时长"
+              aria-label="结束专注"
+              data-testid="focus-stop-btn"
+              @click="stopFocus"
+            >
+              <Square :size="10" aria-hidden="true" />
+              <span class="stage__focus-btn-label">结束</span>
+            </button>
+          </div>
+
+          <span
+            class="stage__focus-bar"
+            :style="{ transform: `scaleX(${focus.progress})` }"
+            aria-hidden="true"
+          />
+        </div>
+      </div>
+
+      <Transition name="focus-pop">
+        <div
+          v-if="focusPanelOpen"
+          class="stage__focus-panel"
+          role="dialog"
+          aria-label="专注陪伴面板"
+          data-testid="stage-focus-panel"
+        >
+          <div class="stage__focus-banner">
+            <img
+              src="/stickers/focus/lofi-window.png"
+              alt=""
+              class="stage__focus-banner-img"
+              aria-hidden="true"
+            />
+            <div class="stage__focus-banner-scrim" aria-hidden="true" />
+            <div class="stage__focus-banner-head">
+              <span class="stage__focus-banner-badge">
+                {{ focus.isBreak ? '休息时光' : (focus.isFocusing ? '免打扰专注中' : '专注陪伴') }}
+              </span>
+              <button
+                type="button"
+                class="stage__focus-close"
+                aria-label="关闭专注面板"
+                data-testid="focus-panel-close"
+                @click="focusPanelOpen = false"
+              >
+                <X :size="13" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          <div class="stage__focus-body">
+            <div class="stage__focus-stats" data-testid="focus-stats">
+              <div class="stage__focus-stat">
+                <span class="stage__focus-stat-label">今日专注</span>
+                <strong class="stage__focus-stat-val num">{{ focusTodayLabel }}</strong>
+              </div>
+              <div class="stage__focus-stat">
+                <span class="stage__focus-stat-label">完成轮次</span>
+                <strong class="stage__focus-stat-val num">{{ focus.sessions }} 轮</strong>
+              </div>
+            </div>
+
+            <div class="stage__focus-presets" role="group" aria-label="专注与休息时长预设">
+              <button
+                v-for="preset in FOCUS_PRESETS"
+                :key="preset.id"
+                type="button"
+                class="stage__focus-preset num"
+                :class="{
+                  'stage__focus-preset--active':
+                    focus.focusMinutes === preset.focusMinutes &&
+                    focus.breakMinutes === preset.breakMinutes,
+                }"
+                @click="selectFocusPreset(preset.focusMinutes, preset.breakMinutes)"
+              >
+                {{ preset.label }} 分
+              </button>
+            </div>
+
+            <p class="stage__focus-hint">
+              {{
+                focus.isFocusing
+                  ? '不打扰已开启：她会安静陪你，暂不冒泡也不主动来电。放点 Lo-Fi 更配哦。'
+                  : focus.isBreak
+                    ? '休息时间可以自由聊两句，结束休息后会自动进入下一轮专注。'
+                    : `${focus.focusMinutes} 分钟专注 + ${focus.breakMinutes} 分钟休息。专注中自动开启不打扰，放点 Lo-Fi 更配哦。`
+              }}
+            </p>
+
+            <div class="stage__focus-panel-acts">
+              <button
+                v-if="focus.phase === 'idle'"
+                type="button"
+                class="stage__focus-cta"
+                @click="startFocus"
+              >
+                开始 {{ focus.focusMinutes }} 分钟专注
+              </button>
+              <button
+                v-if="focus.phase !== 'idle'"
+                type="button"
+                class="stage__focus-cta"
+                @click="focus.paused ? resumeFocus() : pauseFocus()"
+              >
+                {{ focus.paused ? '继续计时' : '暂停计时' }}
+              </button>
+              <button
+                v-if="focus.isBreak"
+                type="button"
+                class="stage__focus-sec"
+                @click="skipFocusBreak"
+              >
+                跳过休息
+              </button>
+              <button
+                v-if="focus.phase !== 'idle'"
+                type="button"
+                class="stage__focus-sec stage__focus-sec--danger"
+                @click="stopFocus"
+              >
+                结束
+              </button>
+            </div>
+          </div>
+        </div>
+      </Transition>
+    </div>
+
     <!-- 右侧边换装入口：贴屏幕右边，竖排一个小方形图标按钮（原先在顶部 HUD 里，用户要求挪到右侧） -->
     <button
       ref="skinTriggerEl"
@@ -1022,7 +1391,13 @@ function cancelLonerPress(e?: PointerEvent) {
     <div
       v-if="subtitle || waitingCaret"
       class="stage__subtitle"
-      :class="{ 'stage__subtitle--fading': petTouchFading && Boolean(petTouchSubtitle) && !chat.awaitingReply && !chat.speaking }"
+      :class="{
+        'stage__subtitle--fading':
+          !chat.awaitingReply &&
+          !chat.speaking &&
+          ((petTouchFading && Boolean(petTouchSubtitle)) ||
+            (!petTouchSubtitle && focusSubtitleFading && Boolean(focusSubtitle))),
+      }"
     >
       <div class="stage__who">{{ device.agentName }}</div>
       <!-- 等回复时只闪光标，不留上一轮的旧答案在屏上 -->
@@ -1532,6 +1907,374 @@ function cancelLonerPress(e?: PointerEvent) {
   letter-spacing: 0.04em;
   text-transform: none;
 }
+
+/* E3 专注陪伴胶囊：位于顶部 HUD 下方右上角，不遮挡立绘脸部与底部输入框 */
+.stage__focus-dock {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  padding: 4px 18px 0;
+  pointer-events: none;
+}
+.stage__focus-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 3px 8px 3px 9px;
+  border: 1px solid rgba(255, 215, 0, 0.34);
+  border-radius: var(--r-pill);
+  background: rgba(14, 12, 18, 0.84);
+  backdrop-filter: blur(8px);
+  color: var(--text-hi);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+  overflow: hidden;
+  pointer-events: auto;
+  transition: border-color var(--t-fast) ease, background-color var(--t-fast) ease, box-shadow var(--t-fast) ease;
+}
+.stage__focus-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.stage__focus-pill--focus {
+  border-color: rgba(255, 215, 0, 0.62);
+  background: rgba(22, 16, 12, 0.88);
+  box-shadow: 0 0 18px rgba(255, 215, 0, 0.18), 0 6px 20px rgba(0, 0, 0, 0.46);
+}
+.stage__focus-pill--paused {
+  border-color: rgba(255, 196, 18, 0.45);
+  background: rgba(24, 19, 14, 0.86);
+}
+.stage__focus-pill--break {
+  border-color: rgba(72, 209, 178, 0.64);
+  background: rgba(10, 24, 22, 0.88);
+  box-shadow: 0 0 18px rgba(72, 209, 178, 0.2), 0 6px 20px rgba(0, 0, 0, 0.46);
+}
+.stage__focus-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 2px 2px;
+  color: inherit;
+  font: 500 12px/1.3 var(--font-sans);
+  cursor: pointer;
+}
+.stage__focus-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--gold);
+  box-shadow: 0 0 6px rgba(255, 215, 0, 0.72);
+}
+.stage__focus-pill--focus .stage__focus-dot {
+  animation: focus-dot-breath 2.4s ease-in-out infinite;
+}
+.stage__focus-pill--paused .stage__focus-dot {
+  background: var(--amber);
+  box-shadow: none;
+  opacity: 0.75;
+}
+.stage__focus-pill--break .stage__focus-dot {
+  background: var(--teal);
+  box-shadow: 0 0 6px rgba(72, 209, 178, 0.75);
+  animation: focus-dot-breath 2.4s ease-in-out infinite;
+}
+@keyframes focus-dot-breath {
+  50% { opacity: 0.35; }
+}
+.stage__focus-sticker {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  object-fit: contain;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45));
+}
+.stage__focus-status {
+  color: var(--gold);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.stage__focus-pill--break .stage__focus-status {
+  color: var(--teal);
+}
+.stage__focus-pill--paused .stage__focus-status {
+  color: var(--amber);
+}
+.stage__focus-time {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  color: var(--text-hi);
+}
+.stage__focus-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 2px;
+  padding-left: 6px;
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
+}
+.stage__focus-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 24px;
+  padding: 0 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: var(--r-pill);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  font: 500 11px/1 var(--font-sans);
+  cursor: pointer;
+  transition: background-color var(--t-fast) ease, border-color var(--t-fast) ease, color var(--t-fast) ease;
+}
+.stage__focus-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 215, 0, 0.45);
+}
+.stage__focus-btn--accent {
+  border-color: rgba(255, 215, 0, 0.55);
+  background: rgba(255, 215, 0, 0.14);
+  color: var(--gold);
+}
+.stage__focus-pill--break .stage__focus-btn--accent {
+  border-color: rgba(72, 209, 178, 0.55);
+  background: rgba(72, 209, 178, 0.14);
+  color: var(--teal);
+}
+.stage__focus-btn--stop {
+  color: var(--text-2);
+}
+.stage__focus-btn--stop:hover {
+  border-color: rgba(220, 20, 60, 0.55);
+  color: var(--crimson);
+}
+.stage__focus-btn--chevron {
+  padding: 0 5px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-2);
+}
+.stage__focus-btn--open svg {
+  transform: rotate(180deg);
+}
+.stage__focus-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  transform-origin: left center;
+  background: linear-gradient(90deg, rgba(255, 215, 0, 0.55), var(--gold));
+  transition: transform 0.35s linear;
+}
+.stage__focus-pill--break .stage__focus-bar {
+  background: linear-gradient(90deg, rgba(72, 209, 178, 0.55), var(--teal));
+}
+
+.stage__focus-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 18px;
+  width: 284px;
+  max-width: calc(100vw - 24px);
+  border: 1px solid var(--line-gold);
+  border-radius: 12px;
+  background: rgba(16, 14, 20, 0.96);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.68), var(--glow-card);
+  backdrop-filter: blur(10px);
+  overflow: hidden;
+  pointer-events: auto;
+}
+.stage__focus-banner {
+  position: relative;
+  height: 78px;
+  overflow: hidden;
+}
+.stage__focus-banner-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.stage__focus-banner-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(10, 10, 16, 0.25) 0%, rgba(16, 14, 20, 0.92) 100%);
+}
+.stage__focus-banner-head {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.stage__focus-banner-badge {
+  padding: 2px 8px;
+  border: 1px solid rgba(255, 215, 0, 0.45);
+  border-radius: var(--r-pill);
+  background: rgba(12, 10, 16, 0.78);
+  color: var(--gold);
+  font-size: 11px;
+  font-weight: 600;
+}
+.stage__focus-close {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(12, 10, 16, 0.72);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.stage__focus-close:hover {
+  color: var(--text-hi);
+}
+.stage__focus-body {
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.stage__focus-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.stage__focus-stat {
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.stage__focus-stat-label {
+  font-size: 10px;
+  color: var(--text-3);
+}
+.stage__focus-stat-val {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-hi);
+}
+.stage__focus-presets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.stage__focus-preset {
+  min-height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color var(--t-fast) ease, background-color var(--t-fast) ease, color var(--t-fast) ease;
+}
+.stage__focus-preset--active {
+  border-color: var(--gold);
+  background: rgba(255, 215, 0, 0.12);
+  color: var(--gold);
+  font-weight: 600;
+}
+.stage__focus-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+.stage__focus-panel-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.stage__focus-cta {
+  flex: 1;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--grad-cta);
+  color: var(--bg-bar);
+  font: 600 12px/1 var(--font-sans);
+  cursor: pointer;
+}
+.stage__focus-sec {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  font: 500 12px/1 var(--font-sans);
+  cursor: pointer;
+}
+.stage__focus-sec--danger {
+  border-color: rgba(220, 20, 60, 0.42);
+  color: var(--crimson);
+}
+.focus-pop-enter-active {
+  transition: opacity var(--t-med) var(--ease-out), transform var(--t-med) var(--ease-out);
+  transform-origin: top right;
+}
+.focus-pop-leave-active {
+  transition: opacity var(--t-fast) ease-out, transform var(--t-fast) ease-out;
+  transform-origin: top right;
+}
+.focus-pop-enter-from,
+.focus-pop-leave-to {
+  opacity: 0;
+  transform: translateY(-4px) scale(0.97);
+}
+@media (max-width: 480px) {
+  .stage__focus-dock {
+    padding-inline: 12px;
+  }
+  .stage__focus-panel {
+    right: 12px;
+  }
+}
+@media (max-width: 420px) {
+  .stage__focus-pill {
+    padding: 3px 6px 3px 8px;
+  }
+  .stage__focus-row {
+    gap: 4px;
+  }
+  .stage__focus-btn {
+    padding: 0 6px;
+  }
+  .stage__focus-btn-label {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stage__focus-pill--focus .stage__focus-dot,
+  .stage__focus-pill--break .stage__focus-dot {
+    animation: none;
+  }
+  .focus-pop-enter-active,
+  .focus-pop-leave-active {
+    transition: opacity var(--t-fast) ease-out;
+    transform: none;
+  }
+}
+
 @media (max-width: 359px) {
   .stage__hud { padding-inline: 12px; }
   .stage__hud-right { gap: 6px; }

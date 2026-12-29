@@ -39,6 +39,7 @@ export interface NsgoStageSyncPayload {
   speaking?: boolean;
   recording?: boolean;
   inCall?: boolean;
+  focus?: boolean;
   mouthLevel?: number;
   subtitle?: string;
   connection?: string;
@@ -60,13 +61,16 @@ export interface NsgoPetStatus {
 }
 
 export interface NsgoPetControlRequest {
-  action: 'status' | 'show' | 'hide' | 'toggle' | 'update' | 'toggleChat';
+  action: 'status' | 'show' | 'hide' | 'toggle' | 'update' | 'toggleChat' | 'bubble';
   alwaysOnTop?: boolean;
   allWorkspaces?: boolean;
   clickThroughLocked?: boolean;
   skin?: string;
   scale?: number;
   chatOpen?: boolean;
+  text?: string;
+  emotion?: string;
+  durationMs?: number;
 }
 
 export interface NsgoPetHandRequest {
@@ -593,6 +597,23 @@ export async function controlDesktopPet(req: NsgoPetControlRequest): Promise<Nsg
     };
   }
   return nsgoCall<NsgoPetStatus>('pet.control', req as unknown as Record<string, unknown>);
+}
+
+/** Displays a transient Kurisu bubble above the native desktop pet window. */
+export async function showDesktopPetBubble(
+  text: string,
+  opts?: { emotion?: string; durationMs?: number },
+): Promise<NsgoPetStatus> {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return controlDesktopPet({ action: 'status' });
+  }
+  return controlDesktopPet({
+    action: 'bubble',
+    text: trimmed,
+    emotion: opts?.emotion,
+    durationMs: opts?.durationMs,
+  });
 }
 
 /** Forwards a camera hand-to-pet hit to the native desktop pet controller. */

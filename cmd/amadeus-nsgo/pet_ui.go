@@ -87,7 +87,11 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 					if phase > math.Pi*2 {
 						phase -= math.Pi * 2
 					}
-					offset := core.Points(math.Sin(phase) * 2.5)
+					amp := 2.5
+					if c.hub != nil && c.hub.Snapshot().Focus {
+						amp = 1.4
+					}
+					offset := core.Points(math.Sin(phase) * amp)
 					if hovered.GetUntracked() {
 						offset -= 2.0
 					}
@@ -508,7 +512,8 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 											}
 											next := !c.quickInputSig.GetUntracked()
 											c.quickInputSig.Set(next)
-											if !next && bubbleText.GetUntracked() == "" {
+											focusing := c.hub != nil && c.hub.Snapshot().Focus
+											if !next && !focusing && bubbleText.GetUntracked() == "" {
 												c.showLocalBubble(petIdleQuips[rand.IntN(len(petIdleQuips))], 4*time.Second)
 											}
 										},

@@ -158,11 +158,10 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 				return rt.sysHost.currentCaps().Fun.PetBubbles
 			},
 			Busy: func() bool {
-				if hub == nil {
-					return false
-				}
-				snap := hub.Snapshot()
-				return snap.Speaking || snap.Recording || snap.InCall
+				return hub != nil && hub.Snapshot().IsBusyForProactive()
+			},
+			Focus: func() bool {
+				return hub != nil && hub.Snapshot().Focus
 			},
 			Show: func(text, emotion string, dur time.Duration) {
 				petCtrl.showLocalBubbleWithEmotion(text, emotion, dur)
@@ -186,11 +185,10 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 				return rt.sysHost.currentCaps().Fun.PetBubbles.QuietHours
 			},
 			Busy: func() bool {
-				if hub == nil {
-					return false
-				}
-				snap := hub.Snapshot()
-				return snap.Speaking || snap.Recording || snap.InCall
+				return hub != nil && hub.Snapshot().IsBusyForProactive()
+			},
+			Focus: func() bool {
+				return hub != nil && hub.Snapshot().Focus
 			},
 			AgentName: rt.agentNameFn,
 			Fire: func(n petCallNotice) error {
