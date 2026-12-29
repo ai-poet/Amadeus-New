@@ -583,7 +583,10 @@ function hangup() {
 
 .tg__status {
   position: relative; z-index: 1; flex: none; margin: 12px 0 0; text-align: center;
-  font-family: var(--font-mono); font-size: 10px; letter-spacing: .18em; color: var(--text-2);
+  font-family: var(--font-mono); font-size: 10px; letter-spacing: .18em;
+  /* 「正在听你说」等状态叠在立绘上，--text-2 浅灰在亮部看不清：提到 --text-hi + 描边阴影 */
+  color: var(--text-hi);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85), 0 0 6px rgba(0, 0, 0, 0.6);
 }
 
 .tg__video-error {

@@ -43,7 +43,7 @@ export const PERMISSION_CATALOG: PermissionMeta[] = [
   {
     key: 'memory',
     label: '本地记忆',
-    desc: '她把关于你的长期信息记在这台手机上，不经过任何服务器。关掉后她无法记住新东西。',
+    desc: '她把关于你的长期信息记在这台设备上，不经过任何服务器。关掉后她无法记住新东西。',
     tools: ['self.memory.add', 'self.memory.replace', 'self.memory.remove', 'self.memory.search_sessions'],
     defaultOn: true,
   },

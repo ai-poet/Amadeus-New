@@ -269,7 +269,9 @@ function go(route?: string) {
       </div>
 
       <AmCard variant="hint">
-        同名工具在你的 ESP32 上也存在。她不知道自己控制的是芯片还是手机。
+        {{ onDesktop
+          ? '同名工具在你的 ESP32 上也存在。她不知道自己控制的是芯片还是这台电脑。'
+          : '同名工具在你的 ESP32 上也存在。她不知道自己控制的是芯片还是手机。' }}
       </AmCard>
     </div>
     <AmNavDrawer />

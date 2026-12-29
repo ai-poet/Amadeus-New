@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatShippingAddress, parseOrderMetadata } from './orderDetail';
+import { formatShippingAddress, isDigitalOrder, parseOrderMetadata } from './orderDetail';
 
 describe('parseOrderMetadata', () => {
   it('优先使用 metadata 的商品信息，兼容字符串和数字积分', () => {
@@ -27,4 +27,23 @@ it('收货地址兼容纯文本和结构化数据', () => {
   expect(formatShippingAddress(null)).toBe('');
   expect(formatShippingAddress('收货地址')).toBe('收货地址');
   expect(formatShippingAddress({ name: '小明', city: '上海市', address: '示例路' })).toBe('小明 上海市 示例路');
+});
+
+describe('isDigitalOrder（P3 虚拟商品隐藏收货信息）', () => {
+  it('积分/订阅类商品即使带 shippingStatus pending 也判为数字商品', () => {
+    expect(isDigitalOrder({ productType: 'credits', shippingStatus: 'pending' } as never)).toBe(true);
+    expect(isDigitalOrder({ productType: 'subscription', shippingStatus: 'pending' } as never)).toBe(true);
+    expect(isDigitalOrder({ productType: 'other', metadata: { productType: 'credits' } } as never)).toBe(true);
+  });
+
+  it('实物商品（有地址/运单/发货时间）不是数字商品', () => {
+    expect(isDigitalOrder({ productType: 'goods', trackingNumber: 'SF123' } as never)).toBe(false);
+    expect(isDigitalOrder({ productType: 'physical', shippingAddress: '北京市 示例路' } as never)).toBe(false);
+    expect(isDigitalOrder({ productType: 'physical' } as never)).toBe(false);
+  });
+
+  it('类型缺失时：无任何收货/物流信息才判数字商品', () => {
+    expect(isDigitalOrder({ shippingStatus: 'pending' } as never)).toBe(true);
+    expect(isDigitalOrder({ trackingNumber: 'SF1' } as never)).toBe(false);
+  });
 });

@@ -87,6 +87,7 @@ async function submit() {
     <AmBackdrop :dim="0.66" />
 
     <div class="page__body rp__body">
+      <div class="rp__inner">
       <div class="rp__brand">
         <AmLogo variant="wordmark" :size="110" />
       </div>
@@ -154,6 +155,7 @@ async function submit() {
         </AmButton>
         <AmButton variant="dim" block @click="router.back()">返回登录</AmButton>
       </form>
+      </div>
     </div>
   </div>
 </template>
@@ -162,14 +164,13 @@ async function submit() {
 /* 骨架复用全局 .page / .page__body，这里只叠差异：
    relative + 内容层 relative 是给 absolute 的背景层让位 */
 .rp { position: relative; overflow: hidden; }
-.rp__body { position: relative; padding: 28px 20px 24px; overscroll-behavior: contain; }
+.rp__body { position: relative; padding: 28px 20px 24px; overscroll-behavior: contain; max-width: none; margin: 0; }
+/* 滚动容器必须通栏：原先 .rp__body 自己限宽 480px 居中，滚动条停在视口中部（DEF P3）。
+   内容用 .rp__inner 限宽居中，滚动条回到视口最右。全局 @media(≥860px) 的
+   .page__body 限宽 920 也在上面 .rp__body 里被 max-width:none 覆盖。 */
+.rp__inner { width: 100%; max-width: 480px; margin: 0 auto; }
 @media (min-width: 640px) {
-  .rp__body {
-    max-width: 480px;
-    width: 100%;
-    margin: auto;
-    padding: 32px 32px 28px;
-  }
+  .rp__body { padding: 32px 32px 28px; }
 }
 
 .rp__brand { display: flex; align-items: center; }

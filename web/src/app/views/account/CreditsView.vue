@@ -200,7 +200,7 @@ async function redeem() {
           >{{ redeeming ? '兑换中…' : '兑换' }}</AmButton>
         </div>
         <p v-if="redeemError" class="redeem__error" role="alert">{{ redeemError }}</p>
-        <p v-else class="redeem__hint">输入兑换码直接到账，不分大小写以外的格式要求</p>
+        <p v-else class="redeem__hint">兑换成功积分立即到账；粘贴兑换码时会自动去掉空格和换行</p>
       </AmCard>
 
       <AmSectionTitle>近 7 天消耗</AmSectionTitle>

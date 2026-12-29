@@ -12,8 +12,9 @@ import {
   shouldOpenGuestLoginOnKey,
 } from './stageGuest';
 
+// 统一换行成 \n：Windows 检出（autocrlf）下源码是 CRLF，硬编码 \n 的多行断言会误报
 const readFile = (relativePath: string) =>
-  readFileSync(new URL(relativePath, import.meta.url), 'utf8');
+  readFileSync(new URL(relativePath, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
 describe('StageView 访客模式（自动打招呼 + 交互弹登录 + 不调 ensureSession）', () => {
   beforeEach(() => {

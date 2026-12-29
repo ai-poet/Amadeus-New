@@ -10,7 +10,7 @@ import { toast } from '@/app/platform/feedback';
 import { localDateTimeOf } from '@/app/platform/format';
 import { openPaymentWindow } from '@/app/platform/paymentWindow';
 import { formatCreditMagnitude, formatOrderAmount } from '@/app/services/account/format';
-import { formatShippingAddress, parseOrderMetadata } from '@/app/services/account/orderDetail';
+import { formatShippingAddress, isDigitalOrder, parseOrderMetadata } from '@/app/services/account/orderDetail';
 import { normalizeOrderStatus } from '@/app/services/account/orderStatus';
 import type { OrderDetail } from '@/app/types/domain';
 
@@ -29,6 +29,8 @@ let newOrderId = '';
 const status = computed(() => normalizeOrderStatus(detail.value?.status));
 const metadata = computed(() => parseOrderMetadata(detail.value ?? {}));
 const address = computed(() => formatShippingAddress(detail.value?.shippingAddress));
+/** 数字商品（积分/订阅等）没有物流，隐藏「收货信息」栏（含 shippingStatus: pending） */
+const digital = computed(() => (detail.value ? isDigitalOrder(detail.value) : false));
 
 // 云端时间是 UTC 串，按本地时区显示（DEF-06）
 function dateText(date?: string | null) {
@@ -137,7 +139,7 @@ async function pay() {
           </dl>
         </AmCard>
 
-        <template v-if="address || detail.shippingStatus || detail.trackingNumber || detail.shippedAt || detail.deliveredAt">
+        <template v-if="!digital && (address || detail.shippingStatus || detail.trackingNumber || detail.shippedAt || detail.deliveredAt)">
           <AmSectionTitle>收货信息</AmSectionTitle>
           <AmCard>
             <dl>

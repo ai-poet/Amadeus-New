@@ -563,6 +563,10 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 
 		var ownedRT atomic.Pointer[bootedRuntime]
 
+		// 直接 go build 时 nsgo 工具不会注入 nsgo.yaml 的 name，NSGo 会把窗口标题
+		// 退化成 "NSGo"；这里兜底成 Amadeus（P3）。
+		applyDefaultWindowTitle(cx)
+
 		showWindow := attachPlatformChrome(cx, opts.NoTray, navigateTo, func() {
 			emitEvent("app.backButton", map[string]any{"source": "android"})
 		}, &trayOK)

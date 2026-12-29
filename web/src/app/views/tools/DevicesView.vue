@@ -52,7 +52,7 @@ function offlineFor(d: Device): string {
 const binding = ref(false);
 
 /**
- * 把这台手机注册成虚拟设备并绑到当前角色。
+ * 把这台设备注册成虚拟设备并绑到当前角色。
  *
  * 正常路径下进入对话时会自动做这件事，这里是手动补救入口 ——
  * 自动注册失败过、或用户清过数据时用得上。
@@ -65,7 +65,7 @@ async function bindThisPhone() {
     await device.registerVirtualDevice(agentId);
     myMac.value = getStorage('virtualMacAddress') ?? '';
     await load();
-    toast('这台手机已绑定', 'success');
+    toast('这台设备已绑定', 'success');
   } catch (e) {
     toast(e instanceof Error ? e.message : '绑定失败', 'error');
   } finally {
@@ -103,7 +103,7 @@ async function bindThisPhone() {
       <AmEmpty
         v-else-if="!device.devices.length"
         title="还没有设备"
-        hint="进入对话时会自动把这台手机注册进来。"
+        hint="进入对话时会自动把这台设备注册进来。"
       />
 
       <div class="list">
@@ -118,11 +118,11 @@ async function bindThisPhone() {
             <div class="dev__main">
               <div class="dev__head">
                 <AmStatusDot :tone="isMine(d) ? 'gold' : online(d) ? 'teal' : 'off'" />
-                <span class="dev__name">{{ isMine(d) ? '这台手机' : d.alias || d.board || '未命名设备' }}</span>
+                <span class="dev__name">{{ isMine(d) ? '这台设备' : d.alias || d.board || '未命名设备' }}</span>
               </div>
               <div class="dev__mac num">{{ deviceMac(d) || d.id }}</div>
               <div class="dev__meta">
-                {{ isMine(d) ? '虚拟设备' : d.board || '硬件终端' }}
+                {{ isMine(d) ? '虚拟设备' : d.board || '其他设备' }}
                 <template v-if="d.appVersion"> · 固件 {{ d.appVersion }}</template>
                 <template v-if="!online(d) && !isMine(d)"> · {{ offlineFor(d) }}</template>
               </div>

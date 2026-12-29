@@ -123,7 +123,7 @@ function pick(name: string) {
         <div class="opt__main">
           <div class="opt__label">时段跟随时间</div>
           <div class="opt__desc">
-            {{ autoTime ? '白天 / 夜晚随手机时间自动切换（6 点天亮，18 点天黑）' : '固定在你选的时段，不再自动变' }}
+            {{ autoTime ? '白天 / 夜晚随设备时间自动切换（6 点天亮，18 点天黑）' : '固定在你选的时段，不再自动变' }}
           </div>
         </div>
         <!-- label 会映射成 aria-label：这些开关本体没有文字，缺了读屏只能念「开关」 -->
