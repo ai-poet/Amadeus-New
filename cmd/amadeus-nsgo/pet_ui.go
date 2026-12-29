@@ -40,6 +40,12 @@ const (
 // petSwitchWidth is the width of the right-hand 立绘态↔对话态 switch column.
 const petSwitchWidth = core.Points(34)
 
+type petBackgroundKey struct {
+	skin  string
+	place string
+	time  string
+}
+
 func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node {
 	// Persist dragged window position automatically whenever desktop.Frame changes.
 	var saveStop func() bool
@@ -174,6 +180,25 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 		}
 		return c.sprites.ResolveFrame(skin, expr, blinking.Get(), lvl)
 	}, nil)
+
+	bgKey := core.NewMemo(petScope, func() petBackgroundKey {
+		var snap StageSnapshot
+		if c.hub != nil && c.hub.Signal() != nil {
+			snap = c.hub.Signal().Get()
+		}
+		skin := snap.Skin
+		if skin == "" && c.skinOverrideSig != nil {
+			skin = c.skinOverrideSig.Get()
+		}
+		if skin == "" {
+			skin = "default"
+		}
+		return petBackgroundKey{
+			skin:  skin,
+			place: snap.ScenePlace,
+			time:  snap.SceneTime,
+		}
+	})
 
 	bubbleText := core.NewMemo(petScope, func() string {
 		now := time.Now()
@@ -385,6 +410,25 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 									}
 								},
 								Children: []core.Node{
+									// 屏幕背景图：与主窗口舞台的 场景/昼夜/皮肤 同步，位于最底层且不拦截指针，
+									// 由 pet-phone-screen 的 Overflow: Hidden + CornerRadius 裁切到屏幕内。
+									core.Image{
+										TestID: "pet-phone-bg",
+										SourceFunc: func() core.ImageSource {
+											k := bgKey.Get()
+											return c.sprites.BackgroundFor(k.skin, k.place, k.time)
+										},
+										ResizeMode: core.Cover,
+										Style: core.Style{
+											Position:      core.Absolute,
+											Left:          core.Pt(0),
+											Top:           core.Pt(0),
+											Width:         core.Pct(100),
+											Height:        core.Pct(100),
+											PointerEvents: core.PointerEventsNone,
+										},
+									},
+
 									// Subtle fingertip glow dot for E2 camera hand-to-pet on the phone screen.
 									core.Show{
 										When: func() bool { return c.handDotSig != nil && c.handDotSig.Get().Visible },

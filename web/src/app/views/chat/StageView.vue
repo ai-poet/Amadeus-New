@@ -118,6 +118,7 @@ const voiceInputSupported = computed(() => activeBackendState.supportsVoiceInput
 // 舞台屏只保留「立绘 + 底部输入」单屏；完整 RINE 聊天在历史页与桌宠小组件的
 // 对话态里（用户 12-27 拍板：不再在宽屏上开右栏双栏）。
 
+const scene = useStageScene();
 const stageSync = createStageSyncBridge(70);
 watch(
   [
@@ -129,8 +130,10 @@ watch(
     () => chat.connection,
     () => chat.lastAssistant?.text ?? '',
     () => activeBackendState.profileName,
+    () => scene.value.place,
+    () => scene.value.time,
   ],
-  ([effSkin, emotion, speaking, recording, isFocusing, connection, sub, backendName]) => {
+  ([effSkin, emotion, speaking, recording, isFocusing, connection, sub, backendName, scenePlace, sceneTime]) => {
     stageSync.pushImmediate({
       skin: effSkin,
       expression: emotion || 'neutral',
@@ -140,6 +143,8 @@ watch(
       connection,
       subtitle: sub,
       backendName,
+      scenePlace,
+      sceneTime,
     });
   },
   { immediate: true },
@@ -303,7 +308,6 @@ function onEngineReady(eng: StageEngine) {
   stageEngine = eng;
 }
 
-const scene = useStageScene();
 // 显示偏好同样跟 bus：舞台设置页拨的开关要在这一屏生效
 const display = ref({ ...stageBus.display });
 let offDisplay: (() => void) | null = null;

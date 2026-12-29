@@ -76,9 +76,9 @@ func TestBridgeReplayBufferAndStageOps(t *testing.T) {
 		t.Fatalf("unexpected replayed event order: %v", replayedEvents)
 	}
 
-	// Test stage.syncState (including E3 focus flag) and pet.control ops.
-	_, ok = b.HandleMessage("http://127.0.0.1:39200", `{"id":"r2","op":"stage.syncState","args":{"skin":"christmas","expression":"happy","mouthLevel":0.6,"focus":true}}`)
-	if !ok || sh.lastStage.Skin != "christmas" || sh.lastStage.Expression != "happy" || sh.lastStage.MouthLevel == nil || *sh.lastStage.MouthLevel != 0.6 || sh.lastStage.Focus == nil || !*sh.lastStage.Focus {
+	// Test stage.syncState (including E3 focus flag and scenePlace/sceneTime) and pet.control ops.
+	_, ok = b.HandleMessage("http://127.0.0.1:39200", `{"id":"r2","op":"stage.syncState","args":{"skin":"christmas","expression":"happy","mouthLevel":0.6,"focus":true,"scenePlace":"lounge","sceneTime":"night"}}`)
+	if !ok || sh.lastStage.Skin != "christmas" || sh.lastStage.Expression != "happy" || sh.lastStage.MouthLevel == nil || *sh.lastStage.MouthLevel != 0.6 || sh.lastStage.Focus == nil || !*sh.lastStage.Focus || sh.lastStage.ScenePlace != "lounge" || sh.lastStage.SceneTime != "night" {
 		t.Fatalf("stage.syncState failed: %+v", sh.lastStage)
 	}
 	_, ok = b.HandleMessage("http://127.0.0.1:39200", `{"id":"r2b","op":"stage.syncState","args":{"focus":false}}`)

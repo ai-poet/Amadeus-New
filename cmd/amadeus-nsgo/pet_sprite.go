@@ -13,8 +13,9 @@ import (
 )
 
 type petSpriteManifest struct {
-	EmotionMap  map[string]json.RawMessage      `json:"emotionMap"`
-	Expressions map[string]petExpressionSpec    `json:"expressions"`
+	EmotionMap  map[string]json.RawMessage   `json:"emotionMap"`
+	Expressions map[string]petExpressionSpec `json:"expressions"`
+	Backgrounds map[string]map[string]string `json:"backgrounds"`
 	Fallback    struct {
 		Expression string `json:"expression"`
 	} `json:"fallback"`
@@ -130,6 +131,59 @@ func (l *petSpriteLibrary) imageFor(relPath string) core.ImageSource {
 	l.cache[relPath] = src
 	l.mu.Unlock()
 	return src
+}
+
+// BackgroundFor resolves the stage background image for (skin, place, timeOfDay),
+// matching StageEngine.setScene: try the skin pack's manifest.backgrounds first,
+// then fall back to the default pack, and finally default to desk/noon when
+// place or timeOfDay is empty or unknown.
+func (l *petSpriteLibrary) BackgroundFor(skin, place, timeOfDay string) core.ImageSource {
+	if l == nil {
+		return core.ImageSource{}
+	}
+	skin = strings.ToLower(strings.TrimSpace(skin))
+	if skin != "christmas" {
+		skin = "default"
+	}
+	place = strings.ToLower(strings.TrimSpace(place))
+	if place == "" {
+		place = "desk"
+	}
+	timeOfDay = strings.ToLower(strings.TrimSpace(timeOfDay))
+	if timeOfDay == "" {
+		timeOfDay = "noon"
+	}
+
+	l.mu.RLock()
+	primary := l.packs[skin]
+	fallback := l.packs["default"]
+	l.mu.RUnlock()
+
+	lookup := func(pack *petSkinPack, p, t string) core.ImageSource {
+		if pack == nil {
+			return core.ImageSource{}
+		}
+		rel := strings.TrimSpace(pack.manifest.Backgrounds[p][t])
+		if rel == "" {
+			return core.ImageSource{}
+		}
+		return l.imageFor(path.Join(pack.baseDir, rel))
+	}
+
+	if src := lookup(primary, place, timeOfDay); !src.Empty() {
+		return src
+	}
+	if fallback != primary {
+		if src := lookup(fallback, place, timeOfDay); !src.Empty() {
+			return src
+		}
+	}
+	if place != "desk" || timeOfDay != "noon" {
+		if src := lookup(fallback, "desk", "noon"); !src.Empty() {
+			return src
+		}
+	}
+	return core.ImageSource{}
 }
 
 // ResolveFrame maps (skin, emotion/expression, blinking, mouthLevel) to cached

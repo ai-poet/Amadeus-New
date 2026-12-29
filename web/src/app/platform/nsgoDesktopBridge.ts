@@ -3,6 +3,7 @@ import { stageBus } from '@/app/stage/bus';
 import { fetchPickedAsFile } from './filePicker';
 import {
   isNsgoHost,
+  isNsgoPetWindow,
   onNsgoEvent,
   syncStageState,
   type NsgoPickedFile,
@@ -168,8 +169,26 @@ export function attachNsgoFileDropBridge(): () => void {
 }
 
 /**
+ * Keeps StageStateHub's scenePlace/sceneTime synced with stageBus.scene across
+ * all main-window routes (including StageSettingsView where StageView is
+ * unmounted, auto-tick day/night transitions, and MCP self.screen.set_theme).
+ * Call once from AppShell.vue onMounted.
+ */
+export function attachNsgoSceneSyncBridge(): () => void {
+  if (!isNsgoHost() || isNsgoPetWindow()) return () => {};
+  const pushScene = (scene: { place: string; time: string }) => {
+    syncStageState({
+      scenePlace: scene.place,
+      sceneTime: scene.time,
+    });
+  };
+  pushScene(stageBus.scene);
+  return stageBus.onSceneChange(pushScene);
+}
+
+/**
  * Throttles high-frequency mouthLevel updates (~14Hz) while flushing discrete
- * expression/skin/subtitle/speaking/connection changes immediately to StageStateHub.
+ * expression/skin/subtitle/speaking/connection/scene changes immediately to StageStateHub.
  */
 export function createStageSyncBridge(minIntervalMs = 70) {
   let lastMouthAt = 0;

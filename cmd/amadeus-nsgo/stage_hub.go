@@ -27,6 +27,8 @@ type StageSnapshot struct {
 	ReminderAt    time.Time `json:"reminderAt"`
 	Connection    string    `json:"connection"`  // "connected" | "connecting" | "offline"
 	BackendName   string    `json:"backendName"` // active Provider name
+	ScenePlace    string    `json:"scenePlace"`  // "desk" | "lounge"
+	SceneTime     string    `json:"sceneTime"`   // "noon" | "night"
 }
 
 // IsBusyForProactive reports whether proactive desktop pet interruptions
@@ -51,6 +53,8 @@ func newStageStateHub(cx *core.Scope) *StageStateHub {
 		Skin:       "default",
 		Expression: "normal",
 		Connection: "offline",
+		ScenePlace: "desk",
+		SceneTime:  "noon",
 	}
 	var sig *core.Signal[StageSnapshot]
 	if cx != nil {
@@ -143,6 +147,12 @@ func (h *StageStateHub) ApplyPatch(p host.StageStatePayload) {
 	}
 	if name := strings.TrimSpace(p.BackendName); name != "" {
 		h.snap.BackendName = name
+	}
+	if place := strings.ToLower(strings.TrimSpace(p.ScenePlace)); place == "desk" || place == "lounge" {
+		h.snap.ScenePlace = place
+	}
+	if tm := strings.ToLower(strings.TrimSpace(p.SceneTime)); tm == "noon" || tm == "night" {
+		h.snap.SceneTime = tm
 	}
 	h.publishLocked()
 	h.mu.Unlock()

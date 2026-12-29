@@ -226,6 +226,8 @@ type StageStatePayload struct {
 	Subtitle    *string  `json:"subtitle,omitempty"`
 	Connection  string   `json:"connection,omitempty"`
 	BackendName string   `json:"backendName,omitempty"`
+	ScenePlace  string   `json:"scenePlace,omitempty"`
+	SceneTime   string   `json:"sceneTime,omitempty"`
 }
 
 // StageSyncBackend is an optional Backend extension for syncing main-window

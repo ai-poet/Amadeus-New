@@ -1023,6 +1023,9 @@ func (c *desktopPetController) Control(req host.PetControlRequest) (host.PetStat
 		if skinChanged && c.skinOverrideSig != nil {
 			c.skinOverrideSig.Set(nextSkin)
 		}
+		if skinChanged && c.hub != nil {
+			c.hub.SetSkin(nextSkin)
+		}
 		if scaleChanged && c.scaleSig != nil {
 			c.scaleSig.Set(nextScale)
 		}

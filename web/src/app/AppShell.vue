@@ -15,6 +15,7 @@ import { navigateToPath, onNativeNavigate } from '@/app/platform/nsgoNavigate';
 import { isNsgoHost, onNsgoEvent, signalBridgeReady } from '@/app/platform/nsgo';
 import {
   attachNsgoFileDropBridge,
+  attachNsgoSceneSyncBridge,
   fileDragActive,
   playPetGestureMotion,
   requestDialogInputFocus,
@@ -171,6 +172,9 @@ onMounted(() => {
 
     // File drag-and-drop bridge for desktop
     cleanups.push(attachNsgoFileDropBridge());
+
+    // Keep desktop pet background synced with stageBus.scene across all routes
+    cleanups.push(attachNsgoSceneSyncBridge());
 
     // Zero-restart Provider hot-switch sync (for changes triggered externally or replayed on startup)
     cleanups.push(

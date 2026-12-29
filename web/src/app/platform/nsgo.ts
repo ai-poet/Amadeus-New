@@ -44,6 +44,8 @@ export interface NsgoStageSyncPayload {
   subtitle?: string;
   connection?: string;
   backendName?: string;
+  scenePlace?: string;
+  sceneTime?: string;
 }
 
 export interface NsgoPetStatus {
