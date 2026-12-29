@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue';
 import {
+  DEFAULT_BUILTIN_VOICE_CLONE_PRESET,
   QWEN_CLONE_TTS_MODEL,
   VOICE_CLONE_MAX_BYTES,
   cloneRegionOf,
@@ -485,32 +486,44 @@ export function useVoiceClone(deps: VoiceCloneDeps = {}) {
   /**
    * 启动克隆并轮询到 ready / failed。返回终态任务；失败时也会把 error/state 设好（不抛异常，
    * 调用方按 state 判断；参数校验错误通过抛 Error 表达）。
+   *
+   * 支持两种参考音频来源：
+   * - `builtinPreset`：使用客户端内置参考音频（如 'amadeus-kurisu'），音频与默认语言提示由 Go 侧提供；
+   * - `file`：用户选择的本地文件或录音（校验非空、≤10MB、时长 ≥10 秒后转 data URI 提交）。
    */
   async function start(input: {
     profileId?: string;
     profile?: ProviderDraft;
-    name: string;
-    file: Blob & { name?: string; type?: string };
+    name?: string;
+    /** 内置参考音频预设 ID（如 'amadeus-kurisu'）；设置后无需传 file。 */
+    builtinPreset?: string;
+    file?: Blob & { name?: string; type?: string };
+    /** 可选语言提示；内置预设留空由 Go 侧按预设语言填充，自定义音频默认 ['zh']。 */
+    languageHints?: string[];
     /** 已知的参考音频时长（秒）；不传则 start 自己读（读不到按未知处理，不拦）。 */
     durationSeconds?: number;
     /** 克隆源（draft | profile）；不传时按是否带 profileId 推断。 */
     source?: 'draft' | 'profile';
   }): Promise<CloneJobLike | null> {
-    const nameErr = validateCloneName(input.name);
-    if (nameErr) throw new Error(nameErr);
-    const sizeErr = validateCloneAudio(input.file?.size ?? 0);
-    if (sizeErr) throw new Error(sizeErr);
-    // 过短的参考音频千问会直接 400（Audio.AudioShortError）：已知时长 <10 秒时本地先拦下。
-    let seconds = input.durationSeconds ?? 0;
-    if (!(seconds > 0) && input.file) {
-      try {
-        seconds = await api.audioDuration(input.file);
-      } catch {
-        seconds = 0;
+    const presetId = (input.builtinPreset || '').trim();
+    const trimmedName = (input.name || '').trim();
+    if (!presetId) {
+      const nameErr = validateCloneName(trimmedName);
+      if (nameErr) throw new Error(nameErr);
+      const sizeErr = validateCloneAudio(input.file?.size ?? 0);
+      if (sizeErr) throw new Error(sizeErr);
+      // 过短的参考音频千问会直接 400（Audio.AudioShortError）：已知时长 <10 秒时本地先拦下。
+      let seconds = input.durationSeconds ?? 0;
+      if (!(seconds > 0) && input.file) {
+        try {
+          seconds = await api.audioDuration(input.file);
+        } catch {
+          seconds = 0;
+        }
       }
-    }
-    if (seconds > 0 && seconds < CLONE_AUDIO_MIN_SECONDS) {
-      throw new Error(cloneDurationHint(seconds) || '参考音频太短：请用 10–30 秒清晰人声');
+      if (seconds > 0 && seconds < CLONE_AUDIO_MIN_SECONDS) {
+        throw new Error(cloneDurationHint(seconds) || '参考音频太短：请用 10–30 秒清晰人声');
+      }
     }
     pollAbort?.abort();
     pollAbort = null;
@@ -519,21 +532,31 @@ export function useVoiceClone(deps: VoiceCloneDeps = {}) {
     applied.value = false;
     voiceId.value = '';
     progress.value = 5;
-    name.value = input.name.trim();
+    name.value = trimmedName || (presetId ? DEFAULT_BUILTIN_VOICE_CLONE_PRESET.name : '');
     try {
-      const dataUri = await api.toDataUri(input.file, input.file.type);
-      const job = await api.start({
-        profileId: input.profileId,
-        profile: input.profile,
-        name: input.name.trim(),
-        audioBase64: dataUri,
-        filename: cloneAudioFilename(input.file),
-        mime: input.file.type || undefined,
-        languageHints: ['zh'],
-        source: input.source || (input.profileId ? 'profile' : 'draft'),
-      });
+      const source = input.source || (input.profileId ? 'profile' : 'draft');
+      const job = presetId
+        ? await api.start({
+            profileId: input.profileId,
+            profile: input.profile,
+            name: trimmedName || undefined,
+            builtinPreset: presetId,
+            languageHints: input.languageHints,
+            source,
+          })
+        : await api.start({
+            profileId: input.profileId,
+            profile: input.profile,
+            name: trimmedName,
+            audioBase64: await api.toDataUri(input.file!, input.file!.type),
+            filename: cloneAudioFilename(input.file),
+            mime: input.file!.type || undefined,
+            languageHints: input.languageHints ?? ['zh'],
+            source,
+          });
       jobId.value = job.id;
       voiceId.value = job.voiceId || '';
+      if (job.name) name.value = job.name;
       applied.value = !!job.applied;
       if (job.status === 'failed') {
         state.value = 'failed';

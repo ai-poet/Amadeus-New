@@ -1145,3 +1145,157 @@ func TestVoiceCloneDraftDeleteAfterJobPruned(t *testing.T) {
 		t.Fatalf("voice %s still exists upstream", shortFull)
 	}
 }
+
+func TestVoiceCloneBuiltinPresetsAndAudioServing(t *testing.T) {
+	e := newVoiceCloneTestEnv(t)
+
+	// GET /api/system/voice-clone/presets is read-only (no token required).
+	rec, parsed := e.do(http.MethodGet, "/api/system/voice-clone/presets", nil, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET presets = %d %s", rec.Code, rec.Body.String())
+	}
+	items, ok := parsed["data"].([]any)
+	if !ok || len(items) == 0 {
+		t.Fatalf("presets data = %+v", parsed["data"])
+	}
+	first := items[0].(map[string]any)
+	if first["id"] != qwenaudio.BuiltinVoiceAmadeusKurisu || first["name"] != "Amadeus 牧濑红莉栖" ||
+		first["voicePrefix"] != "kurisu" || first["audioUrl"] != "/api/system/voice-clone/presets/amadeus-kurisu/audio" {
+		t.Fatalf("unexpected preset view = %+v", first)
+	}
+
+	// GET /api/system/voice-clone/presets/amadeus-kurisu/audio serves the exact embedded WAV.
+	_, wantAudio, found := qwenaudio.LookupBuiltinClonePreset(qwenaudio.BuiltinVoiceAmadeusKurisu)
+	if !found {
+		t.Fatal("builtin preset missing")
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/system/voice-clone/presets/amadeus-kurisu/audio", nil)
+	audioRec := httptest.NewRecorder()
+	e.h.ServeHTTP(audioRec, req)
+	if audioRec.Code != http.StatusOK {
+		t.Fatalf("GET preset audio = %d", audioRec.Code)
+	}
+	if ct := audioRec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "audio/wav") {
+		t.Fatalf("Content-Type = %q, want audio/wav", ct)
+	}
+	if !bytes.Equal(audioRec.Body.Bytes(), wantAudio) {
+		t.Fatalf("served audio bytes (%d) != embedded WAV (%d)", audioRec.Body.Len(), len(wantAudio))
+	}
+
+	// HEAD and Range requests work for <audio> playback.
+	headReq := httptest.NewRequest(http.MethodHead, "/api/system/voice-clone/presets/amadeus-kurisu/audio", nil)
+	headRec := httptest.NewRecorder()
+	e.h.ServeHTTP(headRec, headReq)
+	if headRec.Code != http.StatusOK || headRec.Body.Len() != 0 {
+		t.Fatalf("HEAD preset audio = %d bodyLen=%d", headRec.Code, headRec.Body.Len())
+	}
+	rangeReq := httptest.NewRequest(http.MethodGet, "/api/system/voice-clone/presets/amadeus-kurisu/audio", nil)
+	rangeReq.Header.Set("Range", "bytes=0-15")
+	rangeRec := httptest.NewRecorder()
+	e.h.ServeHTTP(rangeRec, rangeReq)
+	if rangeRec.Code != http.StatusPartialContent || !bytes.Equal(rangeRec.Body.Bytes(), wantAudio[:16]) {
+		t.Fatalf("Range preset audio = %d len=%d", rangeRec.Code, rangeRec.Body.Len())
+	}
+
+	// Unknown preset audio → 404.
+	missRec, _ := e.do(http.MethodGet, "/api/system/voice-clone/presets/unknown-voice/audio", nil, "")
+	if missRec.Code != http.StatusNotFound {
+		t.Fatalf("GET unknown preset audio = %d, want 404", missRec.Code)
+	}
+}
+
+func TestVoiceCloneStartWithBuiltinAmadeusKurisuPreset(t *testing.T) {
+	e := newVoiceCloneTestEnv(t)
+	const qwenKey = "sk-ws-kurisu-preset-0001"
+	view, err := e.mgr.Upsert(config.ProviderProfile{
+		Kind:   config.ProviderRealtimeQwen,
+		Name:   "千问（Qwen）",
+		APIKey: qwenKey,
+	}, config.UpsertOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.qwen.queryStatus = []string{"OK"}
+
+	// Start clone with builtinPreset only (no audioBase64, no name required).
+	rec, parsed := e.do(http.MethodPost, "/api/system/voice-clone", map[string]any{
+		"profileId":     view.ID,
+		"builtinPreset": qwenaudio.BuiltinVoiceAmadeusKurisu,
+	}, e.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST builtin voice-clone = %d %s", rec.Code, rec.Body.String())
+	}
+	data := parsed["data"].(map[string]any)
+	job := e.waitJob(data["id"].(string))
+	wantVoiceID := "qwen-audio-3.1-tts-plus-kurisu-20261227-xyz"
+	if job.Status != "ready" || !job.Applied || job.Name != "Amadeus 牧濑红莉栖" || job.VoiceID != wantVoiceID {
+		t.Fatalf("builtin job = %+v", job)
+	}
+
+	// Verify create_voice received embedded WAV data URI, prefix="kurisu", and language_hints=["ja"].
+	_, wantAudio, _ := qwenaudio.LookupBuiltinClonePreset(qwenaudio.BuiltinVoiceAmadeusKurisu)
+	e.qwen.mu.Lock()
+	createBody := e.qwen.bodies[0]
+	e.qwen.mu.Unlock()
+	in := createBody["input"].(map[string]any)
+	if in["prefix"] != "kurisu" {
+		t.Fatalf("create_voice prefix = %v, want kurisu", in["prefix"])
+	}
+	hints, _ := in["language_hints"].([]any)
+	if len(hints) != 1 || hints[0] != "ja" {
+		t.Fatalf("create_voice language_hints = %v, want [ja]", hints)
+	}
+	wantURI := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(wantAudio)
+	if in["audio"] != wantURI {
+		t.Fatalf("create_voice audio URI did not match embedded amadeus_kurisu.wav")
+	}
+
+	got, ok := e.mgr.GetResolved(view.ID)
+	if !ok || got.TTSVoice != wantVoiceID || got.TTSModel != config.QwenAudioCloneTTSModel || got.VoiceClone == nil || got.VoiceClone.Name != "Amadeus 牧濑红莉栖" {
+		t.Fatalf("profile after builtin clone = %+v", got)
+	}
+
+	// Also works for chat_openai draft with independent ttsApiKey.
+	const ttsKey = "sk-ws-chat-qwen-tts-0002"
+	rec, parsed = e.do(http.MethodPost, "/api/system/voice-clone", map[string]any{
+		"builtinPreset": qwenaudio.BuiltinVoiceAmadeusKurisu,
+		"source":        "draft",
+		"profile": map[string]any{
+			"kind":             "chat_openai",
+			"endpointURL":      "https://api.deepseek.com/v1",
+			"model":            "deepseek-chat",
+			"apiKey":           "sk-deepseek-0001",
+			"ttsMode":          "qwen_tts",
+			"ttsApiKey":        ttsKey,
+			"voiceCloneRegion": "singapore",
+		},
+	}, e.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST chat_openai builtin voice-clone = %d %s", rec.Code, rec.Body.String())
+	}
+	chatJob := e.waitJob(parsed["data"].(map[string]any)["id"].(string))
+	if chatJob.Status != "ready" || chatJob.Applied || chatJob.Source != "draft" || chatJob.Region != "singapore" || chatJob.VoiceID != wantVoiceID {
+		t.Fatalf("chat_openai builtin job = %+v", chatJob)
+	}
+	e.qwen.mu.Lock()
+	var sawTTSAuth bool
+	for _, a := range e.qwen.auth {
+		if a == "Bearer "+ttsKey {
+			sawTTSAuth = true
+		}
+	}
+	e.qwen.mu.Unlock()
+	if !sawTTSAuth {
+		t.Fatal("chat_openai builtin clone did not use ttsApiKey")
+	}
+
+	// Unknown builtinPreset → 400.
+	rec, parsed = e.do(http.MethodPost, "/api/system/voice-clone", map[string]any{
+		"profileId":     view.ID,
+		"builtinPreset": "does-not-exist",
+	}, e.token)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(fmt.Sprint(parsed["msg"]), "未知的内置参考音色") {
+		t.Fatalf("unknown builtinPreset = %d %s", rec.Code, rec.Body.String())
+	}
+}
+

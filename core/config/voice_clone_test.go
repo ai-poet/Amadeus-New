@@ -399,3 +399,68 @@ func TestUpsertDraftCloneKeepsFingerprint(t *testing.T) {
 		t.Fatalf("changing the key must flag the clone voice as mismatched: %+v", edited.VoiceClone)
 	}
 }
+
+func TestApplyVoiceCloneForChatAndOpenAIRealtimeWithQwenTTS(t *testing.T) {
+	mgr, _, _ := newCloneTestManager(t, "")
+	const qwenTTSKey = "sk-ws-qwen-tts-key-0001"
+
+	// chat_openai (e.g. DeepSeek) using independent Qwen TTS key.
+	chatView, err := mgr.Upsert(ProviderProfile{
+		Kind:        ProviderChatOpenAI,
+		Name:        "DeepSeek + Qwen TTS",
+		EndpointURL: "https://api.deepseek.com/v1",
+		Model:       "deepseek-chat",
+		APIKey:      "sk-deepseek-key-0001",
+		TTSMode:     TTSModeQwen,
+		TTSAPIKey:   qwenTTSKey,
+	}, UpsertOptions{})
+	if err != nil {
+		t.Fatalf("Upsert chat_openai: %v", err)
+	}
+	appliedChat, err := mgr.ApplyVoiceClone(chatView.ID, "Amadeus 牧濑红莉栖", testCloneVoiceID, "", "beijing", false)
+	if err != nil {
+		t.Fatalf("ApplyVoiceClone chat_openai: %v", err)
+	}
+	if appliedChat.TTSMode != TTSModeQwen || appliedChat.TTSModel != QwenAudioCloneTTSModel || appliedChat.TTSVoice != testCloneVoiceID {
+		t.Fatalf("chat_openai after clone = %+v", appliedChat)
+	}
+	if appliedChat.VoiceClone == nil || appliedChat.VoiceClone.KeyFingerprint != CloneKeyFingerprint(qwenTTSKey) || appliedChat.VoiceCloneKeyMismatch {
+		t.Fatalf("chat_openai voiceClone = %+v mismatch=%v", appliedChat.VoiceClone, appliedChat.VoiceCloneKeyMismatch)
+	}
+
+	// realtime_openai using independent Qwen TTS key.
+	rtView, err := mgr.Upsert(ProviderProfile{
+		Kind:      ProviderRealtimeOpenAI,
+		Name:      "OpenAI Realtime + Qwen TTS",
+		APIKey:    "sk-openai-key-0001",
+		TTSMode:   TTSModeQwen,
+		TTSAPIKey: qwenTTSKey,
+	}, UpsertOptions{})
+	if err != nil {
+		t.Fatalf("Upsert realtime_openai: %v", err)
+	}
+	appliedRT, err := mgr.ApplyVoiceClone(rtView.ID, "Amadeus 牧濑红莉栖", testCloneVoiceID, "", "beijing", false)
+	if err != nil {
+		t.Fatalf("ApplyVoiceClone realtime_openai: %v", err)
+	}
+	if appliedRT.TTSMode != TTSModeQwen || appliedRT.TTSModel != QwenAudioCloneTTSModel || appliedRT.TTSVoice != testCloneVoiceID {
+		t.Fatalf("realtime_openai after clone = %+v", appliedRT)
+	}
+	if appliedRT.VoiceClone == nil || appliedRT.VoiceClone.KeyFingerprint != CloneKeyFingerprint(qwenTTSKey) || appliedRT.VoiceCloneKeyMismatch {
+		t.Fatalf("realtime_openai voiceClone = %+v mismatch=%v", appliedRT.VoiceClone, appliedRT.VoiceCloneKeyMismatch)
+	}
+	if _, err := mgr.Activate(rtView.ID); err != nil {
+		t.Fatal(err)
+	}
+	uCfg, err := mgr.GetUserConfigWithContext(t.Context(), UserConfigRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uCfg.Tts.Provider != "qwen_audio_tts" || uCfg.Tts.Config["voice"] != testCloneVoiceID || uCfg.Tts.Config["model"] != QwenAudioCloneTTSModel || uCfg.Tts.Config["api_key"] != qwenTTSKey {
+		t.Fatalf("realtime_openai session TTS = %+v", uCfg.Tts)
+	}
+	if _, leaked := uCfg.Llm.Config["voice"]; leaked {
+		t.Fatalf("clone voice leaked into realtime_openai sessionVoice: %+v", uCfg.Llm.Config)
+	}
+}
+

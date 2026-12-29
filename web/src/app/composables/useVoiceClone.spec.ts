@@ -20,6 +20,8 @@ import {
   wavDurationSeconds,
 } from './useVoiceClone';
 import {
+  BUILTIN_AMADEUS_KURISU_PRESET_ID,
+  DEFAULT_BUILTIN_VOICE_CLONE_PRESET,
   QWEN_CLONE_TTS_MODEL,
   cloneRegionOf as nsgoCloneRegionOf,
   deleteVoiceClone,
@@ -27,6 +29,7 @@ import {
   forgetVoiceClone,
   getVoiceClone,
   isClonedQwenVoice,
+  listVoiceClonePresets,
   pollVoiceCloneJob,
   startVoiceClone,
   switchBackVoiceClone,
@@ -698,8 +701,77 @@ describe('useVoiceClone flow (mocked fetch)', () => {
     await expect(pollVoiceCloneJob('vc-slow', { intervalMs: 5, timeoutMs: 20 })).rejects.toThrow('超时');
   });
 
+  it('starts a clone with a built-in preset (Amadeus Kurisu) without uploading audio or triggering the 10s upload check', async () => {
+    const calls: Array<{ url: string; method: string; body: any }> = [];
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url, method: init?.method || 'GET', body });
+      if (url === '/api/system/voice-clone' && init?.method === 'POST') {
+        return jsonResponse({
+          id: 'vc-kurisu',
+          profileId: body.profileId || '',
+          name: 'Amadeus 牧濑红莉栖',
+          voiceId: 'qwen-audio-3.1-tts-plus-kurisu-20261229-abc',
+          status: 'ready',
+          applied: Boolean(body.profileId),
+          source: body.source || 'profile',
+          createdAt: '',
+        });
+      }
+      throw new Error(`unexpected ${init?.method} ${url}`);
+    });
+    const toDataUri = vi.fn(async () => 'should-not-be-called');
+    const audioDuration = vi.fn(async () => 1);
+    const vc = useVoiceClone({ toDataUri, audioDuration });
+
+    const job = await vc.start({
+      profileId: 'p-qwen',
+      builtinPreset: BUILTIN_AMADEUS_KURISU_PRESET_ID,
+      name: DEFAULT_BUILTIN_VOICE_CLONE_PRESET.name,
+    });
+    expect(job?.status).toBe('ready');
+    expect(vc.state.value).toBe('ready');
+    expect(vc.name.value).toBe('Amadeus 牧濑红莉栖');
+    expect(vc.voiceId.value).toBe('qwen-audio-3.1-tts-plus-kurisu-20261229-abc');
+    expect(toDataUri).not.toHaveBeenCalled();
+    expect(audioDuration).not.toHaveBeenCalled();
+    expect(calls[0].method).toBe('POST');
+    expect(calls[0].url).toBe('/api/system/voice-clone');
+    expect(calls[0].body).toEqual({
+      profileId: 'p-qwen',
+      name: 'Amadeus 牧濑红莉栖',
+      builtinPreset: BUILTIN_AMADEUS_KURISU_PRESET_ID,
+      source: 'profile',
+    });
+    // Does not force Chinese languageHints so the server applies the Japanese preset hints.
+    expect('languageHints' in calls[0].body).toBe(false);
+    expect('audioBase64' in calls[0].body).toBe(false);
+
+    // Also works for a draft non-Qwen profile (chat_openai + independent Qwen TTS key).
+    const draftProfile: ProviderDraft = {
+      name: 'DeepSeek',
+      kind: 'chat_openai',
+      endpointURL: 'https://api.deepseek.com/v1',
+      model: 'deepseek-chat',
+      apiKey: 'sk-ds',
+      ttsMode: 'qwen_tts',
+      ttsApiKey: 'sk-qwen-tts',
+      voiceCloneRegion: 'beijing',
+    };
+    const draftJob = await vc.start({
+      profile: draftProfile,
+      builtinPreset: BUILTIN_AMADEUS_KURISU_PRESET_ID,
+      source: 'draft',
+    });
+    expect(draftJob?.status).toBe('ready');
+    expect(calls[1].body.source).toBe('draft');
+    expect(calls[1].body.builtinPreset).toBe(BUILTIN_AMADEUS_KURISU_PRESET_ID);
+    expect(calls[1].body.profile.ttsApiKey).toBe('sk-qwen-tts');
+  });
+
   it('exports the API helpers with the expected endpoints', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ id: 'vc-1', status: 'processing', voiceId: VOICE_ID }));
+    await listVoiceClonePresets();
     await startVoiceClone({ profileId: 'p-1', name: 'alice', audioBase64: 'data:audio/wav;base64,AA==' });
     await getVoiceClone('vc-1');
     await switchBackVoiceClone('p-1');
@@ -707,6 +779,7 @@ describe('useVoiceClone flow (mocked fetch)', () => {
     await deleteVoiceClone('vc-1', { profileId: 'p-1', voiceId: VOICE_ID });
     const seen = fetchMock.mock.calls.map(([url, init]) => `${(init as RequestInit).method} ${url}`);
     expect(seen).toEqual([
+      'GET /api/system/voice-clone/presets',
       'POST /api/system/voice-clone',
       'GET /api/system/voice-clone/vc-1',
       'POST /api/system/voice-clone/switch-back',

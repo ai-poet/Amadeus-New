@@ -43,17 +43,46 @@ describe('千问「克隆我的音色」入口（BYOK 本地直连）', () => {
   const ttsBlock =
     template.match(/<template v-if="draft\.ttsMode === 'openai_tts' \|\| draft\.ttsMode === 'qwen_tts'">([\s\S]*?)<\/template>\s*\n\s*<AmInput\s+v-if="isRealtimeDraft"/)?.[1] ?? '';
 
-  it('克隆入口位于千问 provider 的「语音 TTS」区（TTS 音色/Key 下方、实时会话音色上方）', () => {
+  it('克隆入口位于所有启用 Qwen TTS 的方案「语音 TTS」区（TTS 音色/Key 下方、实时会话音色上方）', () => {
     expect(ttsBlock).not.toBe('');
     // Inside the TTS section: voice + clone UI.
     expect(ttsBlock).toContain('label="音色（Voice）"');
     expect(ttsBlock).toContain('class="voice-clone"');
     expect(ttsBlock).toContain('aria-label="克隆我的音色"');
-    expect(ttsBlock).toContain('v-if="isQwenDraft && draft.ttsMode === \'qwen_tts\'"');
+    expect(ttsBlock).toContain('v-if="draft.ttsMode === \'qwen_tts\'"');
     // The realtime session voice input stays OUTSIDE the clone block.
-    const cloneSection = ttsBlock.slice(ttsBlock.indexOf('<section v-if="isQwenDraft && draft.ttsMode'));
+    const cloneSection = ttsBlock.slice(ttsBlock.indexOf('<section v-if="draft.ttsMode'));
     expect(cloneSection).not.toContain('draft.sessionVoice');
     expect(cloneSection).not.toContain('v-model="draft.sessionVoice"');
+  });
+
+  it('内置 Amadeus 牧濑红莉栖参考音色在千问极简面板与所有 Qwen TTS 高级区均提供试听与一键克隆', () => {
+    const qwenSimpleBlock =
+      template.match(/<template v-if="isQwenDraft">([\s\S]*?)<!-- 其它协议/)?.[1] ?? '';
+    expect(qwenSimpleBlock).toContain('class="kurisu-quick"');
+    expect(qwenSimpleBlock).toContain('aria-label="内置 Amadeus 牧濑红莉栖克隆音色"');
+    expect(qwenSimpleBlock).toContain('togglePresetPreview(kurisuPreset)');
+    expect(qwenSimpleBlock).toContain('runBuiltinClone(kurisuPreset)');
+    expect(qwenSimpleBlock).toContain('试听原声');
+    expect(qwenSimpleBlock).toContain('一键克隆红莉栖音色');
+
+    expect(ttsBlock).toContain('class="voice-clone__builtin"');
+    expect(ttsBlock).toContain('togglePresetPreview(kurisuPreset)');
+    expect(ttsBlock).toContain('runBuiltinClone(kurisuPreset)');
+    // Built-in Kurisu clone button is only gated by clone.busy (not custom file's cloneTooShort).
+    const builtinBlock = ttsBlock.slice(
+      ttsBlock.indexOf('class="voice-clone__builtin"'),
+      ttsBlock.indexOf('<!-- 当前状态行'),
+    );
+    expect(builtinBlock).toContain(':disabled="clone.busy.value"');
+    expect(builtinBlock).not.toContain('cloneTooShort');
+
+    const runBuiltinFn = script.match(/async function runBuiltinClone\([\s\S]*?\n}/)?.[0] ?? '';
+    expect(runBuiltinFn).toContain('builtinPreset: preset.id');
+    expect(runBuiltinFn).toContain('stopPresetPreview()');
+    expect(runBuiltinFn).not.toContain('sessionVoice');
+    expect(script).toContain('listVoiceClonePresets(');
+    expect(script).toContain('onUnmounted(');
   });
 
   it('提供选/录参考音频、音色名字、克隆按钮与三态显示', () => {

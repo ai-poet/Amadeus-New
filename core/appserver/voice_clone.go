@@ -1,6 +1,7 @@
 package appserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -24,11 +25,13 @@ import (
 // Qwen API key, which only the Go side holds (secret store). The WebView
 // therefore drives cloning through these X-Amadeus-Token-protected routes:
 //
-//	POST /api/system/voice-clone               start a clone (create_voice), then poll in background
-//	GET  /api/system/voice-clone/{id}          poll the job status (processing | ready | failed)
-//	POST /api/system/voice-clone/{id}/delete   delete_voice upstream + switch back (「删除克隆音色」)
-//	POST /api/system/voice-clone/switch-back   switch back to the pre-clone voice (「换回默认音色」)
-//	POST /api/system/voice-clone/forget        drop the remembered clone locally, no upstream call
+//	POST /api/system/voice-clone                     start a clone (create_voice), then poll in background
+//	GET  /api/system/voice-clone/presets             list built-in reference voice presets (e.g. Amadeus Kurisu)
+//	GET  /api/system/voice-clone/presets/{id}/audio  stream a built-in reference voice clip for preview
+//	GET  /api/system/voice-clone/{id}                poll the job status (processing | ready | failed)
+//	POST /api/system/voice-clone/{id}/delete         delete_voice upstream + switch back (「删除克隆音色」)
+//	POST /api/system/voice-clone/switch-back         switch back to the pre-clone voice (「换回默认音色」)
+//	POST /api/system/voice-clone/forget              drop the remembered clone locally, no upstream call
 //
 // The clone belongs to the profile's own key and is written only to this
 // machine's per-user ~/.amadeus/providers.json (never shared, never into
@@ -246,6 +249,15 @@ func (h *Handler) handleVoiceClone(w http.ResponseWriter, r *http.Request, sub s
 		h.startVoiceClone(w, r)
 	case rest == "" && r.Method == http.MethodGet:
 		h.listVoiceClones(w)
+	case rest == "presets" && r.Method == http.MethodGet:
+		h.listVoiceClonePresets(w)
+	case strings.HasPrefix(rest, "presets/") && strings.HasSuffix(rest, "/audio") && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+		id := strings.TrimSuffix(strings.TrimPrefix(rest, "presets/"), "/audio")
+		if id == "" || strings.Contains(id, "/") {
+			writeSystemError(w, http.StatusNotFound, "not found")
+			return
+		}
+		h.serveVoiceClonePresetAudio(w, r, id)
 	case rest == "switch-back" && r.Method == http.MethodPost:
 		h.voiceCloneProfileAction(w, r, false)
 	case rest == "forget" && r.Method == http.MethodPost:
@@ -266,10 +278,41 @@ func (h *Handler) handleVoiceClone(w http.ResponseWriter, r *http.Request, sub s
 	}
 }
 
+type voiceClonePresetView struct {
+	qwenaudio.BuiltinClonePreset
+	AudioURL string `json:"audioUrl"`
+}
+
+func (h *Handler) listVoiceClonePresets(w http.ResponseWriter) {
+	presets := qwenaudio.BuiltinClonePresets()
+	out := make([]voiceClonePresetView, 0, len(presets))
+	for _, p := range presets {
+		out = append(out, voiceClonePresetView{
+			BuiltinClonePreset: p,
+			AudioURL:           "/api/system/voice-clone/presets/" + p.ID + "/audio",
+		})
+	}
+	writeSystem(w, http.StatusOK, out)
+}
+
+func (h *Handler) serveVoiceClonePresetAudio(w http.ResponseWriter, r *http.Request, id string) {
+	preset, audio, ok := qwenaudio.LookupBuiltinClonePreset(id)
+	if !ok {
+		writeSystemError(w, http.StatusNotFound, "内置参考音色不存在")
+		return
+	}
+	if preset.Mime != "" {
+		w.Header().Set("Content-Type", preset.Mime)
+	}
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	http.ServeContent(w, r, preset.Filename, time.Time{}, bytes.NewReader(audio))
+}
+
 type startVoiceCloneRequest struct {
 	ProfileID     string                  `json:"profileId"`
 	Profile       *config.ProviderProfile `json:"profile,omitempty"`
 	Name          string                  `json:"name"`
+	BuiltinPreset string                  `json:"builtinPreset,omitempty"`
 	AudioBase64   string                  `json:"audioBase64"`
 	Filename      string                  `json:"filename"`
 	Mime          string                  `json:"mime"`
@@ -300,14 +343,43 @@ func (h *Handler) startVoiceClone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimSpace(req.Name)
-	if name == "" {
-		writeSystemError(w, http.StatusBadRequest, "音色名称不能为空")
-		return
-	}
-	audio, err := decodeAudioBase64(req.AudioBase64)
-	if err != nil {
-		writeSystemError(w, http.StatusBadRequest, err.Error())
-		return
+	filename := strings.TrimSpace(req.Filename)
+	languageHints := req.LanguageHints
+	createPrefix := name
+	var audio []byte
+
+	if presetID := strings.TrimSpace(req.BuiltinPreset); presetID != "" {
+		preset, presetAudio, ok := qwenaudio.LookupBuiltinClonePreset(presetID)
+		if !ok {
+			writeSystemError(w, http.StatusBadRequest, "未知的内置参考音色："+presetID)
+			return
+		}
+		audio = presetAudio
+		if filename == "" {
+			filename = preset.Filename
+		}
+		if len(languageHints) == 0 {
+			languageHints = preset.LanguageHints
+		}
+		usePresetPrefix := name == "" || name == preset.Name
+		if name == "" {
+			name = preset.Name
+		}
+		if usePresetPrefix && preset.VoicePrefix != "" {
+			createPrefix = preset.VoicePrefix
+		} else {
+			createPrefix = name
+		}
+	} else {
+		if name == "" {
+			writeSystemError(w, http.StatusBadRequest, "音色名称不能为空")
+			return
+		}
+		audio, err = decodeAudioBase64(req.AudioBase64)
+		if err != nil {
+			writeSystemError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	if len(audio) == 0 {
 		writeSystemError(w, http.StatusBadRequest, qwenaudio.ErrCloneEmptyAudio.Error())
@@ -330,7 +402,7 @@ func (h *Handler) startVoiceClone(w http.ResponseWriter, r *http.Request) {
 	}
 
 	createCtx, createCancel := context.WithTimeout(context.Background(), 60*time.Second)
-	voiceID, err := client.CreateVoice(createCtx, name, req.Filename, audio, req.LanguageHints)
+	voiceID, err := client.CreateVoice(createCtx, createPrefix, filename, audio, languageHints)
 	createCancel()
 	if err != nil {
 		writeSystemError(w, http.StatusBadGateway, err.Error())

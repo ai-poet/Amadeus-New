@@ -10,9 +10,11 @@ import {
   Mic,
   MicOff,
   Pencil,
+  Play,
   Plus,
   RefreshCw,
   Server,
+  Sparkles,
   Square,
   Trash2,
   Volume2,
@@ -20,7 +22,7 @@ import {
   Wifi,
   X,
 } from 'lucide-vue-next';
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import {
   AmBadge,
@@ -38,17 +40,21 @@ import { toast } from '@/app/platform/feedback';
 import { isNsgoHost } from '@/app/platform/nsgo';
 import { isPickerUnavailableError, pickNsgoFile, useNsgoFilePicker } from '@/app/platform/filePicker';
 import {
+  BUILTIN_AMADEUS_KURISU_PRESET_ID,
+  DEFAULT_BUILTIN_VOICE_CLONE_PRESET,
   QWEN_CLONE_TTS_MODEL,
   activateProvider,
   cloneRegionOf,
   deleteProvider,
   isClonedQwenVoice,
   listProviders,
+  listVoiceClonePresets,
   providerKindLabel,
   reconcileAuthForBackendSwitch,
   saveProvider,
   testProvider,
   ttsModeLabel,
+  type BuiltinVoiceClonePreset,
   type ProviderDraft,
   type ProviderKind,
   type ProviderPreset,
@@ -151,6 +157,15 @@ const deleting = ref(false);
 
 // ---- 千问「克隆我的音色」（BYOK：用当前方案的千问 key 调 DashScope voice-enrollment） ----
 const clone = useVoiceClone();
+const builtinClonePresets = ref<BuiltinVoiceClonePreset[]>([DEFAULT_BUILTIN_VOICE_CLONE_PRESET]);
+const kurisuPreset = computed<BuiltinVoiceClonePreset>(
+  () =>
+    builtinClonePresets.value.find((p) => p.id === BUILTIN_AMADEUS_KURISU_PRESET_ID) ??
+    builtinClonePresets.value[0] ??
+    DEFAULT_BUILTIN_VOICE_CLONE_PRESET,
+);
+const previewingPresetId = ref('');
+let previewAudio: HTMLAudioElement | null = null;
 const cloneName = ref('');
 const cloneFile = ref<File | null>(null);
 /** 参考音频时长（秒）；0 = 还没读到（<audio> 元数据失败时按未知处理，不拦）。 */
@@ -193,17 +208,17 @@ const savedProfileForDraft = computed<ProviderProfileView | null>(() => {
 });
 
 /** ttsVoice 是克隆音色且（已保存方案）换了 key / 协议时的提示；服务端标记 key 不一致也会提示。 */
-const cloneKeyWarning = computed(() =>
-  cloneKeyChangeWarning({
+const cloneKeyWarning = computed(() => {
+  const enteredKey = (draft.value.ttsApiKey || draft.value.apiKey || '').trim();
+  return cloneKeyChangeWarning({
     ttsVoice: draft.value.ttsVoice,
     voiceClone: draft.value.voiceClone ?? null,
     editingSavedProfile: editBaseline.value.hasSavedKey,
     keyOrProviderChanged:
-      !!draft.value.apiKey?.trim() &&
-      draftKeyHash(draft.value.kind, draft.value.apiKey || '') !== editBaseline.value.keyHash,
+      !!enteredKey && draftKeyHash(draft.value.kind, enteredKey) !== editBaseline.value.keyHash,
     serverMismatch: savedProfileForDraft.value?.voiceCloneKeyMismatch === true,
-  }),
-);
+  });
+});
 
 /** 草稿里记住的克隆音色（已克隆未保存，或已切回默认但保留的克隆音色）。 */
 const draftCloneVoice = computed(() => draft.value.voiceClone ?? null);
@@ -357,6 +372,112 @@ async function toggleCloneRecord() {
   }
 }
 
+function stopPresetPreview() {
+  if (previewAudio) {
+    try {
+      previewAudio.onended = null;
+      previewAudio.onerror = null;
+      previewAudio.pause();
+      previewAudio.currentTime = 0;
+      previewAudio.removeAttribute('src');
+    } catch {
+      /* ignore */
+    }
+    previewAudio = null;
+  }
+  previewingPresetId.value = '';
+}
+
+function togglePresetPreview(preset: BuiltinVoiceClonePreset) {
+  if (previewingPresetId.value === preset.id) {
+    stopPresetPreview();
+    return;
+  }
+  stopPresetPreview();
+  if (typeof Audio === 'undefined') {
+    toast('当前环境不支持试听音频', 'error');
+    return;
+  }
+  try {
+    const audio = new Audio(preset.audioUrl);
+    previewAudio = audio;
+    previewingPresetId.value = preset.id;
+    audio.onended = () => {
+      if (previewAudio === audio) stopPresetPreview();
+    };
+    audio.onerror = () => {
+      if (previewAudio === audio) stopPresetPreview();
+      toast('试听内置音频失败', 'error');
+    };
+    void Promise.resolve(audio.play()).catch((e) => {
+      if (previewAudio === audio) stopPresetPreview();
+      toast(e instanceof Error ? `无法试听：${e.message}` : '试听内置音频失败', 'error');
+    });
+  } catch (e) {
+    stopPresetPreview();
+    toast(e instanceof Error ? `无法试听：${e.message}` : '试听内置音频失败', 'error');
+  }
+}
+
+function buildClonePayloadProfile(): ProviderDraft {
+  return {
+    kind: draft.value.kind,
+    name: draft.value.name,
+    endpointURL: draft.value.endpointURL,
+    model: draft.value.model,
+    dialect: draft.value.dialect,
+    apiKey: draft.value.apiKey || undefined,
+    ttsApiKey: draft.value.ttsApiKey || undefined,
+    ttsMode: draft.value.ttsMode,
+    ttsEndpointURL: draft.value.ttsEndpointURL,
+    ttsModel: draft.value.ttsModel,
+    ttsVoice: draft.value.ttsVoice,
+    voiceCloneRegion: cloneRegion.value,
+    languageHints: draft.value.languageHints,
+  };
+}
+
+/** 一键用客户端内置的 Amadeus 牧濑红莉栖参考音频克隆音色（使用当前方案的千问 API Key）。 */
+async function runBuiltinClone(preset: BuiltinVoiceClonePreset = kurisuPreset.value) {
+  if (clone.state.value === 'processing') return;
+  stopPresetPreview();
+  const existingId = draft.value.id || '';
+  const existingSaved = !!existingId && profiles.value.some((p) => p.id === existingId);
+  const hasTypedKey = !!(draft.value.apiKey?.trim() || draft.value.ttsApiKey?.trim());
+  if (!existingSaved && !hasTypedKey) {
+    toast(
+      isQwenDraft.value
+        ? '请先填写千问 API Key，再克隆红莉栖音色'
+        : '请先在上方「独立 TTS API Key」填写千问 API Key，再克隆红莉栖音色',
+      'error',
+      4500,
+    );
+    return;
+  }
+  const saved = existingSaved && !hasTypedKey;
+  const payloadProfile = buildClonePayloadProfile();
+  cloneStep.value = '';
+  const job = await clone.start({
+    profileId: saved ? existingId : undefined,
+    profile: saved ? undefined : payloadProfile,
+    builtinPreset: preset.id,
+    name: preset.name,
+    source: saved ? 'profile' : 'draft',
+  });
+  if (!job || clone.state.value !== 'ready') {
+    if (clone.error.value) toast(clone.error.value, 'error', 5000);
+    return;
+  }
+  const resolvedName = job.name || preset.name;
+  syncDraftWithClone({ ...job, name: resolvedName });
+  if (preset.filename && draft.value.voiceClone && !draft.value.voiceClone.audioFilename) {
+    draft.value.voiceClone.audioFilename = preset.filename;
+  }
+  toast(`克隆成功：${cloneDisplayName({ voiceId: job.voiceId, name: resolvedName })}`, 'success');
+  if (saved) await refreshProfilesQuietly();
+  else cloneStep.value = '克隆成功：点「保存」后该音色才会写入本机方案';
+}
+
 /** 开始克隆 → 轮询 → ready 自动把 ttsVoice 设为 voice_id（ttsModel=qwen-audio-3.1-tts-plus，ttsMode=qwen_tts）。 */
 async function runClone() {
   if (clone.state.value === 'processing') return;
@@ -375,23 +496,10 @@ async function runClone() {
     return;
   }
   const existingId = draft.value.id || '';
-  const saved = !!existingId && profiles.value.some((p) => p.id === existingId);
-  // 已保存方案：带 profileId，服务端用存的 key 并在 ready 后写回；草稿：带 inline key，不写回。
-  const payloadProfile: ProviderDraft = {
-    kind: draft.value.kind,
-    name: draft.value.name,
-    endpointURL: draft.value.endpointURL,
-    model: draft.value.model,
-    dialect: draft.value.dialect,
-    apiKey: draft.value.apiKey || undefined,
-    ttsApiKey: draft.value.ttsApiKey || undefined,
-    ttsMode: draft.value.ttsMode,
-    ttsEndpointURL: draft.value.ttsEndpointURL,
-    ttsModel: draft.value.ttsModel,
-    ttsVoice: draft.value.ttsVoice,
-    voiceCloneRegion: cloneRegion.value,
-    languageHints: draft.value.languageHints,
-  };
+  const existingSaved = !!existingId && profiles.value.some((p) => p.id === existingId);
+  const saved = existingSaved && !draft.value.apiKey?.trim() && !draft.value.ttsApiKey?.trim();
+  // 已保存方案：带 profileId，服务端用存的 key 并在 ready 后写回；草稿（或新输入了未保存 key）：带 inline key，不写回。
+  const payloadProfile = buildClonePayloadProfile();
   cloneStep.value = '';
   const job = await clone.start({
     profileId: saved ? existingId : undefined,
@@ -524,6 +632,7 @@ function reuseClonedVoice() {
 }
 
 function resetCloneUi() {
+  stopPresetPreview();
   clone.cancel();
   clone.reset();
   cloneName.value = '';
@@ -599,11 +708,17 @@ async function load() {
   if (!supported) return;
   loading.value = true;
   try {
-    const data = await listProviders();
+    const [data, presetList] = await Promise.all([
+      listProviders(),
+      listVoiceClonePresets().catch(() => null),
+    ]);
     activeId.value = data.activeId;
     activeMode.value = data.activeMode;
     profiles.value = data.profiles;
     presets.value = data.presets;
+    if (Array.isArray(presetList) && presetList.length > 0) {
+      builtinClonePresets.value = presetList;
+    }
   } catch (e) {
     toast(e instanceof Error ? e.message : '读取连接方案失败', 'error');
   } finally {
@@ -613,6 +728,10 @@ async function load() {
 
 onMounted(() => {
   void load();
+});
+
+onUnmounted(() => {
+  stopPresetPreview();
 });
 
 function buildQwenDraft(preset?: ProviderPreset | null): ProviderDraft {
@@ -907,6 +1026,7 @@ async function onSave(andActivate: boolean) {
  */
 function closeEditor() {
   if (saving.value) return;
+  stopPresetPreview();
   const active = document.activeElement as HTMLElement | null;
   if (active && editing.value) active.blur?.();
   editing.value = false;
@@ -1164,6 +1284,78 @@ function kindIcon(kind: ProviderKind) {
               <p class="adv-note">
                 只需填写千问 API Key；接口地址、模型、CosyVoice 语音合成等已按千问默认填好，可在「高级选项」中调整。
               </p>
+
+              <!-- 千问极简面板直接露出内置 Amadeus 牧濑红莉栖音色：填好 Key 即可试听并一键克隆，无需展开高级选项 -->
+              <section
+                v-if="draft.ttsMode === 'qwen_tts'"
+                class="kurisu-quick"
+                aria-label="内置 Amadeus 牧濑红莉栖克隆音色"
+              >
+                <div class="kurisu-quick__head">
+                  <div class="kurisu-quick__title-wrap">
+                    <Sparkles :size="14" class="kurisu-quick__icon" aria-hidden="true" />
+                    <span class="kurisu-quick__title">内置音色：{{ kurisuPreset.name }}</span>
+                  </div>
+                  <span class="voice-clone__badge">
+                    {{ draftCloneInUse ? cloneDisplayName(draftCloneVoice) : `日语原声 · 约 ${kurisuPreset.durationSeconds.toFixed(1)} 秒` }}
+                  </span>
+                </div>
+                <p class="kurisu-quick__desc">
+                  填入千问 API Key 后可一键用内置牧濑红莉栖原声克隆专属音色（仅保存在本机，不自动消耗百炼名额）；如需上传其它参考音频，可展开下方高级选项。
+                </p>
+                <div class="kurisu-quick__actions">
+                  <AmButton
+                    size="sm"
+                    variant="dim"
+                    @click="togglePresetPreview(kurisuPreset)"
+                  >
+                    <component :is="previewingPresetId === kurisuPreset.id ? Square : Play" :size="12" aria-hidden="true" />
+                    {{ previewingPresetId === kurisuPreset.id ? '停止试听' : '试听原声' }}
+                  </AmButton>
+                  <AmButton
+                    size="sm"
+                    variant="primary"
+                    :disabled="clone.busy.value"
+                    @click="runBuiltinClone(kurisuPreset)"
+                  >
+                    <span v-if="clone.busy.value" class="btn__spinner" aria-hidden="true" />
+                    <Sparkles v-else :size="12" aria-hidden="true" />
+                    {{ clone.busy.value ? '克隆中…' : '一键克隆红莉栖音色' }}
+                  </AmButton>
+                  <AmButton v-if="clone.busy.value" size="sm" variant="ghost" @click="clone.cancel()">
+                    取消
+                  </AmButton>
+                  <AmButton
+                    v-if="!showAdvanced && draftCloneInUse"
+                    size="sm"
+                    variant="ghost"
+                    :disabled="clone.busy.value"
+                    @click="switchBackToDefaultVoice()"
+                  >
+                    换回默认音色
+                  </AmButton>
+                </div>
+                <template v-if="!showAdvanced">
+                  <div
+                    v-if="clone.state.value !== 'idle'"
+                    class="voice-clone__status"
+                    :class="`voice-clone__status--${clone.state.value}`"
+                    :role="clone.state.value === 'failed' ? 'alert' : 'status'"
+                  >
+                    <span v-if="clone.state.value === 'processing'" class="btn__spinner" aria-hidden="true" />
+                    <span v-else-if="clone.state.value === 'ready'">✓</span>
+                    <span v-else>✕</span>
+                    <span class="voice-clone__status-text">
+                      {{ clone.state.value === 'failed' ? `克隆失败：${clone.error.value}` : cloneStatusLabel }}
+                    </span>
+                    <span v-if="clone.state.value === 'processing'" class="voice-clone__progress num">
+                      {{ clone.progress.value }}%
+                    </span>
+                  </div>
+                  <p v-if="cloneStep" class="voice-clone__hint">{{ cloneStep }}</p>
+                  <p v-if="cloneKeyWarning" class="voice-clone__warn" role="alert">⚠ {{ cloneKeyWarning }}</p>
+                </template>
+              </section>
             </template>
 
             <!-- 其它协议（OpenAI 实时语音 / 通用文本模型）：保持完整平铺布局 -->
@@ -1304,19 +1496,64 @@ function kindIcon(kind: ProviderKind) {
                   </template>
                 </AmInput>
 
-                <!-- 千问「克隆我的音色」：用当前方案自己的千问 key 直调 DashScope voice-enrollment，
+                <!-- 千问「克隆我的音色」：适用于所有开启 Qwen 外置 TTS 的本地模型方案（千问 / 通用文本模型 / OpenAI 实时语音），
+                     用当前方案的千问 key（或独立 TTS API Key）直调 DashScope voice-enrollment，
                      音色只存本机 providers.json（按用户/账号隔离），绝不写进实时会话音色 sessionVoice。 -->
-                <section v-if="isQwenDraft && draft.ttsMode === 'qwen_tts'" class="voice-clone" aria-label="克隆我的音色">
+                <section v-if="draft.ttsMode === 'qwen_tts'" class="voice-clone" aria-label="克隆我的音色">
                   <div class="voice-clone__head">
                     <div>
                       <div class="voice-clone__title">我的克隆音色（千问 · 仅本机）</div>
                       <div class="voice-clone__sub">
-                        录/选 10–30 秒清晰人声，用你自己的千问 API Key 克隆一个只属于该账号的音色；克隆音色只保存在本机。
+                        <template v-if="isQwenDraft">
+                          可直接一键克隆内置 Amadeus 牧濑红莉栖原声，或录/选 10–30 秒清晰人声，用你自己的千问 API Key 克隆专属音色；克隆音色只保存在本机。
+                        </template>
+                        <template v-else>
+                          请在上方「独立 TTS API Key」填写你的千问（DashScope）API Key（如主 Key 已是千问 Key 可留空复用），即可一键克隆内置 Amadeus 牧濑红莉栖原声或上传自定义参考音频；克隆音色只保存在本机。
+                        </template>
                       </div>
                     </div>
                     <span v-if="draftCloneInUse" class="voice-clone__badge">
                       {{ cloneDisplayName(draftCloneVoice) }}
                     </span>
+                  </div>
+
+                  <!-- 内置 Amadeus 牧濑红莉栖参考音色：试听 + 一键克隆 -->
+                  <div class="voice-clone__builtin" aria-label="内置参考音色">
+                    <div class="voice-clone__builtin-head">
+                      <span class="voice-clone__builtin-title">
+                        <Sparkles :size="13" class="kurisu-quick__icon" aria-hidden="true" />
+                        内置参考音色：{{ kurisuPreset.name }}
+                      </span>
+                      <span class="voice-clone__builtin-meta num">
+                        日语原声 · 约 {{ kurisuPreset.durationSeconds.toFixed(1) }} 秒
+                      </span>
+                    </div>
+                    <p v-if="kurisuPreset.sampleText" class="voice-clone__builtin-quote">
+                      「{{ kurisuPreset.sampleText }}」
+                    </p>
+                    <div class="voice-clone__builtin-actions">
+                      <AmButton
+                        size="sm"
+                        variant="dim"
+                        @click="togglePresetPreview(kurisuPreset)"
+                      >
+                        <component :is="previewingPresetId === kurisuPreset.id ? Square : Play" :size="12" aria-hidden="true" />
+                        {{ previewingPresetId === kurisuPreset.id ? '停止试听' : '试听原声' }}
+                      </AmButton>
+                      <AmButton
+                        size="sm"
+                        variant="primary"
+                        :disabled="clone.busy.value"
+                        @click="runBuiltinClone(kurisuPreset)"
+                      >
+                        <span v-if="clone.busy.value" class="btn__spinner" aria-hidden="true" />
+                        <Sparkles v-else :size="12" aria-hidden="true" />
+                        {{ clone.busy.value ? '克隆中…' : '一键克隆红莉栖音色' }}
+                      </AmButton>
+                      <AmButton v-if="clone.busy.value" size="sm" variant="ghost" @click="clone.cancel()">
+                        取消
+                      </AmButton>
+                    </div>
                   </div>
 
                   <!-- 当前状态行：processing / ready / failed -->
@@ -1371,6 +1608,7 @@ function kindIcon(kind: ProviderKind) {
 
                   <!-- 克隆入口：名字 + 音频 + 克隆按钮 -->
                   <div class="voice-clone__form">
+                    <div class="voice-clone__divider">或上传 / 录制自定义参考音频</div>
                     <div class="voice-clone__row">
                       <AmInput
                         v-model="cloneName"
@@ -2223,4 +2461,71 @@ function kindIcon(kind: ProviderKind) {
 }
 .tag--clone { border-color: var(--line-gold); color: var(--gold); }
 .tag--warn { border-color: var(--crimson); color: var(--crimson); }
+
+/* ---- 内置 Amadeus 牧濑红莉栖克隆音色 ---- */
+.kurisu-quick {
+  padding: 12px 14px;
+  border: 1px solid var(--line-gold);
+  border-radius: var(--r-card);
+  background: rgba(255, 215, 0, 0.045);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.kurisu-quick__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.kurisu-quick__title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.kurisu-quick__icon { color: var(--gold); flex: 0 0 auto; }
+.kurisu-quick__title { font-size: 13px; font-weight: 600; color: var(--text-hi); }
+.kurisu-quick__desc { margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--text-2); text-wrap: pretty; }
+.kurisu-quick__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+.voice-clone__builtin {
+  padding: 11px 12px;
+  border: 1px solid var(--line-gold);
+  border-radius: var(--r-card);
+  background: rgba(255, 215, 0, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.voice-clone__builtin-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.voice-clone__builtin-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-hi);
+}
+.voice-clone__builtin-meta { font-size: 11px; color: var(--gold); }
+.voice-clone__builtin-quote {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.voice-clone__builtin-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.voice-clone__divider {
+  font-size: 11px;
+  color: var(--text-2);
+  padding-top: 2px;
+  border-top: 1px dashed var(--line);
+}
 </style>

@@ -93,6 +93,39 @@ export interface VoiceCloneInfo {
 /** DashScope 克隆音色默认的 TTS 模型（克隆音色必须配它）。 */
 export const QWEN_CLONE_TTS_MODEL = 'qwen-audio-3.1-tts-plus';
 
+/** 内置 Amadeus 牧濑红莉栖参考音频预设 ID。 */
+export const BUILTIN_AMADEUS_KURISU_PRESET_ID = 'amadeus-kurisu';
+
+/** 客户端内置的参考音频预设元数据（用于自定义 Qwen TTS 一键克隆）。 */
+export interface BuiltinVoiceClonePreset {
+  id: string;
+  name: string;
+  voicePrefix: string;
+  description: string;
+  filename: string;
+  mime: string;
+  durationSeconds: number;
+  sizeBytes: number;
+  languageHints: string[];
+  sampleText?: string;
+  audioUrl: string;
+}
+
+/** 默认内置的 Amadeus 牧濑红莉栖参考音色元数据（接口未返回前的兜底展示）。 */
+export const DEFAULT_BUILTIN_VOICE_CLONE_PRESET: BuiltinVoiceClonePreset = {
+  id: BUILTIN_AMADEUS_KURISU_PRESET_ID,
+  name: 'Amadeus 牧濑红莉栖',
+  voicePrefix: 'kurisu',
+  description: '内置 Amadeus 牧濑红莉栖日语原声参考音频，可直接用你的千问 API Key 一键克隆',
+  filename: 'amadeus_kurisu.wav',
+  mime: 'audio/wav',
+  durationSeconds: 9.04,
+  sizeBytes: 433964,
+  languageHints: ['ja'],
+  sampleText: '私はアマデウス、牧瀬紅莉栖の記憶を持つ人工知能よ。もしもし、岡部？今どこにいるの？',
+  audioUrl: `/api/system/voice-clone/presets/${BUILTIN_AMADEUS_KURISU_PRESET_ID}/audio`,
+};
+
 /** 克隆音色 voice_id 的前缀（voice-enrollment 返回 qwen-audio-... 开头）。 */
 export function isClonedQwenVoice(voice: string | undefined | null): boolean {
   return /^qwen-audio-/i.test((voice || '').trim());
@@ -350,13 +383,20 @@ export interface StartVoiceCloneInput {
   profileId?: string;
   /** 草稿方案（还没保存时）：带 apiKey/ttsApiKey/voiceCloneRegion 等。 */
   profile?: ProviderDraft;
-  name: string;
-  audioBase64: string;
+  name?: string;
+  /** 客户端内置参考音频预设 ID（如 amadeus-kurisu）；传它时无需再传 audioBase64。 */
+  builtinPreset?: string;
+  audioBase64?: string;
   filename?: string;
   mime?: string;
   languageHints?: string[];
   /** 克隆源（draft | profile）；服务端据此决定写不写回方案、以及删除时用哪把 key。 */
   source?: 'draft' | 'profile' | string;
+}
+
+/** GET /api/system/voice-clone/presets — 读取内置参考音色预设（如 Amadeus 牧濑红莉栖）。 */
+export async function listVoiceClonePresets(): Promise<BuiltinVoiceClonePreset[]> {
+  return nsgoSystemFetch<BuiltinVoiceClonePreset[]>('GET', '/api/system/voice-clone/presets');
 }
 
 /** POST /api/system/voice-clone — 用方案自己的千问 key 调 DashScope create_voice，后台轮询到 OK 后写回方案。 */

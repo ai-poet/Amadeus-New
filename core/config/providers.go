@@ -438,12 +438,22 @@ func ApplyProviderDefaults(p ProviderProfile) ProviderProfile {
 		if strings.TrimSpace(string(p.TTSMode)) == "" {
 			p.TTSMode = TTSModeNative
 		}
+		if p.EffectiveTTSMode() == TTSModeQwen && isCloneTTSVoice(p.TTSVoice) {
+			if tm := strings.TrimSpace(p.TTSModel); tm == "" || strings.HasPrefix(strings.ToLower(tm), "cosyvoice-") {
+				p.TTSModel = QwenAudioCloneTTSModel
+			}
+		}
 	case ProviderChatOpenAI:
 		if strings.TrimSpace(p.Name) == "" {
 			p.Name = "通用文本模型"
 		}
 		if strings.TrimSpace(string(p.TTSMode)) == "" {
 			p.TTSMode = TTSModeOff
+		}
+		if p.EffectiveTTSMode() == TTSModeQwen && isCloneTTSVoice(p.TTSVoice) {
+			if tm := strings.TrimSpace(p.TTSModel); tm == "" || strings.HasPrefix(strings.ToLower(tm), "cosyvoice-") {
+				p.TTSModel = QwenAudioCloneTTSModel
+			}
 		}
 	}
 	return p
@@ -1486,7 +1496,20 @@ func (m *ProviderManager) Upsert(in ProviderProfile, opts UpsertOptions) (Provid
 
 	if stampCloneFingerprint && in.VoiceClone != nil {
 		vc := *in.VoiceClone
-		if fp := CloneKeyFingerprint(in.CloneKey()); fp != "" {
+		cloneKey := in.CloneKey()
+		if cloneKey == "" && m.secrets != nil {
+			if in.TTSSecretRef != "" {
+				if v, ok, err := m.secrets.Get(in.TTSSecretRef); err == nil && ok {
+					cloneKey = strings.TrimSpace(v)
+				}
+			}
+			if cloneKey == "" && in.SecretRef != "" {
+				if v, ok, err := m.secrets.Get(in.SecretRef); err == nil && ok {
+					cloneKey = strings.TrimSpace(v)
+				}
+			}
+		}
+		if fp := CloneKeyFingerprint(cloneKey); fp != "" {
 			vc.KeyFingerprint = fp
 			in.VoiceClone = &vc
 		}
@@ -1814,7 +1837,7 @@ func (m *ProviderManager) ApplyVoiceClone(profileID, name, voiceID, targetModel,
 	} else {
 		next = m.profiles[idx]
 	}
-	if next.Kind != ProviderRealtimeQwen && next.Kind != ProviderChatOpenAI {
+	if !next.Kind.IsLocalKind() {
 		return ProviderProfileView{}, fmt.Errorf("%s 方案不支持千问克隆音色", next.Kind)
 	}
 	// The clone voice is owned by this profile's key (explicit TTS key wins,
