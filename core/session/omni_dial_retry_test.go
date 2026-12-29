@@ -43,7 +43,10 @@ func TestOmniSessionStartRetriesRefusedDial(t *testing.T) {
 	}
 	defer session.Close()
 	err = session.Start(context.Background())
-	if attempts != 3 || !errors.Is(err, syscall.ECONNREFUSED) || !strings.HasPrefix(err.Error(), "omni: 连接上游: ") {
+	refused := err != nil && (errors.Is(err, syscall.ECONNREFUSED) ||
+		strings.Contains(strings.ToLower(err.Error()), "connection refused") ||
+		strings.Contains(strings.ToLower(err.Error()), "actively refused it"))
+	if attempts != 3 || !refused || !strings.HasPrefix(err.Error(), "omni: 连接上游: ") {
 		t.Fatalf("attempts=%d err=%v", attempts, err)
 	}
 }

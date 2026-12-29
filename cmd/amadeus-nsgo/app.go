@@ -563,10 +563,6 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 
 		var ownedRT atomic.Pointer[bootedRuntime]
 
-		// 直接 go build 时 nsgo 工具不会注入 nsgo.yaml 的 name，NSGo 会把窗口标题
-		// 退化成 "NSGo"；这里兜底成 Amadeus（P3）。
-		applyDefaultWindowTitle(cx)
-
 		showWindow := attachPlatformChrome(cx, opts.NoTray, navigateTo, func() {
 			emitEvent("app.backButton", map[string]any{"source": "android"})
 		}, &trayOK)
@@ -789,7 +785,8 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 
 		// Pre-wired mode (unit tests): mount WebView synchronously.
 		if opts.URL != "" {
-			nsgo.SetMainView(cx, func(*core.Scope) core.Node {
+			nsgo.SetMainView(cx, func(scope *core.Scope) core.Node {
+				applyDefaultWindowTitle(scope)
 				return mountWebView(opts.URL, opts.InitJS, opts.ScopeHost, opts.SysHost, opts.Reminders)
 			})
 			return
@@ -844,6 +841,8 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 		}()
 
 		nsgo.SetMainView(cx, func(scope *core.Scope) core.Node {
+			// 必须在主视图挂载作用域内调用（cx.tree() 非空），否则 SetTitle 会被静默丢弃。
+			applyDefaultWindowTitle(scope)
 			return core.Show{
 				When: func() bool { return readySig.Get() != nil },
 				Then: func(s *core.Scope) core.Node {
