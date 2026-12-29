@@ -106,7 +106,9 @@ func TestDefaultCloudConstants(t *testing.T) {
 // an arbitrary -config file; legacy locations stay readable.
 func TestHomeAmadeusSecretsPath(t *testing.T) {
 	home := t.TempDir()
+	// Windows 上 os.UserHomeDir 读 USERPROFILE，只设 HOME 会落到真实用户目录。
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	got := homeAmadeusSecretsPath()
 	want := filepath.Join(home, ".amadeus", "secrets.json")
 	if got != want {

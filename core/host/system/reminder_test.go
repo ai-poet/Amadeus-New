@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -153,7 +154,8 @@ func TestReminderCreateFireRepeatUpdateDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm()&0077 != 0 {
+	// Windows 不实现 POSIX 权限位，权限断言仅在有意义的平台上执行。
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
 		t.Fatalf("reminders.json permissions leaked: %o", info.Mode().Perm())
 	}
 

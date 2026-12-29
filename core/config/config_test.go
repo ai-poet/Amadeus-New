@@ -5,15 +5,24 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 )
 
+// setTestHome 同时设 HOME（Unix）与 USERPROFILE（Windows）：os.UserHomeDir 在
+// Windows 上只读后者，只设 HOME 会让 Windows 下的测试读写到真实用户目录。
+func setTestHome(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+}
+
 func TestLocalConfigDefaults(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setTestHome(t, home)
 	dir := filepath.Join(home, ".amadeus")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -284,7 +293,8 @@ func TestSystemCapabilitiesDefaultsReadAndSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm()&0077 != 0 {
+	// Windows 不实现 POSIX 权限位（Go 在 Windows 上 Perm() 恒为 0666/0777 之类），跳过。
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
 		t.Fatalf("config permissions leaked: %o", info.Mode().Perm())
 	}
 

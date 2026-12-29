@@ -3,8 +3,10 @@ package appserver
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -25,7 +27,7 @@ import (
 func authRejectingWSDialer(t *testing.T, acceptKey string) *websocket.Dialer {
 	t.Helper()
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+acceptKey {
 			http.Error(w, "invalid api key", http.StatusUnauthorized)
 			return
@@ -48,11 +50,23 @@ func authRejectingWSDialer(t *testing.T, acceptKey string) *websocket.Dialer {
 				_ = conn.WriteJSON(map[string]any{"type": "session.updated", "session": map[string]any{"id": "s1"}})
 			}
 		}
-	}))
+	})
+	// TLS 假服务：被测代码拨的是 wss://maas.qianwenaiapi.com，走 wss 才能
+	// 与真实端点同形（TLS 握手 + WS 升级），但连接一律劫持到本地 listener，
+	// 不解析域名也不拨外网（Windows 离线/受限环境同样稳定）。
+	srv := httptest.NewTLSServer(handler)
 	t.Cleanup(srv.Close)
 	dialer := *websocket.DefaultDialer
 	dialer.HandshakeTimeout = 3 * time.Second
 	dialer.Proxy = nil
+	// wss 的 URL 主机是 maas.qianwenaiapi.com，而证书/连接都来自本地 httptest 自签服务；
+	// 仅测试用 dialer 放开校验（连接已被 NetDialContext 劫持到 127.0.0.1，不出本机）。
+	dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}
+	localAddr := srv.Listener.Addr().String()
+	dialer.NetDialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, localAddr)
+	}
 	return &dialer
 }
 
