@@ -139,6 +139,8 @@ class ScreenProjectionService : Service() {
                     teardownAndStop("expired")
                     return START_NOT_STICKY
                 }
+                // N5: Re-sync VirtualDisplay/ImageReader dimensions if screen rotated during short session.
+                ensureVirtualDisplaySize(maxWidth)
                 scheduleCapture(maxWidth, quality, keepSession, ttlSec, settleDelayMs = 60L, forceRedraw = true)
             }
             ACTION_START_AND_CAPTURE -> {
@@ -169,6 +171,17 @@ class ScreenProjectionService : Service() {
                         message = "无法启动屏幕查看前台服务：${e.message}",
                     )
                     teardownAndStop("fgs_failed")
+                    return START_NOT_STICKY
+                }
+
+                // N1: Post-consent TOCTOU check inside Service BEFORE creating MediaProjection /
+                // VirtualDisplay if permission was revoked or user already switched to a sensitive app.
+                val postConsentCheck = ScreenCaptureManager.verifyLiveForegroundForCapture()
+                if (!postConsentCheck.allowed &&
+                    (postConsentCheck.code == "usage_permission_required" || postConsentCheck.packageName.isNotEmpty())
+                ) {
+                    ScreenCaptureManager.failFromLiveCheck(postConsentCheck)
+                    teardownAndStop("privacy_blocked")
                     return START_NOT_STICKY
                 }
 
@@ -277,8 +290,10 @@ class ScreenProjectionService : Service() {
         nm.createNotificationChannel(ch)
     }
 
-    private fun setupVirtualDisplay(maxWidth: Int): Boolean {
-        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return false
+    private data class CaptureMetrics(val width: Int, val height: Int, val dpi: Int)
+
+    private fun computeCaptureMetrics(maxWidth: Int): CaptureMetrics? {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return null
         val rawW: Int
         val rawH: Int
         val dpi: Int
@@ -295,21 +310,64 @@ class ScreenProjectionService : Service() {
             rawH = dm.heightPixels
             dpi = dm.densityDpi
         }
-        if (rawW <= 0 || rawH <= 0) return false
+        if (rawW <= 0 || rawH <= 0) return null
 
         val scale = if (rawW > maxWidth) maxWidth.toFloat() / rawW.toFloat() else 1f
         val targetW = maxOf(160, (rawW * scale).toInt() and 1.inv())
         val targetH = maxOf(160, (rawH * scale).toInt() and 1.inv())
-        captureWidth = targetW
-        captureHeight = targetH
-        captureDpi = dpi.coerceAtLeast(DisplayMetrics.DENSITY_LOW)
+        return CaptureMetrics(targetW, targetH, dpi.coerceAtLeast(DisplayMetrics.DENSITY_LOW))
+    }
 
-        val reader = ImageReader.newInstance(targetW, targetH, PixelFormat.RGBA_8888, 2)
+    /**
+     * N5: Recomputes live display dimensions and resizes the VirtualDisplay + swaps
+     * ImageReader when screen rotation/configuration changes during a short session
+     * or before a redraw retry.
+     */
+    private fun ensureVirtualDisplaySize(
+        maxWidth: Int,
+        listener: ImageReader.OnImageAvailableListener? = null,
+        handler: Handler? = null,
+    ): Boolean {
+        val vd = virtualDisplay ?: return false
+        val metrics = computeCaptureMetrics(maxWidth) ?: return false
+        if (metrics.width == captureWidth && metrics.height == captureHeight && metrics.dpi == captureDpi) {
+            return false
+        }
+        val oldReader = imageReader
+        val newReader = runCatching {
+            ImageReader.newInstance(metrics.width, metrics.height, PixelFormat.RGBA_8888, 2)
+        }.getOrNull() ?: return false
+
+        if (listener != null && handler != null) {
+            newReader.setOnImageAvailableListener(listener, handler)
+        }
+        captureWidth = metrics.width
+        captureHeight = metrics.height
+        captureDpi = metrics.dpi
+        imageReader = newReader
+        runCatching {
+            vd.resize(metrics.width, metrics.height, metrics.dpi)
+            vd.surface = newReader.surface
+        }
+        if (oldReader != null && oldReader !== newReader) {
+            runCatching { oldReader.setOnImageAvailableListener(null, null) }
+            runCatching { oldReader.close() }
+        }
+        return true
+    }
+
+    private fun setupVirtualDisplay(maxWidth: Int): Boolean {
+        val metrics = computeCaptureMetrics(maxWidth) ?: return false
+        captureWidth = metrics.width
+        captureHeight = metrics.height
+        captureDpi = metrics.dpi
+
+        val reader = ImageReader.newInstance(metrics.width, metrics.height, PixelFormat.RGBA_8888, 2)
         val vd = runCatching {
             mediaProjection?.createVirtualDisplay(
                 "amadeus-screen-once",
-                targetW,
-                targetH,
+                metrics.width,
+                metrics.height,
                 captureDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 reader.surface,
@@ -344,6 +402,19 @@ class ScreenProjectionService : Service() {
         }
 
         h.postDelayed({
+            // N1: Re-verify live foreground package AFTER consent dialog settles and BEFORE
+            // registering listener / nudging SurfaceFlinger / reading any pixels (unknown = reject).
+            val preFrameCheck = ScreenCaptureManager.verifyLiveForegroundForCapture()
+            if (!preFrameCheck.allowed) {
+                captureInFlight.set(false)
+                ScreenCaptureManager.failFromLiveCheck(preFrameCheck)
+                teardownAndStop("privacy_blocked")
+                return@postDelayed
+            }
+
+            // N5: Refresh VirtualDisplay/ImageReader size right before capture if rotated.
+            ensureVirtualDisplaySize(maxWidth)
+
             val reader = imageReader
             val vd = virtualDisplay
             if (reader == null || vd == null) {
@@ -360,20 +431,27 @@ class ScreenProjectionService : Service() {
             }
 
             val settled = AtomicBoolean(false)
+            var imageListener: ImageReader.OnImageAvailableListener? = null
             val redrawRetryTask = Runnable {
                 if (!settled.get()) {
-                    // Second-chance SurfaceFlinger nudge for stubborn static pages / paused videos.
+                    // N5: Second-chance SurfaceFlinger nudge using latest display metrics
+                    // (resizing & swapping ImageReader if the screen rotated mid-capture).
                     runCatching {
-                        vd.resize(captureWidth, captureHeight, captureDpi)
-                        vd.surface = null
-                        vd.surface = reader.surface
+                        val activeVd = virtualDisplay ?: return@runCatching
+                        val resized = ensureVirtualDisplaySize(maxWidth, imageListener, h)
+                        val liveReader = imageReader ?: return@runCatching
+                        if (!resized) {
+                            activeVd.resize(captureWidth, captureHeight, captureDpi)
+                        }
+                        activeVd.surface = null
+                        activeVd.surface = liveReader.surface
                     }
                 }
             }
             val timeoutTask = Runnable {
                 if (settled.compareAndSet(false, true)) {
                     h.removeCallbacks(redrawRetryTask)
-                    reader.setOnImageAvailableListener(null, null)
+                    imageReader?.setOnImageAvailableListener(null, null)
                     captureInFlight.set(false)
                     ScreenCaptureManager.deliverCaptureError("timeout", "等待屏幕画面超时，请重试")
                     if (!keepSession || ttlSec <= 0) {
@@ -382,13 +460,11 @@ class ScreenProjectionService : Service() {
                 }
             }
 
-            // Register listener BEFORE nudging SurfaceFlinger so the immediately composited
-            // static frame is never missed.
-            reader.setOnImageAvailableListener({ r ->
-                val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
+            imageListener = ImageReader.OnImageAvailableListener { r ->
+                val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@OnImageAvailableListener
                 if (!settled.compareAndSet(false, true)) {
                     img.close()
-                    return@setOnImageAvailableListener
+                    return@OnImageAvailableListener
                 }
                 h.removeCallbacks(redrawRetryTask)
                 h.removeCallbacks(timeoutTask)
@@ -405,7 +481,11 @@ class ScreenProjectionService : Service() {
                     img.close()
                     captureInFlight.set(false)
                 }
-            }, h)
+            }
+
+            // Register listener BEFORE nudging SurfaceFlinger so the immediately composited
+            // static frame is never missed.
+            reader.setOnImageAvailableListener(imageListener, h)
 
             h.postDelayed(redrawRetryTask, 1200L)
             h.postDelayed(timeoutTask, CAPTURE_FRAME_TIMEOUT_MS)
@@ -428,6 +508,15 @@ class ScreenProjectionService : Service() {
         keepSession: Boolean,
         ttlSec: Int,
     ) {
+        // N1: Re-query live foreground right at frame arrival BEFORE decoding any pixels or
+        // encoding JPEG, ensuring a mid-capture app switch to WeChat/banks never leaks pixels.
+        val liveCheck = ScreenCaptureManager.verifyLiveForegroundForCapture()
+        if (!liveCheck.allowed) {
+            ScreenCaptureManager.failFromLiveCheck(liveCheck)
+            teardownAndStop("privacy_blocked")
+            return
+        }
+
         val bitmap = imageToBitmap(img)
         if (bitmap == null) {
             ScreenCaptureManager.deliverCaptureError("internal", "屏幕帧解码失败")
@@ -472,6 +561,8 @@ class ScreenProjectionService : Service() {
                 capturedAt = Instant.now().toString(),
                 sessionActive = activeAfter,
                 sessionExpiresAtMs = sessionExpiresAtMs,
+                verifiedLivePackage = liveCheck.packageName,
+                verifiedLiveAppName = liveCheck.appName,
             )
 
             // Default single-shot mode or post-capture privacy block: release immediately so

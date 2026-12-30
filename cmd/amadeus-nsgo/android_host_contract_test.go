@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,19 +14,7 @@ import (
 	"github.com/ai-poet/amadeus-system-new/core/host"
 )
 
-type androidManifestDoc struct {
-	XMLName     xml.Name `xml:"manifest"`
-	Application struct {
-		Activities []struct {
-			Name               string `xml:"http://schemas.android.com/apk/res/android name,attr"`
-			TaskAffinity       string `xml:"http://schemas.android.com/apk/res/android taskAffinity,attr"`
-			HasTaskAffinity    bool
-			ExcludeFromRecents string `xml:"http://schemas.android.com/apk/res/android excludeFromRecents,attr"`
-			Exported           string `xml:"http://schemas.android.com/apk/res/android exported,attr"`
-			LaunchMode         string `xml:"http://schemas.android.com/apk/res/android launchMode,attr"`
-		} `xml:"activity"`
-	} `xml:"application"`
-}
+const androidXMLNamespace = "http://schemas.android.com/apk/res/android"
 
 func readAndroidHostFile(t *testing.T, rel string) string {
 	t.Helper()
@@ -35,64 +26,271 @@ func readAndroidHostFile(t *testing.T, rel string) string {
 	return string(raw)
 }
 
-func TestAndroidManifestXMLAndScreenCaptureTaskAffinity(t *testing.T) {
-	raw := readAndroidHostFile(t, filepath.Join("app", "src", "main", "AndroidManifest.xml"))
+// stripKotlinComments strips both `//` line comments and nested `/* ... */` block
+// comments while preserving normal (`"..."`) and raw (`"""..."""`) string literals.
+// Prevents N7 false-pass gaps where code inside block comments or split across lines
+// bypassed naive line-prefix filtering.
+func stripKotlinComments(src string) string {
+	var out strings.Builder
+	out.Grow(len(src))
+	n := len(src)
+	i := 0
+	for i < n {
+		// Raw triple-quoted string literal: """..."""
+		if i+2 < n && src[i] == '"' && src[i+1] == '"' && src[i+2] == '"' {
+			out.WriteString(`"""`)
+			i += 3
+			for i < n {
+				if i+2 < n && src[i] == '"' && src[i+1] == '"' && src[i+2] == '"' {
+					out.WriteString(`"""`)
+					i += 3
+					break
+				}
+				out.WriteByte(src[i])
+				i++
+			}
+			continue
+		}
+		// Standard double-quoted string literal: "..."
+		if src[i] == '"' {
+			out.WriteByte(src[i])
+			i++
+			for i < n {
+				ch := src[i]
+				out.WriteByte(ch)
+				i++
+				if ch == '\\' && i < n {
+					out.WriteByte(src[i])
+					i++
+					continue
+				}
+				if ch == '"' {
+					break
+				}
+			}
+			continue
+		}
+		// Char literal: '...'
+		if src[i] == '\'' {
+			out.WriteByte(src[i])
+			i++
+			for i < n {
+				ch := src[i]
+				out.WriteByte(ch)
+				i++
+				if ch == '\\' && i < n {
+					out.WriteByte(src[i])
+					i++
+					continue
+				}
+				if ch == '\'' {
+					break
+				}
+			}
+			continue
+		}
+		// Line comment: //...
+		if i+1 < n && src[i] == '/' && src[i+1] == '/' {
+			i += 2
+			for i < n && src[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		// Nested block comment: /* ... */
+		if i+1 < n && src[i] == '/' && src[i+1] == '*' {
+			depth := 1
+			i += 2
+			for i < n && depth > 0 {
+				if i+1 < n && src[i] == '/' && src[i+1] == '*' {
+					depth++
+					i += 2
+					continue
+				}
+				if i+1 < n && src[i] == '*' && src[i+1] == '/' {
+					depth--
+					i += 2
+					continue
+				}
+				if src[i] == '\n' {
+					out.WriteByte('\n')
+				}
+				i++
+			}
+			continue
+		}
+		out.WriteByte(src[i])
+		i++
+	}
+	return out.String()
+}
 
-	// Validate well-formed XML and extract exact attribute presence via xml.Decoder.
+// validateAndroidManifestContract parses AndroidManifest.xml with strict XML
+// namespace verification (requiring http://schemas.android.com/apk/res/android
+// on every android:* attribute so tools:taskAffinity="" or un-namespaced attrs fail).
+func validateAndroidManifestContract(raw string) error {
 	dec := xml.NewDecoder(strings.NewReader(raw))
 	foundScreenCap := false
 	hasTaskAffinityAttr := false
 	taskAffinityVal := ""
 	excludeRecents := ""
 	exported := ""
+	noHistory := ""
+	hasCoarseLocation := false
+	hasQueries := false
+	hasMiuiQuery := false
+	hasLockedBoot := false
+
 	for {
 		tok, err := dec.Token()
 		if err != nil {
-			if err.Error() == "EOF" {
+			if errors.Is(err, io.EOF) {
 				break
 			}
-			t.Fatalf("AndroidManifest.xml XML parse error: %v", err)
+			return fmt.Errorf("AndroidManifest.xml XML parse error: %w", err)
 		}
 		se, ok := tok.(xml.StartElement)
-		if !ok || se.Name.Local != "activity" {
+		if !ok {
 			continue
 		}
-		var name, aff, excl, exp string
-		var sawAff bool
-		for _, a := range se.Attr {
-			switch a.Name.Local {
-			case "name":
-				name = a.Value
-			case "taskAffinity":
-				sawAff = true
-				aff = a.Value
-			case "excludeFromRecents":
-				excl = a.Value
-			case "exported":
-				exp = a.Value
+		switch se.Name.Local {
+		case "activity":
+			var name, aff, excl, exp, nh string
+			var sawAff bool
+			for _, a := range se.Attr {
+				if a.Name.Space != androidXMLNamespace {
+					continue
+				}
+				switch a.Name.Local {
+				case "name":
+					name = a.Value
+				case "taskAffinity":
+					sawAff = true
+					aff = a.Value
+				case "excludeFromRecents":
+					excl = a.Value
+				case "exported":
+					exp = a.Value
+				case "noHistory":
+					nh = a.Value
+				}
 			}
-		}
-		if name == ".ScreenCapturePermissionActivity" {
-			foundScreenCap = true
-			hasTaskAffinityAttr = sawAff
-			taskAffinityVal = aff
-			excludeRecents = excl
-			exported = exp
+			if name == ".ScreenCapturePermissionActivity" {
+				foundScreenCap = true
+				hasTaskAffinityAttr = sawAff
+				taskAffinityVal = aff
+				excludeRecents = excl
+				exported = exp
+				noHistory = nh
+			}
+		case "uses-permission":
+			for _, a := range se.Attr {
+				if a.Name.Space == androidXMLNamespace && a.Name.Local == "name" &&
+					a.Value == "android.permission.ACCESS_COARSE_LOCATION" {
+					hasCoarseLocation = true
+				}
+			}
+		case "queries":
+			hasQueries = true
+		case "package":
+			for _, a := range se.Attr {
+				if a.Name.Space == androidXMLNamespace && a.Name.Local == "name" &&
+					a.Value == "com.miui.securitycenter" {
+					hasMiuiQuery = true
+				}
+			}
+		case "action":
+			for _, a := range se.Attr {
+				if a.Name.Space == androidXMLNamespace && a.Name.Local == "name" &&
+					strings.Contains(a.Value, "LOCKED_BOOT_COMPLETED") {
+					hasLockedBoot = true
+				}
+			}
 		}
 	}
 
 	if !foundScreenCap {
-		t.Fatal("AndroidManifest.xml missing .ScreenCapturePermissionActivity")
+		return errors.New("AndroidManifest.xml missing .ScreenCapturePermissionActivity with android:name")
 	}
 	if !hasTaskAffinityAttr || taskAffinityVal != "" {
-		t.Fatalf("C3: ScreenCapturePermissionActivity must declare android:taskAffinity=\"\" (found=%v val=%q)", hasTaskAffinityAttr, taskAffinityVal)
+		return fmt.Errorf("C3: ScreenCapturePermissionActivity must declare android:taskAffinity=\"\" in android namespace (found=%v val=%q)", hasTaskAffinityAttr, taskAffinityVal)
 	}
 	if excludeRecents != "true" || exported != "false" {
-		t.Fatalf("C3: ScreenCapturePermissionActivity attrs mismatch: excludeFromRecents=%q exported=%q", excludeRecents, exported)
+		return fmt.Errorf("C3: ScreenCapturePermissionActivity attrs mismatch: android:excludeFromRecents=%q android:exported=%q", excludeRecents, exported)
+	}
+	if noHistory != "false" {
+		return fmt.Errorf("C3: ScreenCapturePermissionActivity must keep android:noHistory=\"false\" (got %q)", noHistory)
+	}
+	if !hasCoarseLocation {
+		return errors.New("M6: AndroidManifest.xml must declare android:name=\"android.permission.ACCESS_COARSE_LOCATION\"")
+	}
+	if !hasQueries || !hasMiuiQuery {
+		return errors.New("M5: AndroidManifest.xml must declare <queries> with OEM packages (e.g. com.miui.securitycenter)")
+	}
+	if hasLockedBoot {
+		return errors.New("L5: BootReceiver without directBootAware must not declare LOCKED_BOOT_COMPLETED")
+	}
+	return nil
+}
+
+func validateGradleAndKotlinPackageContract(gradleSrc string, kotlinFiles map[string]string) error {
+	cleanGradle := stripKotlinComments(gradleSrc)
+	if !strings.Contains(cleanGradle, `namespace = "dev.amadeus.host"`) {
+		return errors.New("build.gradle.kts must declare namespace = \"dev.amadeus.host\"")
+	}
+	if !strings.Contains(cleanGradle, `applicationId = "com.amadeus.system"`) {
+		return errors.New("build.gradle.kts must declare applicationId = \"com.amadeus.system\"")
+	}
+	if !strings.Contains(cleanGradle, "minSdk = 28") {
+		return errors.New("C1: build.gradle.kts must set minSdk = 28")
+	}
+	if strings.Contains(cleanGradle, "minSdk = 26") {
+		return errors.New("C1: stale minSdk = 26 still present in build.gradle.kts")
+	}
+	rePkg := regexp.MustCompile(`(?m)^\s*package\s+dev\.amadeus\.host\s*$`)
+	for name, src := range kotlinFiles {
+		clean := stripKotlinComments(src)
+		if !rePkg.MatchString(clean) {
+			return fmt.Errorf("%s missing expected 'package dev.amadeus.host' declaration", name)
+		}
+	}
+	return nil
+}
+
+func validateMainActivityC11Contract(mainKtSrc string) error {
+	clean := stripKotlinComments(mainKtSrc)
+	if strings.Contains(clean, `"amadeusIncomingCall"`) {
+		return errors.New("C11: MainActivity.kt must not double-dispatch incoming calls via nsgoView.send(\"amadeusIncomingCall\")")
+	}
+	return nil
+}
+
+func validateScreenProjectionC9Contract(projKtSrc string) error {
+	clean := stripKotlinComments(projKtSrc)
+	if strings.Contains(clean, "forceRedraw = false") {
+		return errors.New("C9: ScreenProjectionService must not leave first capture with forceRedraw = false")
+	}
+	// Positive C9 assertion: ACTION_START_AND_CAPTURE explicitly calls scheduleCapture(..., forceRedraw = true).
+	reFirstFrame := regexp.MustCompile(`scheduleCapture\([^)]*CAPTURE_SETTLE_DELAY_MS[^)]*forceRedraw\s*=\s*true\s*\)`)
+	if !reFirstFrame.MatchString(clean) {
+		return errors.New("C9: ScreenProjectionService ACTION_START_AND_CAPTURE must positively call scheduleCapture(..., settleDelayMs = CAPTURE_SETTLE_DELAY_MS, forceRedraw = true)")
+	}
+	listenIdx := strings.Index(clean, "reader.setOnImageAvailableListener(")
+	redrawIdx := strings.Index(clean, "if (forceRedraw)")
+	if listenIdx < 0 || redrawIdx < 0 || listenIdx > redrawIdx {
+		return errors.New("C9: ScreenProjectionService must register OnImageAvailableListener BEFORE toggling vd.surface for forceRedraw")
+	}
+	return nil
+}
+
+func TestAndroidManifestXMLAndScreenCaptureTaskAffinity(t *testing.T) {
+	raw := readAndroidHostFile(t, filepath.Join("app", "src", "main", "AndroidManifest.xml"))
+	if err := validateAndroidManifestContract(raw); err != nil {
+		t.Fatal(err)
 	}
 
 	// Verify ScreenCapturePermissionActivity uses finishAndRemoveTask and EXCLUDE_FROM_RECENTS.
-	kt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "ScreenCapturePermissionActivity.kt"))
+	kt := stripKotlinComments(readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "ScreenCapturePermissionActivity.kt")))
 	if !strings.Contains(kt, "FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS") {
 		t.Fatal("C3: ScreenCapturePermissionActivity.kt should include FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS")
 	}
@@ -102,59 +300,124 @@ func TestAndroidManifestXMLAndScreenCaptureTaskAffinity(t *testing.T) {
 }
 
 func TestAndroidHostMinSdk28AndKotlinContracts(t *testing.T) {
-	// C1: minSdk = 28 (matches NSGo v0.7.0 AAR minSdkVersion=28).
+	// C1 + namespace/package invariants across Gradle and all Kotlin sources.
 	gradle := readAndroidHostFile(t, filepath.Join("app", "build.gradle.kts"))
-	if !strings.Contains(gradle, "minSdk = 28") {
-		t.Fatalf("C1: android-host/app/build.gradle.kts must set minSdk = 28")
+	ktDir := filepath.Join("..", "..", "android-host", "app", "src", "main", "java", "dev", "amadeus", "host")
+	entries, err := os.ReadDir(ktDir)
+	if err != nil {
+		t.Fatalf("read ktDir: %v", err)
 	}
-	if strings.Contains(gradle, "minSdk = 26") {
-		t.Fatalf("C1: stale minSdk = 26 still present in build.gradle.kts")
+	ktFiles := make(map[string]string, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".kt") {
+			continue
+		}
+		raw, rErr := os.ReadFile(filepath.Join(ktDir, e.Name()))
+		if rErr != nil {
+			t.Fatalf("read %s: %v", e.Name(), rErr)
+		}
+		ktFiles[e.Name()] = string(raw)
+	}
+	if len(ktFiles) < 8 {
+		t.Fatalf("expected >=8 Kotlin host files, found %d", len(ktFiles))
+	}
+	if err := validateGradleAndKotlinPackageContract(gradle, ktFiles); err != nil {
+		t.Fatal(err)
 	}
 
-	// C6 + C11 + C13: MainActivity contracts.
-	mainKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "MainActivity.kt"))
+	// C6 + C11 + C13 + N3 + N4: MainActivity contracts (evaluated on comment-stripped code).
+	mainKt := stripKotlinComments(ktFiles["MainActivity.kt"])
 	if !strings.Contains(mainKt, "override fun onRequestPermissionsResult") || !strings.Contains(mainKt, "nsgoView.permissionResult(") {
 		t.Fatal("C13: MainActivity.kt must forward onRequestPermissionsResult to nsgoView.permissionResult")
 	}
 	if !strings.Contains(mainKt, "override fun setPictureInPictureParams") || !strings.Contains(mainKt, "override fun onWindowFocusChanged") {
 		t.Fatal("C6: MainActivity.kt must guard setPictureInPictureParams and onWindowFocusChanged against NSGo VideoPictureInPicture overwrite")
 	}
-	// Check non-comment code lines so explanatory comments don't trigger false positives.
-	var nonCommentMain strings.Builder
-	for _, line := range strings.Split(mainKt, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "//") {
-			continue
+	if err := validateMainActivityC11Contract(ktFiles["MainActivity.kt"]); err != nil {
+		t.Fatal(err)
+	}
+	for _, needle := range []string{
+		"EXTRA_INTENT_CONSUMED",
+		"FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY",
+		"override fun onSaveInstanceState(",
+		"markIntentConsumed(",
+		"callPipParamsApplied",
+	} {
+		if !strings.Contains(mainKt, needle) {
+			t.Fatalf("N3/N4: MainActivity.kt missing %q", needle)
 		}
-		nonCommentMain.WriteString(line)
-		nonCommentMain.WriteByte('\n')
-	}
-	if strings.Contains(nonCommentMain.String(), `"amadeusIncomingCall"`) {
-		t.Fatal("C11: MainActivity.kt must not double-dispatch incoming calls via both openLink and nsgoView.send(\"amadeusIncomingCall\")")
 	}
 
-	// C7: UsageStatsWatcher & ScreenCaptureManager fail-closed privacy contracts.
-	usageKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "UsageStatsWatcher.kt"))
-	if !strings.Contains(usageKt, "if (!hasUsageStatsPermission(appContext))") {
-		t.Fatal("C7: UsageStatsWatcher.currentForegroundPackage must check hasUsageStatsPermission before returning any package")
+	// C7 + N1 + N2 + N6: UsageStatsWatcher, ScreenCaptureManager, ScreenCaptureBlacklist contracts.
+	usageKt := stripKotlinComments(ktFiles["UsageStatsWatcher.kt"])
+	for _, needle := range []string{
+		"if (!hasUsageStatsPermission(appContext)",
+		"isScreenInteractiveAndUnlocked",
+		"DEFAULT_CACHE_MAX_AGE_MS",
+		"lastObservedForegroundAtMs",
+		"totalTimeInForeground",
+		"resolveMostCredible(",
+	} {
+		if !strings.Contains(usageKt, needle) {
+			t.Fatalf("C7/N2: UsageStatsWatcher.kt missing %q", needle)
+		}
 	}
-	mgrKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "ScreenCaptureManager.kt"))
-	if !strings.Contains(mgrKt, `"usage_permission_required"`) || !strings.Contains(mgrKt, "if (fgPkg.isEmpty())") {
-		t.Fatal("C7: ScreenCaptureManager must fail-closed when UsageStats permission is missing or foreground package is empty")
+	// N2: L1_LOOKBACK_WINDOWS_MS must NOT include a stale 24h window.
+	l1WinRe := regexp.MustCompile(`L1_LOOKBACK_WINDOWS_MS\s*=\s*longArrayOf\([^)]*\)`)
+	l1WinDecl := l1WinRe.FindString(usageKt)
+	if l1WinDecl == "" || strings.Contains(l1WinDecl, "24 * 60") {
+		t.Fatalf("N2: L1_LOOKBACK_WINDOWS_MS must omit stale 24h lookback, got %q", l1WinDecl)
 	}
 
-	// C9: ScreenProjectionService first-frame forceRedraw=true + listener registered before surface toggle.
-	projKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "ScreenProjectionService.kt"))
-	if strings.Contains(projKt, "forceRedraw = false") {
-		t.Fatal("C9: ScreenProjectionService must not leave first capture with forceRedraw = false")
+	mgrKt := stripKotlinComments(ktFiles["ScreenCaptureManager.kt"])
+	for _, needle := range []string{
+		"probeExecutor.execute",
+		"verifyLiveForegroundForCapture()",
+		"ScreenCapturePrivacyGuard.evaluateLiveForeground(",
+		"liveForegroundPkgProvider",
+	} {
+		if !strings.Contains(mgrKt, needle) {
+			t.Fatalf("N1/N6: ScreenCaptureManager.kt missing %q", needle)
+		}
 	}
-	listenIdx := strings.Index(projKt, "reader.setOnImageAvailableListener(")
-	redrawIdx := strings.Index(projKt, "if (forceRedraw)")
-	if listenIdx < 0 || redrawIdx < 0 || listenIdx > redrawIdx {
-		t.Fatal("C9: ScreenProjectionService must register OnImageAvailableListener BEFORE toggling vd.surface for forceRedraw")
+	if strings.Contains(mgrKt, "pendingForegroundPkg") {
+		t.Fatal("N1: stale pendingForegroundPkg field must not exist in ScreenCaptureManager.kt")
 	}
-	// L8: worker catches Throwable so Bitmap/OOM failures never crash the HandlerThread.
+
+	// C9 + N1 + N5 + L8: ScreenProjectionService contracts.
+	projKtRaw := ktFiles["ScreenProjectionService.kt"]
+	if err := validateScreenProjectionC9Contract(projKtRaw); err != nil {
+		t.Fatal(err)
+	}
+	projKt := stripKotlinComments(projKtRaw)
 	if !strings.Contains(projKt, "catch (t: Throwable)") {
 		t.Fatal("L8: ScreenProjectionService worker must catch Throwable around processImageAndRespond")
+	}
+	// N1: ScreenProjectionService verifies live foreground BEFORE reading/encoding pixels.
+	if strings.Count(projKt, "ScreenCaptureManager.verifyLiveForegroundForCapture()") < 2 {
+		t.Fatal("N1: ScreenProjectionService must call verifyLiveForegroundForCapture() before frame capture AND before pixel decode/encode")
+	}
+	if !strings.Contains(projKt, "verifiedLivePackage = liveCheck.packageName") {
+		t.Fatal("N1: ScreenProjectionService must forward live capture-time package into deliverCaptureSuccess")
+	}
+	// N5: Recomputes live display metrics on reuse & redraw retry.
+	if !strings.Contains(projKt, "computeCaptureMetrics(") || strings.Count(projKt, "ensureVirtualDisplaySize(") < 3 {
+		t.Fatal("N5: ScreenProjectionService must recompute live display dimensions via ensureVirtualDisplaySize on reuse and redraw retry")
+	}
+
+	// N8: ScreenCaptureBlacklist tiered luminance + spread check aligned with Go.
+	blKt := stripKotlinComments(ktFiles["ScreenCaptureBlacklist.kt"])
+	for _, needle := range []string{
+		"object ScreenCapturePrivacyGuard",
+		"nearZeroCount",
+		"visibleCount",
+		"sumLuma",
+		"tier1PureBlack",
+		"tier2FlatBlack",
+	} {
+		if !strings.Contains(blKt, needle) {
+			t.Fatalf("N1/N8: ScreenCaptureBlacklist.kt missing %q", needle)
+		}
 	}
 }
 
@@ -175,7 +438,7 @@ func TestAndroidHostStaticReviewContractsAndBridgeOpCounts(t *testing.T) {
 		for {
 			_, tokErr := dec.Token()
 			if tokErr != nil {
-				if tokErr.Error() == "EOF" {
+				if errors.Is(tokErr, io.EOF) {
 					break
 				}
 				t.Fatalf("XML parse error in %s: %v", p, tokErr)
@@ -189,20 +452,8 @@ func TestAndroidHostStaticReviewContractsAndBridgeOpCounts(t *testing.T) {
 		t.Fatalf("expected >=4 XML files under android-host/app/src/main, found %d", xmlCount)
 	}
 
-	// M5 + M6 + L5: AndroidManifest contracts.
-	manifest := readAndroidHostFile(t, filepath.Join("app", "src", "main", "AndroidManifest.xml"))
-	if !strings.Contains(manifest, `android.permission.ACCESS_COARSE_LOCATION`) {
-		t.Fatal("M6: AndroidManifest.xml must declare ACCESS_COARSE_LOCATION")
-	}
-	if !strings.Contains(manifest, "<queries>") || !strings.Contains(manifest, `com.miui.securitycenter`) {
-		t.Fatal("M5: AndroidManifest.xml must declare <queries> OEM packages for Android 11+ visibility")
-	}
-	if strings.Contains(manifest, `LOCKED_BOOT_COMPLETED`) {
-		t.Fatal("L5: BootReceiver without directBootAware must not declare LOCKED_BOOT_COMPLETED")
-	}
-
 	// H2 + L4: AudioBackgroundService catches SecurityException and promotes before capturing=true.
-	audioKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "AudioBackgroundService.kt"))
+	audioKt := stripKotlinComments(readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "AudioBackgroundService.kt")))
 	if !strings.Contains(audioKt, "catch (e: SecurityException)") {
 		t.Fatal("H2: AudioBackgroundService must catch SecurityException in promoteForeground")
 	}
@@ -213,7 +464,7 @@ func TestAndroidHostStaticReviewContractsAndBridgeOpCounts(t *testing.T) {
 	}
 
 	// H3 + M9: MainActivity forwards onBackPressed -> nsgoView.back() and guards PiP foreground state.
-	mainKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "MainActivity.kt"))
+	mainKt := stripKotlinComments(readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "MainActivity.kt")))
 	if !strings.Contains(mainKt, "override fun onBackPressed()") || !strings.Contains(mainKt, "nsgoView.back()") {
 		t.Fatal("H3: MainActivity must override onBackPressed() and forward to nsgoView.back()")
 	}
@@ -221,29 +472,33 @@ func TestAndroidHostStaticReviewContractsAndBridgeOpCounts(t *testing.T) {
 		t.Fatal("M9: MainActivity must factor !isInPictureInPictureMode into onActivityForegroundChanged")
 	}
 
-	// H4 + M1: ScreenCaptureManager timeout cleanup + post-capture live foreground re-check.
-	mgrKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "ScreenCaptureManager.kt"))
+	// H4: ScreenCaptureManager timeout cleanup.
+	mgrKt := stripKotlinComments(readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "ScreenCaptureManager.kt")))
 	if !strings.Contains(mgrKt, "PENDING_CAPTURE_TIMEOUT_MS") || !strings.Contains(mgrKt, "armPendingTimeoutLocked()") {
 		t.Fatal("H4: ScreenCaptureManager must arm a local timeout to unstick pendingCallback")
 	}
-	if !strings.Contains(mgrKt, "val liveMatch = ScreenCaptureBlacklist.isSensitivePackage(livePkg)") {
-		t.Fatal("M1: ScreenCaptureManager.deliverCaptureSuccess must re-verify live foreground package post-capture")
-	}
 
-	// H5 + M3 + M4: IncomingCallActivity singleTop onNewIntent, answered=1, cancel/error do not launch.
-	callKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "IncomingCallActivity.kt"))
-	if !strings.Contains(callKt, "override fun onNewIntent(") {
-		t.Fatal("M4: IncomingCallActivity must override onNewIntent")
-	}
-	if !strings.Contains(callKt, `appendQueryParameter("answered", "1")`) {
-		t.Fatal("H5: IncomingCallActivity.answerCall must pass answered=1 so Go routes directly to /voice")
+	// H5 + M3 + M4 + L11 + C11: IncomingCallActivity singleTop onNewIntent, answered=1,
+	// answered idempotency guard, cancel/error do not launch, and source-aware ringtone/alarm sound.
+	callKt := stripKotlinComments(readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "IncomingCallActivity.kt")))
+	for _, needle := range []string{
+		"override fun onNewIntent(",
+		`appendQueryParameter("answered", "1")`,
+		"EXTRA_CALL_DISPATCH_ID",
+		"if (answered) return",
+		"AudioAttributes.USAGE_ALARM",
+		"AudioAttributes.USAGE_NOTIFICATION_RINGTONE",
+	} {
+		if !strings.Contains(callKt, needle) {
+			t.Fatalf("H5/M4/C11/L11: IncomingCallActivity.kt missing %q", needle)
+		}
 	}
 	if strings.Contains(callKt, "onDismissCancelled() = launch()") || strings.Contains(callKt, "onDismissError() = launch()") {
 		t.Fatal("M3: IncomingCallActivity must not call launch() on keyguard cancel/error")
 	}
 
 	// M4 + L1: AlarmReceiver distinct actions, isolated notificationIdFor, no autoCancel+ongoing mix.
-	alarmKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "AlarmReceiver.kt"))
+	alarmKt := stripKotlinComments(readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "AlarmReceiver.kt")))
 	if !strings.Contains(alarmKt, "ACTION_PROACTIVE_CALL") || !strings.Contains(alarmKt, "ACTION_USER_ALARM") || !strings.Contains(alarmKt, "fun notificationIdFor(") {
 		t.Fatal("M4/L1: AlarmReceiver must isolate PendingIntent actions and notification IDs")
 	}
@@ -252,13 +507,13 @@ func TestAndroidHostStaticReviewContractsAndBridgeOpCounts(t *testing.T) {
 	}
 
 	// M5 + L3: OemSettingsHelper explicit ComponentName bypasses canResolve, openAppDetails returns Boolean.
-	oemKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "OemSettingsHelper.kt"))
+	oemKt := stripKotlinComments(readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "OemSettingsHelper.kt")))
 	if !strings.Contains(oemKt, "intent.component == null && !canResolve(") || !strings.Contains(oemKt, "private fun openAppDetails(context: Context): Boolean") {
 		t.Fatal("M5: OemSettingsHelper must allow explicit ComponentName starts and return real openAppDetails status")
 	}
 
 	// Item 2 + M1 + M2 + L2 + L6: UsageStatsWatcher multi-tier lookback + UsageStats fallback + KeyguardManager.
-	usageKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "UsageStatsWatcher.kt"))
+	usageKt := stripKotlinComments(readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "UsageStatsWatcher.kt")))
 	for _, needle := range []string{
 		"object ForegroundPackageResolver",
 		"fun queryForegroundPackageFromUsageStats(",
@@ -273,10 +528,14 @@ func TestAndroidHostStaticReviewContractsAndBridgeOpCounts(t *testing.T) {
 		}
 	}
 
-	// M10: AmadeusApp deferred surface-0 detach grace window & exact Kotlin view.handle count = 33.
-	appKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "AmadeusApp.kt"))
+	// M10 + N1: AmadeusApp deferred surface-0 detach grace window, liveForegroundPackageProvider,
+	// and exact Kotlin view.handle count = 33.
+	appKt := stripKotlinComments(readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "AmadeusApp.kt")))
 	if !strings.Contains(appKt, "SURFACE_DETACH_GRACE_MS") || !strings.Contains(appKt, "scheduleDeferredDetachIfIdle()") {
 		t.Fatal("M10: AmadeusApp must defer surface-0 detach across async overlay.state races")
+	}
+	if !strings.Contains(appKt, "liveForegroundPackageProvider = { watcher.currentForegroundPackage(allowCachedFallback = false) }") {
+		t.Fatal("N1/N2: AmadeusApp must pass strict no-cache liveForegroundPackageProvider to ScreenCaptureManager")
 	}
 
 	// Bridge op count invariants (WebView SupportedBridgeOps = 61, Kotlin view.handle = 33).
@@ -286,5 +545,63 @@ func TestAndroidHostStaticReviewContractsAndBridgeOpCounts(t *testing.T) {
 	reHandle := regexp.MustCompile(`view\.handle\("([^"]+)"\)`)
 	if got := len(reHandle.FindAllStringSubmatch(appKt, -1)); got != 33 {
 		t.Fatalf("Kotlin AmadeusApp view.handle count = %d, want 33 (16 baseline + 17 new)", got)
+	}
+}
+
+// TestAndroidHostContractNegativeMutationsMustFail verifies N7: intentionally broken
+// manifest namespaces, Gradle/Kotlin packages, block-commented vs live double-dispatch,
+// and broken C9 forceRedraw ordering MUST fail the contract validators.
+func TestAndroidHostContractNegativeMutationsMustFail(t *testing.T) {
+	realManifest := readAndroidHostFile(t, filepath.Join("app", "src", "main", "AndroidManifest.xml"))
+	realGradle := readAndroidHostFile(t, filepath.Join("app", "build.gradle.kts"))
+	realProj := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "ScreenProjectionService.kt"))
+	realMain := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "MainActivity.kt"))
+
+	// 1. Wrong XML namespace (tools:taskAffinity="" instead of android:taskAffinity="") MUST fail.
+	wrongNS := strings.Replace(realManifest, `android:taskAffinity=""`, `tools:taskAffinity=""`, 2)
+	if err := validateAndroidManifestContract(wrongNS); err == nil {
+		t.Fatal("N7: tools:taskAffinity=\"\" falsely passed manifest contract")
+	}
+
+	// 2. Removing android:taskAffinity="" on ScreenCapturePermissionActivity MUST fail.
+	missingAff := strings.ReplaceAll(realManifest, `android:taskAffinity=""`, "")
+	if err := validateAndroidManifestContract(missingAff); err == nil {
+		t.Fatal("N7: missing android:taskAffinity=\"\" falsely passed manifest contract")
+	}
+
+	// 3. Wrong Gradle namespace or wrong Kotlin package MUST fail.
+	wrongGradleNS := strings.Replace(realGradle, `namespace = "dev.amadeus.host"`, `namespace = "dev.wrong.host"`, 1)
+	if err := validateGradleAndKotlinPackageContract(wrongGradleNS, map[string]string{"MainActivity.kt": realMain}); err == nil {
+		t.Fatal("N7: mismatched Gradle namespace falsely passed contract")
+	}
+	wrongKtPkg := strings.Replace(realMain, "package dev.amadeus.host", "package dev.wrong.host", 1)
+	if err := validateGradleAndKotlinPackageContract(realGradle, map[string]string{"MainActivity.kt": wrongKtPkg}); err == nil {
+		t.Fatal("N7: mismatched Kotlin package falsely passed contract")
+	}
+
+	// 4. C11 block comment handling: block-commented mention passes, live call fails.
+	blockCommented := realMain + "\n/* legacy: nsgoView.send(\"amadeusIncomingCall\", mapOf()) */\n"
+	if err := validateMainActivityC11Contract(blockCommented); err != nil {
+		t.Fatalf("N7: block-commented amadeusIncomingCall should be ignored, got %v", err)
+	}
+	liveDoubleDispatch := realMain + "\nfun broken() { nsgoView.send(\"amadeusIncomingCall\", emptyMap<String, Any>()) }\n"
+	if err := validateMainActivityC11Contract(liveDoubleDispatch); err == nil {
+		t.Fatal("N7: live amadeusIncomingCall dispatch falsely passed C11 contract")
+	}
+
+	// 5. C9 positive assertion: changing first-frame forceRedraw=true -> false OR omitting it MUST fail.
+	brokenForceFalse := strings.Replace(realProj, "settleDelayMs = CAPTURE_SETTLE_DELAY_MS, forceRedraw = true", "settleDelayMs = CAPTURE_SETTLE_DELAY_MS, forceRedraw = false", 1)
+	if err := validateScreenProjectionC9Contract(brokenForceFalse); err == nil {
+		t.Fatal("N7: forceRedraw = false falsely passed C9 contract")
+	}
+	omittedForceTrue := strings.Replace(realProj, "settleDelayMs = CAPTURE_SETTLE_DELAY_MS, forceRedraw = true", "settleDelayMs = CAPTURE_SETTLE_DELAY_MS", 1)
+	if err := validateScreenProjectionC9Contract(omittedForceTrue); err == nil {
+		t.Fatal("N7: missing positive forceRedraw = true falsely passed C9 contract")
+	}
+	// 6. C9 ordering: placing if (forceRedraw) before reader.setOnImageAvailableListener MUST fail.
+	swappedOrder := "scheduleCapture(maxWidth, quality, keepSession, ttlSec, settleDelayMs = CAPTURE_SETTLE_DELAY_MS, forceRedraw = true)\n" +
+		"if (forceRedraw) { vd.surface = null }\nreader.setOnImageAvailableListener(imageListener, h)\n"
+	if err := validateScreenProjectionC9Contract(swappedOrder); err == nil {
+		t.Fatal("N7: inverted forceRedraw/listener order falsely passed C9 contract")
 	}
 }

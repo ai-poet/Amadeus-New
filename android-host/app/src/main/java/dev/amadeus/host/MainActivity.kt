@@ -26,20 +26,39 @@ import dev.oneo.nsgo.NsgoView
  */
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        private const val EXTRA_INTENT_CONSUMED = "amadeus_intent_consumed"
+        private const val KEY_LAST_HANDLED_INTENT = "amadeus_last_handled_intent"
+    }
+
     private lateinit var nsgoView: NsgoView
     private var applyingCallPipParams = false
+    private var callPipParamsApplied = false
+    private var lastHandledIntentKey: String = ""
 
     private val amadeusApp: AmadeusApp
         get() = application as AmadeusApp
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lastHandledIntentKey = savedInstanceState?.getString(KEY_LAST_HANDLED_INTENT).orEmpty()
 
         nsgoView = amadeusApp.attachPrimaryView(this)
         setContentView(nsgoView)
 
         syncCallPipState(enterNow = false)
-        handleIncomingIntent(intent)
+        // N3: Guard against Activity recreation / Recents relaunch replaying a previously
+        // consumed amadeus://call or deep-link Intent.
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (lastHandledIntentKey.isNotEmpty()) {
+            outState.putString(KEY_LAST_HANDLED_INTENT, lastHandledIntentKey)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -158,19 +177,38 @@ class MainActivity : AppCompatActivity() {
 
     internal fun syncCallPipParamsOnly() {
         if (!amadeusApp.isPipSupported() || isFinishing || isDestroyed) return
-        val shouldAuto = amadeusApp.pipInCall && amadeusApp.pipEnabled
-        applyCallPipParams(autoEnter = shouldAuto)
+        // N4: Only assert/override Activity PiP params during an active realtime call
+        // (or once when transitioning out of a call to clear our autoEnter=true), so
+        // non-call scenarios never clobber user/system/NSGo VideoPictureInPicture params.
+        if (amadeusApp.pipInCall) {
+            applyCallPipParams(autoEnter = amadeusApp.pipEnabled)
+            callPipParamsApplied = true
+        } else if (callPipParamsApplied) {
+            applyCallPipParams(autoEnter = false)
+            callPipParamsApplied = false
+        }
     }
 
     internal fun syncCallPipState(enterNow: Boolean) {
         if (!amadeusApp.isPipSupported()) return
-        val shouldAuto = amadeusApp.pipInCall && amadeusApp.pipEnabled
-        val params = buildCallPipParams(autoEnter = shouldAuto)
-        applyCallPipParams(autoEnter = shouldAuto)
-        if (enterNow && amadeusApp.pipInCall && !isInPictureInPictureMode && !isFinishing && !isDestroyed) {
-            runCatching { enterPictureInPictureMode(params) }
-        } else if (!amadeusApp.pipInCall && isInPictureInPictureMode) {
-            // The call ended while in PiP; dismiss PiP cleanly without killing the engine.
+        if (amadeusApp.pipInCall) {
+            val shouldAuto = amadeusApp.pipEnabled
+            val params = buildCallPipParams(autoEnter = shouldAuto)
+            applyCallPipParams(autoEnter = shouldAuto)
+            callPipParamsApplied = true
+            if (enterNow && !isInPictureInPictureMode && !isFinishing && !isDestroyed) {
+                runCatching { enterPictureInPictureMode(params) }
+            }
+            return
+        }
+        if (callPipParamsApplied || isInPictureInPictureMode) {
+            applyCallPipParams(autoEnter = false)
+            callPipParamsApplied = false
+        }
+        if (isInPictureInPictureMode) {
+            // Android has no exitPictureInPictureMode() API; moving the PiP task back
+            // dismisses the floating call window cleanly without killing the Go engine
+            // or interrupting whichever app the user was viewing during PiP (L7 note).
             runCatching { moveTaskToBack(true) }
         }
     }
@@ -196,17 +234,51 @@ class MainActivity : AppCompatActivity() {
         return builder.build()
     }
 
+    private fun intentReplayKey(intent: Intent): String {
+        val dataStr = intent.data?.toString().orEmpty()
+        val fromCall = intent.getBooleanExtra(IncomingCallActivity.EXTRA_FROM_CALL, false)
+        val dispatchId = intent.getStringExtra(IncomingCallActivity.EXTRA_CALL_DISPATCH_ID).orEmpty()
+        val source = intent.getStringExtra(IncomingCallActivity.EXTRA_SOURCE).orEmpty()
+        val alarmId = intent.getStringExtra(IncomingCallActivity.EXTRA_ALARM_ID).orEmpty()
+        val message = intent.getStringExtra(IncomingCallActivity.EXTRA_MESSAGE).orEmpty()
+        val answered = intent.getBooleanExtra(IncomingCallActivity.EXTRA_ANSWERED, false)
+        return "$dataStr|$fromCall|$dispatchId|$source|$alarmId|$message|$answered"
+    }
+
+    private fun markIntentConsumed(intent: Intent) {
+        intent.putExtra(EXTRA_INTENT_CONSUMED, true)
+        intent.data = null
+        intent.removeExtra(IncomingCallActivity.EXTRA_FROM_CALL)
+        intent.removeExtra(IncomingCallActivity.EXTRA_SOURCE)
+        intent.removeExtra(IncomingCallActivity.EXTRA_ALARM_ID)
+        intent.removeExtra(IncomingCallActivity.EXTRA_MESSAGE)
+        intent.removeExtra(IncomingCallActivity.EXTRA_ANSWERED)
+        intent.removeExtra(IncomingCallActivity.EXTRA_CALL_DISPATCH_ID)
+        setIntent(intent)
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        // N3: Ignore intents restored from Recents history or already consumed once.
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+        if (intent.getBooleanExtra(EXTRA_INTENT_CONSUMED, false)) return
+
         val dataUri: Uri? = intent.data
-        if (dataUri != null && dataUri.scheme.equals("amadeus", ignoreCase = true)) {
-            // Single dispatch via openLink (carries source/alarmId/message in amadeus://call query)
-            // to avoid double-delivering incoming calls alongside NsgoView.send("amadeusIncomingCall").
-            nsgoView.openLink(dataUri.toString())
+        val isAmadeusUri = dataUri != null && dataUri.scheme.equals("amadeus", ignoreCase = true)
+        val isFromCall = intent.getBooleanExtra(IncomingCallActivity.EXTRA_FROM_CALL, false)
+        if (!isAmadeusUri && !isFromCall) return
+
+        val key = intentReplayKey(intent)
+        if (key.isNotEmpty() && key == lastHandledIntentKey) {
+            markIntentConsumed(intent)
             return
         }
 
-        if (intent.getBooleanExtra(IncomingCallActivity.EXTRA_FROM_CALL, false)) {
+        val targetLink = if (isAmadeusUri) {
+            // Single dispatch via openLink (carries source/alarmId/message/answered in amadeus://call query)
+            // to avoid double-delivering incoming calls alongside NsgoView.send("amadeusIncomingCall").
+            dataUri!!.toString()
+        } else {
             val source = intent.getStringExtra(IncomingCallActivity.EXTRA_SOURCE).orEmpty()
             val alarmId = intent.getStringExtra(IncomingCallActivity.EXTRA_ALARM_ID).orEmpty()
             val message = intent.getStringExtra(IncomingCallActivity.EXTRA_MESSAGE).orEmpty()
@@ -220,7 +292,11 @@ class MainActivity : AppCompatActivity() {
             if (answered) {
                 builder.appendQueryParameter("answered", "1")
             }
-            nsgoView.openLink(builder.build().toString())
+            builder.build().toString()
         }
+
+        lastHandledIntentKey = key
+        markIntentConsumed(intent)
+        nsgoView.openLink(targetLink)
     }
 }

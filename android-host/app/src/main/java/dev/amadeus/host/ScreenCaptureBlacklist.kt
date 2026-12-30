@@ -206,11 +206,18 @@ object ScreenCaptureBlacklist {
     }
 
     /**
-     * Detects FLAG_SECURE / DRM black frames by sampling an evenly spaced 24x24 grid
-     * across the content interior (cropping out top status bar ~8%, bottom navigation
-     * bar ~7%, and side edges ~3% so system bars never defeat black-screen detection).
-     * Returns true when >= 97% of sampled interior pixels are near-black (peak <= 10)
-     * and the 98th-percentile channel peak is <= 16.
+     * Detects FLAG_SECURE / DRM black frames using tiered luminance & spread statistics
+     * over a 64x64 interior grid (cropping out top status bar ~8%, bottom navigation
+     * bar ~7%, and side edges ~3% when >= 64px so system bars never defeat detection).
+     *
+     * Tiered criteria (N8, bit-for-bit aligned with Go isLikelyBlackImage):
+     *   - Tier 1 (pure/near-pure FLAG_SECURE black): >=98% interior samples have peak<=4,
+     *     mean luma <=3, p99 peak <=12, and <0.5% clearly visible pixels (peak>=24).
+     *   - Tier 2 (FLAG_SECURE black with minor dim watermark/edge bleed): >=95% peak<=4,
+     *     >=98% peak<=10, mean luma <=3, p98<=10, p99<=20, and flat dark floor (p95-p10 <=4).
+     *
+     * Preserves reliable FLAG_SECURE black detection while avoiding false positives on
+     * very dark night videos (nonzero floor/gradient) or OLED dark-mode pages with sparse text.
      */
     fun isLikelyBlackScreen(pixels: IntArray, width: Int, height: Int): Boolean {
         if (width <= 0 || height <= 0 || pixels.size < width * height) return true
@@ -222,14 +229,17 @@ object ScreenCaptureBlacklist {
         val cropW = maxOf(1, xMax - xMin)
         val cropH = maxOf(1, yMax - yMin)
 
-        val cols = minOf(24, cropW)
-        val rows = minOf(24, cropH)
+        val cols = minOf(64, cropW)
+        val rows = minOf(64, cropH)
         val total = cols * rows
         if (total == 0) return true
 
         val peaks = IntArray(total)
         var idx = 0
+        var nearZeroCount = 0
         var darkCount = 0
+        var visibleCount = 0
+        var sumLuma = 0L
         for (ry in 0 until rows) {
             val y = (yMin + ((ry + 0.5) * cropH / rows).toInt()).coerceIn(0, height - 1)
             val rowOff = y * width
@@ -240,13 +250,84 @@ object ScreenCaptureBlacklist {
                 val g = (argb ushr 8) and 0xFF
                 val b = argb and 0xFF
                 val peak = maxOf(r, maxOf(g, b))
+                val luma = (299 * r + 587 * g + 114 * b) / 1000
                 peaks[idx++] = peak
+                sumLuma += luma
+                if (peak <= 4) nearZeroCount++
                 if (peak <= 10) darkCount++
+                if (peak >= 24) visibleCount++
             }
         }
         peaks.sort()
-        val p98Idx = ((total - 1) * 98) / 100
-        val p98Peak = peaks[p98Idx]
-        return p98Peak <= 16 && (darkCount * 100 >= total * 97)
+        val p10Peak = peaks[((total - 1) * 10) / 100]
+        val p95Peak = peaks[((total - 1) * 95) / 100]
+        val p98Peak = peaks[((total - 1) * 98) / 100]
+        val p99Peak = peaks[((total - 1) * 99) / 100]
+
+        val lowMeanLuma = sumLuma <= total.toLong() * 3L
+        val tier1PureBlack = nearZeroCount * 100 >= total * 98 &&
+            lowMeanLuma &&
+            p99Peak <= 12 &&
+            visibleCount * 1000 < total * 5
+        val tier2FlatBlack = nearZeroCount * 100 >= total * 95 &&
+            darkCount * 100 >= total * 98 &&
+            lowMeanLuma &&
+            p98Peak <= 10 &&
+            p99Peak <= 20 &&
+            (p95Peak - p10Peak) <= 4
+        return tier1PureBlack || tier2FlatBlack
+    }
+}
+
+/**
+ * Pure JVM-testable L1 live foreground privacy evaluator shared by pre-capture,
+ * post-consent Service pre-frame checks, and post-capture TOCTOU verification (N1).
+ */
+object ScreenCapturePrivacyGuard {
+
+    data class LiveForegroundCheck(
+        val allowed: Boolean,
+        val code: String = "",
+        val message: String = "",
+        val packageName: String = "",
+        val appName: String = "",
+        val category: String = "",
+        val label: String = "",
+    )
+
+    fun evaluateLiveForeground(hasUsagePerm: Boolean, rawPackage: String?): LiveForegroundCheck {
+        if (!hasUsagePerm) {
+            return LiveForegroundCheck(
+                allowed = false,
+                code = "usage_permission_required",
+                message = "请先授予「使用情况访问权限」，启用隐私黑名单保护后再使用「看看这条」",
+            )
+        }
+        val pkg = rawPackage?.trim().orEmpty()
+        if (pkg.isEmpty()) {
+            return LiveForegroundCheck(
+                allowed = false,
+                code = "blocked_sensitive",
+                message = "暂时无法确认当前前台应用，为保护隐私已拦截本次看屏，请切回视频页面后重试",
+                category = "unknown_foreground",
+                label = "未知前台应用",
+            )
+        }
+        val match = ScreenCaptureBlacklist.isSensitivePackage(pkg)
+        if (match.blocked) {
+            return LiveForegroundCheck(
+                allowed = false,
+                code = "blocked_sensitive",
+                message = match.userMessage,
+                packageName = match.packageName,
+                category = match.category,
+                label = match.label,
+            )
+        }
+        return LiveForegroundCheck(
+            allowed = true,
+            packageName = pkg,
+            appName = ScreenCaptureBlacklist.videoDisplayName(pkg),
+        )
     }
 }

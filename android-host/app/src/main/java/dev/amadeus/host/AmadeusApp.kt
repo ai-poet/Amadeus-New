@@ -220,11 +220,12 @@ class AmadeusApp : Application() {
         watcher.reconcile()
         ScreenCaptureManager.init(
             context = applicationContext,
-            foregroundPackageProvider = { watcher.currentForegroundPackage() },
+            foregroundPackageProvider = { watcher.currentForegroundPackage(allowCachedFallback = true) },
             usagePermissionProvider = { UsageStatsWatcher.hasUsageStatsPermission(applicationContext) },
             onSessionEnded = { reason ->
                 view.send("screen.sessionEnded", mapOf("reason" to reason))
             },
+            liveForegroundPackageProvider = { watcher.currentForegroundPackage(allowCachedFallback = false) },
         )
         AudioBackgroundService.setListeners(
             onPcm = { dataB64, samples ->

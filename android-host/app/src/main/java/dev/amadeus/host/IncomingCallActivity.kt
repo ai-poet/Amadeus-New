@@ -36,6 +36,7 @@ class IncomingCallActivity : AppCompatActivity() {
         const val EXTRA_TITLE = "amadeus_title"
         const val EXTRA_MESSAGE = "amadeus_message"
         const val EXTRA_ANSWERED = "amadeus_answered"
+        const val EXTRA_CALL_DISPATCH_ID = "amadeus_call_dispatch_id"
         const val EXTRA_NOTIFICATION_ID = "amadeus_notification_id"
         const val NOTIFICATION_ID = 41001
         private const val AUTO_DISMISS_MS = 60_000L
@@ -51,6 +52,7 @@ class IncomingCallActivity : AppCompatActivity() {
     private var currentTitle: String = "牧瀬红莉栖"
     private var currentMessage: String = "喂？到点了，接一下电话。"
     private var currentNotificationId: Int = NOTIFICATION_ID
+    private var answered: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -78,6 +80,7 @@ class IncomingCallActivity : AppCompatActivity() {
     }
 
     private fun bindIncomingIntent(incoming: Intent?) {
+        answered = false
         currentSource = incoming?.getStringExtra(EXTRA_SOURCE).orEmpty().ifBlank { "alarm" }
         currentAlarmId = incoming?.getStringExtra(EXTRA_ALARM_ID).orEmpty()
         currentTitle = incoming?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "牧瀬红莉栖" }
@@ -181,31 +184,37 @@ class IncomingCallActivity : AppCompatActivity() {
     }
 
     private fun answerCall() {
+        if (answered) return
         val source = currentSource
         val alarmId = currentAlarmId
         val message = currentMessage
+        val dispatchId = "${System.currentTimeMillis()}-${alarmId.ifBlank { source }}"
         val launch = {
-            handler.removeCallbacks(autoDismiss)
-            stopAlerting()
-            cancelNotification()
-            val deepLink = Uri.Builder()
-                .scheme("amadeus")
-                .authority("call")
-                .appendQueryParameter("source", source)
-                .appendQueryParameter("alarmId", alarmId)
-                .appendQueryParameter("message", message)
-                .appendQueryParameter("answered", "1")
-                .build()
-            val intent = Intent(Intent.ACTION_VIEW, deepLink, this, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                putExtra(EXTRA_FROM_CALL, true)
-                putExtra(EXTRA_SOURCE, source)
-                putExtra(EXTRA_ALARM_ID, alarmId)
-                putExtra(EXTRA_MESSAGE, message)
-                putExtra(EXTRA_ANSWERED, true)
+            if (!answered) {
+                answered = true
+                handler.removeCallbacks(autoDismiss)
+                stopAlerting()
+                cancelNotification()
+                val deepLink = Uri.Builder()
+                    .scheme("amadeus")
+                    .authority("call")
+                    .appendQueryParameter("source", source)
+                    .appendQueryParameter("alarmId", alarmId)
+                    .appendQueryParameter("message", message)
+                    .appendQueryParameter("answered", "1")
+                    .build()
+                val intent = Intent(Intent.ACTION_VIEW, deepLink, this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    putExtra(EXTRA_FROM_CALL, true)
+                    putExtra(EXTRA_SOURCE, source)
+                    putExtra(EXTRA_ALARM_ID, alarmId)
+                    putExtra(EXTRA_MESSAGE, message)
+                    putExtra(EXTRA_ANSWERED, true)
+                    putExtra(EXTRA_CALL_DISPATCH_ID, dispatchId)
+                }
+                startActivity(intent)
+                finish()
             }
-            startActivity(intent)
-            finish()
         }
 
         val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
@@ -254,14 +263,27 @@ class IncomingCallActivity : AppCompatActivity() {
 
     private fun startAlerting() {
         runCatching {
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            // L11: Match system alert stream/sound to source: scheduled alarms use TYPE_ALARM
+            // + USAGE_ALARM while proactive incoming calls use TYPE_RINGTONE + USAGE_NOTIFICATION_RINGTONE.
+            val isAlarm = currentSource.equals("alarm", ignoreCase = true)
+            val uri = if (isAlarm) {
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            } else {
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            }
+            val usage = if (isAlarm) {
+                AudioAttributes.USAGE_ALARM
+            } else {
+                AudioAttributes.USAGE_NOTIFICATION_RINGTONE
+            }
             ringtone = RingtoneManager.getRingtone(this, uri)?.apply {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     isLooping = true
                 }
                 audioAttributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setUsage(usage)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
                 play()

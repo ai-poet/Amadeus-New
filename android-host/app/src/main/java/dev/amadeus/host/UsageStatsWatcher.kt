@@ -19,9 +19,12 @@ import java.time.ZoneId
 
 /**
  * Pure JVM-testable resolver for foreground package determination across
- * UsageEvents windows, queryUsageStats fallback (by lastTimeUsed), and cached state.
+ * real-time UsageEvents (ACTIVITY_RESUMED), queryUsageStats (lastTimeUsed +
+ * totalTimeInForeground), and freshness-bounded cached state.
  */
 object ForegroundPackageResolver {
+    const val DEFAULT_CACHE_MAX_AGE_MS = 2 * 60 * 1000L // 2 minutes freshness cap (N2)
+
     data class EventSample(
         val packageName: String,
         val className: String = "",
@@ -32,13 +35,21 @@ object ForegroundPackageResolver {
     data class UsageStatSample(
         val packageName: String,
         val lastTimeUsedMs: Long,
+        val totalTimeInForegroundMs: Long = 0L,
     )
 
-    fun resolveFromEvents(
+    data class ResolvedCandidate(
+        val packageName: String,
+        val timestampMs: Long,
+        val totalTimeInForegroundMs: Long = 0L,
+        val fromForegroundGrowth: Boolean = false,
+    )
+
+    fun resolveFromEventsWithTimestamp(
         events: List<EventSample>,
         ignoredPackages: Set<String>,
         ignoredClasses: Set<String> = emptySet(),
-    ): String {
+    ): ResolvedCandidate? {
         var latestPkg = ""
         var latestTs = Long.MIN_VALUE
         for (ev in events) {
@@ -52,38 +63,157 @@ object ForegroundPackageResolver {
                 latestTs = ev.timestampMs
             }
         }
-        return latestPkg
+        return if (latestPkg.isNotEmpty()) ResolvedCandidate(latestPkg, latestTs) else null
+    }
+
+    fun resolveFromEvents(
+        events: List<EventSample>,
+        ignoredPackages: Set<String>,
+        ignoredClasses: Set<String> = emptySet(),
+    ): String {
+        return resolveFromEventsWithTimestamp(events, ignoredPackages, ignoredClasses)?.packageName.orEmpty()
+    }
+
+    /**
+     * Selects the most credible foreground app from queryUsageStats entries using both
+     * lastTimeUsed and totalTimeInForeground (requiring totalTimeInForeground > 0 by
+     * default so background-only services never masquerade as the foreground app).
+     * When [previousTotalForegroundMs] is supplied, an app whose totalTimeInForeground
+     * strictly grew since the previous probe is treated as actively running right now.
+     */
+    fun resolveFromUsageStatsWithDetail(
+        stats: List<UsageStatSample>,
+        ignoredPackages: Set<String>,
+        minLastTimeUsedMs: Long = 0L,
+        nowMs: Long = 0L,
+        previousTotalForegroundMs: Map<String, Long> = emptyMap(),
+        requirePositiveForegroundTime: Boolean = true,
+    ): ResolvedCandidate? {
+        var growingPkg = ""
+        var growingDelta = 0L
+        var growingTs = Long.MIN_VALUE
+        var growingTotal = 0L
+
+        var latestPkg = ""
+        var latestTs = minLastTimeUsedMs
+        var latestTotal = -1L
+
+        for (st in stats) {
+            val pkg = st.packageName.trim()
+            if (pkg.isEmpty() || pkg in ignoredPackages) continue
+            if (requirePositiveForegroundTime && st.totalTimeInForegroundMs <= 0L) continue
+
+            val prevTotal = previousTotalForegroundMs[pkg]
+            if (prevTotal != null && st.totalTimeInForegroundMs > prevTotal) {
+                val delta = st.totalTimeInForegroundMs - prevTotal
+                if (delta > growingDelta || (delta == growingDelta && st.lastTimeUsedMs > growingTs)) {
+                    growingPkg = pkg
+                    growingDelta = delta
+                    growingTs = maxOf(st.lastTimeUsedMs, nowMs)
+                    growingTotal = st.totalTimeInForegroundMs
+                }
+            }
+
+            if (st.lastTimeUsedMs > latestTs ||
+                (st.lastTimeUsedMs == latestTs && latestPkg.isNotEmpty() && st.totalTimeInForegroundMs > latestTotal)
+            ) {
+                latestPkg = pkg
+                latestTs = st.lastTimeUsedMs
+                latestTotal = st.totalTimeInForegroundMs
+            }
+        }
+
+        if (growingPkg.isNotEmpty()) {
+            return ResolvedCandidate(
+                packageName = growingPkg,
+                timestampMs = growingTs,
+                totalTimeInForegroundMs = growingTotal,
+                fromForegroundGrowth = true,
+            )
+        }
+        return if (latestPkg.isNotEmpty()) {
+            ResolvedCandidate(
+                packageName = latestPkg,
+                timestampMs = latestTs,
+                totalTimeInForegroundMs = maxOf(0L, latestTotal),
+            )
+        } else {
+            null
+        }
     }
 
     fun resolveFromUsageStats(
         stats: List<UsageStatSample>,
         ignoredPackages: Set<String>,
         minLastTimeUsedMs: Long = 0L,
+        requirePositiveForegroundTime: Boolean = true,
     ): String {
-        var latestPkg = ""
-        var latestTs = minLastTimeUsedMs
-        for (st in stats) {
-            val pkg = st.packageName.trim()
-            if (pkg.isEmpty() || pkg in ignoredPackages) continue
-            if (st.lastTimeUsedMs > latestTs) {
-                latestPkg = pkg
-                latestTs = st.lastTimeUsedMs
+        return resolveFromUsageStatsWithDetail(
+            stats = stats,
+            ignoredPackages = ignoredPackages,
+            minLastTimeUsedMs = minLastTimeUsedMs,
+            requirePositiveForegroundTime = requirePositiveForegroundTime,
+        )?.packageName.orEmpty()
+    }
+
+    /**
+     * Picks the single most trustworthy foreground candidate by combining:
+     *   1. Real-time ACTIVITY_RESUMED event candidate (exact timestamp, ignores trampoline classes)
+     *   2. queryUsageStats candidate (by totalTimeInForeground growth and lastTimeUsed)
+     *   3. Freshness-bounded cached package (ONLY when allowed AND age <= [cacheMaxAgeMs])
+     *
+     * Returns pair of (packageName, observedFromOS). Callers MUST only refresh cache
+     * timestamps when observedFromOS == true so stale caches naturally expire.
+     */
+    fun resolveMostCredible(
+        eventCandidate: ResolvedCandidate?,
+        usageStatCandidate: ResolvedCandidate?,
+        cachedPackage: String,
+        cachedAtMs: Long,
+        nowMs: Long,
+        allowCachedFallback: Boolean,
+        cacheMaxAgeMs: Long = DEFAULT_CACHE_MAX_AGE_MS,
+    ): Pair<String, Boolean> {
+        val chosen: ResolvedCandidate? = when {
+            eventCandidate != null && usageStatCandidate != null -> {
+                when {
+                    usageStatCandidate.fromForegroundGrowth &&
+                        usageStatCandidate.timestampMs > eventCandidate.timestampMs -> usageStatCandidate
+                    eventCandidate.timestampMs >= usageStatCandidate.timestampMs -> eventCandidate
+                    else -> usageStatCandidate
+                }
+            }
+            eventCandidate != null -> eventCandidate
+            usageStatCandidate != null -> usageStatCandidate
+            else -> null
+        }
+        if (chosen != null && chosen.packageName.isNotBlank()) {
+            return chosen.packageName.trim() to true
+        }
+        if (allowCachedFallback) {
+            val cached = cachedPackage.trim()
+            val ageMs = nowMs - cachedAtMs
+            if (cached.isNotEmpty() && cachedAtMs > 0L && ageMs in 0L..cacheMaxAgeMs) {
+                return cached to false
             }
         }
-        return latestPkg
+        return "" to false
     }
 
     /**
      * Resolves the foreground package with multi-tier fallback:
      *   1. Fresh UsageEvents across expanding lookback windows (first non-empty wins)
-     *   2. queryUsageStats highest lastTimeUsed (covers >10m / >24h single-activity dwell)
-     *   3. Recently cached foreground package (only when permission & interactive allow it)
+     *   2. queryUsageStats highest lastTimeUsed / totalTimeInForeground
+     *   3. Freshness-capped cached foreground package (only when allowed and within cacheMaxAgeMs)
      */
     fun resolveWithFallbacks(
         eventWindowResults: Sequence<String>,
         usageStatsFallback: () -> String,
         cachedPackage: String,
         allowCachedFallback: Boolean,
+        cachedAtMs: Long = 0L,
+        nowMs: Long = 0L,
+        cacheMaxAgeMs: Long = DEFAULT_CACHE_MAX_AGE_MS,
     ): String {
         for (candidate in eventWindowResults) {
             val trimmed = candidate.trim()
@@ -93,7 +223,13 @@ object ForegroundPackageResolver {
         if (fromStats.isNotEmpty()) return fromStats
         if (allowCachedFallback) {
             val cached = cachedPackage.trim()
-            if (cached.isNotEmpty()) return cached
+            if (cached.isNotEmpty()) {
+                if (nowMs <= 0L) return cached
+                val ageMs = nowMs - cachedAtMs
+                if (cachedAtMs > 0L && ageMs in 0L..cacheMaxAgeMs) {
+                    return cached
+                }
+            }
         }
         return ""
     }
@@ -312,15 +448,18 @@ class UsageStatsWatcher(
         private const val POLL_SCREEN_OFF_MS = 120_000L
 
         private val L0_LOOKBACK_WINDOWS_MS = longArrayOf(
+            2 * 60 * 1000L,
             10 * 60 * 1000L,
             60 * 60 * 1000L,
             24 * 60 * 60 * 1000L,
         )
+        // N2: L1 strict privacy queries never fall back to a stale 24h event window.
         private val L1_LOOKBACK_WINDOWS_MS = longArrayOf(
             120_000L,
             30 * 60 * 1000L,
-            24 * 60 * 60 * 1000L,
         )
+        private const val L1_USAGE_STATS_MAX_AGE_MS = 30 * 60 * 1000L
+        private const val CACHE_MAX_AGE_MS = ForegroundPackageResolver.DEFAULT_CACHE_MAX_AGE_MS
 
         private val TRANSIENT_SYSTEM_PACKAGES = setOf(
             "com.android.systemui",
@@ -328,10 +467,16 @@ class UsageStatsWatcher(
         )
 
         // Exclude our transparent MediaProjection consent trampoline Activity so it never
-        // masks the underlying app during L1 post-capture blacklist verification (M1).
+        // masks the underlying app during L1 post-capture blacklist verification (M1/N1).
         private val TRANSIENT_ACTIVITY_CLASSES = setOf(
             ScreenCapturePermissionActivity::class.java.name,
         )
+
+        fun isScreenInteractiveAndUnlocked(context: Context): Boolean {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            return (pm?.isInteractive ?: true) && !(km?.isKeyguardLocked ?: false)
+        }
 
         fun hasUsageStatsPermission(context: Context): Boolean {
             val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager
@@ -359,15 +504,18 @@ class UsageStatsWatcher(
 
         /**
          * Performs an on-demand foreground package probe via UsageStatsManager.queryEvents().
-         * Returns empty string when UsageStats permission is not granted or no event is found.
+         * Returns null when UsageStats permission is not granted or no event is found.
          */
-        fun queryForegroundPackageNow(context: Context, lookbackMs: Long = 10 * 60 * 1000L): String {
-            if (!hasUsageStatsPermission(context)) return ""
+        fun queryForegroundEventNow(
+            context: Context,
+            lookbackMs: Long = 10 * 60 * 1000L,
+        ): ForegroundPackageResolver.ResolvedCandidate? {
+            if (!hasUsageStatsPermission(context)) return null
             val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-                ?: return ""
+                ?: return null
             val end = System.currentTimeMillis()
             val begin = maxOf(0L, end - lookbackMs)
-            val events = runCatching { usm.queryEvents(begin, end) }.getOrNull() ?: return ""
+            val events = runCatching { usm.queryEvents(begin, end) }.getOrNull() ?: return null
             val ev = UsageEvents.Event()
             val samples = ArrayList<ForegroundPackageResolver.EventSample>()
             while (events.hasNextEvent()) {
@@ -389,38 +537,61 @@ class UsageStatsWatcher(
                     )
                 }
             }
-            return ForegroundPackageResolver.resolveFromEvents(
+            return ForegroundPackageResolver.resolveFromEventsWithTimestamp(
                 events = samples,
                 ignoredPackages = TRANSIENT_SYSTEM_PACKAGES,
                 ignoredClasses = TRANSIENT_ACTIVITY_CLASSES,
             )
         }
 
-        /**
-         * Fallback probe using UsageStatsManager.queryUsageStats() ordered by highest
-         * lastTimeUsed. Handles long (>10m / >24h) continuous dwell in a single Activity
-         * when UsageEvents no longer contains a recent ACTIVITY_RESUMED event.
-         */
-        fun queryForegroundPackageFromUsageStats(
+        fun queryForegroundPackageNow(context: Context, lookbackMs: Long = 10 * 60 * 1000L): String {
+            return queryForegroundEventNow(context, lookbackMs)?.packageName.orEmpty()
+        }
+
+        fun queryUsageStatSamples(
             context: Context,
             lookbackMs: Long = 24 * 60 * 60 * 1000L,
-        ): String {
-            if (!hasUsageStatsPermission(context)) return ""
+        ): List<ForegroundPackageResolver.UsageStatSample> {
+            if (!hasUsageStatsPermission(context)) return emptyList()
             val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-                ?: return ""
+                ?: return emptyList()
             val end = System.currentTimeMillis()
             val begin = maxOf(0L, end - lookbackMs)
             val stats = runCatching {
                 usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, begin, end)
-            }.getOrNull() ?: return ""
-            val samples = stats.mapNotNull { st ->
+            }.getOrNull() ?: return emptyList()
+            return stats.mapNotNull { st ->
                 val pkg = st?.packageName?.trim().orEmpty()
-                if (pkg.isEmpty()) null else ForegroundPackageResolver.UsageStatSample(pkg, st.lastTimeUsed)
+                if (pkg.isEmpty()) {
+                    null
+                } else {
+                    ForegroundPackageResolver.UsageStatSample(
+                        packageName = pkg,
+                        lastTimeUsedMs = st.lastTimeUsed,
+                        totalTimeInForegroundMs = st.totalTimeInForeground,
+                    )
+                }
             }
+        }
+
+        /**
+         * Fallback probe using UsageStatsManager.queryUsageStats() ordered by
+         * totalTimeInForeground / lastTimeUsed. Handles long (>10m / >24h) continuous
+         * dwell in a single Activity when UsageEvents no longer contains a recent
+         * ACTIVITY_RESUMED event.
+         */
+        fun queryForegroundPackageFromUsageStats(
+            context: Context,
+            lookbackMs: Long = 24 * 60 * 60 * 1000L,
+            minLastTimeUsedMs: Long = 0L,
+        ): String {
+            val samples = queryUsageStatSamples(context, lookbackMs)
+            if (samples.isEmpty()) return ""
             return ForegroundPackageResolver.resolveFromUsageStats(
                 stats = samples,
                 ignoredPackages = TRANSIENT_SYSTEM_PACKAGES,
-                minLastTimeUsedMs = 0L,
+                minLastTimeUsedMs = minLastTimeUsedMs,
+                requirePositiveForegroundTime = true,
             )
         }
     }
@@ -439,6 +610,12 @@ class UsageStatsWatcher(
 
     @Volatile
     private var lastObservedForegroundPkg: String = ""
+
+    @Volatile
+    private var lastObservedForegroundAtMs: Long = 0L
+
+    @Volatile
+    private var lastUsageTotalsByPkg: Map<String, Long> = emptyMap()
 
     @Volatile
     private var onUpdateListener: ((Map<String, Any>) -> Unit)? = null
@@ -499,30 +676,79 @@ class UsageStatsWatcher(
         }
     }
 
+    private fun clearObservedCache() {
+        lastObservedForegroundPkg = ""
+        lastObservedForegroundAtMs = 0L
+    }
+
+    private fun queryLatestEventCandidate(windowsMs: LongArray): ForegroundPackageResolver.ResolvedCandidate? {
+        for (windowMs in windowsMs) {
+            val cand = queryForegroundEventNow(appContext, lookbackMs = windowMs)
+            if (cand != null) return cand
+        }
+        return null
+    }
+
+    private fun snapshotTotalsMap(samples: List<ForegroundPackageResolver.UsageStatSample>): Map<String, Long> {
+        val m = HashMap<String, Long>(samples.size)
+        for (st in samples) {
+            val prev = m[st.packageName] ?: 0L
+            if (st.totalTimeInForegroundMs > prev) {
+                m[st.packageName] = st.totalTimeInForegroundMs
+            }
+        }
+        return m
+    }
+
     /**
-     * Returns the most recent foreground package (preferring expanding UsageEvents
-     * windows, falling back to queryUsageStats by lastTimeUsed, and finally cached
-     * state so long single-app stays >10min never return empty).
-     * Never returns stale cached packages when UsageStats permission is not granted.
+     * N2 strict L1 foreground package query:
+     *   - Requires UsageStats permission AND an unlocked interactive screen.
+     *   - Combines real-time ACTIVITY_RESUMED (<=30m, never stale 24h) and
+     *     queryUsageStats (totalTimeInForeground > 0 + lastTimeUsed <= 30m).
+     *   - Cached fallback (only when [allowCachedFallback] is true) is strictly capped
+     *     at CACHE_MAX_AGE_MS (2 minutes) and never refreshed by cache hits.
+     *   - Post-consent / post-capture TOCTOU checks pass [allowCachedFallback] = false
+     *     so unknown foreground always fails closed (empty string -> blocked_sensitive).
      */
-    fun currentForegroundPackage(): String {
-        if (!hasUsageStatsPermission(appContext)) {
-            lastObservedForegroundPkg = ""
+    fun currentForegroundPackage(allowCachedFallback: Boolean = false): String {
+        if (!hasUsageStatsPermission(appContext) || !isScreenInteractiveAndUnlocked(appContext)) {
+            clearObservedCache()
             return ""
         }
-        val cached = lastObservedForegroundPkg.ifEmpty {
-            synchronized(lock) { tracker.currentPackageName() }
+        val nowMs = System.currentTimeMillis()
+        val eventCand = queryLatestEventCandidate(L1_LOOKBACK_WINDOWS_MS)
+        val statsSamples = queryUsageStatSamples(appContext, lookbackMs = 24 * 60 * 60 * 1000L)
+        val prevTotals = lastUsageTotalsByPkg
+        val statCand = if (statsSamples.isNotEmpty()) {
+            ForegroundPackageResolver.resolveFromUsageStatsWithDetail(
+                stats = statsSamples,
+                ignoredPackages = TRANSIENT_SYSTEM_PACKAGES,
+                minLastTimeUsedMs = maxOf(0L, nowMs - L1_USAGE_STATS_MAX_AGE_MS),
+                nowMs = nowMs,
+                previousTotalForegroundMs = prevTotals,
+                requirePositiveForegroundTime = true,
+            )
+        } else {
+            null
         }
-        val resolved = ForegroundPackageResolver.resolveWithFallbacks(
-            eventWindowResults = L1_LOOKBACK_WINDOWS_MS.asSequence().map { windowMs ->
-                queryForegroundPackageNow(appContext, lookbackMs = windowMs)
-            },
-            usageStatsFallback = { queryForegroundPackageFromUsageStats(appContext) },
-            cachedPackage = cached,
-            allowCachedFallback = true,
+        if (statsSamples.isNotEmpty()) {
+            lastUsageTotalsByPkg = snapshotTotalsMap(statsSamples)
+        }
+
+        val (resolved, observedFromOS) = ForegroundPackageResolver.resolveMostCredible(
+            eventCandidate = eventCand,
+            usageStatCandidate = statCand,
+            cachedPackage = lastObservedForegroundPkg,
+            cachedAtMs = lastObservedForegroundAtMs,
+            nowMs = nowMs,
+            allowCachedFallback = allowCachedFallback,
+            cacheMaxAgeMs = CACHE_MAX_AGE_MS,
         )
-        if (resolved.isNotEmpty()) {
+        if (observedFromOS && resolved.isNotEmpty()) {
             lastObservedForegroundPkg = resolved
+            lastObservedForegroundAtMs = nowMs
+        } else if (resolved.isEmpty()) {
+            clearObservedCache()
         }
         return resolved
     }
@@ -531,10 +757,7 @@ class UsageStatsWatcher(
         val granted = hasUsageStatsPermission(appContext)
         // Opportunistically sample when granted so status queries reflect the latest app.
         if (sampleNow && granted && enabled) {
-            val fresh = currentForegroundPackage()
-            if (fresh.isNotEmpty()) {
-                lastObservedForegroundPkg = fresh
-            }
+            currentForegroundPackage(allowCachedFallback = true)
         }
         val base = synchronized(lock) { tracker.snapshotMap().toMutableMap() }
         base["supported"] = true
@@ -585,36 +808,58 @@ class UsageStatsWatcher(
 
     private fun pollOnce(): Long {
         if (!enabled || !hasUsageStatsPermission(appContext)) {
-            lastObservedForegroundPkg = ""
+            clearObservedCache()
             synchronized(lock) { destroyLoopLocked() }
             return POLL_SCREEN_OFF_MS
         }
 
-        val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val km = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         // M2: Treat locked keyguard (lit lock screen) as non-interactive so watch time never inflates.
-        val interactive = (pm?.isInteractive ?: true) && !(km?.isKeyguardLocked ?: false)
+        val interactive = isScreenInteractiveAndUnlocked(appContext)
+        val nowMs = System.currentTimeMillis()
 
         val fgPkg = if (interactive) {
-            val cached = lastObservedForegroundPkg.ifEmpty {
-                synchronized(lock) { tracker.currentPackageName() }
+            val eventCand = queryLatestEventCandidate(L0_LOOKBACK_WINDOWS_MS)
+            val statsSamples = queryUsageStatSamples(appContext, lookbackMs = 24 * 60 * 60 * 1000L)
+            val prevTotals = lastUsageTotalsByPkg
+            // N2 (L0): Long continuous stays in a single app keep counting via queryUsageStats
+            // (totalTimeInForeground growth and highest lastTimeUsed with totalTimeInForeground > 0)
+            // without requiring fresh ACTIVITY_RESUMED events.
+            val statCand = if (statsSamples.isNotEmpty()) {
+                ForegroundPackageResolver.resolveFromUsageStatsWithDetail(
+                    stats = statsSamples,
+                    ignoredPackages = TRANSIENT_SYSTEM_PACKAGES,
+                    minLastTimeUsedMs = 0L,
+                    nowMs = nowMs,
+                    previousTotalForegroundMs = prevTotals,
+                    requirePositiveForegroundTime = true,
+                )
+            } else {
+                null
             }
-            ForegroundPackageResolver.resolveWithFallbacks(
-                eventWindowResults = L0_LOOKBACK_WINDOWS_MS.asSequence().map { windowMs ->
-                    queryForegroundPackageNow(appContext, lookbackMs = windowMs)
-                },
-                usageStatsFallback = { queryForegroundPackageFromUsageStats(appContext) },
-                cachedPackage = cached,
+            if (statsSamples.isNotEmpty()) {
+                lastUsageTotalsByPkg = snapshotTotalsMap(statsSamples)
+            }
+            val (resolved, observedFromOS) = ForegroundPackageResolver.resolveMostCredible(
+                eventCandidate = eventCand,
+                usageStatCandidate = statCand,
+                cachedPackage = lastObservedForegroundPkg,
+                cachedAtMs = lastObservedForegroundAtMs,
+                nowMs = nowMs,
                 allowCachedFallback = true,
-            ).also {
-                if (it.isNotEmpty()) lastObservedForegroundPkg = it
+                cacheMaxAgeMs = CACHE_MAX_AGE_MS,
+            )
+            if (observedFromOS && resolved.isNotEmpty()) {
+                lastObservedForegroundPkg = resolved
+                lastObservedForegroundAtMs = nowMs
+            } else if (resolved.isEmpty()) {
+                clearObservedCache()
             }
+            resolved
         } else {
-            lastObservedForegroundPkg = ""
+            clearObservedCache()
             ""
         }
 
-        val nowMs = System.currentTimeMillis()
         val dayKey = Instant.ofEpochMilli(nowMs).atZone(ZoneId.systemDefault()).toLocalDate().toString()
 
         val result = synchronized(lock) {

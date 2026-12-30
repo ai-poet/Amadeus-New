@@ -8,6 +8,7 @@ import android.os.Looper
 import androidx.core.content.ContextCompat
 import java.lang.ref.WeakReference
 import java.time.Instant
+import java.util.concurrent.Executors
 
 /**
  * Coordinates Android L1 on-demand single-frame screen capture ("看看这条"):
@@ -30,17 +31,23 @@ object ScreenCaptureManager {
     private const val PENDING_CAPTURE_TIMEOUT_MS = 40_000L
 
     private val lock = Any()
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    // N6: Run UsageStats/UsageEvents binder IPC off the main thread and outside [lock].
+    private val probeExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "amadeus-capture-probe").apply { isDaemon = true }
+    }
 
     private var appContext: Context? = null
     private var foregroundPkgProvider: (() -> String)? = null
+    private var liveForegroundPkgProvider: (() -> String)? = null
     private var usagePermProvider: (() -> Boolean)? = null
     private var sessionEndedListener: ((String) -> Unit)? = null
 
     private var pendingCallback: ((Map<String, Any>) -> Unit)? = null
     private var pendingRequest: CaptureRequest? = null
-    private var pendingForegroundPkg: String = ""
-    private var pendingForegroundApp: String = ""
+    // Diagnostics-only initial package before consent; NEVER used for success delivery (N1).
+    private var pendingDiagnosticPkg: String = ""
+    private var pendingDiagnosticApp: String = ""
     private var pendingTimeoutRunnable: Runnable? = null
     private var activeConsentActivity: WeakReference<ScreenCapturePermissionActivity>? = null
 
@@ -56,12 +63,59 @@ object ScreenCaptureManager {
         foregroundPackageProvider: () -> String,
         usagePermissionProvider: (() -> Boolean)? = null,
         onSessionEnded: ((String) -> Unit)? = null,
+        liveForegroundPackageProvider: (() -> String)? = null,
     ) {
         synchronized(lock) {
             appContext = context.applicationContext
             foregroundPkgProvider = foregroundPackageProvider
+            liveForegroundPkgProvider = liveForegroundPackageProvider ?: foregroundPackageProvider
             usagePermProvider = usagePermissionProvider
             sessionEndedListener = onSessionEnded
+        }
+    }
+
+    /**
+     * N1: Live foreground verification invoked inside ScreenProjectionService AFTER
+     * MediaProjection consent succeeds and BEFORE reading/encoding any pixels.
+     * Queries UsageStats strictly outside [lock] with no stale cache fallback.
+     */
+    internal fun verifyLiveForegroundForCapture(): ScreenCapturePrivacyGuard.LiveForegroundCheck {
+        val ctx: Context?
+        val permProvider: (() -> Boolean)?
+        val livePkgProvider: (() -> String)?
+        synchronized(lock) {
+            ctx = appContext
+            permProvider = usagePermProvider
+            livePkgProvider = liveForegroundPkgProvider ?: foregroundPkgProvider
+        }
+        val hasUsagePerm = if (ctx != null) {
+            runCatching {
+                permProvider?.invoke() ?: UsageStatsWatcher.hasUsageStatsPermission(ctx)
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        val livePkg = if (hasUsagePerm) {
+            runCatching { livePkgProvider?.invoke().orEmpty().trim() }.getOrDefault("")
+        } else {
+            ""
+        }
+        return ScreenCapturePrivacyGuard.evaluateLiveForeground(hasUsagePerm, livePkg)
+    }
+
+    internal fun failFromLiveCheck(check: ScreenCapturePrivacyGuard.LiveForegroundCheck) {
+        if (check.code == "blocked_sensitive") {
+            deliverBlockedSensitive(
+                message = check.message,
+                blockedPackage = check.packageName,
+                category = check.category,
+                label = check.label,
+            )
+        } else {
+            deliverCaptureError(
+                code = check.code.ifBlank { "blocked_sensitive" },
+                message = check.message.ifBlank { "为保护隐私已拦截本次看屏" },
+            )
         }
     }
 
@@ -104,8 +158,10 @@ object ScreenCaptureManager {
         callback: (Map<String, Any>) -> Unit,
     ) {
         val ctx: Context
-        val hasUsagePerm: Boolean
-        val fgPkg: String
+        val permProvider: (() -> Boolean)?
+        val pkgProvider: (() -> String)?
+        // N6: Claim the pending slot under [lock] without doing UsageEvents/UsageStats IPC
+        // inside the lock or on the UI thread.
         synchronized(lock) {
             ctx = appContext ?: run {
                 callback(errorPayload("unsupported", "截屏管理器未初始化"))
@@ -115,90 +171,67 @@ object ScreenCaptureManager {
                 callback(errorPayload("internal", "正在处理上一次看屏请求，请稍候"))
                 return
             }
-            hasUsagePerm = runCatching {
-                usagePermProvider?.invoke() ?: UsageStatsWatcher.hasUsageStatsPermission(ctx)
-            }.getOrDefault(false)
-            fgPkg = if (hasUsagePerm) {
-                runCatching { foregroundPkgProvider?.invoke().orEmpty().trim() }.getOrDefault("")
-            } else {
-                ""
-            }
-        }
-
-        // 1a. Fail-closed privacy gate: require UsageStats permission so the sensitive-app
-        // blacklist can never be silently bypassed for WeChat/Alipay/banking/password apps.
-        if (!hasUsagePerm) {
-            val msg = "请先授予「使用情况访问权限」，启用隐私黑名单保护后再使用「看看这条」"
-            recordFailure("usage_permission_required", msg, "", "")
-            callback(errorPayload("usage_permission_required", msg))
-            return
-        }
-
-        // 1b. Fail-closed when foreground package cannot be determined.
-        if (fgPkg.isEmpty()) {
-            val msg = "暂时无法确认当前前台应用，为保护隐私已拦截本次看屏，请切回视频页面后重试"
-            recordFailure("blocked_sensitive", msg, "", "")
-            callback(
-                mapOf(
-                    "ok" to false,
-                    "code" to "blocked_sensitive",
-                    "message" to msg,
-                    "blockedPackage" to "",
-                    "category" to "unknown_foreground",
-                    "label" to "未知前台应用",
-                    "sessionActive" to ScreenProjectionService.isSessionActive(),
-                ),
-            )
-            return
-        }
-
-        // 1c. Sensitive-app blacklist check BEFORE requesting MediaProjection or reading any pixels.
-        val match = ScreenCaptureBlacklist.isSensitivePackage(fgPkg)
-        if (match.blocked) {
-            recordFailure("blocked_sensitive", match.userMessage, fgPkg, match.label)
-            callback(
-                mapOf(
-                    "ok" to false,
-                    "code" to "blocked_sensitive",
-                    "message" to match.userMessage,
-                    "blockedPackage" to match.packageName,
-                    "category" to match.category,
-                    "label" to match.label,
-                    "sessionActive" to ScreenProjectionService.isSessionActive(),
-                ),
-            )
-            return
-        }
-
-        val fgName = if (fgPkg.isNotEmpty()) ScreenCaptureBlacklist.videoDisplayName(fgPkg) else ""
-
-        synchronized(lock) {
+            permProvider = usagePermProvider
+            pkgProvider = foregroundPkgProvider
             pendingCallback = callback
             pendingRequest = request
-            pendingForegroundPkg = fgPkg
-            pendingForegroundApp = fgName
+            pendingDiagnosticPkg = ""
+            pendingDiagnosticApp = ""
             armPendingTimeoutLocked()
         }
 
-        // 2. If an active short session already holds a valid MediaProjection, reuse it directly.
-        if (ScreenProjectionService.isSessionActive()) {
-            val reuseIntent = Intent(ctx, ScreenProjectionService::class.java).apply {
-                action = ScreenProjectionService.ACTION_CAPTURE_REUSE
-                putExtra(ScreenProjectionService.EXTRA_MAX_WIDTH, request.maxWidth)
-                putExtra(ScreenProjectionService.EXTRA_JPEG_QUALITY, request.jpegQuality)
-                putExtra(ScreenProjectionService.EXTRA_KEEP_SESSION, request.keepSession)
-                putExtra(ScreenProjectionService.EXTRA_SESSION_TTL_SEC, request.sessionTtlSec)
+        probeExecutor.execute {
+            val hasUsagePerm = runCatching {
+                permProvider?.invoke() ?: UsageStatsWatcher.hasUsageStatsPermission(ctx)
+            }.getOrDefault(false)
+            val fgPkg = if (hasUsagePerm) {
+                runCatching { pkgProvider?.invoke().orEmpty().trim() }.getOrDefault("")
+            } else {
+                ""
             }
-            runCatching { ctx.startService(reuseIntent) }.onFailure { err ->
-                deliverCaptureError("internal", "复用投屏会话失败：${err.message}")
-            }
-            return
-        }
 
-        // 3. Otherwise request user consent via transparent trampoline Activity.
-        val consentActivity = ScreenCapturePermissionActivity.createIntent(ctx)
-        runCatching { ctx.startActivity(consentActivity) }.onFailure { err ->
-            deliverCaptureError("denied", "无法启动屏幕共享授权：${err.message}")
+            // Guard against stopSession/timeout having already cancelled this request while probing.
+            val stillOwner = synchronized(lock) { pendingCallback === callback }
+            if (!stillOwner) return@execute
+
+            // 1. Fail-closed pre-capture gate (UsageStats permission, non-empty foreground, blacklist).
+            val preCheck = ScreenCapturePrivacyGuard.evaluateLiveForeground(hasUsagePerm, fgPkg)
+            if (!preCheck.allowed) {
+                failFromLiveCheck(preCheck)
+                return@execute
+            }
+
+            val acquired = synchronized(lock) {
+                if (pendingCallback !== callback) {
+                    false
+                } else {
+                    pendingDiagnosticPkg = preCheck.packageName
+                    pendingDiagnosticApp = preCheck.appName
+                    true
+                }
+            }
+            if (!acquired) return@execute
+
+            // 2. If an active short session already holds a valid MediaProjection, reuse it directly.
+            if (ScreenProjectionService.isSessionActive()) {
+                val reuseIntent = Intent(ctx, ScreenProjectionService::class.java).apply {
+                    action = ScreenProjectionService.ACTION_CAPTURE_REUSE
+                    putExtra(ScreenProjectionService.EXTRA_MAX_WIDTH, request.maxWidth)
+                    putExtra(ScreenProjectionService.EXTRA_JPEG_QUALITY, request.jpegQuality)
+                    putExtra(ScreenProjectionService.EXTRA_KEEP_SESSION, request.keepSession)
+                    putExtra(ScreenProjectionService.EXTRA_SESSION_TTL_SEC, request.sessionTtlSec)
+                }
+                runCatching { ctx.startService(reuseIntent) }.onFailure { err ->
+                    deliverCaptureError("internal", "复用投屏会话失败：${err.message}")
+                }
+                return@execute
+            }
+
+            // 3. Otherwise request user consent via transparent trampoline Activity.
+            val consentActivity = ScreenCapturePermissionActivity.createIntent(ctx)
+            runCatching { ctx.startActivity(consentActivity) }.onFailure { err ->
+                deliverCaptureError("denied", "无法启动屏幕共享授权：${err.message}")
+            }
         }
     }
 
@@ -242,57 +275,47 @@ object ScreenCaptureManager {
         capturedAt: String,
         sessionActive: Boolean,
         sessionExpiresAtMs: Long,
+        verifiedLivePackage: String = "",
+        verifiedLiveAppName: String = "",
     ): Boolean {
-        val ctx: Context?
-        val permProvider: (() -> Boolean)?
-        val pkgProvider: (() -> String)?
-        synchronized(lock) {
-            ctx = appContext
-            permProvider = usagePermProvider
-            pkgProvider = foregroundPkgProvider
+        // N1: Verify the frame's live capture-time package AND re-verify post-capture live
+        // foreground so authorization-window or mid-capture TOCTOU switches to WeChat/banks
+        // are always rejected and never reported with stale pre-consent package names.
+        val servicePkg = verifiedLivePackage.trim()
+        if (servicePkg.isNotEmpty()) {
+            val serviceMatch = ScreenCaptureBlacklist.isSensitivePackage(servicePkg)
+            if (serviceMatch.blocked) {
+                deliverBlockedSensitive(
+                    message = serviceMatch.userMessage,
+                    blockedPackage = serviceMatch.packageName,
+                    category = serviceMatch.category,
+                    label = serviceMatch.label,
+                )
+                return false
+            }
         }
 
-        // M1: Post-capture live foreground re-check defeats authorization-window TOCTOU
-        // (e.g., user switched to WeChat/Alipay/banking while consent dialog was open).
-        val hasUsagePerm = if (ctx != null) {
-            runCatching {
-                permProvider?.invoke() ?: UsageStatsWatcher.hasUsageStatsPermission(ctx)
-            }.getOrDefault(false)
+        val liveCheck = verifyLiveForegroundForCapture()
+        if (!liveCheck.allowed) {
+            failFromLiveCheck(liveCheck)
+            return false
+        }
+
+        val livePkg = liveCheck.packageName
+        val liveApp = if (livePkg == servicePkg && verifiedLiveAppName.isNotBlank()) {
+            verifiedLiveAppName.trim()
         } else {
-            false
-        }
-        if (!hasUsagePerm) {
-            val msg = "使用情况访问权限已关闭，为保护隐私已丢弃本次画面"
-            deliverCaptureError("usage_permission_required", msg)
-            return false
+            liveCheck.appName
         }
 
-        val livePkg = runCatching { pkgProvider?.invoke().orEmpty().trim() }.getOrDefault("")
-        if (livePkg.isEmpty()) {
-            val msg = "抓帧后无法确认当前前台应用，为保护隐私已丢弃本次画面"
-            deliverBlockedSensitive(msg, "", "unknown_foreground", "未知前台应用")
-            return false
-        }
-        val liveMatch = ScreenCaptureBlacklist.isSensitivePackage(livePkg)
-        if (liveMatch.blocked) {
-            deliverBlockedSensitive(
-                message = liveMatch.userMessage,
-                blockedPackage = liveMatch.packageName,
-                category = liveMatch.category,
-                label = liveMatch.label,
-            )
-            return false
-        }
-
-        val liveApp = ScreenCaptureBlacklist.videoDisplayName(livePkg)
         val cb: ((Map<String, Any>) -> Unit)?
         synchronized(lock) {
             cancelPendingTimeoutLocked()
             cb = pendingCallback
             pendingCallback = null
             pendingRequest = null
-            pendingForegroundPkg = ""
-            pendingForegroundApp = ""
+            pendingDiagnosticPkg = ""
+            pendingDiagnosticApp = ""
         }
         lastCapturedAt = capturedAt
         lastErrorCode = ""
@@ -331,8 +354,8 @@ object ScreenCaptureManager {
             cb = pendingCallback
             pendingCallback = null
             pendingRequest = null
-            pendingForegroundPkg = ""
-            pendingForegroundApp = ""
+            pendingDiagnosticPkg = ""
+            pendingDiagnosticApp = ""
         }
         recordFailure("blocked_sensitive", message, blockedPackage, label)
         cb?.invoke(
@@ -355,12 +378,12 @@ object ScreenCaptureManager {
         synchronized(lock) {
             cancelPendingTimeoutLocked()
             cb = pendingCallback
-            fgPkg = pendingForegroundPkg
-            fgApp = pendingForegroundApp
+            fgPkg = pendingDiagnosticPkg
+            fgApp = pendingDiagnosticApp
             pendingCallback = null
             pendingRequest = null
-            pendingForegroundPkg = ""
-            pendingForegroundApp = ""
+            pendingDiagnosticPkg = ""
+            pendingDiagnosticApp = ""
         }
         recordFailure(code, message, fgPkg, fgApp)
         cb?.invoke(errorPayload(code, message))
@@ -381,8 +404,8 @@ object ScreenCaptureManager {
             activeConsentActivity = null
             pendingCallback = null
             pendingRequest = null
-            pendingForegroundPkg = ""
-            pendingForegroundApp = ""
+            pendingDiagnosticPkg = ""
+            pendingDiagnosticApp = ""
         }
         consentAct?.finishFromTimeout()
         ScreenProjectionService.requestStop(context)
