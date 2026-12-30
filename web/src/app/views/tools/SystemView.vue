@@ -421,7 +421,7 @@ async function saveCallMeSettings() {
   }
 }
 
-const PERMISSION_KEYS = [
+const DESKTOP_PERMISSION_KEYS = [
   'microphone',
   'camera',
   'notifications',
@@ -430,9 +430,16 @@ const PERMISSION_KEYS = [
   'inputMonitoring',
 ] as const;
 
+const MOBILE_PERMISSION_KEYS = [
+  'microphone',
+  'camera',
+  'notifications',
+] as const;
+
 const permissionRows = computed(() => {
   const perms = snapshot.value?.permissions ?? {};
-  return PERMISSION_KEYS.map((name) => ({
+  const keys = isDesktop ? DESKTOP_PERMISSION_KEYS : MOBILE_PERMISSION_KEYS;
+  return keys.map((name) => ({
     name,
     label: permissionNameLabel(name),
     status: perms[name] ?? 'unknown',
@@ -575,14 +582,14 @@ onUnmounted(() => {
   <div class="page">
     <AmStatusBar />
     <div class="page__body">
-      <AmPageHeader title="系统能力" eyebrow="Desktop · System">
+      <AmPageHeader title="系统能力" :eyebrow="isDesktop ? 'Desktop · System' : 'Mobile · System'">
         <template #action>
           <button class="page__back" @click="router.back()">返回</button>
         </template>
       </AmPageHeader>
 
       <AmCard v-if="!supported" variant="hint" class="card">
-        当前环境不支持系统能力管理（仅 NSGo 桌面端可用）。
+        当前环境不支持系统能力管理（仅 NSGo 客户端可用）。
       </AmCard>
 
       <AmSkeleton v-else-if="loading && !snapshot" :rows="4" />
@@ -764,73 +771,77 @@ onUnmounted(() => {
                 />
               </AmListRow>
             </template>
-            <template v-if="snapshot.capabilities.fun.callMe">
-              <div class="sub-divider" />
-              <AmListRow
-                bare
-                title="她可以打给我"
-                desc="每天在可打扰时段里随机挑一个时刻，她会主动打来（系统通知，点开进舞台接听）；通话中、播报中或免打扰时段会跳过并重排"
-              >
-                <AmSwitch
-                  :model-value="snapshot.capabilities.fun.callMe.enabled"
-                  label="她可以打给我开关"
-                  :disabled="saving"
-                  @update:model-value="toggle('fun.callMe.enabled', $event)"
-                />
-              </AmListRow>
-              <div class="bubble-cfg">
-                <label class="bubble-cfg__field">
-                  <span>可打扰时段（本机时区）</span>
-                  <input
-                    v-model="callWakingHours"
-                    type="text"
-                    class="bubble-cfg__input num"
-                    placeholder="10:00-21:00"
-                    aria-label="她主动来电的可打扰时段"
-                    :disabled="callSaving"
-                    @keydown.enter="saveCallMeSettings"
-                  />
-                </label>
-                <label class="bubble-cfg__field bubble-cfg__field--num">
-                  <span>每日上限</span>
-                  <input
-                    v-model.number="callMaxPerDay"
-                    type="number"
-                    min="1"
-                    max="10"
-                    class="bubble-cfg__input num"
-                    aria-label="她主动来电每日上限"
-                    :disabled="callSaving"
-                    @keydown.enter="saveCallMeSettings"
-                  />
-                </label>
-                <label class="bubble-cfg__field bubble-cfg__field--num">
-                  <span>最小间隔（小时）</span>
-                  <input
-                    v-model.number="callMinGapHours"
-                    type="number"
-                    min="1"
-                    max="24"
-                    class="bubble-cfg__input num"
-                    aria-label="她主动来电最小间隔小时"
-                    :disabled="callSaving"
-                    @keydown.enter="saveCallMeSettings"
-                  />
-                </label>
-                <AmButton
-                  size="sm"
-                  variant="outline"
-                  :disabled="callSaving"
-                  @click="saveCallMeSettings"
-                >
-                  保存
-                </AmButton>
-              </div>
-              <p class="meta-sub num" style="margin-top: 8px; margin-bottom: 0">
-                今日已打来 {{ snapshot.capabilities.fun.callMe.firedToday ?? 0 }} / {{ snapshot.capabilities.fun.callMe.maxPerDay }} 次 · 连续两次来电至少间隔 {{ snapshot.capabilities.fun.callMe.minGapHours }} 小时 · 免打扰时段沿用桌宠冒泡的「免打扰时段」
-              </p>
-            </template>
           </template>
+        </AmCard>
+
+        <AmCard v-if="snapshot.capabilities.fun?.callMe" class="card" data-testid="call-me-card">
+          <h2 class="section__title">她主动来电</h2>
+          <AmListRow
+            bare
+            title="她可以打给我"
+            :desc="isDesktop
+              ? '每天在可打扰时段里随机挑一个时刻，她会主动打来（系统通知，点开进舞台接听）；通话中、播报中或免打扰时段会跳过并重排'
+              : '每天在可打扰时段里随机挑一个时刻，她会主动打来（Android 支持锁屏全屏来电，iOS 以通知送达）；通话中、专注或免打扰时段会跳过并重排'"
+          >
+            <AmSwitch
+              :model-value="snapshot.capabilities.fun.callMe.enabled"
+              label="她可以打给我开关"
+              :disabled="saving"
+              @update:model-value="toggle('fun.callMe.enabled', $event)"
+            />
+          </AmListRow>
+          <div class="bubble-cfg">
+            <label class="bubble-cfg__field">
+              <span>可打扰时段（本机时区）</span>
+              <input
+                v-model="callWakingHours"
+                type="text"
+                class="bubble-cfg__input num"
+                placeholder="10:00-21:00"
+                aria-label="她主动来电的可打扰时段"
+                :disabled="callSaving"
+                @keydown.enter="saveCallMeSettings"
+              />
+            </label>
+            <label class="bubble-cfg__field bubble-cfg__field--num">
+              <span>每日上限</span>
+              <input
+                v-model.number="callMaxPerDay"
+                type="number"
+                min="1"
+                max="10"
+                class="bubble-cfg__input num"
+                aria-label="她主动来电每日上限"
+                :disabled="callSaving"
+                @keydown.enter="saveCallMeSettings"
+              />
+            </label>
+            <label class="bubble-cfg__field bubble-cfg__field--num">
+              <span>最小间隔（小时）</span>
+              <input
+                v-model.number="callMinGapHours"
+                type="number"
+                min="1"
+                max="24"
+                class="bubble-cfg__input num"
+                aria-label="她主动来电最小间隔小时"
+                :disabled="callSaving"
+                @keydown.enter="saveCallMeSettings"
+              />
+            </label>
+            <AmButton
+              size="sm"
+              variant="outline"
+              :disabled="callSaving"
+              @click="saveCallMeSettings"
+            >
+              保存
+            </AmButton>
+          </div>
+          <p class="meta-sub num" style="margin-top: 8px; margin-bottom: 0">
+            今日已打来 {{ snapshot.capabilities.fun.callMe.firedToday ?? 0 }} / {{ snapshot.capabilities.fun.callMe.maxPerDay }} 次 · 连续两次来电至少间隔 {{ snapshot.capabilities.fun.callMe.minGapHours }} 小时 ·
+            {{ isDesktop ? '免打扰时段沿用桌宠冒泡的「免打扰时段」' : `免打扰时段 ${bubbleQuietHours}（00:00–02:00 不打扰）` }}
+          </p>
         </AmCard>
 
         <AmCard v-if="isDesktop && snapshot.capabilities.hotkeys?.length" class="card">
@@ -955,7 +966,7 @@ onUnmounted(() => {
           />
         </AmCard>
 
-        <AmCard v-if="snapshot.capabilities.fun?.petTouch" class="card" data-testid="pet-touch-card">
+        <AmCard v-if="isDesktop && snapshot.capabilities.fun?.petTouch" class="card" data-testid="pet-touch-card">
           <div class="meta-row">
             <h2 class="section__title" style="margin: 0">摄像头摸立绘</h2>
             <AmBadge :tone="petTouchBadgeTone">{{ petTouchBadgeText }}</AmBadge>
@@ -999,7 +1010,7 @@ onUnmounted(() => {
           </div>
         </AmCard>
 
-        <AmCard class="card">
+        <AmCard v-if="isDesktop" class="card" data-testid="desktop-screen-card">
           <h2 class="section__title">看屏与输入控制</h2>
           <AmListRow
             v-if="snapshot.capabilities.fun?.screenAware"
@@ -1107,6 +1118,30 @@ onUnmounted(() => {
           </AmListRow>
         </AmCard>
 
+        <AmCard v-if="!isDesktop" class="card" data-testid="mobile-companion-card">
+          <h2 class="section__title">移动端互动与陪伴</h2>
+          <p class="meta-sub" style="margin-bottom: 8px">
+            当前已就绪：主舞台轻点立绘（点头部摸摸头、点脸颊/肩部三连戳与触觉反馈）、书桌↔休息角快切、她主动来电、定时提醒与 S;G 彩蛋原声图鉴。
+          </p>
+          <p class="meta-sub" style="margin-bottom: 8px">
+            桌面透明桌宠、摄像头隔空摸立绘与看屏陪玩仅在桌面端提供；手机悬浮窗与桌面小组件将在后续版本接入。
+          </p>
+          <AmListRow
+            bare
+            chevron
+            title="舞台交互设置"
+            desc="管理轻点立绘互动、闲时小动作与场景"
+            @click="router.push({ name: 'stage-settings' })"
+          />
+          <AmListRow
+            bare
+            chevron
+            title="权限与保活引导"
+            desc="检查锁屏来电、精确闹钟与后台保活开关"
+            @click="router.push({ name: 'permissions' })"
+          />
+        </AmCard>
+
         <AmCard class="card">
           <h2 class="section__title">系统权限</h2>
           <div v-for="p in permissionRows" :key="p.name" class="perm-item">
@@ -1123,7 +1158,11 @@ onUnmounted(() => {
         </div>
       </template>
     </div>
-    <AmFooterNote>仅本机生效 · 能力与热键保存在本地，API Key 存于系统钥匙串</AmFooterNote>
+    <AmFooterNote>
+      {{ isDesktop
+        ? '仅本机生效 · 能力与热键保存在本地，API Key 存于系统钥匙串'
+        : '仅本机生效 · 能力配置保存在本机，API Key 存于系统安全存储' }}
+    </AmFooterNote>
     <AmNavDrawer />
   </div>
 </template>

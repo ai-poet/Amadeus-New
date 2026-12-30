@@ -45,6 +45,9 @@ export const IDLE_STRETCH_COOLDOWN_DAY_MS = 20 * 60 * 1000;
 export const IDLE_CLIP_ENTER_FADE_MS = 140;
 export const IDLE_CLIP_EXIT_FADE_MS = 180;
 
+/** 强情绪（happy/annoyed/blush 等）静置无交互后自动淡回中性表情的时长（默认 3 分钟） */
+export const STRONG_EMOTION_AUTO_RELAX_MS = 3 * 60 * 1000;
+
 export const IDLE_AMBIENT_CLIP_IDS = [
   'idle_glance',
   'idle_hum',
@@ -99,6 +102,7 @@ export interface StageIdleAmbientEngine {
   hasGaze?: () => boolean;
   getGazeConfig?: () => GazeConfig | null;
   setGaze?: (dir: GazeDirection | null) => unknown;
+  setExpression?: (name: string) => unknown;
 }
 
 export interface StageIdleAmbientOptions {
@@ -129,6 +133,10 @@ export interface StageIdleAmbientOptions {
   gazePointerIdleMs?: number;
   clipMinIntervalMs?: number;
   clipMaxIntervalMs?: number;
+  /** 强情绪自动淡回中性表情的静置时长（ms），默认 3 分钟；传负数禁用 */
+  emotionRelaxMs?: number;
+  /** 强情绪自动回归完成触发（用于同步桌宠等旁路，不走 chat.setEmotion 以免冲回 eyes_closed） */
+  onEmotionRelax?: (fromExpression: string, toExpression: string) => void;
 }
 
 export interface StageIdleAmbientController {
@@ -196,6 +204,31 @@ export function resolveAmbientCompatibility(
   if (FULL_AMBIENT_EXPRESSIONS.has(bare)) return 'full';
   if (SIGH_ONLY_EXPRESSIONS.has(bare)) return 'sigh-only';
   return 'none';
+}
+
+/**
+ * 判定当前表情是否属于需要静置自动淡回中性的强情绪（如 happy / annoyed / blush）：
+ * - 坐姿黑名单（专注中）与唱歌表情不回归
+ * - 已在 FULL_AMBIENT_EXPRESSIONS 或 SIGH_ONLY_EXPRESSIONS 内的表情不需要回归
+ */
+export function isAutoRelaxableStrongExpression(
+  expression: string | null | undefined,
+  pose: string | null | undefined,
+): boolean {
+  if (pose && BLACKLISTED_POSES.has(pose)) return false;
+  if (!expression) return false;
+  const trimmed = expression.trim();
+  if (!trimmed) return false;
+  const bare = trimmed.startsWith('xmas_') ? trimmed.slice(5) : stripSkinPrefix(trimmed);
+  if (bare === 'singing') return false;
+  return resolveAmbientCompatibility(trimmed, pose) === 'none';
+}
+
+/** 自动回归目标中性表情（保留圣诞皮肤前缀，防止切回默认白大褂） */
+export function resolveRelaxTargetExpression(expression: string | null | undefined): string {
+  const trimmed = (expression ?? '').trim();
+  if (trimmed.startsWith('xmas_')) return 'xmas_normal';
+  return 'normal';
 }
 
 export interface IdleClipWeightInput {
@@ -377,6 +410,8 @@ export function createStageIdleAmbientController(
   const gazePointerIdleMs = Math.max(0, opts.gazePointerIdleMs ?? IDLE_GAZE_POINTER_IDLE_MS);
   const clipMinMs = Math.max(1000, opts.clipMinIntervalMs ?? IDLE_CLIP_MIN_INTERVAL_MS);
   const clipMaxMs = Math.max(clipMinMs, opts.clipMaxIntervalMs ?? IDLE_CLIP_MAX_INTERVAL_MS);
+  const emotionRelaxMs = opts.emotionRelaxMs ?? STRONG_EMOTION_AUTO_RELAX_MS;
+  const onEmotionRelax = opts.onEmotionRelax;
 
   type ActiveGazeSource = 'none' | 'ambient' | 'typing' | 'thinking';
 
@@ -402,6 +437,8 @@ export function createStageIdleAmbientController(
   let gazeHoldTimer: ReturnType<typeof setTimeout> | null = null;
   let dialogueGazeTimer: ReturnType<typeof setTimeout> | null = null;
   let clipTimer: ReturnType<typeof setTimeout> | null = null;
+  let emotionRelaxTimer: ReturnType<typeof setTimeout> | null = null;
+  let emotionRelaxTargetAt: number | null = null;
   let detachListeners: (() => void) | null = null;
 
   function randomBetween(min: number, max: number): number {
@@ -446,10 +483,19 @@ export function createStageIdleAmbientController(
     }
   }
 
+  function clearEmotionRelaxTimer(): void {
+    if (emotionRelaxTimer !== null) {
+      clearTimeout(emotionRelaxTimer);
+      emotionRelaxTimer = null;
+    }
+    emotionRelaxTargetAt = null;
+  }
+
   function clearAmbientTimers(): void {
     clearCoolingTimer();
     clearGazeTimers();
     clearClipTimer();
+    clearEmotionRelaxTimer();
   }
 
   function clearAllTimers(): void {
@@ -569,6 +615,83 @@ export function createStageIdleAmbientController(
     coolingTimer = setTimeout(() => {
       coolingTimer = null;
       sync();
+    }, remaining);
+    reconcileEmotionRelaxTimer();
+  }
+
+  function relaxStrongEmotionNow(): void {
+    clearEmotionRelaxTimer();
+    if (disposed || emotionRelaxMs < 0) return;
+    if (isHardSuspended() || isHardBusy() || isSoftBusyWithReset() || isSoftBlockedNoReset()) {
+      return;
+    }
+    const eng = getEngine();
+    if (!eng || typeof eng.setExpression !== 'function' || eng.isPlayingClip?.()) {
+      return;
+    }
+    const fromExpr = eng.currentExpression ?? '';
+    if (!isAutoRelaxableStrongExpression(fromExpr, eng.currentPose)) {
+      return;
+    }
+    const elapsed = nowFn() - lastActivityAt;
+    if (elapsed < emotionRelaxMs) {
+      reconcileEmotionRelaxTimer();
+      return;
+    }
+    const targetExpr = resolveRelaxTargetExpression(fromExpr);
+    try {
+      void Promise.resolve(eng.setExpression(targetExpr))
+        .then(() => {
+          onEmotionRelax?.(fromExpr, targetExpr);
+          if (!disposed) {
+            sync();
+          }
+        })
+        .catch(() => {});
+    } catch {
+      // 引擎切表情异常不影响闲时调度
+    }
+  }
+
+  function reconcileEmotionRelaxTimer(): void {
+    if (disposed || emotionRelaxMs < 0) {
+      clearEmotionRelaxTimer();
+      return;
+    }
+    if (isHardSuspended() || isHardBusy() || isSoftBusyWithReset() || isSoftBlockedNoReset()) {
+      clearEmotionRelaxTimer();
+      return;
+    }
+    const eng = getEngine();
+    if (
+      !eng ||
+      typeof eng.setExpression !== 'function' ||
+      eng.isPlayingClip?.() ||
+      !isAutoRelaxableStrongExpression(eng.currentExpression, eng.currentPose)
+    ) {
+      clearEmotionRelaxTimer();
+      return;
+    }
+    const now = nowFn();
+    const targetAt = lastActivityAt + emotionRelaxMs;
+    const remaining = Math.max(0, targetAt - now);
+    if (remaining <= 0) {
+      relaxStrongEmotionNow();
+      return;
+    }
+    if (
+      emotionRelaxTimer !== null &&
+      emotionRelaxTargetAt !== null &&
+      Math.abs(targetAt - emotionRelaxTargetAt) <= 50
+    ) {
+      return;
+    }
+    clearEmotionRelaxTimer();
+    emotionRelaxTargetAt = targetAt;
+    emotionRelaxTimer = setTimeout(() => {
+      emotionRelaxTimer = null;
+      emotionRelaxTargetAt = null;
+      relaxStrongEmotionNow();
     }, remaining);
   }
 
@@ -702,6 +825,7 @@ export function createStageIdleAmbientController(
 
     const compat = resolveAmbientCompatibility(eng.currentExpression, eng.currentPose);
     if (compat === 'none') {
+      reconcileEmotionRelaxTimer();
       armReadyTimers();
       return;
     }
@@ -839,6 +963,7 @@ export function createStageIdleAmbientController(
     // 3. 软忙碌（独处 / 舞台瞬时字幕）：不打断已播片段，但阻断新启动并在退出时重置 45s
     if (isSoftBusyWithReset()) {
       wasBusyWithReset = true;
+      clearEmotionRelaxTimer();
       if (isPlayingOwnClip()) return;
       clearGazeTimers();
       clearClipTimer();
@@ -859,6 +984,7 @@ export function createStageIdleAmbientController(
 
     // 5. 软暂停（登录弹窗 / 换装面板）：不打断已播片段，也不重置 45s 计时
     if (isSoftBlockedNoReset()) {
+      clearEmotionRelaxTimer();
       if (isPlayingOwnClip()) return;
       clearGazeTimers();
       clearClipTimer();
@@ -882,6 +1008,7 @@ export function createStageIdleAmbientController(
     clearCoolingTimer();
     state = 'READY';
     armReadyTimers();
+    reconcileEmotionRelaxTimer();
   }
 
   function recordInteraction(interactionOpts?: { interrupt?: boolean }): void {

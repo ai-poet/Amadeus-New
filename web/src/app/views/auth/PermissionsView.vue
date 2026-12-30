@@ -7,7 +7,7 @@ import { getOemProfile } from '@/app/platform/audioBackground';
 import { toast } from '@/app/platform/feedback';
 import { getMediaDevices, MEDIA_UNAVAILABLE, microphonePermission, openMicrophone } from '@/app/platform/media';
 import { isIOS } from '@/app/platform/native';
-import { hasNsgoAndroidHost, isNsgoHost, nsgoCall } from '@/app/platform/nsgo';
+import { hasNsgoAndroidHost, isNsgoDesktop, isNsgoHost, nsgoCall } from '@/app/platform/nsgo';
 import { markPermissionsSeen } from '@/app/platform/onboarding';
 import { PERMISSION_CATALOG, useAmPermissionStore } from '@/app/stores/permissions';
 
@@ -113,6 +113,8 @@ const OEM_AUTOSTART_DESC: Record<string, string> = {
 };
 
 const busy = ref('');
+const isDesktop = isNsgoDesktop();
+const showAndroidGates = !isIOS() && (!isNsgoHost() || hasNsgoAndroidHost());
 
 function mapNsgoPermState(status?: string): State {
   if (status === 'granted' || status === 'not-gated' || status === 'limited') return 'granted';
@@ -323,12 +325,15 @@ const done = () => {
         </AmCard>
       </div>
 
-      <AmCard v-if="!isIOS()" variant="hint">
-        「锁屏上全屏显示」与「精确闹钟」是系统单独管的两道闸门，需要在设置页里手动打开，
-        应用无法代劳。
+      <AmCard v-if="showAndroidGates" variant="hint">
+        「锁屏上全屏显示」与「精确闹钟」是系统单独管的两道闸门（闹钟与「她主动来电」都会用到），
+        需要在设置页里手动打开，应用无法代劳。
       </AmCard>
-      <AmCard v-else variant="hint">
+      <AmCard v-else-if="isIOS()" variant="hint">
         iOS 上她的来电以通知形式送达：点开通知就能接通。请保持通知权限开启。
+      </AmCard>
+      <AmCard v-else-if="isDesktop" variant="hint">
+        桌面端支持麦克风、摄像头与系统通知权限；如需管理桌宠、全局快捷键或看屏能力，可前往「系统能力」页。
       </AmCard>
 
       <AmSectionTitle class="page__grants">能力授权</AmSectionTitle>

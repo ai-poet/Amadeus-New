@@ -7,13 +7,14 @@ const stage = read('./StageView.vue');
 const settings = read('../tools/StageSettingsView.vue');
 
 describe('舞台场景入口与画布同步', () => {
-  it('StageView 顶部 HUD 不再出现场景按钮或 StageScenePicker，场景切换仅保留在舞台设置页', () => {
+  it('StageView 保留精简 HUD，提供低调的书桌↔休息角快切钮而不引入旧 StageScenePicker 弹层', () => {
     const hud = stage.slice(stage.indexOf('class="stage__hud"'), stage.indexOf('class="stage__spacer"'));
     expect(stage).not.toContain('StageScenePicker');
     expect(hud).not.toContain('StageScenePicker');
-    expect(hud).not.toContain('场景');
     expect(hud).toContain('文本消息');
     expect(hud).toContain('实时通话');
+    expect(hud).toContain('data-testid="stage-scene-toggle"');
+    expect(stage).toContain('stageBus.setScene(nextPlace, scene.value.time)');
     expect(existsSync(new URL('../../components/stage/StageScenePicker.vue', import.meta.url))).toBe(false);
   });
 

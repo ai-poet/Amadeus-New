@@ -1,4 +1,5 @@
 import { playSfx } from '@/app/services/audio/sfx';
+import { shouldPlayEasterEggAudio, unlockTriplePokeEasterEgg } from '@/app/services/easterEgg';
 import type { Emotion } from '@/app/services/websocket/types';
 import { isSingingEmotion, prefersReducedMotion } from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
@@ -49,6 +50,10 @@ export interface StageHandTouchOptions {
   setEmotion: (emotion: Emotion) => void;
   isSpeaking: () => boolean;
   isRecording: () => boolean;
+  isMuted?: () => boolean;
+  /** 三连戳原声播放前检查（默认遵守静音/免打扰/彩蛋开关；传入 false 跳过三连戳原声） */
+  canPlayEasterEggAudio?: () => boolean;
+  onTriplePokeUnlock?: (title: string) => void;
   onSubtitle: (text: string, fading: boolean) => void;
   onRipple?: (ripple: { x: number; y: number; gesture: HandGesture }) => void;
   playAudio?: (file: string, opts?: { volume?: number }) => void;
@@ -93,6 +98,7 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
   let lastPokeAt = -Infinity;
   let pokeStreak = 0;
   let lastShyAt = -Infinity;
+  let lastTriplePokeFile = '';
 
   function clearTimers() {
     if (fadeTimer !== null) {
@@ -164,8 +170,17 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
     const ts = nowFn();
     const motion = STAGE_PET_TOUCH_MOTION[gesture];
     const emotion = STAGE_PET_TOUCH_EMOTION[gesture];
-    const sfx = STAGE_PET_TOUCH_SFX[gesture];
+    let sfx = STAGE_PET_TOUCH_SFX[gesture];
     const { clipIds, isShy } = resolveClipsForGesture(gesture, ts);
+    const isTriplePoke = gesture === 'poke' && pokeStreak >= 3;
+    if (isTriplePoke) {
+      const triple = unlockTriplePokeEasterEgg(lastTriplePokeFile, opts.random, ts);
+      lastTriplePokeFile = triple.line.file;
+      sfx = triple.line.file;
+      if (triple.newlyUnlocked) {
+        opts.onTriplePokeUnlock?.('三连戳警戒线');
+      }
+    }
 
     const curEmotion = opts.getEmotion();
     const canPlayClip =
@@ -274,9 +289,20 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
       appliedEmotion = null;
     }, durationMs);
 
-    if (!opts.isSpeaking() && !opts.isRecording() && sfx) {
+    const muted = Boolean(opts.isMuted?.());
+    const allowSfx = isTriplePoke
+      ? (opts.canPlayEasterEggAudio
+          ? opts.canPlayEasterEggAudio()
+          : shouldPlayEasterEggAudio({
+              muted,
+              speaking: opts.isSpeaking(),
+              recording: opts.isRecording(),
+            }))
+      : !muted && !opts.isSpeaking() && !opts.isRecording();
+
+    if (allowSfx && sfx) {
       try {
-        playAudio(sfx, { volume: 0.32 });
+        playAudio(sfx, { volume: isTriplePoke ? 0.48 : 0.32 });
       } catch {
         // 音效失败不影响交互
       }
@@ -292,6 +318,7 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
     lastPokeAt = -Infinity;
     pokeStreak = 0;
     lastShyAt = -Infinity;
+    lastTriplePokeFile = '';
     opts.onSubtitle('', false);
   }
 

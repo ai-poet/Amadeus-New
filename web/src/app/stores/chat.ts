@@ -28,7 +28,8 @@ import {
 import { buildImagePayload } from '@/app/services/chat/imagePayload';
 import { appendHistory, buildHistoryContext, clearHistory, dropLastAssistant, loadHistory } from '@/app/services/chat/localHistory';
 import { planRegenerate } from '@/app/services/chat/regenerate';
-import { isNullpo, triggerNullpo } from '@/app/services/easterEgg';
+import { isNullpo, triggerChatEasterEgg, triggerNullpo } from '@/app/services/easterEgg';
+import { toast } from '@/app/platform/feedback';
 import { getCachedClientLocation, requestClientLocation } from '@/app/services/geo';
 import { renderMemory } from '@/app/services/memory/localMemory';
 import { logSessionMessage, markUserPlaceholderReplaced, readRecentEntries } from '@/app/services/memory/sessionLog';
@@ -1650,6 +1651,19 @@ export const useAmChatStore = defineStore('am-chat', {
         this.setEmotion(line.emotion);
         this.resetIdleTimer();
         return;
+      }
+
+      // S;G 经典短句彩蛋：仅在短句/精确匹配命中时解锁图鉴并播本地原声，
+      // 绝不拦截或改写下方正常 LLM 对话主流程
+      const eggHit = triggerChatEasterEgg(trimmed, {
+        muted: this.muted,
+        suppressTts: options?.suppressTts,
+        speaking: this.speaking,
+        recording: this.recording,
+        enabled: getPrefs().easterEggAudio,
+      });
+      if (eggHit?.newlyUnlocked) {
+        toast(`解锁 S;G 彩蛋：${eggHit.entry.title}`, 'success', 3200);
       }
 
       if (!this.isConnected) return;

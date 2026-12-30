@@ -18,8 +18,11 @@ import {
   IDLE_CLIP_EXIT_FADE_MS,
   IDLE_GAZE_POINTER_IDLE_MS,
   IDLE_YAWN_COOLDOWN_LATE_MS,
+  isAutoRelaxableStrongExpression,
   resolveAmbientCompatibility,
   resolveIdleTimeSlot,
+  resolveRelaxTargetExpression,
+  STRONG_EMOTION_AUTO_RELAX_MS,
   type StageIdleAmbientEngine,
 } from './stageIdleAmbient';
 
@@ -1073,5 +1076,139 @@ describe('stageIdleAmbient 闲时行为调度器', () => {
     expect(stageSfc).toContain("idleAmbient.nudgeDialogueGaze('reply')");
     const startLonerFn = stageSfc.match(/function startLonerPress[\s\S]*?\n\}/)?.[0] ?? '';
     expect(startLonerFn).toContain('idleAmbient.recordInteraction({ interrupt: true })');
+  });
+
+  it('强情绪自动回归：落定 happy/annoyed/blush 静置 3 分钟温和淡回 normal，并重新解锁闲时片段池', async () => {
+    expect(STRONG_EMOTION_AUTO_RELAX_MS).toBe(3 * 60 * 1000);
+    expect(isAutoRelaxableStrongExpression('happy', null)).toBe(true);
+    expect(isAutoRelaxableStrongExpression('annoyed', null)).toBe(true);
+    expect(isAutoRelaxableStrongExpression('blush', null)).toBe(true);
+    expect(isAutoRelaxableStrongExpression('xmas_happy', null)).toBe(true);
+    expect(isAutoRelaxableStrongExpression('normal', null)).toBe(false);
+    expect(isAutoRelaxableStrongExpression('eyes_closed', null)).toBe(false);
+    expect(isAutoRelaxableStrongExpression('sad', null)).toBe(false);
+    expect(isAutoRelaxableStrongExpression('singing', null)).toBe(false);
+    expect(isAutoRelaxableStrongExpression('happy', 'pose-sit')).toBe(false);
+    expect(resolveRelaxTargetExpression('happy')).toBe('normal');
+    expect(resolveRelaxTargetExpression('xmas_annoyed')).toBe('xmas_normal');
+
+    for (const strongExpr of ['happy', 'annoyed', 'blush'] as const) {
+      const engine = createMockEngine({ expression: strongExpr, pose: null });
+      const setExpressionCalls: string[] = [];
+      engine.setExpression = vi.fn(async (name: string) => {
+        setExpressionCalls.push(name);
+        engine.state.expression = name;
+      });
+      const relaxedEvents: Array<[string, string]> = [];
+
+      const ctrl = createStageIdleAmbientController({
+        getEngine: () => engine,
+        now: () => Date.now(),
+        random: () => 0.1,
+        minIdleMs: 1_000,
+        clipMinIntervalMs: 5_000,
+        clipMaxIntervalMs: 5_000,
+        gazeMinIntervalMs: 60_000,
+        gazeMaxIntervalMs: 60_000,
+        onEmotionRelax: (from, to) => relaxedEvents.push([from, to]),
+      });
+
+      ctrl.sync();
+      // 静置 1 分钟期间仍为强情绪：闲时片段池跳过（不会触发）
+      vi.advanceTimersByTime(60_000);
+      await Promise.resolve();
+      expect(engine.state.expression).toBe(strongExpr);
+      expect(engine.playClip).not.toHaveBeenCalled();
+
+      // 满 3 分钟无交互 → 温和淡回 normal
+      vi.advanceTimersByTime(STRONG_EMOTION_AUTO_RELAX_MS - 60_000);
+      await Promise.resolve();
+      expect(setExpressionCalls).toEqual(['normal']);
+      expect(engine.state.expression).toBe('normal');
+      expect(relaxedEvents).toEqual([[strongExpr, 'normal']]);
+
+      // 此时 FULL_AMBIENT_EXPRESSIONS 重新可用，下一拍闲时片段正常触发
+      vi.advanceTimersByTime(5_000);
+      await Promise.resolve();
+      expect(engine.playClip).toHaveBeenCalledTimes(1);
+
+      ctrl.dispose();
+    }
+  });
+
+  it('强情绪自动回归：期间有交互重置计时；说话/录音/等回复/专注/通话/播片期间不误回归', async () => {
+    const engine = createMockEngine({ expression: 'happy', pose: null });
+    const setExpression = vi.fn(async (name: string) => {
+      engine.state.expression = name;
+    });
+    engine.setExpression = setExpression;
+
+    let speaking = false;
+    let recording = false;
+    let awaitingReply = false;
+    let focusing = false;
+    let realtimeCall = false;
+
+    const ctrl = createStageIdleAmbientController({
+      getEngine: () => engine,
+      isSpeaking: () => speaking,
+      isRecording: () => recording,
+      isAwaitingReply: () => awaitingReply,
+      isFocusing: () => focusing,
+      isRealtimeCall: () => realtimeCall,
+      now: () => Date.now(),
+      random: () => 0.1,
+      minIdleMs: 1_000,
+      emotionRelaxMs: 180_000,
+      clipMinIntervalMs: 30_000,
+      clipMaxIntervalMs: 30_000,
+    });
+
+    ctrl.sync();
+    // 经过 2 分钟后用户交互：计时重置
+    vi.advanceTimersByTime(120_000);
+    ctrl.recordInteraction({ interrupt: false });
+    // 再过 2 分钟（距最初 4 分钟，但距交互仅 2 分钟）：绝不提前回归
+    vi.advanceTimersByTime(120_000);
+    await Promise.resolve();
+    expect(setExpression).not.toHaveBeenCalled();
+    expect(engine.state.expression).toBe('happy');
+
+    // 再过 1 分钟（距上次交互满 3 分钟）：回归 normal
+    vi.advanceTimersByTime(60_000);
+    await Promise.resolve();
+    expect(setExpression).toHaveBeenCalledWith('normal');
+
+    // 忙碌态与播片保护：处于说话/录音/等回复/专注/通话/播片时绝不触发回归
+    setExpression.mockClear();
+    const busyChecks: Array<{ enter: () => void; leave: () => void }> = [
+      { enter: () => { speaking = true; }, leave: () => { speaking = false; } },
+      { enter: () => { recording = true; }, leave: () => { recording = false; } },
+      { enter: () => { awaitingReply = true; }, leave: () => { awaitingReply = false; } },
+      { enter: () => { focusing = true; }, leave: () => { focusing = false; } },
+      { enter: () => { realtimeCall = true; }, leave: () => { realtimeCall = false; } },
+      { enter: () => { engine.setExternalClip('pet_react'); }, leave: () => { engine.setExternalClip(null); } },
+    ];
+
+    for (const bc of busyChecks) {
+      engine.state.expression = 'blush';
+      bc.enter();
+      ctrl.sync();
+      vi.advanceTimersByTime(240_000);
+      await Promise.resolve();
+      expect(setExpression).not.toHaveBeenCalled();
+      expect(engine.state.expression).toBe('blush');
+      bc.leave();
+      ctrl.sync();
+    }
+
+    // 圣诞皮肤强情绪回归保留 xmas_ 前缀（淡回 xmas_normal，不会剥掉圣诞服）
+    engine.state.expression = 'xmas_happy';
+    ctrl.recordInteraction({ interrupt: false });
+    vi.advanceTimersByTime(180_000);
+    await Promise.resolve();
+    expect(setExpression).toHaveBeenCalledWith('xmas_normal');
+
+    ctrl.dispose();
   });
 });

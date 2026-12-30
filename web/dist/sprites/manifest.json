@@ -1507,76 +1507,6 @@
     "alphaAreaJitterPct": 9.4
    }
   },
-  "idle_loop": {
-   "kind": "frames",
-   "frames": [
-    "clips/idle_loop/f00.webp",
-    "clips/idle_loop/f01.webp",
-    "clips/idle_loop/f02.webp",
-    "clips/idle_loop/f03.webp",
-    "clips/idle_loop/f04.webp",
-    "clips/idle_loop/f05.webp",
-    "clips/idle_loop/f06.webp",
-    "clips/idle_loop/f07.webp",
-    "clips/idle_loop/f08.webp",
-    "clips/idle_loop/f09.webp",
-    "clips/idle_loop/f10.webp",
-    "clips/idle_loop/f11.webp",
-    "clips/idle_loop/f12.webp",
-    "clips/idle_loop/f13.webp",
-    "clips/idle_loop/f14.webp",
-    "clips/idle_loop/f15.webp",
-    "clips/idle_loop/f16.webp",
-    "clips/idle_loop/f17.webp",
-    "clips/idle_loop/f18.webp",
-    "clips/idle_loop/f19.webp",
-    "clips/idle_loop/f20.webp",
-    "clips/idle_loop/f21.webp",
-    "clips/idle_loop/f22.webp",
-    "clips/idle_loop/f23.webp",
-    "clips/idle_loop/f24.webp",
-    "clips/idle_loop/f25.webp",
-    "clips/idle_loop/f26.webp",
-    "clips/idle_loop/f27.webp",
-    "clips/idle_loop/f28.webp",
-    "clips/idle_loop/f29.webp",
-    "clips/idle_loop/f30.webp",
-    "clips/idle_loop/f31.webp",
-    "clips/idle_loop/f32.webp",
-    "clips/idle_loop/f33.webp",
-    "clips/idle_loop/f34.webp",
-    "clips/idle_loop/f35.webp"
-   ],
-   "fps": 12,
-   "loop": true,
-   "packWidth": 512,
-   "pingpong": true,
-   "from": {
-    "expression": "normal"
-   },
-   "to": {
-    "expression": "normal"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "interruptOnSpeech": true,
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 0,
-   "qa": {
-    "iouStart": 0.9967,
-    "iouEnd": 0.9967,
-    "faceSsimEnd": 0.945,
-    "bytesTotal": 378722,
-    "nFrames": 36,
-    "faceSsimStart": 0.9441,
-    "driftPct": 0.1,
-    "alphaAreaJitterPct": 0.01
-   }
-  },
   "turn_side": {
    "kind": "frames",
    "frames": [
@@ -1977,7 +1907,7 @@
    "exitFadeMs": 160,
    "cooldownMs": 60000,
    "qa": {
-    "iouStart": 0.0,
+    "iouStart": 0,
     "iouEnd": 0.9965,
     "faceSsimEnd": 0.9425,
     "bytesTotal": 324542,
@@ -2280,7 +2210,7 @@
     "faceSsimEnd": 0.9628,
     "bytesTotal": 454122,
     "nFrames": 36,
-    "driftPct": 0.0,
+    "driftPct": 0,
     "alphaAreaJitterPct": 0.14
    }
   },
@@ -2510,7 +2440,7 @@
     "faceSsimEnd": 0.8985,
     "bytesTotal": 261216,
     "nFrames": 22,
-    "driftPct": 0.0,
+    "driftPct": 0,
     "alphaAreaJitterPct": 0.02
    }
   }

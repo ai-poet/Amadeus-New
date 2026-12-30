@@ -5,6 +5,7 @@ import {
   fetchSystemCapabilities,
   isNsgoDesktop,
   isNsgoHost,
+  isNsgoMobile,
   isNsgoPetWindow,
   onNsgoEvent,
   sendDesktopPetHand,
@@ -132,6 +133,27 @@ export interface HandGestureStateMachineOptions {
 
 export const HAND_MODEL_WASM_ROOT = '/models/hand';
 export const HAND_MODEL_ASSET_PATH = '/models/hand/hand_landmarker.task';
+export const HAND_MODEL_UNAVAILABLE_REASON =
+  '当前安装包未内置离线手势模型，摄像头摸立绘不可用（可直接在舞台轻点立绘摸头/戳一下）';
+
+/**
+ * 探测同源离线手势模型是否存在（移动端 AAR/APK 已剥离 21MB models/hand 目录，
+ * 找不到模型时优雅降级为 unavailable 提示而不是报错）。
+ */
+export async function checkHandModelAvailable(
+  fetchFn: typeof fetch | undefined = typeof fetch === 'function' ? fetch : undefined,
+): Promise<boolean> {
+  if (typeof fetchFn !== 'function') return true;
+  try {
+    const res = await fetchFn(HAND_MODEL_ASSET_PATH, { method: 'HEAD' });
+    if (!res.ok) return false;
+    const ct = res.headers?.get?.('content-type') ?? '';
+    if (/text\/html/i.test(ct)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** 主窗舞台立绘归一化包围盒：宽 45%、高 60%、水平居中且底部对齐 */
 export const STAGE_SPRITE_BBOX: Readonly<NormalizedRect> = Object.freeze({
@@ -721,7 +743,7 @@ function stopCameraStream(nextStatus: HandTrackingStatus, nextReason = ''): void
 
 function computeDesiredSurface(): HandTrackingSurface {
   if (!enabledRef.value) return 'off';
-  if (isNsgoPetWindow()) return 'off';
+  if (isNsgoPetWindow() || isNsgoMobile()) return 'off';
   if (CAMERA_CONFLICT_ROUTES.has(currentRouteName)) return 'paused';
   if (currentRouteName === 'chat' && !documentHidden) return 'stage';
   if (petReadyForHand) return 'pet';
@@ -850,6 +872,13 @@ async function ensureCameraStarted(forceRetry = false): Promise<void> {
   stopCameraStream('starting', '');
   const seq = ++runtimeStartSeq;
 
+  const modelAvailable = await checkHandModelAvailable();
+  if (seq !== runtimeStartSeq) return;
+  if (!modelAvailable) {
+    stopCameraStream('unavailable', HAND_MODEL_UNAVAILABLE_REASON);
+    return;
+  }
+
   let stream: MediaStream;
   try {
     stream = await md.getUserMedia({
@@ -874,7 +903,12 @@ async function ensureCameraStarted(forceRetry = false): Promise<void> {
   } catch (err) {
     stream.getTracks().forEach((t) => t.stop());
     if (seq !== runtimeStartSeq) return;
-    const detail = err instanceof Error && err.message ? `（${err.message}）` : '';
+    const msg = err instanceof Error ? err.message : '';
+    if (/404|not\s*found|failed\s*to\s*fetch|webassembly|wasm/i.test(msg)) {
+      stopCameraStream('unavailable', HAND_MODEL_UNAVAILABLE_REASON);
+      return;
+    }
+    const detail = msg ? `（${msg}）` : '';
     stopCameraStream('error', `本地手势识别模型加载失败${detail}`);
     return;
   }

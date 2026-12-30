@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  checkHandModelAvailable,
   computeMotionCentroid,
   createHandGestureStateMachine,
   extractHandFeatures,
   HAND_MODEL_ASSET_PATH,
+  HAND_MODEL_UNAVAILABLE_REASON,
   HAND_MODEL_WASM_ROOT,
   isPointInRect,
   PET_SPRITE_BBOX,
@@ -34,11 +36,46 @@ function makeSyntheticHand(
 }
 
 describe('composables/useHandTracking', () => {
-  it('模型与 wasm 路径均为同源离线路径，不走外网 CDN', () => {
+  it('模型与 wasm 路径均为同源离线路径，不走外网 CDN，且缺失模型时优雅降级', async () => {
     expect(HAND_MODEL_WASM_ROOT).toBe('/models/hand');
     expect(HAND_MODEL_ASSET_PATH).toBe('/models/hand/hand_landmarker.task');
     expect(HAND_MODEL_WASM_ROOT).not.toMatch(/^https?:\/\//);
     expect(HAND_MODEL_ASSET_PATH).not.toMatch(/^https?:\/\//);
+    expect(HAND_MODEL_UNAVAILABLE_REASON).toContain('未内置离线手势模型');
+
+    // 404 → 不可用
+    expect(
+      await checkHandModelAvailable((async () => ({
+        ok: false,
+        status: 404,
+        headers: new Headers(),
+      })) as unknown as typeof fetch),
+    ).toBe(false);
+
+    // 200 但被回落成 text/html → 不可用
+    expect(
+      await checkHandModelAvailable((async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+      })) as unknown as typeof fetch),
+    ).toBe(false);
+
+    // 200 二进制模型 → 可用
+    expect(
+      await checkHandModelAvailable((async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/octet-stream' }),
+      })) as unknown as typeof fetch),
+    ).toBe(true);
+
+    // 网络异常 → 不可用（不抛错）
+    expect(
+      await checkHandModelAvailable((async () => {
+        throw new Error('offline');
+      }) as unknown as typeof fetch),
+    ).toBe(false);
   });
 
   it('bbox 常量与边界映射：舞台为宽 45% × 高 60% 底部对齐', () => {

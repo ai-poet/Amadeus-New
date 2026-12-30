@@ -33,6 +33,8 @@ export interface StageDisplayPrefs {
   lipSync: boolean;
   /** 闲时小动作（微视线漫游 + 闲时片段），默认开启 */
   idleAmbient: boolean;
+  /** 轻点立绘互动（头部摸头 / 脸颊肩部戳一下，全端生效），默认开启 */
+  tapTouch: boolean;
 }
 
 const DISPLAY_DEFAULTS: StageDisplayPrefs = {
@@ -40,6 +42,7 @@ const DISPLAY_DEFAULTS: StageDisplayPrefs = {
   breathing: true,
   lipSync: true,
   idleAmbient: true,
+  tapTouch: true,
 };
 
 /** 天亮与天黑的整点。只有昼夜两档，见 SceneTime */

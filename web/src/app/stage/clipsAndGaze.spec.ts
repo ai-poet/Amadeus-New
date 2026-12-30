@@ -207,7 +207,6 @@ describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
       'idle_fidget',
       'idle_glance',
       'idle_hum',
-      'idle_loop',
       'idle_sigh',
       'listen_tilt',
       'pet_react',
@@ -238,7 +237,7 @@ describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
     const spritesRoot = fileURLToPath(new URL('../../../public/sprites', import.meta.url));
     const checkRes = checkManifestFile(path.join(spritesRoot, 'manifest.json'));
     expect(checkRes.ok, checkRes.errors.join('\n')).toBe(true);
-    expect(checkRes.stats.clips).toBe(24);
+    expect(checkRes.stats.clips).toBe(23);
 
     for (const [clipId, expectedFrom, expectedTo] of [
       ['wake_up', 'eyes_closed', 'normal'],

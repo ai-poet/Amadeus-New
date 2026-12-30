@@ -31,6 +31,8 @@ export interface AppPrefs {
   selfReview: boolean;
   /** 长按立绘进入「独处模式」：她每隔一阵自己说一句（每句花积分，可关） */
   selfTalk: boolean;
+  /** S;G 彩蛋命中时播放本地红莉栖原声（静音/免打扰时段自动跳过） */
+  easterEggAudio: boolean;
   /** 仅兼容旧版舞台引导的存档，当前界面不再使用 */
   listenHintSeen: boolean;
   /**
@@ -54,6 +56,7 @@ const DEFAULTS: AppPrefs = {
   alarmRingtone: 'gate-of-steiner',
   selfReview: true,
   selfTalk: true,
+  easterEggAudio: true,
   listenHintSeen: false,
   historyContextTokens: 0,
 };

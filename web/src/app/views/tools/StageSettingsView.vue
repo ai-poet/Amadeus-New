@@ -48,6 +48,7 @@ const autoBlink = ref(stageBus.display.autoBlink);
 const breathing = ref(stageBus.display.breathing);
 const lipSync = ref(stageBus.display.lipSync);
 const idleAmbient = ref(stageBus.display.idleAmbient);
+const tapTouch = ref(stageBus.display.tapTouch);
 const error = ref('');
 
 function saveDisplay() {
@@ -56,6 +57,7 @@ function saveDisplay() {
     breathing: breathing.value,
     lipSync: lipSync.value,
     idleAmbient: idleAmbient.value,
+    tapTouch: tapTouch.value,
   });
 }
 
@@ -176,6 +178,9 @@ function pick(name: string) {
         </AmListRow>
         <AmListRow title="闲时小动作" desc="没互动时她会偶尔看窗外、轻晃或微动眼神">
           <AmSwitch v-model="idleAmbient" label="闲时小动作" @update:model-value="saveDisplay" />
+        </AmListRow>
+        <AmListRow title="轻点立绘互动" desc="点头部摸摸头，点脸颊或肩部戳一下；长按 0.6 秒仍可进入独处">
+          <AmSwitch v-model="tapTouch" label="轻点立绘互动" @update:model-value="saveDisplay" />
         </AmListRow>
       </AmCard>
     </div>

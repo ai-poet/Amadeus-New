@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { AmBootLogo, AmDesktopRail, AmDialog, AmToast } from '@/app/components/am';
+import EasterEggGalleryModal from '@/app/components/am/EasterEggGalleryModal.vue';
 import WindowTransitionOverlay from '@/app/components/WindowTransitionOverlay.vue';
 import { activeToolConfirm, settleToolConfirm } from '@/app/services/mcp/toolConfirm';
 import { syncStandbyService } from '@/app/platform/audioBackground';
@@ -339,6 +340,7 @@ onUnmounted(() => {
   </Transition>
 
   <WindowTransitionOverlay />
+  <EasterEggGalleryModal />
   <AmBootLogo v-if="showBoot" @done="onBootLogoDone" />
   <AmToast />
   <AmDialog

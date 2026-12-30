@@ -118,8 +118,10 @@ export const TOOL_GROUPS: ToolGroupDef[] = [
   },
   {
     id: 'system',
-    title: '这台电脑',
-    desc: '本机定时提醒与桌面系统能力。',
+    title: '本机能力',
+    titleDesktop: '这台电脑',
+    desc: '本机定时提醒、她主动来电与系统能力。',
+    descDesktop: '本机定时提醒与桌面系统能力。',
     route: 'reminders',
     routeLabel: '管理提醒',
     tools: {

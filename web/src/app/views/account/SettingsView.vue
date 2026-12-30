@@ -3,12 +3,13 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { authApi } from '@/app/api';
 import { AmButton, AmCard, AmDialog, AmInput, AmListRow, AmPageHeader, AmSectionTitle, AmStatusBar, AmSwitch } from '@/app/components/am';
+import { useEasterEggGallery } from '@/app/composables/useEasterEggGallery';
 import { downloadAndInstall } from '@/app/platform/appUpdate';
 import { syncStandbyService } from '@/app/platform/audioBackground';
 import { toast } from '@/app/platform/feedback';
 import { getBaseUrl } from '@/app/platform/http';
 import { appProfile, isAndroid } from '@/app/platform/native';
-import { hasNsgoAndroidHost, isNsgoHost } from '@/app/platform/nsgo';
+import { hasNsgoAndroidHost, isNsgoDesktop, isNsgoHost } from '@/app/platform/nsgo';
 import { activeBackendState } from '@/app/platform/nsgoProviders';
 import { checkNativeVersion, isNewerThanInstalled, storedBundleVersion, type NativeVersion } from '@/app/platform/ota';
 import { getPrefs, nextSwitchValue, setPrefs, type AppPrefs } from '@/app/platform/prefs';
@@ -34,9 +35,11 @@ import { useAmSkinStore } from '@/app/stores/skin';
 const router = useRouter();
 const auth = useAmAuthStore();
 const skin = useAmSkinStore();
+const eggGallery = useEasterEggGallery();
 
 const prefs = ref<AppPrefs>(getPrefs());
 const inNsgo = isNsgoHost();
+const isDesktop = isNsgoDesktop();
 const showAndroidKeepAlive = !isNsgoHost() || hasNsgoAndroidHost();
 const showApkUpdate = !isNsgoHost() || isAndroid();
 
@@ -274,8 +277,10 @@ function logout() {
                 @click="router.push({ name: 'providers' })"
               />
               <AmListRow
-                title="系统能力与桌宠"
-                desc="桌宠定时冒泡、全局快捷键、提醒口吻与内置 MCP"
+                :title="isDesktop ? '系统能力与桌宠' : '系统能力与来电'"
+                :desc="isDesktop
+                  ? '桌宠定时冒泡、全局快捷键、提醒口吻与内置 MCP'
+                  : '她主动来电、提醒口吻、系统权限与内置 MCP'"
                 chevron
                 @click="router.push({ name: 'system' })"
               />
@@ -286,7 +291,12 @@ function logout() {
                 <AmSwitch :model-value="prefs.persistentNotification" label="常驻通知" @update:model-value="togglePersistent" />
               </AmListRow>
               <!-- 首启引导只出现一次，这里是回访入口——来电/闹钟不响先来这排查 -->
-              <AmListRow title="权限与保活" desc="来电、闹钟、锁屏收听所需的系统开关" chevron @click="router.push({ name: 'permissions' })" />
+              <AmListRow
+                :title="isDesktop ? '权限与能力授权' : '权限与保活'"
+                :desc="isDesktop ? '麦克风、摄像头、通知权限及能力授权' : '来电、闹钟、锁屏收听所需的系统开关'"
+                chevron
+                @click="router.push({ name: 'permissions' })"
+              />
               <AmListRow title="立绘素材" :desc="cacheSize" />
             </AmCard>
           </section>
@@ -329,6 +339,13 @@ function logout() {
                 <AmSwitch :model-value="prefs.vibration" label="震动反馈" @update:model-value="(v) => save({ vibration: v })" />
               </AmListRow>
               <AmListRow title="闹钟铃声" :value="ringtoneLabel" chevron @click="openRingtones" />
+              <AmListRow
+                title="S;G 彩蛋图鉴"
+                desc="收集隐藏原声与名台词（不改变正常对话）"
+                :value="`${eggGallery.unlockedCount.value}/${eggGallery.totalCount.value}`"
+                chevron
+                @click="eggGallery.openGallery()"
+              />
             </AmCard>
           </section>
 

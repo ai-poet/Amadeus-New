@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import {
+  Armchair,
+  BookMarked,
   Camera,
   Check,
   ChevronDown,
@@ -9,6 +11,7 @@ import {
   EyeOff,
   Gift,
   ImageIcon,
+  LampDesk,
   Loader2,
   MessageSquare,
   Mic,
@@ -32,6 +35,7 @@ import ImageLightbox from '@/app/components/chat/ImageLightbox.vue';
 import SingingOverlay from '@/app/components/stage/SingingOverlay.vue';
 import StageCanvas from '@/app/components/stage/StageCanvas.vue';
 import { useChatImage } from '@/app/composables/useChatImage';
+import { useEasterEggGallery } from '@/app/composables/useEasterEggGallery';
 import {
   STAGE_SPRITE_BBOX,
   useHandTracking,
@@ -42,7 +46,7 @@ import { useTypewriter } from '@/app/composables/useTypewriter';
 import { PET_TOUCH_PRIVACY_NOTE } from '@/app/platform/nsgoSystem';
 import { createGazeController, isSingingEmotion, prefersReducedMotion, type SkinId, type StageEngine } from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
-import { tapFeedback, toast } from '@/app/platform/feedback';
+import { confirmFeedback, tapFeedback, toast } from '@/app/platform/feedback';
 import { attachFieldFocusRepair, focusTextField, resolveClickTarget } from '@/app/platform/inputFocus';
 import { prepareChatImage } from '@/app/platform/image';
 import { MEDIA_UNAVAILABLE, mediaEntryDisabled, mediaInputsAvailable } from '@/app/platform/media';
@@ -50,6 +54,7 @@ import { onBackButton } from '@/app/platform/navigation';
 import {
   captureSystemScreen,
   fetchSystemScreenStatus,
+  isNsgoDesktop,
   isNsgoHost,
   onNsgoEvent,
   showDesktopPetBubble,
@@ -94,6 +99,11 @@ import { createStageIdleAmbientController } from './stageIdleAmbient';
 import { createStageVoicePresenceController } from './stageVoicePresence';
 import { createStageWakeUpController } from './stageWakeUp';
 import {
+  createStageTapTouchController,
+  getNextScenePlace,
+  stageScenePlaceLabel,
+} from './stageTapTouch';
+import {
   createScreenWatchSession,
   createStageScreenPlayVisualHandler,
   formatScreenWatchCountdown,
@@ -114,9 +124,11 @@ const chat = useAmChatStore();
 const device = useAmDeviceStore();
 const focus = useAmFocusStore();
 const skin = useAmSkinStore();
+const eggGallery = useEasterEggGallery();
 
 const isGuest = computed(() => !auth.isLoggedIn);
 const inNsgo = isNsgoHost();
+const isDesktop = isNsgoDesktop();
 const voiceInputSupported = computed(() => activeBackendState.supportsVoiceInput !== false);
 
 // 舞台屏只保留「立绘 + 底部输入」单屏；完整 RINE 聊天在历史页与桌宠小组件的
@@ -356,6 +368,8 @@ function onEngineReady(eng: StageEngine) {
       stageSync.pushImmediate({ clip: clipId });
     } else if (clipId === null) {
       stageSync.pushImmediate({ clip: 'none' });
+      // 推迟一拍微任务，让 onComplete 先结算自身 clip 状态，再让闲时调度接管强情绪自动回归计时
+      queueMicrotask(() => idleAmbient.sync());
     }
   });
   const gazeCfg = eng.getGazeConfig();
@@ -566,6 +580,10 @@ const handTouchHandler = createStageHandTouchHandler({
   setEmotion: (emotion) => chat.setEmotion(emotion),
   isSpeaking: () => chat.speaking,
   isRecording: () => chat.recording,
+  isMuted: () => chat.muted,
+  onTriplePokeUnlock: (title) => {
+    toast(`解锁 S;G 彩蛋：${title}`, 'success', 3200);
+  },
   onSubtitle: (text, fading) => {
     petTouchSubtitle.value = text;
     petTouchFading.value = fading;
@@ -621,9 +639,26 @@ const idleAmbient = createStageIdleAmbientController({
   isLoner: () => chat.loner,
   hasTransientSubtitle: () =>
     Boolean(petTouchSubtitle.value || focusSubtitle.value || screenPlaySubtitle.value),
-  isOverlayOpen: () => guestLoginOpen.value || skinPickerOpen.value,
+  isOverlayOpen: () => guestLoginOpen.value || skinPickerOpen.value || eggGallery.open.value,
   getPlace: () => scene.value.place,
+  onEmotionRelax: () => {
+    stageSync.pushImmediate({ expression: 'normal' });
+  },
 });
+
+const sceneToggleLabel = computed(() => stageScenePlaceLabel(scene.value.place));
+const sceneToggleTitle = computed(() => {
+  const next = getNextScenePlace(scene.value.place);
+  return `当前：${stageScenePlaceLabel(scene.value.place)}，点击切换到${stageScenePlaceLabel(next)}`;
+});
+
+function toggleStageScenePlace() {
+  const nextPlace = getNextScenePlace(scene.value.place);
+  idleAmbient.recordInteraction({ interrupt: true });
+  clipTriggers.recordActivity();
+  void tapFeedback();
+  stageBus.setScene(nextPlace, scene.value.time);
+}
 
 // 圣诞皮肤 CSS 飘雪：轻量纯视觉氛围补偿（无 AI clips 时）
 const CHRISTMAS_SNOWFLAKES = Array.from({ length: 18 }, (_, i) => ({
@@ -799,6 +834,7 @@ watch(
     () => screenPlaySubtitle.value,
     () => guestLoginOpen.value,
     () => skinPickerOpen.value,
+    () => eggGallery.open.value,
   ],
   () => {
     idleAmbient.sync();
@@ -1226,7 +1262,7 @@ onMounted(async () => {
     focusVisualHandler.handle(ev);
   });
 
-  if (inNsgo) {
+  if (inNsgo && isDesktop) {
     void refreshScreenStatus();
     offScreenCaps = onNsgoEvent('system.capabilities', () => {
       void refreshScreenStatus();
@@ -1263,6 +1299,7 @@ onBeforeUnmount(() => {
     reminderHideTimer = null;
   }
   cancelLonerPress();
+  stageTapTouch.dispose();
   guestRunner.stop();
   offHandGesture?.();
   offHandGesture = null;
@@ -1464,24 +1501,52 @@ const listenAriaLabel = computed(() => {
   return mediaTitle('点我开始聆听');
 });
 
-// 立绘仅保留长按 600ms 切换独处模式。
-let lonerTimer: ReturnType<typeof setTimeout> | undefined;
-let lonerPointerId: number | undefined;
-
-function startLonerPress(e: PointerEvent) {
-  if (e.button !== 0 || lonerPointerId !== undefined) return;
-  idleAmbient.recordInteraction({ interrupt: true });
-  lonerPointerId = e.pointerId;
-  lonerTimer = setTimeout(() => {
+// 全端立绘轻点热区（<250ms、位移 <10px：头部摸摸头 / 脸颊肩部戳一下）与 600ms 长按独处互斥。
+const stageTapTouch = createStageTapTouchController({
+  getRect: () => rootEl.value?.getBoundingClientRect(),
+  isTapEnabled: () => display.value.tapTouch !== false,
+  isBlocked: () =>
+    Boolean(
+      stageContextMenu.value ||
+      skinPickerOpen.value ||
+      eggGallery.open.value ||
+      guestLoginOpen.value ||
+      focusPanelOpen.value,
+    ),
+  onHotzoneHit: (hit) => {
+    idleAmbient.recordInteraction({ interrupt: true });
+    clipTriggers.recordActivity();
+    const res = handTouchHandler.trigger({ gesture: hit.gesture, x: hit.x, y: hit.y });
+    if (res) {
+      if (res.clipId === 'angry_react' || res.clipId === 'arms_crossed') {
+        void confirmFeedback();
+      } else {
+        void tapFeedback();
+      }
+    }
+  },
+  onLongPress: () => {
     if (isGuest.value) promptLogin();
     else chat.toggleLoner();
-  }, 600);
+  },
+});
+
+function startLonerPress(e: PointerEvent) {
+  if (e.button !== 0) return;
+  idleAmbient.recordInteraction({ interrupt: true });
+  stageTapTouch.onPointerDown(e);
+}
+
+function moveLonerPress(e: PointerEvent) {
+  stageTapTouch.onPointerMove(e);
 }
 
 function cancelLonerPress(e?: PointerEvent) {
-  if (e && e.pointerId !== lonerPointerId) return;
-  clearTimeout(lonerTimer);
-  lonerPointerId = undefined;
+  if (e && e.type === 'pointerup') {
+    stageTapTouch.onPointerUp(e);
+    return;
+  }
+  stageTapTouch.cancel(e);
 }
 </script>
 
@@ -1591,7 +1656,7 @@ function cancelLonerPress(e?: PointerEvent) {
         <span v-if="activityLabel" class="stage__activity">{{ activityLabel }}</span>
         <span v-if="chat.loner" class="stage__loner">独处中</span>
         <button
-          v-if="handTracking.enabled.value && handCamIndicatorText"
+          v-if="isDesktop && handTracking.enabled.value && handCamIndicatorText"
           type="button"
           class="stage__cam-pill"
           :class="{
@@ -1660,11 +1725,26 @@ function cancelLonerPress(e?: PointerEvent) {
       </span>
     </div>
 
-    <!-- E3 专注陪伴胶囊 + E5 看屏陪玩操作区：位于顶部 HUD 下方右上角，不挡立绘与输入框 -->
+    <!-- E3 专注陪伴胶囊 + E5 看屏陪玩操作区 + 低调场景快切钮：位于顶部 HUD 下方，不挡立绘与输入框 -->
     <div ref="focusDockEl" class="stage__focus-dock" data-testid="stage-focus-dock">
       <div class="stage__dock-row">
-        <!-- E5 看屏陪玩胶囊：「看看我在干嘛」+「陪我看一会儿」 -->
+        <button
+          type="button"
+          class="stage__scene-pill"
+          :title="sceneToggleTitle"
+          :aria-label="sceneToggleTitle"
+          :data-place="scene.place"
+          data-testid="stage-scene-toggle"
+          @click="toggleStageScenePlace"
+        >
+          <component :is="scene.place === 'desk' ? LampDesk : Armchair" :size="12" aria-hidden="true" />
+          <span>{{ sceneToggleLabel }}</span>
+        </button>
+
+        <div class="stage__dock-right">
+        <!-- E5 看屏陪玩胶囊（仅桌面端展示，移动端不渲染灰钮）：「看看我在干嘛」+「陪我看一会儿」 -->
         <div
+          v-if="isDesktop"
           class="stage__screen-pill"
           :class="{
             'stage__screen-pill--ready': screenPlayGate.kind === 'ready' && !screenWatchState.active,
@@ -1850,12 +1930,13 @@ function cancelLonerPress(e?: PointerEvent) {
           />
         </div>
       </div>
+        </div>
       </div>
 
-      <!-- E5 看屏状态浮层条：单次看屏中 / 2 分钟陪看倒计时与停止按钮 -->
+      <!-- E5 看屏状态浮层条（仅桌面端）：单次看屏中 / 2 分钟陪看倒计时与停止按钮 -->
       <Transition name="focus-pop">
         <div
-          v-if="screenWatchState.active || screenLookPhase !== 'idle'"
+          v-if="isDesktop && (screenWatchState.active || screenLookPhase !== 'idle')"
           class="stage__screen-banner"
           :class="{
             'stage__screen-banner--watch': screenWatchState.active,
@@ -2031,7 +2112,7 @@ function cancelLonerPress(e?: PointerEvent) {
       </Transition>
     </div>
 
-    <!-- 右侧边换装入口：贴屏幕右边，竖排一个小方形图标按钮（原先在顶部 HUD 里，用户要求挪到右侧） -->
+    <!-- 右侧边换装入口与 S;G 彩蛋图鉴入口：贴屏幕右边中段，不遮挡立绘与输入框 -->
     <button
       ref="skinTriggerEl"
       type="button"
@@ -2050,9 +2131,29 @@ function cancelLonerPress(e?: PointerEvent) {
       </span>
     </button>
 
+    <button
+      type="button"
+      class="stage__egg-trigger"
+      :title="`S;G 彩蛋图鉴（已解锁 ${eggGallery.unlockedCount.value}/${eggGallery.totalCount.value}）`"
+      :aria-label="`S;G 彩蛋图鉴，已解锁 ${eggGallery.unlockedCount.value}/${eggGallery.totalCount.value}`"
+      aria-haspopup="dialog"
+      :aria-expanded="eggGallery.open.value"
+      data-testid="stage-egg-trigger"
+      @click="eggGallery.openGallery()"
+    >
+      <span
+        class="stage__skin-btn stage__egg-btn"
+        :class="{ 'stage__skin-btn--active': eggGallery.open.value }"
+      >
+        <BookMarked :size="14" aria-hidden="true" />
+        <span class="stage__egg-count num">{{ eggGallery.unlockedCount.value }}</span>
+      </span>
+    </button>
+
     <div
       class="stage__spacer"
       @pointerdown="startLonerPress"
+      @pointermove="moveLonerPress"
       @pointerup="cancelLonerPress"
       @pointercancel="cancelLonerPress"
       @pointerleave="cancelLonerPress"
@@ -2620,8 +2721,8 @@ function cancelLonerPress(e?: PointerEvent) {
 }
 .stage__history-trigger:active { filter: brightness(0.8); }
 
-/* 换装小入口：贴屏幕右侧边的浮动小方形按钮（44px 触达高度、32px 视觉）；
-   顶部 HUD 里有文本消息/实时通话，换装放右边中段不挤 HUD、也不挡立绘脸 */
+/* 换装小入口与 S;G 彩蛋图鉴入口：贴屏幕右侧边的浮动小方形按钮（44px 触达高度、32px 视觉）；
+   顶部 HUD 里有文本消息/实时通话，放右边中段不挤 HUD、也不挡立绘脸 */
 .stage__skin-trigger {
   position: absolute;
   top: 50%;
@@ -2637,7 +2738,23 @@ function cancelLonerPress(e?: PointerEvent) {
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
+.stage__egg-trigger {
+  position: absolute;
+  top: calc(50% + 46px);
+  right: 6px;
+  transform: translateY(-58%);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  min-height: 44px;
+  border-radius: 8px;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
 .stage__skin-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2649,11 +2766,32 @@ function cancelLonerPress(e?: PointerEvent) {
   color: var(--gold);
   transition: border-color var(--t-fast) ease, background var(--t-fast) ease;
 }
+.stage__egg-btn {
+  border-color: rgba(255, 215, 0, 0.34);
+  color: var(--text-2);
+}
+.stage__egg-count {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: var(--r-pill);
+  background: rgba(18, 15, 22, 0.94);
+  border: 1px solid rgba(255, 215, 0, 0.45);
+  color: var(--gold);
+  font-size: 9px;
+  line-height: 12px;
+  text-align: center;
+}
 .stage__skin-btn--active {
   border-color: var(--gold);
   background: rgba(255, 215, 0, 0.14);
+  color: var(--gold);
 }
-.stage__skin-trigger:active { filter: brightness(0.8); }
+.stage__skin-trigger:active,
+.stage__egg-trigger:active { filter: brightness(0.8); }
 
 /* 胶囊只占 32px，按钮和禁用时接收提示的外层都保留 44px 触达高度。 */
 .stage__hud-call { position: relative; }
@@ -2725,10 +2863,12 @@ function cancelLonerPress(e?: PointerEvent) {
   text-transform: none;
 }
 
-/* E3 专注陪伴胶囊 + E5 看屏陪玩胶囊：位于顶部 HUD 下方右上角，不遮挡立绘脸部与底部输入框 */
+/* E3 专注陪伴胶囊 + E5 看屏陪玩胶囊 + 场景快切钮：位于顶部 HUD 下方，不遮挡立绘脸部与底部输入框 */
 .stage__focus-dock {
   position: relative;
   z-index: 3;
+  width: 100%;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -2737,13 +2877,51 @@ function cancelLonerPress(e?: PointerEvent) {
   pointer-events: none;
 }
 .stage__dock-row {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  max-width: 100%;
+  pointer-events: none;
+}
+.stage__dock-right {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
+  margin-left: auto;
   max-width: 100%;
   pointer-events: none;
+}
+.stage__scene-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 215, 0, 0.24);
+  border-radius: var(--r-pill);
+  background: rgba(12, 10, 16, 0.72);
+  backdrop-filter: blur(8px);
+  color: var(--text-2);
+  font: 500 11px/1 var(--font-sans);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color var(--t-fast) ease, color var(--t-fast) ease, background-color var(--t-fast) ease;
+}
+@media (hover: hover) {
+  .stage__scene-pill:hover {
+    border-color: var(--gold-dim);
+    color: var(--gold);
+    background: rgba(255, 215, 0, 0.1);
+  }
+}
+.stage__scene-pill:active {
+  filter: brightness(0.86);
 }
 /* E5 看屏陪玩胶囊：与 E3 专注胶囊统一暗金玻璃质感，窄屏自动收紧次级文案 */
 .stage__screen-pill {

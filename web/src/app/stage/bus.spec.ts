@@ -137,7 +137,7 @@ describe('舞台场景', () => {
     stageBus.hydrate();
     expect(stageBus.display.idleAmbient).toBe(false);
 
-    // 老版本存储无 idleAmbient 字段时回落 true
+    // 老版本存储无 idleAmbient / tapTouch 字段时回落 true
     storage.set('stage.display', JSON.stringify({ autoBlink: true, breathing: false, lipSync: true }));
     stageBus.hydrate();
     expect(stageBus.display).toEqual({
@@ -145,7 +145,12 @@ describe('舞台场景', () => {
       breathing: false,
       lipSync: true,
       idleAmbient: true,
+      tapTouch: true,
     });
+
+    stageBus.setDisplay({ tapTouch: false });
+    stageBus.hydrate();
+    expect(stageBus.display.tapTouch).toBe(false);
   });
 });
 
