@@ -33,6 +33,7 @@ class IncomingCallActivity : AppCompatActivity() {
         const val EXTRA_FROM_CALL = "amadeus_from_call"
         const val EXTRA_SOURCE = "amadeus_source"
         const val EXTRA_ALARM_ID = "amadeus_alarm_id"
+        const val EXTRA_TITLE = "amadeus_title"
         const val EXTRA_MESSAGE = "amadeus_message"
         const val NOTIFICATION_ID = 41001
         private const val AUTO_DISMISS_MS = 60_000L
@@ -61,9 +62,10 @@ class IncomingCallActivity : AppCompatActivity() {
 
         val source = intent.getStringExtra(EXTRA_SOURCE).orEmpty().ifBlank { "alarm" }
         val alarmId = intent.getStringExtra(EXTRA_ALARM_ID).orEmpty()
+        val callerName = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "牧瀬红莉栖" }
         val message = intent.getStringExtra(EXTRA_MESSAGE).orEmpty().ifBlank { "喂？到点了，接一下电话。" }
 
-        setContentView(buildCallLayout(source, alarmId, message))
+        setContentView(buildCallLayout(callerName, source, alarmId, message))
         startAlerting()
         handler.postDelayed(autoDismiss, AUTO_DISMISS_MS)
     }
@@ -74,7 +76,7 @@ class IncomingCallActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun buildCallLayout(source: String, alarmId: String, message: String): LinearLayout {
+    private fun buildCallLayout(callerName: String, source: String, alarmId: String, message: String): LinearLayout {
         val gold = Color.parseColor("#FFB900")
         val bg = Color.parseColor("#000000")
         val surface = Color.parseColor("#1A1A1A")
@@ -97,7 +99,7 @@ class IncomingCallActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
         }
         val title = TextView(this).apply {
-            text = "牧瀬红莉栖"
+            text = callerName
             setTextColor(textHi)
             textSize = 28f
             gravity = Gravity.CENTER
@@ -112,7 +114,11 @@ class IncomingCallActivity : AppCompatActivity() {
             setPadding(40, 36, 40, 36)
         }
         val srcLabel = TextView(this).apply {
-            text = "来源：$source"
+            text = if (source.equals("amadeus", ignoreCase = true)) {
+                "来源：主动来电"
+            } else {
+                "来源：$source"
+            }
             setTextColor(textMuted)
             textSize = 12f
             gravity = Gravity.CENTER

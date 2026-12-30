@@ -1,5 +1,3 @@
-//go:build (darwin && !ios) || windows || (linux && !android)
-
 package main
 
 import (
@@ -9,6 +7,8 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+
+	"github.com/ai-poet/amadeus-system-new/core/config"
 )
 
 const (
@@ -18,6 +18,14 @@ const (
 	// petCallDedupeWindow suppresses a second delivery (notification press
 	// right after the in-app stage-only delivery) for the same call.
 	petCallDedupeWindow = 8 * time.Second
+	// proactiveCallAndroidBackupOffset shifts the OS-level Android AlarmManager
+	// backup slightly past the live Go timer so an alive app handles foreground
+	// / busy / focus gating cleanly and overwrites the OS alarm without racing,
+	// while a Doze-frozen or killed app still wakes IncomingCallActivity 15s later.
+	proactiveCallAndroidBackupOffset = 15 * time.Second
+	// proactiveCallSource identifies her proactive call (plays call-tone.ogg,
+	// never the alarm ringtone — see fullScreenCall.ts callSoundForSource).
+	proactiveCallSource = "amadeus"
 )
 
 var (
@@ -25,9 +33,75 @@ var (
 	petCallLastDeliver time.Time
 )
 
-// petCallInAppFront reports whether the main window is on screen and the app
-// is in front: the call then only shows the in-app card (no OS notification,
-// 「不打断」 while the user is already looking at her).
+// proactiveCallHost abstracts the Android embedded host bridge methods needed
+// for lock-screen full-screen calls and offline AlarmManager scheduling.
+type proactiveCallHost interface {
+	HasEmbeddedHost() bool
+	ScheduleProactiveCall(triggerAt time.Time, title, message, source string)
+	CancelProactiveCall()
+	TriggerIncomingCall(title, message, source, alarmID string, done func(bool))
+}
+
+// attachProactiveCallService wires the cross-platform "她主动来电" (fun.callMe)
+// scheduler on both desktop and mobile. On desktop it delivers via the stage
+// card or OS notification; on Android embedded hosts (android-host) it also
+// mirrors the next call into AlarmScheduler and uses IncomingCallActivity when
+// the app is backgrounded/locked.
+func attachProactiveCallService(
+	cx *core.Scope,
+	rt *bootedRuntime,
+	hub *StageStateHub,
+	nativeHost proactiveCallHost,
+	emitEvent func(string, any),
+) *petCallScheduler {
+	if cx == nil || rt == nil || rt.sysHost == nil {
+		return nil
+	}
+	callSched := newPetCallScheduler(petCallOptions{
+		StatePath: rt.petCallStatePath,
+		Config: func() config.CallMeConfig {
+			return rt.sysHost.currentCaps().Fun.CallMe
+		},
+		QuietHours: func() string {
+			return rt.sysHost.currentCaps().Fun.PetBubbles.QuietHours
+		},
+		Busy: func() bool {
+			return hub != nil && hub.Snapshot().IsBusyForProactive()
+		},
+		Focus: func() bool {
+			return hub != nil && hub.Snapshot().Focus
+		},
+		AgentName: rt.agentNameFn,
+		Fire: func(n petCallNotice) error {
+			return deliverPetCallWithHost(cx, hub, nativeHost, emitEvent, n)
+		},
+		OnSchedule: func(nextAt time.Time, n petCallNotice) {
+			if nativeHost == nil || !nativeHost.HasEmbeddedHost() {
+				return
+			}
+			if nextAt.IsZero() {
+				nativeHost.CancelProactiveCall()
+				return
+			}
+			nativeHost.ScheduleProactiveCall(
+				nextAt.Add(proactiveCallAndroidBackupOffset),
+				n.Title,
+				n.Body,
+				proactiveCallSource,
+			)
+		},
+		OnLog: log.Printf,
+	})
+	rt.petCalls = callSched
+	rt.sysHost.petCallState = callSched.Snapshot
+	rt.sysHost.addOnFunChanged(callSched.ReloadConfig)
+	go callSched.Start()
+	return callSched
+}
+
+// petCallInAppFront reports whether the app is currently in front: the call
+// then only shows the in-app card (no OS notification or lock-screen hijack
+// while the user is already looking at her).
 func petCallInAppFront(cx *core.Scope) bool {
 	if cx == nil || cx.Disposed() {
 		return false
@@ -35,17 +109,32 @@ func petCallInAppFront(cx *core.Scope) bool {
 	if cx.Env().Lifecycle() != core.LifecycleActive {
 		return false
 	}
+	if isMobileOS() {
+		return true
+	}
 	w := cx.MainWindow()
 	return w != nil && w.Visible()
 }
 
-// deliverPetCall sends one proactive call out:
-//   - app in front with the main window visible → only the in-app stage card
-//     (pet.callNotice), no OS notification;
-//   - otherwise → a system notification ID amadeus:callme, title = her name,
-//     body in her voice; pressing it opens the stage with the call card
-//     (see resolveNotificationPress / OnNotificationPress in app.go).
+// deliverPetCall sends one proactive call out without an embedded mobile host
+// (desktop / standalone fallback).
 func deliverPetCall(cx *core.Scope, hub *StageStateHub, emitEvent func(string, any), n petCallNotice) error {
+	return deliverPetCallWithHost(cx, hub, nil, emitEvent, n)
+}
+
+// deliverPetCallWithHost sends one proactive call out:
+//   - app in front → only the in-app stage card (pet.callNotice);
+//   - background on Android android-host → IncomingCallActivity full-screen call
+//     (falls back to standard OS notification if the host declines);
+//   - otherwise → system notification ID amadeus:callme; pressing it opens the
+//     stage with the call card.
+func deliverPetCallWithHost(
+	cx *core.Scope,
+	hub *StageStateHub,
+	nativeHost proactiveCallHost,
+	emitEvent func(string, any),
+	n petCallNotice,
+) error {
 	if cx == nil || cx.Disposed() {
 		return nil
 	}
@@ -68,7 +157,10 @@ func deliverPetCall(cx *core.Scope, hub *StageStateHub, emitEvent func(string, a
 		petCallDeliverMu.Lock()
 		petCallLastDeliver = time.Now()
 		petCallDeliverMu.Unlock()
-		text := hub.SetReminderBubble(title, body)
+		text := body
+		if hub != nil {
+			text = hub.SetReminderBubble(title, body)
+		}
 		if emitEvent != nil {
 			emitEvent(petCallEvent, map[string]any{
 				"title": title,
@@ -82,6 +174,30 @@ func deliverPetCall(cx *core.Scope, hub *StageStateHub, emitEvent func(string, a
 	if hub != nil {
 		hub.SetReminderBubble(title, body)
 	}
+
+	// Android embedded host (android-host): prefer native lock-screen
+	// IncomingCallActivity via FullScreenIntent, falling back to NSGo
+	// ShowNotification if the host bridge declines or times out.
+	if nativeHost != nil && nativeHost.HasEmbeddedHost() {
+		handledCh := make(chan bool, 1)
+		nativeHost.TriggerIncomingCall(title, body, proactiveCallSource, petCallNotificationID, func(ok bool) {
+			select {
+			case handledCh <- ok:
+			default:
+			}
+		})
+		select {
+		case ok := <-handledCh:
+			if ok {
+				petCallDeliverMu.Lock()
+				petCallLastDeliver = time.Now()
+				petCallDeliverMu.Unlock()
+				return nil
+			}
+		case <-time.After(uiCallTimeout):
+		}
+	}
+
 	// ShowNotification is called on the scheduler goroutine (outside any
 	// owner); NSGo holds it to the app scope's access, so it is safe from any
 	// goroutine. The callback reports whether the OS actually took it.

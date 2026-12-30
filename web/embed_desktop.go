@@ -1,3 +1,5 @@
+//go:build !(ios || android)
+
 // Package web embeds the built Amadeus Vue frontend (web/dist) into the binary.
 package web
 
@@ -6,6 +8,8 @@ import (
 	"io/fs"
 )
 
+// Desktop builds embed all of web/dist including dist/models/hand (~21 MB)
+// for offline MediaPipe camera hand tracking.
 //go:embed all:dist
 var rawDist embed.FS
 

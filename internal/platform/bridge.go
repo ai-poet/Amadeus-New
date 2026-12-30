@@ -293,6 +293,52 @@ func (b *NativeBridge) OpenFullScreenIntentSettings() {
 	b.callHostVoid("alarm.openFullScreenSettings", nil)
 }
 
+// ScheduleProactiveCall arms a one-shot Android AlarmManager wake-up for
+// "她主动来电" (isolated from user alarms) so lock-screen calls survive Doze
+// and process kills on android-host builds.
+func (b *NativeBridge) ScheduleProactiveCall(triggerAt time.Time, title, message, source string) {
+	if triggerAt.IsZero() {
+		b.CancelProactiveCall()
+		return
+	}
+	b.callHostVoid("call.scheduleProactive", map[string]any{
+		"triggerAtMs": triggerAt.UnixMilli(),
+		"title":       strings.TrimSpace(title),
+		"message":     strings.TrimSpace(message),
+		"source":      strings.TrimSpace(source),
+	})
+}
+
+// CancelProactiveCall clears any pending one-shot proactive call alarm on android-host.
+func (b *NativeBridge) CancelProactiveCall() {
+	b.callHostVoid("call.cancelProactive", nil)
+}
+
+// TriggerIncomingCall asks the embedded android-host to immediately present
+// IncomingCallActivity via FullScreenIntent notification. Calls done(true) on
+// success or done(false) when unavailable or rejected.
+func (b *NativeBridge) TriggerIncomingCall(title, message, source, alarmID string, done func(bool)) {
+	if !b.HasEmbeddedHost() || b.cx == nil || b.cx.Disposed() {
+		if done != nil {
+			done(false)
+		}
+		return
+	}
+	payload := map[string]any{
+		"title":   strings.TrimSpace(title),
+		"message": strings.TrimSpace(message),
+		"source":  strings.TrimSpace(source),
+		"alarmId": strings.TrimSpace(alarmID),
+	}
+	b.cx.Post(func() {
+		b.cx.CallHost("call.triggerIncoming", payload, func(_ any, err error) {
+			if done != nil {
+				done(err == nil)
+			}
+		})
+	})
+}
+
 func (b *NativeBridge) SyncStandbyService(enabled bool) {
 	if enabled {
 		b.callHostVoid("audioBg.startBackground", nil)

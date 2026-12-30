@@ -32,6 +32,11 @@ data class AlarmRecord(
 object AlarmScheduler {
     private const val PREFS = "amadeus_alarms_v1"
     private const val KEY_JSON = "alarms_json"
+    private const val PROACTIVE_PREFS = "amadeus_proactive_call_v1"
+    private const val KEY_PROACTIVE_JSON = "proactive_call_json"
+    private const val PROACTIVE_REQUEST_CODE = 41099
+    const val PROACTIVE_ALARM_ID = "amadeus:callme"
+    const val EXTRA_PROACTIVE = "amadeus_proactive"
     const val CHANNEL_CALL = "amadeus_incoming_call"
 
     fun capabilitiesMap(context: Context): Map<String, Boolean> {
@@ -106,6 +111,149 @@ object AlarmScheduler {
             am.cancel(pi)
             pi.cancel()
         }
+    }
+
+    /**
+     * Schedules a single one-shot proactive incoming call ("她主动来电") in an
+     * isolated SharedPreferences bucket so user alarm syncs never clear it.
+     */
+    fun scheduleProactiveCall(
+        context: Context,
+        triggerAtMs: Long,
+        title: String,
+        message: String,
+        source: String = "amadeus",
+    ) {
+        if (triggerAtMs <= System.currentTimeMillis() || message.isBlank()) {
+            cancelProactiveCall(context)
+            return
+        }
+        val cleanTitle = title.ifBlank { "牧瀬红莉栖" }
+        val cleanSource = source.ifBlank { "amadeus" }
+        val payload = JSONObject().apply {
+            put("triggerAtMs", triggerAtMs)
+            put("title", cleanTitle)
+            put("message", message)
+            put("source", cleanSource)
+        }
+        context.getSharedPreferences(PROACTIVE_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PROACTIVE_JSON, payload.toString())
+            .apply()
+
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intent = Intent(context, AlarmReceiver::class.java).apply {
+            putExtra(IncomingCallActivity.EXTRA_ALARM_ID, PROACTIVE_ALARM_ID)
+            putExtra(IncomingCallActivity.EXTRA_TITLE, cleanTitle)
+            putExtra(IncomingCallActivity.EXTRA_MESSAGE, message)
+            putExtra(IncomingCallActivity.EXTRA_SOURCE, cleanSource)
+            putExtra(EXTRA_PROACTIVE, true)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            PROACTIVE_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            am.canScheduleExactAlarms()
+        } else {
+            true
+        }
+        if (canExact) {
+            val showIntent = PendingIntent.getActivity(
+                context,
+                PROACTIVE_REQUEST_CODE,
+                Intent(context, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAtMs, showIntent), pi)
+        } else {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+        }
+    }
+
+    fun cancelProactiveCall(context: Context) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val pi = PendingIntent.getBroadcast(
+            context,
+            PROACTIVE_REQUEST_CODE,
+            Intent(context, AlarmReceiver::class.java),
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+        )
+        if (pi != null) {
+            am.cancel(pi)
+            pi.cancel()
+        }
+        context.getSharedPreferences(PROACTIVE_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_PROACTIVE_JSON)
+            .apply()
+    }
+
+    fun rescheduleProactiveCall(context: Context) {
+        val raw = context.getSharedPreferences(PROACTIVE_PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_PROACTIVE_JSON, null) ?: return
+        runCatching {
+            val o = JSONObject(raw)
+            val triggerAtMs = o.optLong("triggerAtMs", 0L)
+            val title = o.optString("title", "牧瀬红莉栖")
+            val message = o.optString("message", "")
+            val source = o.optString("source", "amadeus")
+            if (triggerAtMs > System.currentTimeMillis() && message.isNotBlank()) {
+                scheduleProactiveCall(context, triggerAtMs, title, message, source)
+            } else {
+                cancelProactiveCall(context)
+            }
+        }
+    }
+
+    fun showIncomingCallNotification(
+        context: Context,
+        alarmId: String,
+        title: String,
+        message: String,
+        source: String,
+    ) {
+        ensureCallChannel(context)
+        val cleanTitle = title.ifBlank { "牧瀬红莉栖" }
+        val cleanMessage = message.ifBlank { "喂？方便说两句吗。" }
+        val cleanSource = source.ifBlank { "alarm" }
+
+        val fullScreenIntent = Intent(context, IncomingCallActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(IncomingCallActivity.EXTRA_ALARM_ID, alarmId)
+            putExtra(IncomingCallActivity.EXTRA_TITLE, cleanTitle)
+            putExtra(IncomingCallActivity.EXTRA_MESSAGE, cleanMessage)
+            putExtra(IncomingCallActivity.EXTRA_SOURCE, cleanSource)
+        }
+        val fullScreenPi = PendingIntent.getActivity(
+            context,
+            (alarmId.hashCode() and 0x7fffffff) + 1000,
+            fullScreenIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val notifTitle = if (cleanTitle.contains("Amadeus", ignoreCase = true)) {
+            cleanTitle
+        } else {
+            "Amadeus · $cleanTitle"
+        }
+        val notif = NotificationCompat.Builder(context, CHANNEL_CALL)
+            .setSmallIcon(android.R.drawable.sym_action_call)
+            .setContentTitle(notifTitle)
+            .setContentText(cleanMessage)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setOngoing(true)
+            .setFullScreenIntent(fullScreenPi, true)
+            .setContentIntent(fullScreenPi)
+            .build()
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(IncomingCallActivity.NOTIFICATION_ID, notif)
     }
 
     fun openExactAlarmSettings(context: Context) {
@@ -255,12 +403,17 @@ object AlarmScheduler {
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val alarmId = intent.getStringExtra(IncomingCallActivity.EXTRA_ALARM_ID).orEmpty()
+        val title = intent.getStringExtra(IncomingCallActivity.EXTRA_TITLE).orEmpty()
         val message = intent.getStringExtra(IncomingCallActivity.EXTRA_MESSAGE).orEmpty().ifBlank { "到点了。" }
         val source = intent.getStringExtra(IncomingCallActivity.EXTRA_SOURCE).orEmpty().ifBlank { "alarm" }
         val repeatDays = intent.getStringExtra("repeatDays").orEmpty()
+        val proactive = intent.getBooleanExtra(AlarmScheduler.EXTRA_PROACTIVE, false)
 
-        // Reschedule repeating alarms immediately.
-        if (repeatDays.isNotBlank() && alarmId.isNotBlank()) {
+        if (proactive) {
+            // One-shot proactive call fired: clear stored backup entry.
+            AlarmScheduler.cancelProactiveCall(context)
+        } else if (repeatDays.isNotBlank() && alarmId.isNotBlank()) {
+            // Reschedule repeating alarms immediately.
             AlarmScheduler.scheduleOne(
                 context,
                 AlarmRecord(
@@ -274,40 +427,13 @@ class AlarmReceiver : BroadcastReceiver() {
             )
         }
 
-        AlarmScheduler.ensureCallChannel(context)
-        val fullScreenIntent = Intent(context, IncomingCallActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            putExtra(IncomingCallActivity.EXTRA_ALARM_ID, alarmId)
-            putExtra(IncomingCallActivity.EXTRA_MESSAGE, message)
-            putExtra(IncomingCallActivity.EXTRA_SOURCE, source)
-        }
-        val fullScreenPi = PendingIntent.getActivity(
-            context,
-            (alarmId.hashCode() and 0x7fffffff) + 1000,
-            fullScreenIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        val notif = NotificationCompat.Builder(context, AlarmScheduler.CHANNEL_CALL)
-            .setSmallIcon(android.R.drawable.sym_action_call)
-            .setContentTitle("Amadeus · 牧瀬红莉栖")
-            .setContentText(message)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setAutoCancel(true)
-            .setOngoing(true)
-            .setFullScreenIntent(fullScreenPi, true)
-            .setContentIntent(fullScreenPi)
-            .build()
-
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(IncomingCallActivity.NOTIFICATION_ID, notif)
+        AlarmScheduler.showIncomingCallNotification(context, alarmId, title, message, source)
     }
 }
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         AlarmScheduler.rescheduleAll(context)
+        AlarmScheduler.rescheduleProactiveCall(context)
     }
 }

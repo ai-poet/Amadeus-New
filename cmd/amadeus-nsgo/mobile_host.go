@@ -43,5 +43,8 @@ func attachPlatformChrome(cx *core.Scope, _ bool, _ func(string), onBack func(),
 
 func platformPetSupported(_ *core.Scope) bool { return false }
 
+// attachDesktopServices is a no-op on mobile because transparent pet windows,
+// desktop bubbles, and global hotkeys are desktop-only. Cross-platform services
+// such as "她主动来电" (attachProactiveCallService) are wired in app.go.
 func attachDesktopServices(_ *core.Scope, _ *bootedRuntime, _ *StageStateHub, _ func(), _ func(string), _ func(string, any)) {
 }

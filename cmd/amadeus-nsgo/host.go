@@ -1935,9 +1935,10 @@ type shellSystemHost struct {
 	petStatusFn    func() *host.PetCap
 	hotkeysFn      func() []host.HotKeyCap
 	screenCapFn    func(platformName, screenPerm string) screenCaptureCapability
-	petBubbleState func() petBubbleRuntimeStatus
-	petCallState   func() petCallRuntimeStatus
-	onFunChanged   func()
+	petBubbleState  func() petBubbleRuntimeStatus
+	petCallState    func() petCallRuntimeStatus
+	onFunChanged    func()
+	onFunChangedFns []func()
 
 	mcpState atomic.Pointer[mcpProbeState]
 
@@ -2077,9 +2078,7 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 		s.mcpRegistry.Refresh()
 	}
 	publish.Finish()
-	if s.onFunChanged != nil {
-		s.onFunChanged()
-	}
+	s.notifyFunChanged()
 	snap := s.Capabilities()
 	s.emit("system.capabilities", map[string]any{"changed": true})
 	return snap, nil
@@ -2094,6 +2093,28 @@ func (s *shellSystemHost) probeMcp() (initialized bool, lastErr string) {
 		return false, prev
 	}
 	return true, ""
+}
+
+func (s *shellSystemHost) addOnFunChanged(fn func()) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onFunChangedFns = append(s.onFunChangedFns, fn)
+	s.mu.Unlock()
+}
+
+func (s *shellSystemHost) notifyFunChanged() {
+	s.mu.Lock()
+	legacy := s.onFunChanged
+	fns := append([]func(){}, s.onFunChangedFns...)
+	s.mu.Unlock()
+	if legacy != nil {
+		legacy()
+	}
+	for _, fn := range fns {
+		fn()
+	}
 }
 
 func (s *shellSystemHost) setBridge(b *host.Bridge) {

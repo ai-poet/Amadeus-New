@@ -138,6 +138,9 @@ type petCallState struct {
 	LastText string `json:"lastText,omitempty"`
 	// NextAt is the RFC3339 time the scheduler is currently armed for.
 	NextAt string `json:"nextAt,omitempty"`
+	// PendingText is the pre-picked call line shared with OS-level offline alarms
+	// (e.g. Android AlarmScheduler) so scheduled and live deliveries stay consistent.
+	PendingText string `json:"pendingText,omitempty"`
 	// History keeps the last few calls (newest last) for debugging.
 	History []petCallLogLine `json:"history,omitempty"`
 }
@@ -167,7 +170,13 @@ type petCallOptions struct {
 	AgentName func() string
 	// Fire delivers the call: title/body built here, sent by the shell.
 	Fire func(n petCallNotice) error
-	Now  func() time.Time
+	// OnSchedule is optionally invoked whenever the scheduler arms a future
+	// moment (non-zero nextAt) or cancels scheduling when disabled (zero nextAt).
+	// Used on mobile (Android android-host) to mirror the next call into OS
+	// AlarmManager for offline / Doze wake-up. Not called on Close() so OS
+	// alarms survive background process kills.
+	OnSchedule func(nextAt time.Time, n petCallNotice)
+	Now        func() time.Time
 	// After arms the scheduler timer. stop cancels it; tests use a fake clock.
 	After        func(d time.Duration, fn func()) (stop func())
 	IntN         func(n int) int
@@ -186,6 +195,7 @@ type petCallScheduler struct {
 	skipNowFn  func() bool
 	agentName  func() string
 	fireFn     func(n petCallNotice) error
+	onSchedule func(nextAt time.Time, n petCallNotice)
 	nowFn      func() time.Time
 	afterFn    func(d time.Duration, fn func()) (stop func())
 	intN       func(n int) int
@@ -226,6 +236,7 @@ func newPetCallScheduler(opts petCallOptions) *petCallScheduler {
 		skipNowFn:  opts.SkipNow,
 		agentName:  opts.AgentName,
 		fireFn:     opts.Fire,
+		onSchedule: opts.OnSchedule,
 		nowFn:      nowFn,
 		afterFn:    afterFn,
 		intN:       intN,
@@ -346,6 +357,30 @@ func (s *petCallScheduler) persistLocked() {
 	cleanup = false
 }
 
+type petCallScheduleUpdate struct {
+	send   bool
+	nextAt time.Time
+	notice petCallNotice
+}
+
+func (s *petCallScheduler) dispatchScheduleUpdate(upd petCallScheduleUpdate) {
+	if !upd.send || s.onSchedule == nil {
+		return
+	}
+	s.onSchedule(upd.nextAt, upd.notice)
+}
+
+func (s *petCallScheduler) resolvedTitleLocked() string {
+	title := ""
+	if s.agentName != nil {
+		title = strings.TrimSpace(s.agentName())
+	}
+	if title == "" {
+		title = config.DefaultRole().Name
+	}
+	return title
+}
+
 // Start loads the persisted state and arms the first timer.
 func (s *petCallScheduler) Start() {
 	s.mu.Lock()
@@ -368,25 +403,80 @@ func (s *petCallScheduler) Start() {
 		return
 	}
 	s.started = true
-	s.scheduleInitialLocked()
+	upd := s.scheduleInitialLocked()
 	s.mu.Unlock()
+	s.dispatchScheduleUpdate(upd)
 }
 
 // ReloadConfig reapplies fun.callMe configuration live without restarting.
 func (s *petCallScheduler) ReloadConfig() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed || !s.started {
+		s.mu.Unlock()
 		return
 	}
 	s.stopTimerLocked()
 	cfg := s.currentConfig()
 	if !cfg.Enabled {
 		s.state.NextAt = ""
+		s.state.PendingText = ""
 		s.persistLocked()
+		s.mu.Unlock()
+		s.dispatchScheduleUpdate(petCallScheduleUpdate{send: true})
 		return
 	}
-	s.scheduleInitialLocked()
+	upd := s.scheduleInitialLocked()
+	s.mu.Unlock()
+	s.dispatchScheduleUpdate(upd)
+}
+
+// RecordExternalDelivery records a proactive call that was delivered offline
+// by an OS alarm (e.g. Android AlarmReceiver while the Go process was stopped)
+// and re-arms the next eligible slot. Calls within petCallDedupeWindow of
+// LastFired are ignored so live deliveries are never double-counted.
+func (s *petCallScheduler) RecordExternalDelivery(body string) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	cfg := s.currentConfig()
+	now := s.nowFn()
+	if s.state.LastFired != "" {
+		if last, err := time.Parse(time.RFC3339, s.state.LastFired); err == nil {
+			if diff := now.Sub(last); diff >= -petCallDedupeWindow && diff < petCallDedupeWindow {
+				s.mu.Unlock()
+				return
+			}
+		}
+	}
+	s.rollDayCountLocked(now)
+	msg := strings.TrimSpace(body)
+	if msg == "" {
+		msg = strings.TrimSpace(s.state.PendingText)
+	}
+	if msg == "" {
+		msg = pickPetCallQuote(s.state.LastText, s.intN)
+	}
+	title := s.resolvedTitleLocked()
+	s.state.LastText = msg
+	s.state.PendingText = ""
+	s.state.DayCount++
+	s.state.LastFired = now.Format(time.RFC3339)
+	line := petCallLogLine{At: s.state.LastFired, Title: title, Body: msg}
+	s.state.History = append(s.state.History, line)
+	if len(s.state.History) > 10 {
+		s.state.History = s.state.History[len(s.state.History)-10:]
+	}
+	var upd petCallScheduleUpdate
+	if cfg.Enabled && s.started {
+		upd = s.armAtLocked(now, s.afterMoment(now, cfg, false))
+	} else {
+		s.state.NextAt = ""
+		s.persistLocked()
+	}
+	s.mu.Unlock()
+	s.dispatchScheduleUpdate(upd)
 }
 
 func (s *petCallScheduler) Close() {
@@ -419,18 +509,33 @@ func (s *petCallScheduler) stopTimerLocked() {
 	}
 }
 
-func (s *petCallScheduler) armAtLocked(now, target time.Time) {
+func (s *petCallScheduler) armAtLocked(now, target time.Time) petCallScheduleUpdate {
 	s.stopTimerLocked()
 	delay := target.Sub(now)
 	if delay < 0 {
 		delay = 0
 	}
 	s.state.NextAt = target.Format(time.RFC3339)
+	var upd petCallScheduleUpdate
+	if s.onSchedule != nil {
+		if strings.TrimSpace(s.state.PendingText) == "" || s.state.PendingText == s.state.LastText {
+			s.state.PendingText = pickPetCallQuote(s.state.LastText, s.intN)
+		}
+		upd = petCallScheduleUpdate{
+			send:   true,
+			nextAt: target,
+			notice: petCallNotice{
+				Title: s.resolvedTitleLocked(),
+				Body:  s.state.PendingText,
+			},
+		}
+	}
 	s.persistLocked()
 	gen := s.timerGen
 	s.stopFn = s.afterFn(delay, func() {
 		s.onTimer(gen)
 	})
+	return upd
 }
 
 // petCallDayKey is the calendar day ("YYYY-MM-DD", local time) that owns t
@@ -931,12 +1036,13 @@ func (s *petCallScheduler) segmentsAfter(seg callOccurrence, startMin, endMin in
 	return next
 }
 
-func (s *petCallScheduler) scheduleInitialLocked() {
+func (s *petCallScheduler) scheduleInitialLocked() petCallScheduleUpdate {
 	cfg := s.currentConfig()
 	if !cfg.Enabled {
 		s.state.NextAt = ""
+		s.state.PendingText = ""
 		s.persistLocked()
-		return
+		return petCallScheduleUpdate{send: s.onSchedule != nil}
 	}
 	now := s.nowFn()
 	s.rollDayCountLocked(now)
@@ -949,8 +1055,7 @@ func (s *petCallScheduler) scheduleInitialLocked() {
 	if s.state.NextAt != "" {
 		if saved, err := time.Parse(time.RFC3339, s.state.NextAt); err == nil && saved.After(now) {
 			if s.validCallMoment(saved, cfg) && s.eligibleOn(saved, cfg) {
-				s.armAtLocked(now, saved)
-				return
+				return s.armAtLocked(now, saved)
 			}
 		}
 	}
@@ -964,7 +1069,7 @@ func (s *petCallScheduler) scheduleInitialLocked() {
 			next = delayed
 		}
 	}
-	s.armAtLocked(now, next)
+	return s.armAtLocked(now, next)
 }
 
 // validCallMoment reports whether t is a moment a call may be armed for:
@@ -985,6 +1090,7 @@ func (s *petCallScheduler) onTimer(gen uint64) {
 	skipNow := s.skipNowFn != nil && s.skipNowFn()
 
 	var fire *petCallNotice
+	var schedUpd petCallScheduleUpdate
 
 	s.mu.Lock()
 	if s.closed || !s.started || gen != s.timerGen {
@@ -994,8 +1100,10 @@ func (s *petCallScheduler) onTimer(gen uint64) {
 	cfg := s.currentConfig()
 	if !cfg.Enabled {
 		s.state.NextAt = ""
+		s.state.PendingText = ""
 		s.persistLocked()
 		s.mu.Unlock()
+		s.dispatchScheduleUpdate(petCallScheduleUpdate{send: s.onSchedule != nil})
 		return
 	}
 	now := s.nowFn()
@@ -1013,28 +1121,26 @@ func (s *petCallScheduler) onTimer(gen uint64) {
 		if retry.Before(hi) {
 			if next := s.randomCallTime(retry, cfg); !next.IsZero() && s.eligibleOn(next, cfg) &&
 				!isInQuietHours(next, s.currentQuietHours()) {
-				s.armAtLocked(now, next)
+				schedUpd = s.armAtLocked(now, next)
 				break
 			}
 		}
 		// This window segment is over: move on to the next one.
-		s.armAtLocked(now, s.afterMoment(hi, cfg, true))
+		schedUpd = s.armAtLocked(now, s.afterMoment(hi, cfg, true))
 		break
 	default:
 		// The timer may fire a little late (system sleep): still deliver when
 		// the moment is still allowed, otherwise re-plan.
 		if !s.validCallMoment(now, cfg) || !s.eligibleOn(now, cfg) {
-			s.armAtLocked(now, s.afterMoment(now, cfg, true))
+			schedUpd = s.armAtLocked(now, s.afterMoment(now, cfg, true))
 			break
 		}
-		title := ""
-		if s.agentName != nil {
-			title = strings.TrimSpace(s.agentName())
+		title := s.resolvedTitleLocked()
+		body := strings.TrimSpace(s.state.PendingText)
+		if body == "" || body == s.state.LastText {
+			body = pickPetCallQuote(s.state.LastText, s.intN)
 		}
-		if title == "" {
-			title = config.DefaultRole().Name
-		}
-		body := pickPetCallQuote(s.state.LastText, s.intN)
+		s.state.PendingText = ""
 		if body != "" {
 			n := petCallNotice{Title: title, Body: body}
 			fire = &n
@@ -1049,10 +1155,12 @@ func (s *petCallScheduler) onTimer(gen uint64) {
 		}
 		// Re-arm: the next draw is the first eligible moment after the call
 		// just delivered (the daily cap / min gap decide what that is).
-		s.armAtLocked(now, s.afterMoment(now, cfg, false))
+		schedUpd = s.armAtLocked(now, s.afterMoment(now, cfg, false))
 	}
 	fireFn := s.fireFn
 	s.mu.Unlock()
+
+	s.dispatchScheduleUpdate(schedUpd)
 
 	if fire != nil && fireFn != nil {
 		if err := fireFn(*fire); err != nil && s.onLog != nil {

@@ -136,6 +136,35 @@ class MainActivity : AppCompatActivity() {
             reply.resolve(mapOf("ok" to true))
         }
 
+        view.handle("call.scheduleProactive") { data, reply ->
+            val m = data as? Map<*, *>
+            val triggerAtMs = (m?.get("triggerAtMs") as? Number)?.toLong() ?: 0L
+            val title = m?.get("title")?.toString().orEmpty()
+            val message = m?.get("message")?.toString().orEmpty()
+            val source = m?.get("source")?.toString().orEmpty().ifBlank { "amadeus" }
+            if (triggerAtMs > 0L && message.isNotBlank()) {
+                AlarmScheduler.scheduleProactiveCall(applicationContext, triggerAtMs, title, message, source)
+            } else {
+                AlarmScheduler.cancelProactiveCall(applicationContext)
+            }
+            reply.resolve(mapOf("ok" to true))
+        }
+
+        view.handle("call.cancelProactive") { _, reply ->
+            AlarmScheduler.cancelProactiveCall(applicationContext)
+            reply.resolve(mapOf("ok" to true))
+        }
+
+        view.handle("call.triggerIncoming") { data, reply ->
+            val m = data as? Map<*, *>
+            val title = m?.get("title")?.toString().orEmpty()
+            val message = m?.get("message")?.toString().orEmpty()
+            val source = m?.get("source")?.toString().orEmpty().ifBlank { "amadeus" }
+            val alarmId = m?.get("alarmId")?.toString().orEmpty().ifBlank { AlarmScheduler.PROACTIVE_ALARM_ID }
+            AlarmScheduler.showIncomingCallNotification(applicationContext, alarmId, title, message, source)
+            reply.resolve(mapOf("ok" to true))
+        }
+
         view.handle("audioBg.startBackground") { _, reply ->
             AudioBackgroundService.startStandby(applicationContext)
             reply.resolve(AudioBackgroundService.statusMap(applicationContext))

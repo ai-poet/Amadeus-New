@@ -171,40 +171,8 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 		})
 		rt.petBubbles = sched
 		rt.sysHost.petBubbleState = sched.Snapshot
+		rt.sysHost.addOnFunChanged(sched.ReloadConfig)
 		go sched.Start()
-	}
-
-	if rt.sysHost != nil {
-		// 2-1 她主动来电：每天在可打扰时段里随机一个时刻打来（通知 / 舞台来电卡片）。
-		callSched := newPetCallScheduler(petCallOptions{
-			StatePath: rt.petCallStatePath,
-			Config: func() config.CallMeConfig {
-				return rt.sysHost.currentCaps().Fun.CallMe
-			},
-			QuietHours: func() string {
-				return rt.sysHost.currentCaps().Fun.PetBubbles.QuietHours
-			},
-			Busy: func() bool {
-				return hub != nil && hub.Snapshot().IsBusyForProactive()
-			},
-			Focus: func() bool {
-				return hub != nil && hub.Snapshot().Focus
-			},
-			AgentName: rt.agentNameFn,
-			Fire: func(n petCallNotice) error {
-				return deliverPetCall(cx, hub, emitEvent, n)
-			},
-			OnLog: log.Printf,
-		})
-		rt.petCalls = callSched
-		rt.sysHost.petCallState = callSched.Snapshot
-		rt.sysHost.onFunChanged = func() {
-			if sched != nil {
-				sched.ReloadConfig()
-			}
-			callSched.ReloadConfig()
-		}
-		go callSched.Start()
 	}
 
 	var onHKState func()

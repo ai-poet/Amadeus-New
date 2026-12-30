@@ -692,6 +692,11 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 
 		// Forward embedded android-host events (incoming call + lock-screen AudioRecord PCM) into the WebView.
 		nativeBridge.OnIncomingCall(func(call platform.IncomingCall) {
+			if strings.EqualFold(call.Source, proactiveCallSource) || call.AlarmID == petCallNotificationID {
+				if rt := ownedRT.Load(); rt != nil && rt.petCalls != nil {
+					rt.petCalls.RecordExternalDelivery(call.Message)
+				}
+			}
 			emitEvent("amadeusIncomingCall", call)
 			q := url.Values{}
 			if call.Message != "" {
@@ -865,6 +870,7 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			}
 			ownedRT.Store(rt)
 			cx.Post(func() {
+				attachProactiveCallService(cx, rt, stageHub, nativeBridge, emitEvent)
 				attachDesktopServices(cx, rt, stageHub, showWindow, navigateTo, emitEvent)
 				readySig.Set(&readyPayload{rt: rt})
 			})
