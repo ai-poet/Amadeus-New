@@ -375,18 +375,21 @@ func TestPetTriggerGesturePetPlaysPetReactClipAndRestoresLayered(t *testing.T) {
 		t.Fatalf("hub clip should clear after pet_react finishes, got %q", snap.Clip)
 	}
 
-	// TriggerGesture("poke") while pet_react is playing: when poke_react is not
-	// in the manifest yet, it silently skips clip playback, clears pet_react, and
-	// restores the layered sprite so the angry reaction shows right away.
+	// TriggerGesture("poke") 播放 poke_react（manifest 已有）；等它播完恢复分层立绘。
 	ctrl.TriggerGesture(petGesturePet)
 	app.Advance(20 * time.Millisecond)
 	app.Find("id:pet-clip-layer")
 
 	ctrl.TriggerGesture(petGesturePoke)
 	app.Advance(20 * time.Millisecond)
+	if snap := hub.Snapshot(); snap.Clip != "poke_react" {
+		t.Fatalf("hub clip after TriggerGesture(poke) = %q, want poke_react", snap.Clip)
+	}
+	app.Find("id:pet-clip-layer")
+	app.Advance(3600 * time.Millisecond)
 	app.Find("id:pet-layered-sprite")
 	if len(app.Query("id:pet-clip-layer")) != 0 {
-		t.Fatal("TriggerGesture(poke) without poke_react should clear pet_react and restore layered sprite")
+		t.Fatal("TriggerGesture(poke) should restore layered sprite after poke_react finishes")
 	}
 
 	// Christmas skin has no pet_react clip: TriggerGesture("pet") stays on layered sprite.

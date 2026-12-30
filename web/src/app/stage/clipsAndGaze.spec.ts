@@ -197,15 +197,38 @@ describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
     const def = normalizeSpriteManifest(baseManifest, '/sprites');
     const xmas = normalizeSpriteManifest(christmasManifest, '/sprites/christmas');
 
-    expect(Object.keys(def.clips ?? {}).sort()).toEqual(['pet_react', 'wake_up']);
-    expect(def.gaze).toEqual({ left: 'gaze/left.webp', center: 'gaze/center.webp', right: 'gaze/right.webp', packWidth: 768 });
+    expect(Object.keys(def.clips ?? {}).sort()).toEqual([
+      'arms_crossed',
+      'enter',
+      'happy_react',
+      'idle_loop',
+      'pet_react',
+      'poke_react',
+      'shy_react',
+      'sit_down',
+      'stand_up',
+      'stretch',
+      'surprised_react',
+      'turn_side',
+      'wake_up',
+      'wave_hello',
+      'yawn_tired',
+    ]);
+    expect(def.gaze).toEqual({
+      left: 'gaze/left.webp',
+      center: 'gaze/center.webp',
+      right: 'gaze/right.webp',
+      up: 'gaze/up.webp',
+      down: 'gaze/down.webp',
+      packWidth: 768,
+    });
     expect(xmas.clips).toEqual({});
     expect(xmas.gaze).toBeUndefined();
 
     const spritesRoot = fileURLToPath(new URL('../../../public/sprites', import.meta.url));
     const checkRes = checkManifestFile(path.join(spritesRoot, 'manifest.json'));
     expect(checkRes.ok, checkRes.errors.join('\n')).toBe(true);
-    expect(checkRes.stats.clips).toBe(2);
+    expect(checkRes.stats.clips).toBe(15);
 
     for (const [clipId, expectedFrom, expectedTo] of [
       ['wake_up', 'eyes_closed', 'normal'],
@@ -929,7 +952,10 @@ describe('gaze 视线切换（节流 ~80ms、120ms 迟滞、死区、E2 指尖�
     expect(engine5['gazeSprite'].texture).toBe(pixiMock.texFor('/sprites/gaze/down.webp'));
     await engine5.destroy();
 
-    const engine3 = new StageEngine({ manifest: baseManifest, baseUrl: '/sprites' });
+    const threeWayRaw = structuredClone(baseManifest);
+    delete threeWayRaw.gaze?.up;
+    delete threeWayRaw.gaze?.down;
+    const engine3 = new StageEngine({ manifest: normalizeSpriteManifest(threeWayRaw, '/sprites'), baseUrl: '/sprites' });
     await engine3.setExpression('normal');
     expect(await engine3.setGaze('up')).toBe(false);
     expect(await engine3.setGaze('down')).toBe(false);
