@@ -150,7 +150,8 @@
   },
   "angry": {
    "expression": "blush",
-   "pose": "pose-shy-clasp"
+   "pose": "pose-shy-clasp",
+   "clip": "angry_react"
   },
   "shake": {
    "expression": "annoyed",
@@ -162,11 +163,13 @@
   },
   "droop": {
    "expression": "sad",
-   "pose": "pose-low-clasp"
+   "pose": "pose-low-clasp",
+   "clip": "sad_react"
   },
   "sob": {
    "expression": "sad",
-   "pose": "pose-hold-opposite-arm"
+   "pose": "pose-hold-opposite-arm",
+   "clip": "sad_react"
   },
   "salute": {
    "expression": "sided_surprised",
@@ -1980,6 +1983,536 @@
     "bytesTotal": 324542,
     "nFrames": 36
    }
+  },
+  "idle_glance": {
+   "kind": "frames",
+   "frames": [
+    "clips/idle_glance/f00.webp",
+    "clips/idle_glance/f01.webp",
+    "clips/idle_glance/f02.webp",
+    "clips/idle_glance/f03.webp",
+    "clips/idle_glance/f04.webp",
+    "clips/idle_glance/f05.webp",
+    "clips/idle_glance/f06.webp",
+    "clips/idle_glance/f07.webp",
+    "clips/idle_glance/f08.webp",
+    "clips/idle_glance/f09.webp",
+    "clips/idle_glance/f10.webp",
+    "clips/idle_glance/f11.webp",
+    "clips/idle_glance/f12.webp",
+    "clips/idle_glance/f13.webp",
+    "clips/idle_glance/f14.webp",
+    "clips/idle_glance/f15.webp",
+    "clips/idle_glance/f16.webp",
+    "clips/idle_glance/f17.webp",
+    "clips/idle_glance/f18.webp",
+    "clips/idle_glance/f19.webp",
+    "clips/idle_glance/f20.webp",
+    "clips/idle_glance/f21.webp",
+    "clips/idle_glance/f22.webp",
+    "clips/idle_glance/f23.webp",
+    "clips/idle_glance/f24.webp",
+    "clips/idle_glance/f25.webp",
+    "clips/idle_glance/f26.webp",
+    "clips/idle_glance/f27.webp",
+    "clips/idle_glance/f28.webp",
+    "clips/idle_glance/f29.webp"
+   ],
+   "fps": 12,
+   "loop": false,
+   "packWidth": 512,
+   "from": {
+    "expression": "normal"
+   },
+   "suppress": [
+    "mouth",
+    "blink",
+    "breath"
+   ],
+   "interruptOnSpeech": true,
+   "enterFadeMs": 100,
+   "exitFadeMs": 160,
+   "cooldownMs": 90000,
+   "qa": {
+    "iouStart": 0.9968,
+    "iouEnd": 0.9967,
+    "faceSsimStart": 0.9442,
+    "faceSsimEnd": 0.9443,
+    "bytesTotal": 316620,
+    "nFrames": 30,
+    "driftPct": 0.1,
+    "alphaAreaJitterPct": 0.73
+   }
+  },
+  "idle_hum": {
+   "kind": "frames",
+   "frames": [
+    "clips/idle_hum/f00.webp",
+    "clips/idle_hum/f01.webp",
+    "clips/idle_hum/f02.webp",
+    "clips/idle_hum/f03.webp",
+    "clips/idle_hum/f04.webp",
+    "clips/idle_hum/f05.webp",
+    "clips/idle_hum/f06.webp",
+    "clips/idle_hum/f07.webp",
+    "clips/idle_hum/f08.webp",
+    "clips/idle_hum/f09.webp",
+    "clips/idle_hum/f10.webp",
+    "clips/idle_hum/f11.webp",
+    "clips/idle_hum/f12.webp",
+    "clips/idle_hum/f13.webp",
+    "clips/idle_hum/f14.webp",
+    "clips/idle_hum/f15.webp",
+    "clips/idle_hum/f16.webp",
+    "clips/idle_hum/f17.webp",
+    "clips/idle_hum/f18.webp",
+    "clips/idle_hum/f19.webp",
+    "clips/idle_hum/f20.webp",
+    "clips/idle_hum/f21.webp",
+    "clips/idle_hum/f22.webp",
+    "clips/idle_hum/f23.webp"
+   ],
+   "fps": 12,
+   "loop": false,
+   "packWidth": 512,
+   "from": {
+    "expression": "normal"
+   },
+   "suppress": [
+    "mouth",
+    "blink",
+    "breath"
+   ],
+   "interruptOnSpeech": true,
+   "enterFadeMs": 100,
+   "exitFadeMs": 160,
+   "cooldownMs": 120000,
+   "qa": {
+    "iouStart": 0.9967,
+    "iouEnd": 0.9968,
+    "faceSsimStart": 0.9437,
+    "faceSsimEnd": 0.9432,
+    "bytesTotal": 252186,
+    "nFrames": 24,
+    "driftPct": 0.93,
+    "alphaAreaJitterPct": 0.25
+   }
+  },
+  "idle_fidget": {
+   "kind": "frames",
+   "frames": [
+    "clips/idle_fidget/f00.webp",
+    "clips/idle_fidget/f01.webp",
+    "clips/idle_fidget/f02.webp",
+    "clips/idle_fidget/f03.webp",
+    "clips/idle_fidget/f04.webp",
+    "clips/idle_fidget/f05.webp",
+    "clips/idle_fidget/f06.webp",
+    "clips/idle_fidget/f07.webp",
+    "clips/idle_fidget/f08.webp",
+    "clips/idle_fidget/f09.webp",
+    "clips/idle_fidget/f10.webp",
+    "clips/idle_fidget/f11.webp",
+    "clips/idle_fidget/f12.webp",
+    "clips/idle_fidget/f13.webp",
+    "clips/idle_fidget/f14.webp",
+    "clips/idle_fidget/f15.webp",
+    "clips/idle_fidget/f16.webp",
+    "clips/idle_fidget/f17.webp",
+    "clips/idle_fidget/f18.webp",
+    "clips/idle_fidget/f19.webp",
+    "clips/idle_fidget/f20.webp",
+    "clips/idle_fidget/f21.webp",
+    "clips/idle_fidget/f22.webp",
+    "clips/idle_fidget/f23.webp",
+    "clips/idle_fidget/f24.webp",
+    "clips/idle_fidget/f25.webp",
+    "clips/idle_fidget/f26.webp",
+    "clips/idle_fidget/f27.webp",
+    "clips/idle_fidget/f28.webp",
+    "clips/idle_fidget/f29.webp"
+   ],
+   "fps": 12,
+   "loop": false,
+   "packWidth": 512,
+   "from": {
+    "expression": "normal"
+   },
+   "suppress": [
+    "mouth",
+    "blink",
+    "breath"
+   ],
+   "interruptOnSpeech": true,
+   "enterFadeMs": 100,
+   "exitFadeMs": 160,
+   "cooldownMs": 120000,
+   "qa": {
+    "iouStart": 0.9967,
+    "iouEnd": 0.9966,
+    "faceSsimStart": 0.944,
+    "faceSsimEnd": 0.944,
+    "bytesTotal": 341996,
+    "nFrames": 30,
+    "driftPct": 8.12,
+    "alphaAreaJitterPct": 5.77
+   }
+  },
+  "idle_sigh": {
+   "kind": "frames",
+   "frames": [
+    "clips/idle_sigh/f00.webp",
+    "clips/idle_sigh/f01.webp",
+    "clips/idle_sigh/f02.webp",
+    "clips/idle_sigh/f03.webp",
+    "clips/idle_sigh/f04.webp",
+    "clips/idle_sigh/f05.webp",
+    "clips/idle_sigh/f06.webp",
+    "clips/idle_sigh/f07.webp",
+    "clips/idle_sigh/f08.webp",
+    "clips/idle_sigh/f09.webp",
+    "clips/idle_sigh/f10.webp",
+    "clips/idle_sigh/f11.webp",
+    "clips/idle_sigh/f12.webp",
+    "clips/idle_sigh/f13.webp",
+    "clips/idle_sigh/f14.webp",
+    "clips/idle_sigh/f15.webp",
+    "clips/idle_sigh/f16.webp",
+    "clips/idle_sigh/f17.webp",
+    "clips/idle_sigh/f18.webp",
+    "clips/idle_sigh/f19.webp",
+    "clips/idle_sigh/f20.webp",
+    "clips/idle_sigh/f21.webp",
+    "clips/idle_sigh/f22.webp",
+    "clips/idle_sigh/f23.webp"
+   ],
+   "fps": 12,
+   "loop": false,
+   "packWidth": 512,
+   "from": {
+    "expression": "normal"
+   },
+   "suppress": [
+    "mouth",
+    "blink",
+    "breath"
+   ],
+   "interruptOnSpeech": true,
+   "enterFadeMs": 100,
+   "exitFadeMs": 160,
+   "cooldownMs": 150000,
+   "qa": {
+    "iouStart": 0.9967,
+    "iouEnd": 0.9966,
+    "faceSsimStart": 0.9439,
+    "faceSsimEnd": 0.944,
+    "bytesTotal": 250602,
+    "nFrames": 24,
+    "driftPct": 0.21,
+    "alphaAreaJitterPct": 0.93
+   }
+  },
+  "focus_write_loop": {
+   "kind": "frames",
+   "frames": [
+    "clips/focus_write_loop/f00.webp",
+    "clips/focus_write_loop/f01.webp",
+    "clips/focus_write_loop/f02.webp",
+    "clips/focus_write_loop/f03.webp",
+    "clips/focus_write_loop/f04.webp",
+    "clips/focus_write_loop/f05.webp",
+    "clips/focus_write_loop/f06.webp",
+    "clips/focus_write_loop/f07.webp",
+    "clips/focus_write_loop/f08.webp",
+    "clips/focus_write_loop/f09.webp",
+    "clips/focus_write_loop/f10.webp",
+    "clips/focus_write_loop/f11.webp",
+    "clips/focus_write_loop/f12.webp",
+    "clips/focus_write_loop/f13.webp",
+    "clips/focus_write_loop/f14.webp",
+    "clips/focus_write_loop/f15.webp",
+    "clips/focus_write_loop/f16.webp",
+    "clips/focus_write_loop/f17.webp",
+    "clips/focus_write_loop/f18.webp",
+    "clips/focus_write_loop/f19.webp",
+    "clips/focus_write_loop/f20.webp",
+    "clips/focus_write_loop/f21.webp",
+    "clips/focus_write_loop/f22.webp",
+    "clips/focus_write_loop/f23.webp",
+    "clips/focus_write_loop/f24.webp",
+    "clips/focus_write_loop/f25.webp",
+    "clips/focus_write_loop/f26.webp",
+    "clips/focus_write_loop/f27.webp",
+    "clips/focus_write_loop/f28.webp",
+    "clips/focus_write_loop/f29.webp",
+    "clips/focus_write_loop/f30.webp",
+    "clips/focus_write_loop/f31.webp",
+    "clips/focus_write_loop/f32.webp",
+    "clips/focus_write_loop/f33.webp",
+    "clips/focus_write_loop/f34.webp",
+    "clips/focus_write_loop/f35.webp"
+   ],
+   "fps": 12,
+   "loop": true,
+   "packWidth": 512,
+   "pingpong": true,
+   "from": {
+    "expression": "normal",
+    "pose": "pose-sit"
+   },
+   "to": {
+    "expression": "normal",
+    "pose": "pose-sit"
+   },
+   "suppress": [
+    "mouth",
+    "blink",
+    "breath"
+   ],
+   "interruptOnSpeech": true,
+   "enterFadeMs": 100,
+   "exitFadeMs": 160,
+   "cooldownMs": 0,
+   "qa": {
+    "iouStart": 0.9958,
+    "iouEnd": 0.9957,
+    "faceSsimStart": 0.9626,
+    "faceSsimEnd": 0.9628,
+    "bytesTotal": 454122,
+    "nFrames": 36,
+    "driftPct": 0.0,
+    "alphaAreaJitterPct": 0.14
+   }
+  },
+  "angry_react": {
+   "kind": "frames",
+   "frames": [
+    "clips/angry_react/f00.webp",
+    "clips/angry_react/f01.webp",
+    "clips/angry_react/f02.webp",
+    "clips/angry_react/f03.webp",
+    "clips/angry_react/f04.webp",
+    "clips/angry_react/f05.webp",
+    "clips/angry_react/f06.webp",
+    "clips/angry_react/f07.webp",
+    "clips/angry_react/f08.webp",
+    "clips/angry_react/f09.webp",
+    "clips/angry_react/f10.webp",
+    "clips/angry_react/f11.webp",
+    "clips/angry_react/f12.webp",
+    "clips/angry_react/f13.webp",
+    "clips/angry_react/f14.webp",
+    "clips/angry_react/f15.webp",
+    "clips/angry_react/f16.webp",
+    "clips/angry_react/f17.webp",
+    "clips/angry_react/f18.webp",
+    "clips/angry_react/f19.webp",
+    "clips/angry_react/f20.webp",
+    "clips/angry_react/f21.webp",
+    "clips/angry_react/f22.webp",
+    "clips/angry_react/f23.webp"
+   ],
+   "fps": 12,
+   "loop": false,
+   "packWidth": 512,
+   "from": {
+    "expression": "normal"
+   },
+   "to": {
+    "expression": "annoyed"
+   },
+   "suppress": [
+    "mouth",
+    "blink",
+    "breath"
+   ],
+   "interruptOnSpeech": true,
+   "enterFadeMs": 100,
+   "exitFadeMs": 160,
+   "cooldownMs": 18000,
+   "qa": {
+    "iouStart": 0.9967,
+    "iouEnd": 0.9952,
+    "faceSsimStart": 0.9425,
+    "faceSsimEnd": 0.9326,
+    "bytesTotal": 288108,
+    "nFrames": 24,
+    "driftPct": 4.3,
+    "alphaAreaJitterPct": 3.88
+   }
+  },
+  "sad_react": {
+   "kind": "frames",
+   "frames": [
+    "clips/sad_react/f00.webp",
+    "clips/sad_react/f01.webp",
+    "clips/sad_react/f02.webp",
+    "clips/sad_react/f03.webp",
+    "clips/sad_react/f04.webp",
+    "clips/sad_react/f05.webp",
+    "clips/sad_react/f06.webp",
+    "clips/sad_react/f07.webp",
+    "clips/sad_react/f08.webp",
+    "clips/sad_react/f09.webp",
+    "clips/sad_react/f10.webp",
+    "clips/sad_react/f11.webp",
+    "clips/sad_react/f12.webp",
+    "clips/sad_react/f13.webp",
+    "clips/sad_react/f14.webp",
+    "clips/sad_react/f15.webp",
+    "clips/sad_react/f16.webp",
+    "clips/sad_react/f17.webp",
+    "clips/sad_react/f18.webp",
+    "clips/sad_react/f19.webp",
+    "clips/sad_react/f20.webp",
+    "clips/sad_react/f21.webp",
+    "clips/sad_react/f22.webp",
+    "clips/sad_react/f23.webp"
+   ],
+   "fps": 12,
+   "loop": false,
+   "packWidth": 512,
+   "from": {
+    "expression": "normal"
+   },
+   "to": {
+    "expression": "sad"
+   },
+   "suppress": [
+    "mouth",
+    "blink",
+    "breath"
+   ],
+   "interruptOnSpeech": true,
+   "enterFadeMs": 100,
+   "exitFadeMs": 160,
+   "cooldownMs": 25000,
+   "qa": {
+    "iouStart": 0.9968,
+    "iouEnd": 0.9935,
+    "faceSsimStart": 0.9438,
+    "faceSsimEnd": 0.939,
+    "bytesTotal": 286378,
+    "nFrames": 24,
+    "driftPct": 5.35,
+    "alphaAreaJitterPct": 2.77
+   }
+  },
+  "listen_tilt": {
+   "kind": "frames",
+   "frames": [
+    "clips/listen_tilt/f00.webp",
+    "clips/listen_tilt/f01.webp",
+    "clips/listen_tilt/f02.webp",
+    "clips/listen_tilt/f03.webp",
+    "clips/listen_tilt/f04.webp",
+    "clips/listen_tilt/f05.webp",
+    "clips/listen_tilt/f06.webp",
+    "clips/listen_tilt/f07.webp",
+    "clips/listen_tilt/f08.webp",
+    "clips/listen_tilt/f09.webp",
+    "clips/listen_tilt/f10.webp",
+    "clips/listen_tilt/f11.webp",
+    "clips/listen_tilt/f12.webp",
+    "clips/listen_tilt/f13.webp",
+    "clips/listen_tilt/f14.webp",
+    "clips/listen_tilt/f15.webp",
+    "clips/listen_tilt/f16.webp",
+    "clips/listen_tilt/f17.webp",
+    "clips/listen_tilt/f18.webp",
+    "clips/listen_tilt/f19.webp",
+    "clips/listen_tilt/f20.webp",
+    "clips/listen_tilt/f21.webp",
+    "clips/listen_tilt/f22.webp",
+    "clips/listen_tilt/f23.webp"
+   ],
+   "fps": 12,
+   "loop": true,
+   "packWidth": 512,
+   "pingpong": true,
+   "from": {
+    "expression": "normal"
+   },
+   "to": {
+    "expression": "normal"
+   },
+   "suppress": [
+    "mouth",
+    "blink",
+    "breath"
+   ],
+   "interruptOnSpeech": true,
+   "enterFadeMs": 100,
+   "exitFadeMs": 160,
+   "cooldownMs": 0,
+   "qa": {
+    "iouStart": 0.9967,
+    "iouEnd": 0.9966,
+    "faceSsimStart": 0.944,
+    "faceSsimEnd": 0.9439,
+    "bytesTotal": 250640,
+    "nFrames": 24,
+    "driftPct": 0.23,
+    "alphaAreaJitterPct": 0.12
+   }
+  },
+  "thinking_loop": {
+   "kind": "frames",
+   "frames": [
+    "clips/thinking_loop/f00.webp",
+    "clips/thinking_loop/f01.webp",
+    "clips/thinking_loop/f02.webp",
+    "clips/thinking_loop/f03.webp",
+    "clips/thinking_loop/f04.webp",
+    "clips/thinking_loop/f05.webp",
+    "clips/thinking_loop/f06.webp",
+    "clips/thinking_loop/f07.webp",
+    "clips/thinking_loop/f08.webp",
+    "clips/thinking_loop/f09.webp",
+    "clips/thinking_loop/f10.webp",
+    "clips/thinking_loop/f11.webp",
+    "clips/thinking_loop/f12.webp",
+    "clips/thinking_loop/f13.webp",
+    "clips/thinking_loop/f14.webp",
+    "clips/thinking_loop/f15.webp",
+    "clips/thinking_loop/f16.webp",
+    "clips/thinking_loop/f17.webp",
+    "clips/thinking_loop/f18.webp",
+    "clips/thinking_loop/f19.webp",
+    "clips/thinking_loop/f20.webp",
+    "clips/thinking_loop/f21.webp"
+   ],
+   "fps": 12,
+   "loop": true,
+   "packWidth": 512,
+   "pingpong": true,
+   "from": {
+    "expression": "sided_thinking",
+    "pose": "pose-hand-to-chin"
+   },
+   "to": {
+    "expression": "sided_thinking",
+    "pose": "pose-hand-to-chin"
+   },
+   "suppress": [
+    "mouth",
+    "blink",
+    "breath"
+   ],
+   "interruptOnSpeech": true,
+   "enterFadeMs": 100,
+   "exitFadeMs": 160,
+   "cooldownMs": 0,
+   "qa": {
+    "iouStart": 0.9958,
+    "iouEnd": 0.9958,
+    "faceSsimStart": 0.8981,
+    "faceSsimEnd": 0.8985,
+    "bytesTotal": 261216,
+    "nFrames": 22,
+    "driftPct": 0.0,
+    "alphaAreaJitterPct": 0.02
+   }
   }
  },
  "content": {
@@ -2018,6 +2551,38 @@
   "focus_enter": {
    "kind": "video",
    "src": "transition/focus_enter.webm",
+   "width": 1280,
+   "height": 720,
+   "fps": 24,
+   "durationMs": 833,
+   "frames": 20,
+   "alpha": true
+  },
+  "day_night": {
+   "kind": "video",
+   "src": "transition/day_night.webm",
+   "width": 1280,
+   "height": 720,
+   "fps": 24,
+   "durationMs": 917,
+   "frames": 22,
+   "alpha": true,
+   "swapAtMs": 450
+  },
+  "skin_switch": {
+   "kind": "video",
+   "src": "transition/skin_switch.webm",
+   "width": 1280,
+   "height": 720,
+   "fps": 24,
+   "durationMs": 792,
+   "frames": 19,
+   "alpha": true,
+   "swapAtMs": 400
+  },
+  "focus_exit": {
+   "kind": "video",
+   "src": "transition/focus_exit.webm",
    "width": 1280,
    "height": 720,
    "fps": 24,

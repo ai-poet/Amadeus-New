@@ -199,17 +199,26 @@ describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
     const xmas = normalizeSpriteManifest(christmasManifest, '/sprites/christmas');
 
     expect(Object.keys(def.clips ?? {}).sort()).toEqual([
+      'angry_react',
       'arms_crossed',
       'enter',
+      'focus_write_loop',
       'happy_react',
+      'idle_fidget',
+      'idle_glance',
+      'idle_hum',
       'idle_loop',
+      'idle_sigh',
+      'listen_tilt',
       'pet_react',
       'poke_react',
+      'sad_react',
       'shy_react',
       'sit_down',
       'stand_up',
       'stretch',
       'surprised_react',
+      'thinking_loop',
       'turn_side',
       'wake_up',
       'wave_hello',
@@ -229,7 +238,7 @@ describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
     const spritesRoot = fileURLToPath(new URL('../../../public/sprites', import.meta.url));
     const checkRes = checkManifestFile(path.join(spritesRoot, 'manifest.json'));
     expect(checkRes.ok, checkRes.errors.join('\n')).toBe(true);
-    expect(checkRes.stats.clips).toBe(15);
+    expect(checkRes.stats.clips).toBe(24);
 
     for (const [clipId, expectedFrom, expectedTo] of [
       ['wake_up', 'eyes_closed', 'normal'],

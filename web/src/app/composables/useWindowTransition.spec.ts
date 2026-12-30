@@ -108,6 +108,38 @@ describe('manifest windowTransitions 归一与 build-sprites 校验', () => {
     expect(def.windowTransitions).toEqual({
       scene_switch: SCENE_SWITCH_ENTRY,
       focus_enter: FOCUS_ENTER_ENTRY,
+      day_night: {
+        kind: 'video',
+        src: 'transition/day_night.webm',
+        width: 1280,
+        height: 720,
+        fps: 24,
+        durationMs: 917,
+        frames: 22,
+        alpha: true,
+        swapAtMs: 450,
+      },
+      skin_switch: {
+        kind: 'video',
+        src: 'transition/skin_switch.webm',
+        width: 1280,
+        height: 720,
+        fps: 24,
+        durationMs: 792,
+        frames: 19,
+        alpha: true,
+        swapAtMs: 400,
+      },
+      focus_exit: {
+        kind: 'video',
+        src: 'transition/focus_exit.webm',
+        width: 1280,
+        height: 720,
+        fps: 24,
+        durationMs: 833,
+        frames: 20,
+        alpha: true,
+      },
     });
     expect(xmas.windowTransitions).toBeUndefined();
 
@@ -117,7 +149,7 @@ describe('manifest windowTransitions 归一与 build-sprites 校验', () => {
 
     const checkRes = checkManifestFile(path.join(spritesRoot, 'manifest.json'));
     expect(checkRes.ok, checkRes.errors.join('\n')).toBe(true);
-    expect(checkRes.stats.windowTransitions).toBe(2);
+    expect(checkRes.stats.windowTransitions).toBe(5);
   });
 
   it('normalizeWindowTransitions 缺省返回 undefined，并过滤非法 kind / src / durationMs 条目', () => {
