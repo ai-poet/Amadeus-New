@@ -265,7 +265,7 @@ class VideoUsageTracker(
 
     private var dayKey: String = ""
     private var currentPackage: String = ""
-    private var lastTickMs: Long = 0L
+    private var lastTickMs: Long = Long.MIN_VALUE
     private var awaySinceMs: Long = 0L
     private var continuousMs: Long = 0L
     private var todayTotalMs: Long = 0L
@@ -350,7 +350,7 @@ class VideoUsageTracker(
             changed = true
         }
 
-        val deltaMs = if (lastTickMs > 0L && nowMs > lastTickMs) {
+        val deltaMs = if (lastTickMs != Long.MIN_VALUE && nowMs > lastTickMs) {
             // Clamp single sample delta to 120s so device sleep/clock jumps never inflate totals.
             minOf(nowMs - lastTickMs, 120_000L)
         } else {
