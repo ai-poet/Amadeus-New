@@ -17,6 +17,7 @@ import {
   triggerMobileLookOnce,
 } from './nsgo';
 import {
+  createMobileLookFrameDeduper,
   describeMobileLookOutcome,
   formatWatchDuration,
   groupSensitiveBlacklist,
@@ -324,5 +325,106 @@ describe('Android 一起刷视频 L0（UsageStats）+ L1（看看这条）前端
     const stage = read('../views/chat/StageView.vue');
     expect(stage).toContain('data-testid="stage-mobile-look-btn"');
     expect(stage).toContain('triggerAndroidStageLookOnce');
+    // C10: Monitor icon imported & desktop contextmenu isolated from Android/touch long-press.
+    expect(stage).toMatch(/\bMonitor\b[\s\S]*from 'lucide-vue-next'/);
+    expect(stage).toContain('canOpenDesktopContextMenu');
+    // C13: christmas skin strong-emotion relax pushes xmas_normal.
+    expect(stage).toContain("skin.effectiveSkin === 'christmas' ? 'xmas_normal' : 'normal'");
+  });
+
+  it('C8：runMobileLookFrameInChat 等待 !latest.pending 完整回复，不截断首句并直报 chat.error', async () => {
+    let lastAssistant: { id: string; text: string; pending?: boolean } | null = { id: 'a0', text: '旧消息', pending: false };
+    let awaitingReply = false;
+    let speaking = false;
+    const acks: Array<{ requestId: string; status: string; text?: string; message?: string }> = [];
+
+    const sendImage = vi.fn(() => {
+      awaitingReply = true;
+      // 40ms: first streaming sentence arrives while pending=true (must NOT truncate here!).
+      setTimeout(() => {
+        awaitingReply = false;
+        speaking = true;
+        lastAssistant = { id: 'a-stream', text: '第一句还在说…', pending: true };
+      }, 40);
+      // 140ms: second sentence completes & pending flips to false.
+      setTimeout(() => {
+        speaking = false;
+        lastAssistant = { id: 'a-stream', text: '第一句还在说…第二句吐槽完整结束！', pending: false };
+      }, 140);
+    });
+
+    const okOut = await runMobileLookFrameInChat(
+      { pending: true, requestId: 'mlook-stream-1', imageBase64: 'RkFLRQ==' },
+      {
+        isLoggedIn: () => true,
+        isConnected: () => true,
+        ensureSession: async () => {},
+        isSpeaking: () => speaking,
+        isAwaitingReply: () => awaitingReply,
+        abort: vi.fn(),
+        sendImage,
+        getLastAssistant: () => lastAssistant,
+        getEmotion: () => 'happy',
+        getError: () => '',
+        ack: async (a) => { acks.push(a); },
+        showPetBubble: vi.fn(async () => ({})),
+        replyTimeoutMs: 2_000,
+        pollIntervalMs: 30,
+      },
+    );
+    expect(okOut).toEqual({ ok: true, replyText: '第一句还在说…第二句吐槽完整结束！' });
+    expect(acks).toEqual([
+      { requestId: 'mlook-stream-1', status: 'accepted' },
+      { requestId: 'mlook-stream-1', status: 'reply', text: '第一句还在说…第二句吐槽完整结束！', emotion: 'happy' },
+    ]);
+
+    // Chat error fails fast without waiting full timeout.
+    acks.length = 0;
+    let chatError = '';
+    const errOut = await runMobileLookFrameInChat(
+      { pending: true, requestId: 'mlook-err-1', imageBase64: 'RkFLRQ==' },
+      {
+        isLoggedIn: () => true,
+        isConnected: () => true,
+        ensureSession: async () => {},
+        isSpeaking: () => false,
+        isAwaitingReply: () => false,
+        abort: vi.fn(),
+        sendImage: () => {
+          setTimeout(() => { chatError = '模型不支持图片输入'; }, 35);
+        },
+        getLastAssistant: () => lastAssistant,
+        getEmotion: () => 'sad',
+        getError: () => chatError,
+        ack: async (a) => { acks.push(a); },
+        showPetBubble: vi.fn(async () => ({})),
+        replyTimeoutMs: 3_000,
+        pollIntervalMs: 30,
+      },
+    );
+    expect(errOut).toEqual({ ok: false, error: '模型不支持图片输入' });
+    expect(acks[acks.length - 1]).toEqual({
+      requestId: 'mlook-err-1',
+      status: 'error',
+      message: '模型不支持图片输入',
+    });
+  });
+
+  it('C8：createMobileLookFrameDeduper 幂等去重 requestId 且 AppShell 回前台不双发互掐', () => {
+    const deduper = createMobileLookFrameDeduper(4);
+    expect(deduper.tryAcquire('req-100')).toBe(true);
+    // Same requestId replayed while in-flight is rejected.
+    expect(deduper.tryAcquire('req-100')).toBe(false);
+    deduper.markDone('req-100');
+    // Same requestId replayed after completion is still rejected.
+    expect(deduper.tryAcquire('req-100')).toBe(false);
+    // Different requestId succeeds.
+    expect(deduper.tryAcquire('req-101')).toBe(true);
+    deduper.markDone('req-101');
+
+    const shell = read('../AppShell.vue');
+    expect(shell).toContain('createMobileLookFrameDeduper');
+    expect(shell).toContain('getError: () => chat.error');
+    expect(describeMobileLookOutcome({ status: 'usage_permission_required' }).label).toBe('需先授使用情况权限');
   });
 });

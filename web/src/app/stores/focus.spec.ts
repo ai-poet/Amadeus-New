@@ -301,4 +301,51 @@ describe('E3 useAmFocusStore（番茄钟状态机、持久化与跨日重置）'
     expect(store.breakMinutes).toBe(3);
     expect(store.formattedRemaining).toBe('15:00');
   });
+
+  it('C13：hydrate 过期休息回到空闲态时保留今日专注统计同步给宿主/小组件（不抹零）', () => {
+    const syncedPayloads: Array<Record<string, unknown>> = [];
+    const origWin = (globalThis as Record<string, unknown>).window;
+    (globalThis as Record<string, unknown>).window = {
+      __AMADEUS_NATIVE__: {
+        version: 1,
+        host: 'nsgo',
+        platform: 'android',
+        call: vi.fn(async (op: string, args?: Record<string, unknown>) => {
+          if (op === 'stage.syncState' && args) syncedPayloads.push(args);
+          return { ok: true };
+        }),
+      },
+    };
+    try {
+      const store = useAmFocusStore();
+      store.start();
+      // Finish focus (25m) -> enters break (5m), recording 1 session / 25m today.
+      vi.advanceTimersByTime(DEFAULT_FOCUS_SECONDS * 1000);
+      expect(store.phase).toBe('break');
+      expect(store.sessions).toBe(1);
+
+      // Jump 10m later (break expired completely) and hydrate a fresh store instance.
+      store.stopTicker();
+      vi.setSystemTime(Date.now() + 10 * 60 * 1000);
+      resetFocusRuntimeForTests();
+      syncedPayloads.length = 0;
+      setActivePinia(createPinia());
+
+      const fresh = useAmFocusStore();
+      fresh.hydrate();
+      expect(fresh.phase).toBe('idle');
+      expect(fresh.todayFocusSeconds).toBe(DEFAULT_FOCUS_SECONDS);
+      expect(fresh.sessions).toBe(1);
+      expect(syncedPayloads.length).toBeGreaterThan(0);
+      expect(syncedPayloads[syncedPayloads.length - 1]).toMatchObject({
+        focus: false,
+        focusMinutes: 25,
+        focusSessions: 1,
+        focusPhase: 'idle',
+      });
+    } finally {
+      if (origWin === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = origWin;
+    }
+  });
 });

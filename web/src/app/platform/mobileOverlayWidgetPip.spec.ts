@@ -183,12 +183,27 @@ describe('移动端悬浮窗 + 桌面小组件 + 通话 PiP 桥接与界面', ()
     expect(sfc).toContain("onNsgoEvent<{ reason?: string; message?: string }>('pet.overlayEnded'");
   });
 
-  it('TogetherView 通话屏接入 pip.setState / pip.modeChanged 与 .tg--pip 紧凑画中画态', () => {
+  it('TogetherView 通话屏接入 pip.setState / pip.modeChanged 与 .tg--pip 紧凑画中画态，且挂断不覆盖 pipEnabled（C6）', () => {
     const sfc = read('../views/chat/TogetherView.vue');
     expect(sfc).toContain('setCallPipState');
     expect(sfc).toContain('onPipModeChanged');
     expect(sfc).toContain("data-testid=\"call-pip-btn\"");
     expect(sfc).toContain("'tg--pip': inPip");
     expect(sfc).toContain('.tg--pip .tg__hud');
+    // C6: hangup only sends { inCall: false } without overwriting enabled: false.
+    expect(sfc).toContain('{ inCall: false }');
+    expect(sfc).not.toContain('enabled: on ? getPrefs().callPip : false');
+  });
+
+  it('C5：SystemView 与 PermissionsView 监听 app.stateChange 回前台刷新悬浮窗/使用情况/权限状态，不死循环', () => {
+    const sys = read('../views/tools/SystemView.vue');
+    expect(sys).toContain('onAppStateChange');
+    expect(sys).toContain('handleReturnToForeground');
+    expect(sys).toContain('pendingAutoShowOverlay');
+    expect(sys).toContain('await getOverlayPermission()');
+
+    const perms = read('../views/auth/PermissionsView.vue');
+    expect(perms).toContain('onAppStateChange');
+    expect(perms).toContain('visibilitychange');
   });
 });

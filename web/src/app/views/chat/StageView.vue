@@ -16,6 +16,7 @@ import {
   MessageSquare,
   Mic,
   MicOff,
+  Monitor,
   Pause,
   Phone,
   Play,
@@ -50,6 +51,7 @@ import { confirmFeedback, tapFeedback, toast } from '@/app/platform/feedback';
 import { attachFieldFocusRepair, focusTextField, resolveClickTarget } from '@/app/platform/inputFocus';
 import { prepareChatImage } from '@/app/platform/image';
 import { MEDIA_UNAVAILABLE, mediaEntryDisabled, mediaInputsAvailable } from '@/app/platform/media';
+import { isIOS } from '@/app/platform/native';
 import { onBackButton } from '@/app/platform/navigation';
 import {
   captureSystemScreen,
@@ -649,7 +651,8 @@ const idleAmbient = createStageIdleAmbientController({
   isOverlayOpen: () => guestLoginOpen.value || skinPickerOpen.value || eggGallery.open.value,
   getPlace: () => scene.value.place,
   onEmotionRelax: () => {
-    stageSync.pushImmediate({ expression: 'normal' });
+    const expr = skin.effectiveSkin === 'christmas' ? 'xmas_normal' : 'normal';
+    stageSync.pushImmediate({ expression: expr });
   },
 });
 
@@ -685,7 +688,20 @@ function closeStageContextMenu() {
   stageContextMenu.value = null;
 }
 
+function canOpenDesktopContextMenu(): boolean {
+  // 移动端/触屏环境不弹桌面右键菜单，避免 Android 长按 400-500ms 触发 contextmenu
+  // 截杀 600ms 长按独处手势（C10）。
+  if (inNsgo) return isDesktop;
+  if (isIOS()) return false;
+  if (typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent)) return false;
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    if (window.matchMedia('(pointer: coarse)').matches) return false;
+  }
+  return true;
+}
+
 function openStageContextMenu(e: MouseEvent) {
+  if (!canOpenDesktopContextMenu()) return;
   cancelLonerPress();
   const menuW = 148;
   const menuH = 98;

@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { BatteryCharging, Bell, Camera, Clock, Eye, Layers, MessageSquare, Mic, RotateCw } from 'lucide-vue-next';
-import { onMounted, ref } from 'vue';
+import { onMounted, onUnmounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { AmBadge, AmButton, AmCard, AmSectionTitle, AmStatusBar, AmSwitch } from '@/app/components/am';
 import { getOemProfile } from '@/app/platform/audioBackground';
 import { toast } from '@/app/platform/feedback';
 import { getMediaDevices, MEDIA_UNAVAILABLE, microphonePermission, openMicrophone } from '@/app/platform/media';
-import { isIOS } from '@/app/platform/native';
+import { isIOS, onAppStateChange } from '@/app/platform/native';
 import {
   getOverlayPermission,
   getVideoWatchStatus,
@@ -147,87 +147,131 @@ function mapNsgoPermState(status?: string): State {
   return 'unknown';
 }
 
+let oemInitialized = false;
+let probeInFlight = false;
+
 async function probe() {
-  // Android 专属的四道闸门在 iOS / 桌面 / 非 android-host 上不存在，整项拿掉而不是显示永远的 unknown
-  if (isIOS() || (isNsgoHost() && !hasNsgoAndroidHost())) {
-    const basicOnly = new Set(['mic', 'notify', 'camera']);
-    items.value = items.value.filter((it) => basicOnly.has(it.key));
-  } else {
-    const oem = await getOemProfile();
-    const autostart = items.value.find((it) => it.key === 'autostart');
-    if (autostart) {
-      if (!oem.hasAutostartPage && !OEM_AUTOSTART_DESC[oem.vendor]) {
-        // 原生 ROM（Pixel 等）没有这道闸门，别让用户找一个不存在的开关
-        items.value = items.value.filter((it) => it.key !== 'autostart');
-      } else if (OEM_AUTOSTART_DESC[oem.vendor]) {
-        autostart.desc = OEM_AUTOSTART_DESC[oem.vendor];
-      }
-    }
-    // MIUI 独有的「后台弹出界面」：不开它 full-screen 来电永远弹不出来
-    if (oem.vendor === 'xiaomi' && !items.value.some((it) => it.key === 'popup')) {
-      items.value.push({
-        key: 'popup',
-        icon: MessageSquare,
-        label: '后台弹出界面',
-        desc: '小米独有的一道闸门。不开的话她的来电界面会被 MIUI 拦下来。',
-        viaSettings: true,
-        state: 'unknown',
-      });
-    }
-  }
-  for (const it of items.value) {
-    if (it.key === 'mic') {
-      if (isNsgoHost()) {
-        const r = await nsgoCall<{ status?: string }>('permission.status', { name: 'microphone' }).catch(() => null);
-        it.state = r ? mapNsgoPermState(r.status) : await microphonePermission();
+  if (probeInFlight) return;
+  probeInFlight = true;
+  try {
+    if (!oemInitialized) {
+      oemInitialized = true;
+      // Android 专属的四道闸门在 iOS / 桌面 / 非 android-host 上不存在，整项拿掉而不是显示永远的 unknown
+      if (isIOS() || (isNsgoHost() && !hasNsgoAndroidHost())) {
+        const basicOnly = new Set(['mic', 'notify', 'camera']);
+        items.value = items.value.filter((it) => basicOnly.has(it.key));
       } else {
-        it.state = await microphonePermission();
+        const oem = await getOemProfile();
+        const autostart = items.value.find((it) => it.key === 'autostart');
+        if (autostart) {
+          if (!oem.hasAutostartPage && !OEM_AUTOSTART_DESC[oem.vendor]) {
+            // 原生 ROM（Pixel 等）没有这道闸门，别让用户找一个不存在的开关
+            items.value = items.value.filter((it) => it.key !== 'autostart');
+          } else if (OEM_AUTOSTART_DESC[oem.vendor]) {
+            autostart.desc = OEM_AUTOSTART_DESC[oem.vendor];
+          }
+        }
+        // MIUI 独有的「后台弹出界面」：不开它 full-screen 来电永远弹不出来
+        if (oem.vendor === 'xiaomi' && !items.value.some((it) => it.key === 'popup')) {
+          items.value.push({
+            key: 'popup',
+            icon: MessageSquare,
+            label: '后台弹出界面',
+            desc: '小米独有的一道闸门。不开的话她的来电界面会被 MIUI 拦下来。',
+            viaSettings: true,
+            state: 'unknown',
+          });
+        }
       }
-    } else if (it.key === 'notify') {
-      if (isNsgoHost()) {
-        const r = await nsgoCall<{ status?: string }>('notification.permission').catch(() => null);
-        it.state = mapNsgoPermState(r?.status);
-      } else if (typeof Notification !== 'undefined') {
-        it.state =
-          Notification.permission === 'granted'
-            ? 'granted'
-            : Notification.permission === 'denied'
-              ? 'denied'
-              : 'unknown';
-      }
-    } else if (it.key === 'camera') {
-      if (isNsgoHost()) {
-        const r = await nsgoCall<{ status?: string }>('permission.status', { name: 'camera' }).catch(() => null);
-        it.state = mapNsgoPermState(r?.status);
-      } else if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
-        const p = await navigator.permissions.query({ name: 'camera' as PermissionName }).catch(() => null);
-        it.state = p?.state === 'granted' ? 'granted' : p?.state === 'denied' ? 'denied' : 'unknown';
-      }
-    } else if (it.key === 'exact-alarm' || it.key === 'fullscreen') {
-      // 这两项是可查的（AlarmPlugin.getCapabilities），进页面就该显示真实状态，
-      // 而不是让用户对着「未知」去点一遍才知道
-      const { NativeAlarm } = await import('@/app/platform/nativeAlarm');
-      const caps = await NativeAlarm.getCapabilities().catch(() => null);
-      if (caps) {
-        it.state =
-          (it.key === 'exact-alarm' ? caps.exactAlarm : caps.fullScreenIntent) ? 'granted' : 'denied';
-      }
-    } else if (it.key === 'battery') {
-      const { AudioBackground } = await import('@/app/platform/audioBackground');
-      const r = await AudioBackground.isBatteryOptimizationExempt().catch(() => null);
-      if (r) it.state = r.exempt ? 'granted' : 'denied';
-    } else if (it.key === 'overlay') {
-      const r = await getOverlayPermission().catch(() => null);
-      if (r) it.state = mapNsgoPermState(r.status);
-    } else if (it.key === 'usage-stats') {
-      const r = await getVideoWatchStatus().catch(() => null);
-      if (r) it.state = mapNsgoPermState(r.permission);
     }
-    // autostart 没有查询接口，保持 unknown —— 装作知道比诚实地不知道更糟
+    for (const it of items.value) {
+      if (it.key === 'mic') {
+        if (isNsgoHost()) {
+          const r = await nsgoCall<{ status?: string }>('permission.status', { name: 'microphone' }).catch(() => null);
+          it.state = r ? mapNsgoPermState(r.status) : await microphonePermission();
+        } else {
+          it.state = await microphonePermission();
+        }
+      } else if (it.key === 'notify') {
+        if (isNsgoHost()) {
+          const r = await nsgoCall<{ status?: string }>('notification.permission').catch(() => null);
+          it.state = mapNsgoPermState(r?.status);
+        } else if (typeof Notification !== 'undefined') {
+          it.state =
+            Notification.permission === 'granted'
+              ? 'granted'
+              : Notification.permission === 'denied'
+                ? 'denied'
+                : 'unknown';
+        }
+      } else if (it.key === 'camera') {
+        if (isNsgoHost()) {
+          const r = await nsgoCall<{ status?: string }>('permission.status', { name: 'camera' }).catch(() => null);
+          it.state = mapNsgoPermState(r?.status);
+        } else if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+          const p = await navigator.permissions.query({ name: 'camera' as PermissionName }).catch(() => null);
+          it.state = p?.state === 'granted' ? 'granted' : p?.state === 'denied' ? 'denied' : 'unknown';
+        }
+      } else if (it.key === 'exact-alarm' || it.key === 'fullscreen') {
+        // 这两项是可查的（AlarmPlugin.getCapabilities），进页面就该显示真实状态，
+        // 而不是让用户对着「未知」去点一遍才知道
+        const { NativeAlarm } = await import('@/app/platform/nativeAlarm');
+        const caps = await NativeAlarm.getCapabilities().catch(() => null);
+        if (caps) {
+          it.state =
+            (it.key === 'exact-alarm' ? caps.exactAlarm : caps.fullScreenIntent) ? 'granted' : 'denied';
+        }
+      } else if (it.key === 'battery') {
+        const { AudioBackground } = await import('@/app/platform/audioBackground');
+        const r = await AudioBackground.isBatteryOptimizationExempt().catch(() => null);
+        if (r) it.state = r.exempt ? 'granted' : 'denied';
+      } else if (it.key === 'overlay') {
+        const r = await getOverlayPermission().catch(() => null);
+        if (r) it.state = mapNsgoPermState(r.status);
+      } else if (it.key === 'usage-stats') {
+        const r = await getVideoWatchStatus().catch(() => null);
+        if (r) it.state = mapNsgoPermState(r.permission);
+      }
+      // autostart 没有查询接口，保持 unknown —— 装作知道比诚实地不知道更糟
+    }
+  } finally {
+    probeInFlight = false;
   }
 }
 
+let offAppState: (() => void) | null = null;
+function onVisibilityProbe() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+    void probe();
+  }
+}
+function onFocusProbe() {
+  void probe();
+}
+
 onMounted(probe);
+
+onMounted(() => {
+  offAppState = onAppStateChange((active) => {
+    if (active) void probe();
+  });
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityProbe);
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', onFocusProbe);
+  }
+});
+
+onUnmounted(() => {
+  offAppState?.();
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onVisibilityProbe);
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('focus', onFocusProbe);
+  }
+});
 
 async function request(it: Item) {
   busy.value = it.key;

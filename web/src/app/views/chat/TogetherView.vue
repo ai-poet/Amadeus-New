@@ -273,16 +273,17 @@ function setCallKeepAwake(on: boolean) {
   if (isNsgoHost()) void nsgoCall('keepAwake', { on }).catch(() => {});
   if (isNsgoHost()) syncStageState({ inCall: on });
   if (isNsgoHost()) {
-    void setCallPipState({
-      inCall: on,
-      enabled: on ? getPrefs().callPip : false,
-    }).catch(() => {});
+    // 挂断仅结束通话态（inCall: false），绝不覆盖用户的 callPip 偏好开关（C6）。
+    void setCallPipState(
+      on ? { inCall: true, enabled: getPrefs().callPip } : { inCall: false },
+    ).catch(() => {});
   }
 }
 
 function enterCallPip() {
   if (!isNsgoHost() || !pipSupported.value) return;
-  void setCallPipState({ inCall: true, enabled: true, enter: true }).catch(() => {});
+  // 手动点击进画中画只传 enter: true，不篡改自动画中画偏好。
+  void setCallPipState({ inCall: true, enter: true }).catch(() => {});
 }
 
 onMounted(() => {

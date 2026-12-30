@@ -16,13 +16,15 @@ import { toast } from '@/app/platform/feedback';
 import { navigateToPath, onNativeNavigate } from '@/app/platform/nsgoNavigate';
 import {
   consumePendingLookFrame,
+  isNsgoAndroid,
   isNsgoHost,
   onMobileLookFrame,
   onNsgoEvent,
   onVideoWatchThreshold,
+  setCallPipState,
   signalBridgeReady,
 } from '@/app/platform/nsgo';
-import { runMobileLookFrameInChat } from '@/app/platform/mobileVideoWatch';
+import { createMobileLookFrameDeduper, runMobileLookFrameInChat } from '@/app/platform/mobileVideoWatch';
 import {
   attachNsgoFileDropBridge,
   attachNsgoSceneSyncBridge,
@@ -276,7 +278,19 @@ onMounted(() => {
 
     // M2 L1「看看这条」：悬浮窗抓帧后若走 WebView 链路（云端模式或兜底），
     // 直接复用现有发图/防注入/TTS 通道并在回复到达后回推悬浮窗气泡。
-    const processMobileLookFrame = (frame: Parameters<typeof runMobileLookFrameInChat>[0]) => {
+    // 使用 requestId 幂等去重，保证 screen.lookFrame 重放与回前台 consumePendingLookFrame()
+    // 绝不对同一帧双发互掐（C8）。
+    const lookFrameDeduper = createMobileLookFrameDeduper();
+    const processMobileLookFrame = (
+      frame: Parameters<typeof runMobileLookFrameInChat>[0],
+      opts?: { navigateToChat?: boolean },
+    ) => {
+      if (!frame?.imageBase64) return;
+      const reqId = (frame.requestId || '').trim();
+      if (!lookFrameDeduper.tryAcquire(reqId)) return;
+      if (opts?.navigateToChat && route.name !== 'chat') {
+        void router.push({ name: 'chat' });
+      }
       void runMobileLookFrameInChat(frame, {
         isLoggedIn: () => auth.isLoggedIn,
         isConnected: () => chat.isConnected,
@@ -287,14 +301,34 @@ onMounted(() => {
         sendImage: (dataUrl, prompt) => chat.sendImage(dataUrl, prompt),
         getLastAssistant: () => chat.lastAssistant,
         getEmotion: () => chat.emotion,
+        getError: () => chat.error,
         notify: (text, kind, ms) => toast(text, kind, ms),
+      }).finally(() => {
+        lookFrameDeduper.markDone(reqId);
       });
     };
 
-    cleanups.push(onMobileLookFrame(processMobileLookFrame));
+    cleanups.push(onMobileLookFrame((frame) => processMobileLookFrame(frame)));
+
+    // 启动同步一次用户 callPip 偏好到 Android 宿主，保持 Kotlin pipEnabled 与本地偏好一致（C6）。
+    if (isNsgoAndroid()) {
+      void setCallPipState({ enabled: getPrefs().callPip }).catch(() => {});
+    }
 
     // All listeners are registered: signal Go shell to replay buffered startup events.
     void signalBridgeReady();
+
+    cleanups.push(
+      onAppStateChange((active) => {
+        if (!active) return;
+        void consumePendingLookFrame()
+          .then((pending) => {
+            if (!pending?.pending || !pending.imageBase64) return;
+            processMobileLookFrame(pending, { navigateToChat: true });
+          })
+          .catch(() => {});
+      }),
+    );
   }
 
   // E2 摄像头摸立绘：主 WebView 统一协调单路摄像头（舞台路由驱动 StageView，
@@ -323,28 +357,6 @@ onMounted(() => {
       if (active && stageBus.scene.mode === 'auto') stageBus.useAutoTime();
       if (active && auth.isLoggedIn) void skin.load();
       if (active && getPrefs().persistentNotification) void syncStandbyService(true);
-      if (active && isNsgoHost()) {
-        void consumePendingLookFrame()
-          .then((pending) => {
-            if (!pending?.pending || !pending.imageBase64) return;
-            if (route.name !== 'chat') {
-              void router.push({ name: 'chat' });
-            }
-            void runMobileLookFrameInChat(pending, {
-              isLoggedIn: () => auth.isLoggedIn,
-              isConnected: () => chat.isConnected,
-              ensureSession: () => chat.ensureSession(),
-              isSpeaking: () => chat.speaking,
-              isAwaitingReply: () => chat.awaitingReply,
-              abort: () => chat.abort(),
-              sendImage: (dataUrl, prompt) => chat.sendImage(dataUrl, prompt),
-              getLastAssistant: () => chat.lastAssistant,
-              getEmotion: () => chat.emotion,
-              notify: (text, kind, ms) => toast(text, kind, ms),
-            });
-          })
-          .catch(() => {});
-      }
       window.dispatchEvent(new CustomEvent('amadeus:appstate', { detail: { active } }));
     }),
   );

@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { setPrefs } from '@/app/platform/prefs';
 import { getStorageJson, setStorageJson } from '@/app/platform/storage';
 import type { PlayerOptions } from '@/app/services/audio/AudioPlayer';
-import { playSfx } from '@/app/services/audio/sfx';
+import { playSfx, stopSfx } from '@/app/services/audio/sfx';
 import { loadHistory } from '@/app/services/chat/localHistory';
 import { logSessionMessage, markUserPlaceholderReplaced } from '@/app/services/memory/sessionLog';
 import { renderUserPersona } from '@/app/services/userPersona';
@@ -733,6 +734,39 @@ it('历史页本地彩蛋也只显示文字，舞台仍播放原语音', () => {
   expect(playSfx).not.toHaveBeenCalled();
   chat.sendText('nullpo');
   expect(playSfx).toHaveBeenCalledOnce();
+});
+
+it('C13：nullpo 遵守 prefs.easterEggAudio / 静音 / 免打扰；非 nullpo 彩蛋遇快速 TTS 自动 stopSfx 防叠音', async () => {
+  const chat = useAmChatStore();
+  vi.mocked(playSfx).mockClear();
+
+  // 1. easterEggAudio 关闭时 nullpo 不播原声
+  setPrefs({ easterEggAudio: false });
+  try {
+    chat.sendText('nullpo');
+    expect(playSfx).not.toHaveBeenCalled();
+  } finally {
+    setPrefs({ easterEggAudio: true });
+  }
+
+  // 2. 静音时 nullpo 不播原声
+  chat.muted = true;
+  chat.sendText('nullpo');
+  expect(playSfx).not.toHaveBeenCalled();
+  chat.muted = false;
+
+  // 3. 非 nullpo 彩蛋播本地原声后，服务端快速下发 tts:start 时立即 stopSfx() 防双声叠音
+  const opened = chat.openSession('egg-sfx', []);
+  await vi.waitFor(() => expect(sockets).toHaveLength(1));
+  sockets[0].hello('egg-sfx');
+  await opened;
+
+  vi.mocked(playSfx).mockClear();
+  vi.mocked(stopSfx).mockClear();
+  chat.sendText('克莉斯缇娜');
+  expect(playSfx).toHaveBeenCalledOnce();
+  chat.onServerMessage({ type: 'tts', state: 'start' });
+  expect(stopSfx).toHaveBeenCalledOnce();
 });
 
 it('切换会话后只在第一轮注入该会话历史，之后不再重复', async () => {

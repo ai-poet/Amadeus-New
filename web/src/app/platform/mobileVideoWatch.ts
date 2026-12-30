@@ -134,6 +134,12 @@ export function describeMobileLookOutcome(
         label: '敏感页面已拦截',
         detail: res.message || '这个页面不方便看哦（已触发隐私黑名单，未截屏也未发送任何画面）',
       };
+    case 'usage_permission_required':
+      return {
+        tone: 'amber',
+        label: '需先授使用情况权限',
+        detail: res.message || '请先授予「使用情况访问权限」，启用隐私黑名单保护后再使用「看看这条」',
+      };
     case 'black_screen':
       return {
         tone: 'amber',
@@ -187,8 +193,9 @@ export interface MobileLookChatRunnerDeps {
   isAwaitingReply: () => boolean;
   abort: () => void;
   sendImage: (dataUrl: string, prompt: string) => void;
-  getLastAssistant: () => { id?: string; text?: string } | null | undefined;
+  getLastAssistant: () => { id?: string; text?: string; pending?: boolean } | null | undefined;
   getEmotion: () => string;
+  getError?: () => string;
   ack?: (ack: NsgoMobileLookAck) => Promise<unknown>;
   showPetBubble?: (text: string, opts?: { emotion?: string; durationMs?: number }) => Promise<unknown>;
   notify?: (text: string, kind: 'info' | 'success' | 'error', ms?: number) => void;
@@ -196,12 +203,65 @@ export interface MobileLookChatRunnerDeps {
   pollIntervalMs?: number;
 }
 
+export interface MobileLookFrameDeduper {
+  tryAcquire: (requestId?: string | null) => boolean;
+  markDone: (requestId?: string | null) => void;
+  hasHandled: (requestId?: string | null) => boolean;
+  clear: () => void;
+}
+
+/**
+ * Deduplicates L1 `screen.lookFrame` replay and foreground `consumePendingLookFrame()`
+ * by `requestId` so the same captured frame can never be sent twice or self-abort (C8).
+ */
+export function createMobileLookFrameDeduper(maxEntries = 64): MobileLookFrameDeduper {
+  const inFlight = new Set<string>();
+  const completed: string[] = [];
+  const completedSet = new Set<string>();
+
+  const norm = (id?: string | null) => (id || '').trim();
+
+  return {
+    tryAcquire(requestId?: string | null): boolean {
+      const id = norm(requestId);
+      if (!id) return true;
+      if (inFlight.has(id) || completedSet.has(id)) return false;
+      inFlight.add(id);
+      return true;
+    },
+    markDone(requestId?: string | null): void {
+      const id = norm(requestId);
+      if (!id) return;
+      inFlight.delete(id);
+      if (!completedSet.has(id)) {
+        completedSet.add(id);
+        completed.push(id);
+        while (completed.length > maxEntries) {
+          const evicted = completed.shift();
+          if (evicted) completedSet.delete(evicted);
+        }
+      }
+    },
+    hasHandled(requestId?: string | null): boolean {
+      const id = norm(requestId);
+      if (!id) return false;
+      return inFlight.has(id) || completedSet.has(id);
+    },
+    clear(): void {
+      inFlight.clear();
+      completed.length = 0;
+      completedSet.clear();
+    },
+  };
+}
+
 /**
  * Handles an L1 captured frame pushed from Go (`screen.lookFrame` or `consumePendingLookFrame`):
  *   1. Acknowledges receipt to Go immediately (`accepted`).
  *   2. Ensures chat session is connected (with one automatic reconnect retry).
  *   3. Enforces the E5 anti-prompt-injection notice before calling `chat.sendImage`.
- *   4. Waits for Kurisu's reply and forwards it back to the overlay bubble + Go status.
+ *   4. Waits for Kurisu's complete reply (`!latest.pending`) or chat error and forwards
+ *      the final result back to the overlay bubble + Go status.
  */
 export async function runMobileLookFrameInChat(
   frame: NsgoPendingLookFrame,
@@ -253,6 +313,7 @@ export async function runMobileLookFrameInChat(
     : `${SCREEN_PLAY_UNTRUSTED_NOTICE}${rawPrompt || '（看看这条视频画面，用简短自然的口吻吐槽一句吧）'}`;
 
   const baselineId = deps.getLastAssistant()?.id ?? '';
+  const baselineError = (deps.getError?.() || '').trim();
   if (deps.isSpeaking() || deps.isAwaitingReply()) {
     deps.abort();
   }
@@ -260,13 +321,19 @@ export async function runMobileLookFrameInChat(
 
   const timeoutMs = Math.max(1_000, deps.replyTimeoutMs ?? 18_000);
   const pollMs = Math.max(50, deps.pollIntervalMs ?? 200);
-  const deadline = Date.now() + timeoutMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs;
 
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, pollMs));
     const latest = deps.getLastAssistant();
+    const isNewAssistant = Boolean(latest?.id && latest.id !== baselineId);
     const text = (latest?.text || '').trim();
-    if (latest?.id && latest.id !== baselineId && text) {
+    const isPending = latest?.pending === true;
+
+    // Wait until streaming finishes (!latest.pending) so multi-sentence cloud replies
+    // are never truncated on the first sentence (C8).
+    if (isNewAssistant && text && !isPending) {
       const emotion = deps.getEmotion() || 'happy';
       if (reqId) {
         await ack({ requestId: reqId, status: 'reply', text, emotion }).catch(() => {});
@@ -274,9 +341,37 @@ export async function runMobileLookFrameInChat(
       await bubble(text, { emotion, durationMs: 10_000 }).catch(() => {});
       return { ok: true, replyText: text };
     }
-    if (!deps.isAwaitingReply() && !deps.isSpeaking() && Date.now() > deadline - timeoutMs + 2_000) {
+
+    const chatErr = (deps.getError?.() || '').trim();
+    if (chatErr && chatErr !== baselineError && !isPending) {
+      if (reqId) {
+        await ack({ requestId: reqId, status: 'error', message: chatErr }).catch(() => {});
+      }
+      return { ok: false, error: chatErr };
+    }
+
+    if (!deps.isAwaitingReply() && !deps.isSpeaking() && !isPending && Date.now() - startedAt > 2_000) {
       break;
     }
+  }
+
+  // Fallback on deadline/early settle: prefer any fresh error, or finalize partial text if present.
+  const finalErr = (deps.getError?.() || '').trim();
+  if (finalErr && finalErr !== baselineError) {
+    if (reqId) {
+      await ack({ requestId: reqId, status: 'error', message: finalErr }).catch(() => {});
+    }
+    return { ok: false, error: finalErr };
+  }
+  const latestAfter = deps.getLastAssistant();
+  const partialText = (latestAfter?.text || '').trim();
+  if (latestAfter?.id && latestAfter.id !== baselineId && partialText) {
+    const emotion = deps.getEmotion() || 'happy';
+    if (reqId) {
+      await ack({ requestId: reqId, status: 'reply', text: partialText, emotion }).catch(() => {});
+    }
+    await bubble(partialText, { emotion, durationMs: 10_000 }).catch(() => {});
+    return { ok: true, replyText: partialText };
   }
 
   const timeoutMsg = '等待模型点评超时，可回到对话页查看回复';

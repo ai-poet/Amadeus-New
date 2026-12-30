@@ -14,6 +14,7 @@ import {
   AmSwitch,
 } from '@/app/components/am';
 import { toast } from '@/app/platform/feedback';
+import { onAppStateChange } from '@/app/platform/native';
 import {
   captureSystemScreen,
   controlDesktopPet,
@@ -455,6 +456,8 @@ async function triggerMobileLookFromSettings() {
       toast(res.commentary ? `红莉栖：${res.commentary}` : '红莉栖已完成本条画面点评', 'success', 5000);
     } else if (res.status === 'blocked_sensitive') {
       toast(res.message || '这个页面不方便看哦', 'info', 4200);
+    } else if (res.status === 'usage_permission_required') {
+      toast(res.message || '请先授予「使用情况访问权限」以启用隐私黑名单保护', 'info', 4600);
     } else if (res.status === 'cancelled') {
       toast('已取消本次屏幕共享授权', 'info', 2800);
     } else if (res.status === 'pending_foreground') {
@@ -498,6 +501,8 @@ const mobileOverlaySupported = computed(() => {
   return isAndroid;
 });
 
+const pendingAutoShowOverlay = ref(false);
+
 async function openMobileOverlayPermission() {
   if (!supported) return;
   try {
@@ -519,10 +524,17 @@ async function updateMobileOverlay(patch: {
 }) {
   if (isDesktop || petSaving.value) return;
   if (patch.action === 'show' && !mobileOverlayPermGranted.value) {
-    toast('请先授予「悬浮窗 / 显示在其他应用上层」权限', 'info', 4000);
-    await openMobileOverlayPermission();
-    return;
+    // Re-check live permission before bouncing to Settings so returning after grant never loops (C5).
+    const livePerm = await getOverlayPermission().catch(() => null);
+    if (livePerm) overlayPerm.value = livePerm;
+    if (!mobileOverlayPermGranted.value) {
+      pendingAutoShowOverlay.value = true;
+      toast('请先授予「悬浮窗 / 显示在其他应用上层」权限', 'info', 4000);
+      await openMobileOverlayPermission();
+      return;
+    }
   }
+  pendingAutoShowOverlay.value = false;
   petSaving.value = true;
   try {
     petStatus.value = await controlDesktopPet({
@@ -914,9 +926,39 @@ let offOverlayEnd: (() => void) | null = null;
 let offVideoWatch: (() => void) | null = null;
 let offLookResult: (() => void) | null = null;
 let offProjEnded: (() => void) | null = null;
+let offAppState: (() => void) | null = null;
+let foregroundRefreshing = false;
 // The shell pushes system.capabilities as a content-free invalidation signal
 // (the snapshot itself is re-fetched over HTTP); coalesce bursts.
 let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function handleReturnToForeground() {
+  if (unmounted || !supported || foregroundRefreshing) return;
+  foregroundRefreshing = true;
+  try {
+    await load();
+    // If user came back after being sent to Android overlay settings, auto-open overlay once granted.
+    if (pendingAutoShowOverlay.value && !unmounted) {
+      pendingAutoShowOverlay.value = false;
+      if (mobileOverlayPermGranted.value && !petStatus.value?.visible) {
+        await updateMobileOverlay({ action: 'show' });
+      }
+    }
+  } finally {
+    foregroundRefreshing = false;
+  }
+}
+
+function onVisibilityReturn() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+    void handleReturnToForeground();
+  }
+}
+
+function onWindowFocusReturn() {
+  void handleReturnToForeground();
+}
+
 onMounted(() => {
   offCaps = onNsgoEvent('system.capabilities', () => {
     if (unmounted || reloadTimer !== null) return;
@@ -946,6 +988,15 @@ onMounted(() => {
       mobileScreenStatus.value = { ...mobileScreenStatus.value, sessionActive: false, sessionExpiresAt: '' };
     }
   });
+  offAppState = onAppStateChange((active) => {
+    if (active && !unmounted) void handleReturnToForeground();
+  });
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityReturn);
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', onWindowFocusReturn);
+  }
   void load();
 });
 
@@ -960,6 +1011,13 @@ onUnmounted(() => {
   offVideoWatch?.();
   offLookResult?.();
   offProjEnded?.();
+  offAppState?.();
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onVisibilityReturn);
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('focus', onWindowFocusReturn);
+  }
 });
 </script>
 

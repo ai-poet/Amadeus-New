@@ -28,7 +28,7 @@ import {
 import { buildImagePayload } from '@/app/services/chat/imagePayload';
 import { appendHistory, buildHistoryContext, clearHistory, dropLastAssistant, loadHistory } from '@/app/services/chat/localHistory';
 import { planRegenerate } from '@/app/services/chat/regenerate';
-import { isNullpo, triggerChatEasterEgg, triggerNullpo } from '@/app/services/easterEgg';
+import { isNullpo, shouldPlayEasterEggAudio, triggerChatEasterEgg, triggerNullpo } from '@/app/services/easterEgg';
 import { toast } from '@/app/platform/feedback';
 import { getCachedClientLocation, requestClientLocation } from '@/app/services/geo';
 import { renderMemory } from '@/app/services/memory/localMemory';
@@ -213,6 +213,8 @@ let lastTtsSentence = '';
 let lastTtsSentenceCompleted = false;
 /** text-only 等待纯文字回复；discard 只屏蔽额度提示或收尾后的残余音频。 */
 let suppressAudioForTurn: false | 'text-only' | 'discard' = false;
+/** 非 nullpo 聊天彩蛋刚播了本地原声，服务端 TTS <2s 到达时立即 stopSfx() 防双声叠音（C13）。 */
+let activeEasterEggSfx = false;
 
 function resetTtsDedup(): void {
   lastTtsSentence = '';
@@ -1025,6 +1027,10 @@ export const useAmChatStore = defineStore('am-chat', {
           // 审查回复、打断后的残余、纯文字轮与额度提示的音频帧直接丢弃。
           // 必须挡住 —— 否则下面那句 speaking = true 会把状态一次次顶回去
           if (this.reviewing || this.aborted || suppressAudioForTurn) return;
+          if (activeEasterEggSfx) {
+            activeEasterEggSfx = false;
+            stopSfx();
+          }
           cancelScheduledReview();
           // 口型闸门不能只信 tts:start：它漏发/晚于首批音频帧时，
           // 音频照播、level 却被 speaking=false 拦死，嘴永远不动。
@@ -1125,6 +1131,10 @@ export const useAmChatStore = defineStore('am-chat', {
             cancelScheduledReview();
             // 旧服务端可能忽略 suppress_tts，不能让它在首句前重新打开本轮播放。
             if (suppressAudioForTurn === 'text-only' && (this.awaitingReply || this.messages.some((m) => m.role === 'assistant' && m.pending))) break;
+            if (activeEasterEggSfx) {
+              activeEasterEggSfx = false;
+              stopSfx();
+            }
             suppressAudioForTurn = false;
             resetTtsDedup();
             resetPlaybackFallback();
@@ -1631,7 +1641,7 @@ export const useAmChatStore = defineStore('am-chat', {
       if (!trimmed) return;
 
       // nullpo 彩蛋：纯本地应答（不走 LLM、零费用、断网也能玩），
-      // 所以放在连接检查之前
+      // 所以放在连接检查之前；音频播放同样遵守静音/免打扰/prefs.easterEggAudio（C13）
       if (isNullpo(trimmed)) {
         this.pushMessage({
           id: nextId('u'),
@@ -1640,7 +1650,14 @@ export const useAmChatStore = defineStore('am-chat', {
           at: this.nextTimestamp(),
           ...(this.sessionId ? { sessionId: this.sessionId } : {}),
         });
-        const line = triggerNullpo(!options?.suppressTts);
+        const allowNullpoAudio = shouldPlayEasterEggAudio({
+          muted: this.muted,
+          suppressTts: options?.suppressTts,
+          speaking: this.speaking,
+          recording: this.recording,
+          enabled: getPrefs().easterEggAudio,
+        });
+        const line = triggerNullpo(allowNullpoAudio);
         this.pushMessage({
           id: nextId('a-egg'),
           role: 'assistant',
@@ -1662,6 +1679,9 @@ export const useAmChatStore = defineStore('am-chat', {
         recording: this.recording,
         enabled: getPrefs().easterEggAudio,
       });
+      if (eggHit?.audioPlayed) {
+        activeEasterEggSfx = true;
+      }
       if (eggHit?.newlyUnlocked) {
         toast(`解锁 S;G 彩蛋：${eggHit.entry.title}`, 'success', 3200);
       }

@@ -485,11 +485,11 @@ export const useAmFocusStore = defineStore('am-focus', {
         }
       }
 
-      // 休息或整轮均已过去：回到空闲态，不突兀重开
+      // 休息或整轮均已过去：回到空闲态，不突兀重开；保留今日专注统计同步给宿主/小组件（C13）
       this.resetToIdleFields();
       this.hydrated = true;
       this.persistState();
-      pushFocusDnd(false);
+      this.syncStageFocus();
     },
 
     resetToIdleFields(): void {
