@@ -27,31 +27,7 @@ const (
 	// rapid bridge bursts cannot spam TriggerGesture.
 	petHandCooldown    = 1600 * time.Millisecond
 	petHandDotDuration = 650 * time.Millisecond
-
-	petControlBubbleDefaultDuration = 5 * time.Second
-	petControlBubbleMinDuration     = 1500 * time.Millisecond
-	petControlBubbleMaxDuration     = 15 * time.Second
 )
-
-func resolvePetBubbleDuration(durationMs, duration *int) time.Duration {
-	ms := 0
-	if durationMs != nil && *durationMs > 0 {
-		ms = *durationMs
-	} else if duration != nil && *duration > 0 {
-		ms = *duration
-	}
-	if ms <= 0 {
-		return petControlBubbleDefaultDuration
-	}
-	d := time.Duration(ms) * time.Millisecond
-	if d < petControlBubbleMinDuration {
-		return petControlBubbleMinDuration
-	}
-	if d > petControlBubbleMaxDuration {
-		return petControlBubbleMaxDuration
-	}
-	return d
-}
 
 type petHandDot struct {
 	Visible bool

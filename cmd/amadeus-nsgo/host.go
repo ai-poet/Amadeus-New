@@ -131,6 +131,8 @@ type scopeOps struct {
 	permissionStatus              func(p core.Permission, done func(core.PermissionStatus))
 	requestPermission             func(p core.Permission, done func(core.PermissionStatus))
 	openPermissionSettings        func(p core.Permission, done func(bool))
+	overlayPermission             func(done func(core.OverlayPermission))
+	requestOverlayPermission      func(done func(core.OverlayPermission))
 	openURL                       func(u string, done func(bool))
 	readClipboard                 func(done func(string))
 	setClipboard                  func(text string) error
@@ -203,6 +205,12 @@ func opsFromScopeFor(cx *core.Scope, scopeHost *ScopeHost, trayVisible func() bo
 		},
 		openPermissionSettings: func(p core.Permission, done func(bool)) {
 			cx.OpenPermissionSettings(p, done)
+		},
+		overlayPermission: func(done func(core.OverlayPermission)) {
+			mobile.OverlayPermission(cx, done)
+		},
+		requestOverlayPermission: func(done func(core.OverlayPermission)) {
+			mobile.RequestOverlayPermission(cx, done)
 		},
 		openURL: func(u string, done func(bool)) {
 			cx.OpenURL(u, done)
@@ -364,6 +372,7 @@ type ScopeHost struct {
 	petControlFn func(host.PetControlRequest) (host.PetStatus, error)
 	petHandFn    func(host.PetHandRequest) (host.PetHandResult, error)
 	hotKeyFn     func(host.HotKeyUpdateRequest) ([]host.HotKeyCap, error)
+	widgetCtrl   *mobileWidgetController
 }
 
 var (
@@ -376,6 +385,9 @@ var (
 	_ host.PetControlBackend  = (*ScopeHost)(nil)
 	_ host.PetHandBackend     = (*ScopeHost)(nil)
 	_ host.HotKeyBackend      = (*ScopeHost)(nil)
+	_ host.OverlayBackend     = (*ScopeHost)(nil)
+	_ host.WidgetBackend      = (*ScopeHost)(nil)
+	_ host.PipBackend         = (*ScopeHost)(nil)
 )
 
 func newScopeHost(capsFn func() host.CapabilitiesSnapshot) *ScopeHost {
@@ -450,6 +462,12 @@ func (h *ScopeHost) SetPetHandHandler(fn func(host.PetHandRequest) (host.PetHand
 func (h *ScopeHost) SetHotKeyController(fn func(host.HotKeyUpdateRequest) ([]host.HotKeyCap, error)) {
 	h.mu.Lock()
 	h.hotKeyFn = fn
+	h.mu.Unlock()
+}
+
+func (h *ScopeHost) SetWidgetController(ctrl *mobileWidgetController) {
+	h.mu.Lock()
+	h.widgetCtrl = ctrl
 	h.mu.Unlock()
 }
 
@@ -689,6 +707,14 @@ func (h *ScopeHost) PermissionStatus(name string) (string, error) {
 	if name == "notifications" {
 		return h.NotificationPermission()
 	}
+	if name == "overlay" {
+		res, err := h.OverlayPermission()
+		if err != nil {
+			return "unknown", err
+		}
+		h.setCachedPerm("overlay", res.Status)
+		return res.Status, nil
+	}
 	perm, ok := mapPermissionName(name)
 	if !ok {
 		return "unknown", fmt.Errorf("unknown permission: %s", name)
@@ -719,6 +745,14 @@ func (h *ScopeHost) RequestPermission(name string) (string, error) {
 	if name == "notifications" {
 		return h.RequestNotificationPermission()
 	}
+	if name == "overlay" {
+		res, err := h.RequestOverlayPermission()
+		if err != nil {
+			return "unknown", err
+		}
+		h.setCachedPerm("overlay", res.Status)
+		return res.Status, nil
+	}
 	perm, ok := mapPermissionName(name)
 	if !ok {
 		return "unknown", fmt.Errorf("unknown permission: %s", name)
@@ -746,6 +780,9 @@ func (h *ScopeHost) RequestPermission(name string) (string, error) {
 }
 
 func (h *ScopeHost) OpenPermissionSettings(name string) (bool, error) {
+	if name == "overlay" {
+		return h.OpenOverlaySettings(false)
+	}
 	perm, ok := mapPermissionName(name)
 	if !ok {
 		return false, fmt.Errorf("unknown permission: %s", name)
@@ -1588,6 +1625,208 @@ func (h *ScopeHost) AudioBgOpenBackgroundPopupSettings() error {
 	return h.callAndroidHost("audioBg.openPopupSettings", nil, nil)
 }
 
+// --- OverlayBackend ---
+
+func (h *ScopeHost) OverlayPermission() (host.OverlayPermissionResult, error) {
+	ops, err := h.getOps()
+	if err == nil && ops.overlayPermission != nil {
+		ch := make(chan core.OverlayPermission, 1)
+		if ops.post(func() {
+			ops.overlayPermission(func(p core.OverlayPermission) { ch <- p })
+		}) {
+			select {
+			case p := <-ch:
+				st := mapOverlayPermissionString(p)
+				h.setCachedPerm("overlay", st)
+				return host.OverlayPermissionResult{
+					Status:    st,
+					Supported: p != core.OverlayUnavailable,
+				}, nil
+			case <-time.After(h.timeout):
+			}
+		}
+	}
+	if h.HasAndroidHost() {
+		var out struct {
+			Status    string `json:"status"`
+			Supported bool   `json:"supported"`
+		}
+		if err := h.callAndroidHost("overlay.permission", nil, &out); err == nil && out.Status != "" {
+			h.setCachedPerm("overlay", out.Status)
+			return host.OverlayPermissionResult{Status: out.Status, Supported: out.Supported}, nil
+		}
+	}
+	return host.OverlayPermissionResult{Status: "unavailable", Supported: false}, nil
+}
+
+func (h *ScopeHost) RequestOverlayPermission() (host.OverlayPermissionResult, error) {
+	if h.HasAndroidHost() {
+		cur, _ := h.OverlayPermission()
+		if cur.Status == "granted" {
+			return host.OverlayPermissionResult{Status: "granted", Supported: true, Opened: false}, nil
+		}
+		opened, err := h.OpenOverlaySettings(false)
+		if err == nil && opened {
+			after, _ := h.OverlayPermission()
+			return host.OverlayPermissionResult{
+				Status:    after.Status,
+				Supported: true,
+				Opened:    true,
+			}, nil
+		}
+	}
+	ops, err := h.getOps()
+	if err != nil {
+		return host.OverlayPermissionResult{Status: "unavailable", Supported: false}, err
+	}
+	if ops.requestOverlayPermission == nil {
+		return host.OverlayPermissionResult{Status: "unavailable", Supported: false}, nil
+	}
+	ch := make(chan core.OverlayPermission, 1)
+	if !ops.post(func() {
+		ops.requestOverlayPermission(func(p core.OverlayPermission) { ch <- p })
+	}) {
+		return host.OverlayPermissionResult{Status: "unavailable", Supported: false}, errors.New("host scope disposed")
+	}
+	select {
+	case p := <-ch:
+		st := mapOverlayPermissionString(p)
+		h.setCachedPerm("overlay", st)
+		return host.OverlayPermissionResult{
+			Status:    st,
+			Supported: p != core.OverlayUnavailable,
+			Opened:    p != core.OverlayUnavailable,
+		}, nil
+	case <-time.After(interactiveCallTimeout):
+		return host.OverlayPermissionResult{Status: "denied", Supported: true, Opened: true}, nil
+	}
+}
+
+func (h *ScopeHost) OpenOverlaySettings(preferSystem bool) (bool, error) {
+	if h.HasAndroidHost() {
+		var out struct {
+			Opened bool `json:"opened"`
+		}
+		if err := h.callAndroidHost("overlay.openSettings", map[string]any{"preferSystem": preferSystem}, &out); err == nil {
+			return out.Opened, nil
+		}
+	}
+	res, err := h.RequestOverlayPermission()
+	if err != nil {
+		return false, err
+	}
+	return res.Opened || res.Status == "granted", nil
+}
+
+// --- WidgetBackend ---
+
+func (h *ScopeHost) CanPinAndroidWidget(kind string) bool {
+	if !h.HasAndroidHost() {
+		return false
+	}
+	var out struct {
+		Supported bool `json:"supported"`
+	}
+	if err := h.callAndroidHost("widget.canPin", map[string]any{"kind": kind}, &out); err != nil {
+		return false
+	}
+	return out.Supported
+}
+
+func (h *ScopeHost) PinAndroidWidget(kind string) (host.WidgetPinResult, error) {
+	if strings.TrimSpace(kind) == "" {
+		kind = amadeusWidgetKind
+	}
+	if !h.HasAndroidHost() {
+		return host.WidgetPinResult{
+			Supported: false,
+			Requested: false,
+			Kind:      kind,
+			Reason:    "当前环境不支持一键添加桌面小组件，请在手机桌面长按空白处手动添加 Amadeus 小组件",
+		}, nil
+	}
+	var out host.WidgetPinResult
+	if err := h.callAndroidHost("widget.pin", map[string]any{"kind": kind}, &out); err != nil {
+		return host.WidgetPinResult{Supported: false, Requested: false, Kind: kind, Reason: err.Error()}, nil
+	}
+	if out.Kind == "" {
+		out.Kind = kind
+	}
+	return out, nil
+}
+
+func (h *ScopeHost) WidgetStatus() (host.WidgetStatusResult, error) {
+	h.mu.RLock()
+	ctrl := h.widgetCtrl
+	h.mu.RUnlock()
+	if ctrl == nil {
+		return host.WidgetStatusResult{
+			Available: false,
+			CanPin:    h.CanPinAndroidWidget(amadeusWidgetKind),
+			Kind:      amadeusWidgetKind,
+		}, nil
+	}
+	return ctrl.Status(), nil
+}
+
+func (h *ScopeHost) RefreshWidget() (host.WidgetRefreshResult, error) {
+	h.mu.RLock()
+	ctrl := h.widgetCtrl
+	h.mu.RUnlock()
+	if ctrl == nil {
+		return host.WidgetRefreshResult{
+			OK:      true,
+			Updated: false,
+			Kind:    amadeusWidgetKind,
+			Reason:  "当前平台不支持桌面小组件",
+		}, nil
+	}
+	return ctrl.RefreshNow(), nil
+}
+
+func (h *ScopeHost) PinWidget(kind string) (host.WidgetPinResult, error) {
+	h.mu.RLock()
+	ctrl := h.widgetCtrl
+	h.mu.RUnlock()
+	if ctrl != nil {
+		return ctrl.Pin(kind)
+	}
+	return h.PinAndroidWidget(kind)
+}
+
+// --- PipBackend ---
+
+func (h *ScopeHost) PipStatus() (host.PipStatusResult, error) {
+	if !h.HasAndroidHost() {
+		return host.PipStatusResult{OK: true, Supported: false}, nil
+	}
+	var out host.PipStatusResult
+	if err := h.callAndroidHost("pip.status", nil, &out); err != nil {
+		return host.PipStatusResult{OK: false, Supported: false}, err
+	}
+	out.OK = true
+	return out, nil
+}
+
+func (h *ScopeHost) SetPipState(req host.PipStateRequest) (host.PipStatusResult, error) {
+	if !h.HasAndroidHost() {
+		return host.PipStatusResult{OK: true, Supported: false}, nil
+	}
+	payload := map[string]any{"enter": req.Enter}
+	if req.InCall != nil {
+		payload["inCall"] = *req.InCall
+	}
+	if req.Enabled != nil {
+		payload["enabled"] = *req.Enabled
+	}
+	var out host.PipStatusResult
+	if err := h.callAndroidHost("pip.setState", payload, &out); err != nil {
+		return host.PipStatusResult{OK: false, Supported: false}, err
+	}
+	out.OK = true
+	return out, nil
+}
+
 func (h *ScopeHost) ScreenCaptureSupported() bool {
 	if h == nil {
 		return false
@@ -1933,6 +2172,7 @@ type shellSystemHost struct {
 	configProblem string
 
 	petStatusFn    func() *host.PetCap
+	widgetStatusFn func() *host.WidgetCap
 	hotkeysFn      func() []host.HotKeyCap
 	screenCapFn    func(platformName, screenPerm string) screenCaptureCapability
 	petBubbleState  func() petBubbleRuntimeStatus
@@ -2017,6 +2257,19 @@ func (s *shellSystemHost) Capabilities() host.CapabilitiesSnapshot {
 	}
 	if s.petStatusFn != nil {
 		snap.Capabilities.Pet = s.petStatusFn()
+	}
+	if s.widgetStatusFn != nil {
+		snap.Capabilities.Widget = s.widgetStatusFn()
+	}
+	if s.scopeHost != nil && s.scopeHost.HasAndroidHost() {
+		if ps, err := s.scopeHost.PipStatus(); err == nil {
+			snap.Capabilities.Pip = &host.PipCap{
+				Supported: ps.Supported,
+				Enabled:   ps.Enabled,
+				InCall:    ps.InCall,
+				Active:    ps.Active,
+			}
+		}
 	}
 	if s.hotkeysFn != nil {
 		snap.Capabilities.HotKeys = s.hotkeysFn()

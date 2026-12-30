@@ -22,7 +22,10 @@ type StageSnapshot struct {
 	Recording     bool      `json:"recording"`
 	InCall        bool      `json:"inCall"`
 	Focus         bool      `json:"focus"`
-	MouthLevel    float32   `json:"mouthLevel"`  // 0.0 ~ 1.0
+	FocusMinutes  int       `json:"focusMinutes,omitempty"`
+	FocusSessions int       `json:"focusSessions,omitempty"`
+	FocusPhase    string    `json:"focusPhase,omitempty"` // "idle" | "focus" | "break" | "paused"
+	MouthLevel    float32   `json:"mouthLevel"`           // 0.0 ~ 1.0
 	Subtitle      string    `json:"subtitle"`    // current spoken line for pet bubble
 	SubtitleAt    time.Time `json:"subtitleAt"`
 	ReminderText  string    `json:"reminderText"`
@@ -40,14 +43,21 @@ func (s StageSnapshot) IsBusyForProactive() bool {
 	return s.Speaking || s.Recording || s.InCall || s.Focus
 }
 
+type stageListenerEntry struct {
+	id uint64
+	fn func(StageSnapshot)
+}
+
 // StageStateHub holds a cross-window reactive NSGo Signal alongside a
 // concurrency-safe mirror so background goroutines can publish updates cleanly.
 type StageStateHub struct {
 	cx  *core.Scope
 	sig *core.Signal[StageSnapshot]
 
-	mu   sync.RWMutex
-	snap StageSnapshot
+	mu         sync.RWMutex
+	snap       StageSnapshot
+	nextListID uint64
+	listeners  []stageListenerEntry
 }
 
 func newStageStateHub(cx *core.Scope) *StageStateHub {
@@ -87,16 +97,49 @@ func (h *StageStateHub) Snapshot() StageSnapshot {
 	return h.snap
 }
 
-func (h *StageStateHub) publishLocked() {
-	next := h.snap
-	if h.sig == nil || h.cx == nil || h.cx.Disposed() {
-		return
+// AddListener registers a callback invoked after every state update on the hub.
+// Returns an unsubscribe function.
+func (h *StageStateHub) AddListener(fn func(StageSnapshot)) func() {
+	if h == nil || fn == nil {
+		return func() {}
 	}
-	h.cx.Post(func() {
-		if !h.cx.Disposed() {
-			h.sig.Set(next)
+	h.mu.Lock()
+	h.nextListID++
+	id := h.nextListID
+	h.listeners = append(h.listeners, stageListenerEntry{id: id, fn: fn})
+	h.mu.Unlock()
+	return func() {
+		h.mu.Lock()
+		for i, e := range h.listeners {
+			if e.id == id {
+				h.listeners = append(h.listeners[:i], h.listeners[i+1:]...)
+				break
+			}
 		}
-	})
+		h.mu.Unlock()
+	}
+}
+
+func (h *StageStateHub) publishAndNotify(next StageSnapshot, listeners []stageListenerEntry) {
+	if h.sig != nil && h.cx != nil && !h.cx.Disposed() {
+		h.cx.Post(func() {
+			if !h.cx.Disposed() {
+				h.sig.Set(next)
+			}
+		})
+	}
+	for _, l := range listeners {
+		l.fn(next)
+	}
+}
+
+func (h *StageStateHub) snapshotListenersLocked() []stageListenerEntry {
+	if len(h.listeners) == 0 {
+		return nil
+	}
+	out := make([]stageListenerEntry, len(h.listeners))
+	copy(out, h.listeners)
+	return out
 }
 
 // ApplyPatch merges a frontend stage.syncState update into the hub.
@@ -134,6 +177,23 @@ func (h *StageStateHub) ApplyPatch(p host.StageStatePayload) {
 	if p.Focus != nil {
 		h.snap.Focus = *p.Focus
 	}
+	if p.FocusMinutes != nil {
+		m := *p.FocusMinutes
+		if m < 0 {
+			m = 0
+		}
+		h.snap.FocusMinutes = m
+	}
+	if p.FocusSessions != nil {
+		s := *p.FocusSessions
+		if s < 0 {
+			s = 0
+		}
+		h.snap.FocusSessions = s
+	}
+	if ph := strings.ToLower(strings.TrimSpace(p.FocusPhase)); ph == "idle" || ph == "focus" || ph == "break" || ph == "paused" {
+		h.snap.FocusPhase = ph
+	}
 	if p.MouthLevel != nil {
 		lvl := *p.MouthLevel
 		if lvl < 0 {
@@ -164,8 +224,10 @@ func (h *StageStateHub) ApplyPatch(p host.StageStatePayload) {
 	if tm := strings.ToLower(strings.TrimSpace(p.SceneTime)); tm == "noon" || tm == "night" {
 		h.snap.SceneTime = tm
 	}
-	h.publishLocked()
+	next := h.snap
+	listeners := h.snapshotListenersLocked()
 	h.mu.Unlock()
+	h.publishAndNotify(next, listeners)
 }
 
 // SetSkin updates the active skin across windows.
@@ -179,8 +241,10 @@ func (h *StageStateHub) SetSkin(skin string) {
 	}
 	h.mu.Lock()
 	h.snap.Skin = skin
-	h.publishLocked()
+	next := h.snap
+	listeners := h.snapshotListenersLocked()
 	h.mu.Unlock()
+	h.publishAndNotify(next, listeners)
 }
 
 // ClearClip clears the active pre-rendered clip on the hub and bumps ClipSeq.
@@ -191,8 +255,10 @@ func (h *StageStateHub) ClearClip() {
 	h.mu.Lock()
 	h.snap.Clip = ""
 	h.snap.ClipSeq++
-	h.publishLocked()
+	next := h.snap
+	listeners := h.snapshotListenersLocked()
 	h.mu.Unlock()
+	h.publishAndNotify(next, listeners)
 }
 
 // SetBackendName updates the active provider label.
@@ -202,8 +268,10 @@ func (h *StageStateHub) SetBackendName(name string) {
 	}
 	h.mu.Lock()
 	h.snap.BackendName = strings.TrimSpace(name)
-	h.publishLocked()
+	next := h.snap
+	listeners := h.snapshotListenersLocked()
 	h.mu.Unlock()
+	h.publishAndNotify(next, listeners)
 }
 
 // SetReminderBubble displays a transient reminder notice above the desktop pet
@@ -216,8 +284,10 @@ func (h *StageStateHub) SetReminderBubble(title, body string) string {
 	h.mu.Lock()
 	h.snap.ReminderText = text
 	h.snap.ReminderAt = time.Now()
-	h.publishLocked()
+	next := h.snap
+	listeners := h.snapshotListenersLocked()
 	h.mu.Unlock()
+	h.publishAndNotify(next, listeners)
 	return text
 }
 

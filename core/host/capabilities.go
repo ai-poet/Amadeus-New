@@ -22,6 +22,8 @@ type CapabilitiesMap struct {
 	MCP           MCPCap           `json:"mcp"`
 	Bridge        BridgeCap        `json:"bridge"`
 	Pet           *PetCap          `json:"pet,omitempty"`
+	Widget        *WidgetCap       `json:"widget,omitempty"`
+	Pip           *PipCap          `json:"pip,omitempty"`
 	HotKeys       []HotKeyCap      `json:"hotkeys,omitempty"`
 	Fun           *FunCap          `json:"fun,omitempty"`
 }
@@ -109,12 +111,33 @@ const (
 // supporting window actions (status/show/hide/toggle/update/toggleChat) and
 // transient local bubbles (action:"bubble" with text/emotion/durationMs).
 type PetCap struct {
-	Supported          bool    `json:"supported"`
-	Visible            bool    `json:"visible"`
-	AlwaysOnTop        bool    `json:"alwaysOnTop"`
-	AllWorkspaces      bool    `json:"allWorkspaces"`
-	ClickThroughLocked bool    `json:"clickThroughLocked"`
-	Reason             string  `json:"reason,omitempty"`
+	Supported          bool   `json:"supported"`
+	Visible            bool   `json:"visible"`
+	AlwaysOnTop        bool   `json:"alwaysOnTop"`
+	AllWorkspaces      bool   `json:"allWorkspaces"`
+	ClickThroughLocked bool   `json:"clickThroughLocked"`
+	Mode               string `json:"mode,omitempty"`       // "desktop" | "overlay"
+	Style              string `json:"style,omitempty"`      // "frameless" | "phone" (mobile overlay)
+	Muted              bool   `json:"muted,omitempty"`      // mobile overlay bubble mute
+	Permission         string `json:"permission,omitempty"` // "granted" | "denied" | "unavailable"
+	Reason             string `json:"reason,omitempty"`
+}
+
+// WidgetCap describes Home Screen App Widget availability and pinning support.
+type WidgetCap struct {
+	Available     bool   `json:"available"`
+	CanPin        bool   `json:"canPin"`
+	Kind          string `json:"kind,omitempty"`
+	LastUpdatedAt string `json:"lastUpdatedAt,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+}
+
+// PipCap describes Android realtime-call Picture-in-Picture capability.
+type PipCap struct {
+	Supported bool `json:"supported"`
+	Enabled   bool `json:"enabled"`
+	InCall    bool `json:"inCall"`
+	Active    bool `json:"active"`
 }
 
 // HotKeyCap reports a registered desktop global shortcut and its OS state.
@@ -247,13 +270,21 @@ func SupportedBridgeOps() []string {
 		"notification.request",
 		"notify",
 		"openUrl",
+		"overlay.openSettings",
+		"overlay.permission",
+		"overlay.requestPermission",
 		"permission.openSettings",
 		"permission.request",
 		"permission.status",
 		"pet.control",
 		"pet.hand",
+		"pip.setState",
+		"pip.status",
 		"stage.syncState",
 		"statusBar.set",
 		"system.capabilities",
+		"widget.pin",
+		"widget.refresh",
+		"widget.status",
 	}
 }

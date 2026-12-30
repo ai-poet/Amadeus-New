@@ -132,3 +132,121 @@ func TestBridgeReplayBufferAndStageOps(t *testing.T) {
 		t.Fatalf("pet.hand reply invalid: err=%v resp=%+v", err, parsedHand)
 	}
 }
+
+type stubMobileCompanionHost struct {
+	stubStagePetHost
+	overlayPerm   string
+	openSettings  bool
+	preferSystem  bool
+	refreshed     bool
+	pinnedKind    string
+	lastPipReq    PipStateRequest
+}
+
+func (s *stubMobileCompanionHost) OverlayPermission() (OverlayPermissionResult, error) {
+	return OverlayPermissionResult{Status: s.overlayPerm, Supported: true}, nil
+}
+func (s *stubMobileCompanionHost) RequestOverlayPermission() (OverlayPermissionResult, error) {
+	s.overlayPerm = "granted"
+	return OverlayPermissionResult{Status: "granted", Supported: true, Opened: true}, nil
+}
+func (s *stubMobileCompanionHost) OpenOverlaySettings(preferSystem bool) (bool, error) {
+	s.openSettings = true
+	s.preferSystem = preferSystem
+	return true, nil
+}
+func (s *stubMobileCompanionHost) WidgetStatus() (WidgetStatusResult, error) {
+	return WidgetStatusResult{Available: true, CanPin: true, Kind: "companion"}, nil
+}
+func (s *stubMobileCompanionHost) RefreshWidget() (WidgetRefreshResult, error) {
+	s.refreshed = true
+	return WidgetRefreshResult{OK: true, Updated: true, Kind: "companion"}, nil
+}
+func (s *stubMobileCompanionHost) PinWidget(kind string) (WidgetPinResult, error) {
+	s.pinnedKind = kind
+	return WidgetPinResult{Supported: true, Requested: true, Kind: kind}, nil
+}
+func (s *stubMobileCompanionHost) PipStatus() (PipStatusResult, error) {
+	return PipStatusResult{OK: true, Supported: true, Enabled: true, InCall: true, Active: false}, nil
+}
+func (s *stubMobileCompanionHost) SetPipState(req PipStateRequest) (PipStatusResult, error) {
+	s.lastPipReq = req
+	inCall := req.InCall != nil && *req.InCall
+	enabled := req.Enabled == nil || *req.Enabled
+	return PipStatusResult{OK: true, Supported: true, Enabled: enabled, InCall: inCall, Active: req.Enter}, nil
+}
+
+func TestBridgeMobileOverlayWidgetAndPipOps(t *testing.T) {
+	ops := SupportedBridgeOps()
+	for _, want := range []string{
+		"overlay.permission",
+		"overlay.requestPermission",
+		"overlay.openSettings",
+		"widget.status",
+		"widget.refresh",
+		"widget.pin",
+		"pip.status",
+		"pip.setState",
+	} {
+		found := false
+		for _, got := range ops {
+			if got == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("SupportedBridgeOps missing %q", want)
+		}
+	}
+
+	sh := &stubMobileCompanionHost{overlayPerm: "denied"}
+	b := NewBridge(BridgeOptions{Host: sh})
+	origin := "http://127.0.0.1:39200"
+
+	checkOK := func(payload string) Response {
+		t.Helper()
+		raw, ok := b.HandleMessage(origin, payload)
+		if !ok {
+			t.Fatalf("HandleMessage(%s) returned ok=false", payload)
+		}
+		var resp Response
+		if err := json.Unmarshal(raw, &resp); err != nil || !resp.OK {
+			t.Fatalf("HandleMessage(%s) invalid reply: err=%v resp=%+v", payload, err, resp)
+		}
+		return resp
+	}
+
+	checkOK(`{"id":"m1","op":"permission.status","args":{"name":"overlay"}}`)
+	checkOK(`{"id":"m2","op":"overlay.permission","args":{}}`)
+	checkOK(`{"id":"m3","op":"overlay.requestPermission","args":{}}`)
+	if sh.overlayPerm != "granted" {
+		t.Fatalf("overlay.requestPermission did not update stub: %q", sh.overlayPerm)
+	}
+	checkOK(`{"id":"m4","op":"overlay.openSettings","args":{"preferSystem":true}}`)
+	if !sh.openSettings || !sh.preferSystem {
+		t.Fatalf("overlay.openSettings not forwarded: open=%v prefer=%v", sh.openSettings, sh.preferSystem)
+	}
+	checkOK(`{"id":"m5","op":"widget.status","args":{}}`)
+	checkOK(`{"id":"m6","op":"widget.refresh","args":{}}`)
+	if !sh.refreshed {
+		t.Fatal("widget.refresh did not invoke RefreshWidget")
+	}
+	checkOK(`{"id":"m7","op":"widget.pin","args":{"kind":"companion"}}`)
+	if sh.pinnedKind != "companion" {
+		t.Fatalf("widget.pin kind = %q, want companion", sh.pinnedKind)
+	}
+	checkOK(`{"id":"m8","op":"pip.status","args":{}}`)
+	checkOK(`{"id":"m9","op":"pip.setState","args":{"inCall":true,"enabled":true,"enter":true}}`)
+	if sh.lastPipReq.InCall == nil || !*sh.lastPipReq.InCall || !sh.lastPipReq.Enter {
+		t.Fatalf("pip.setState args lost: %+v", sh.lastPipReq)
+	}
+	checkOK(`{"id":"m10","op":"stage.syncState","args":{"focus":true,"focusMinutes":25,"focusSessions":1,"focusPhase":"focus"}}`)
+	if sh.lastStage.FocusMinutes == nil || *sh.lastStage.FocusMinutes != 25 || sh.lastStage.FocusPhase != "focus" {
+		t.Fatalf("stage.syncState focus stats lost: %+v", sh.lastStage)
+	}
+	checkOK(`{"id":"m11","op":"pet.control","args":{"action":"update","style":"phone","muted":true,"passive":true}}`)
+	if sh.lastPet.Style == nil || *sh.lastPet.Style != "phone" || sh.lastPet.Muted == nil || !*sh.lastPet.Muted || sh.lastPet.Passive == nil || !*sh.lastPet.Passive {
+		t.Fatalf("pet.control mobile overlay fields lost: %+v", sh.lastPet)
+	}
+}

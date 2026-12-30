@@ -723,6 +723,15 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 		nativeBridge.OnAudioBgError(func(msg string) {
 			emitEvent("audioBg.captureError", map[string]any{"message": msg})
 		})
+		nativeBridge.OnDeepLink(func(path string) {
+			cx.Post(func() {
+				showWindow()
+				navigateTo(path)
+			})
+		})
+		nativeBridge.OnPipModeChanged(func(active bool) {
+			emitEvent("pip.modeChanged", map[string]any{"active": active})
+		})
 
 		mountWebView := func(pageURL, initJS string, scopeHost *ScopeHost, sysHost *shellSystemHost, reminders reminderStarter) core.Node {
 			if scopeHost != nil {

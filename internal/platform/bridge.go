@@ -55,18 +55,30 @@ type OemProfile struct {
 	HasPopupPage     bool   `json:"hasPopupPage"`
 }
 
+// PipStatus mirrors Android MainActivity Picture-in-Picture state.
+type PipStatus struct {
+	OK        bool `json:"ok"`
+	Supported bool `json:"supported"`
+	Enabled   bool `json:"enabled"`
+	InCall    bool `json:"inCall"`
+	Active    bool `json:"active"`
+}
+
 // NativeBridge unifies standalone NSGo services and Android embedded Gradle host
 // (NsgoView CallHost / OnHostEvent / openLink) capabilities.
 type NativeBridge struct {
-	mu            sync.Mutex
-	cx            *core.Scope
-	pendingCall   *IncomingCall
-	callHandlers  []func(IncomingCall)
-	pcmHandlers   []func(PcmFramePayload)
-	errHandlers   []func(string)
-	keepAwakeRel  func()
-	hostPresent   bool
-	hostCheckedCh chan struct{}
+	mu              sync.Mutex
+	cx              *core.Scope
+	pendingCall     *IncomingCall
+	pendingDeepLink string
+	callHandlers    []func(IncomingCall)
+	linkHandlers    []func(string)
+	pipHandlers     []func(bool)
+	pcmHandlers     []func(PcmFramePayload)
+	errHandlers     []func(string)
+	keepAwakeRel    func()
+	hostPresent     bool
+	hostCheckedCh   chan struct{}
 }
 
 // NewNativeBridge binds to an NSGo scope (cx may be nil in headless unit tests).
@@ -77,18 +89,22 @@ func NewNativeBridge(cx *core.Scope) *NativeBridge {
 		return b
 	}
 
-	// 1. Cold-launch deep link (e.g. amadeus://call?source=alarm&alarmId=1&message=...)
+	// 1. Cold-launch deep link (e.g. amadeus://call?... or amadeus://chat)
 	if opened := mobile.OpenedURL(cx); opened != "" {
 		if call, ok := ParseCallLink(opened); ok {
 			b.pendingCall = &call
+		} else if target, ok := ParseDeepLinkPath(opened); ok {
+			b.pendingDeepLink = target
 		}
 	}
 
-	// 2. Warm-launch deep link (NsgoView.openLink / OS URL scheme)
+	// 2. Warm-launch deep link (NsgoView.openLink / OS URL scheme / App Widget tap)
 	mobile.OnOpenLinks(cx, func(links []string) {
 		for _, link := range links {
 			if call, ok := ParseCallLink(link); ok {
 				b.deliverIncomingCall(call)
+			} else if target, ok := ParseDeepLinkPath(link); ok {
+				b.deliverDeepLink(target)
 			}
 		}
 	})
@@ -134,6 +150,20 @@ func NewNativeBridge(cx *core.Scope) *NativeBridge {
 		b.mu.Unlock()
 		for _, fn := range handlers {
 			fn(msg)
+		}
+	})
+	cx.OnHostEvent("pip.modeChanged", func(data any) {
+		active := false
+		if m, ok := data.(map[string]any); ok {
+			if v, ok := m["active"].(bool); ok {
+				active = v
+			}
+		}
+		b.mu.Lock()
+		handlers := append([]func(bool){}, b.pipHandlers...)
+		b.mu.Unlock()
+		for _, fn := range handlers {
+			fn(active)
 		}
 	})
 
@@ -198,6 +228,96 @@ func ParseCallLink(raw string) (IncomingCall, bool) {
 		Source:  q.Get("source"),
 		AlarmID: q.Get("alarmId"),
 	}, true
+}
+
+// ParseDeepLinkPath maps non-call amadeus:// deep links (such as widget taps
+// amadeus://chat, amadeus://focus, amadeus://voice, amadeus://reminders,
+// amadeus://system, amadeus://history) to safe in-app Vue hash routes.
+func ParseDeepLinkPath(raw string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !strings.EqualFold(u.Scheme, "amadeus") {
+		return "", false
+	}
+	route := strings.ToLower(strings.TrimSpace(u.Host))
+	if route == "" {
+		route = strings.ToLower(strings.Trim(strings.TrimSpace(u.Path), "/"))
+		if idx := strings.IndexByte(route, '/'); idx >= 0 {
+			route = route[:idx]
+		}
+	}
+	switch route {
+	case "", "chat", "stage":
+		return "/chat", true
+	case "focus":
+		return "/chat", true
+	case "voice":
+		return "/voice", true
+	case "reminders":
+		return "/reminders", true
+	case "system":
+		return "/system", true
+	case "history":
+		return "/history", true
+	case "settings":
+		return "/settings", true
+	case "permissions":
+		return "/permissions", true
+	default:
+		return "", false
+	}
+}
+
+func (b *NativeBridge) deliverDeepLink(path string) {
+	if strings.TrimSpace(path) == "" {
+		return
+	}
+	b.mu.Lock()
+	handlers := append([]func(string){}, b.linkHandlers...)
+	if len(handlers) == 0 {
+		b.pendingDeepLink = path
+	}
+	b.mu.Unlock()
+	for _, fn := range handlers {
+		fn(path)
+	}
+}
+
+// OnDeepLink subscribes to non-call amadeus:// deep links (e.g. widget taps)
+// and replays any cold-launch link immediately.
+func (b *NativeBridge) OnDeepLink(fn func(string)) {
+	b.mu.Lock()
+	b.linkHandlers = append(b.linkHandlers, fn)
+	pending := b.pendingDeepLink
+	b.pendingDeepLink = ""
+	b.mu.Unlock()
+	if pending != "" {
+		fn(pending)
+	}
+}
+
+// OnPipModeChanged subscribes to Android MainActivity Picture-in-Picture transitions.
+func (b *NativeBridge) OnPipModeChanged(fn func(bool)) {
+	b.mu.Lock()
+	b.pipHandlers = append(b.pipHandlers, fn)
+	b.mu.Unlock()
+}
+
+// BringHostToFront asks the Android host to bring MainActivity to the foreground
+// (for example when tapping the floating overlay while MainActivity is backgrounded).
+func (b *NativeBridge) BringHostToFront() {
+	if !b.HasEmbeddedHost() {
+		return
+	}
+	b.callHostVoid("host.bringToFront", nil)
+}
+
+// SetOverlayActive notifies AmadeusApp whether a floating overlay is open so
+// MainActivity.onDestroy preserves surface 0 routing without killing the overlay.
+func (b *NativeBridge) SetOverlayActive(active bool) {
+	if !b.HasEmbeddedHost() {
+		return
+	}
+	b.callHostVoid("overlay.state", map[string]any{"active": active})
 }
 
 func (b *NativeBridge) deliverIncomingCall(call IncomingCall) {

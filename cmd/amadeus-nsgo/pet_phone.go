@@ -10,27 +10,12 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// 命运石之门红色手机外框素材（美工交付，2x PNG：600×1040 / 760×1040）。
-// 屏幕开窗区域完全透明（alpha=0），立绘 / 气泡 / 快捷输入与对话 WebView 从窗口透出，
-// 手机机身的圆角遮住屏幕内容溢出。
+// 对话态加宽手机外框（仅桌面端透明桌宠展开 /pet-chat 时使用；立绘态基础框见 pet_phone_assets.go）。
 //
-//go:embed assets/phone_frame.png
-var petPhoneFramePNG []byte
-
 //go:embed assets/phone_frame_chat.png
 var petChatPhoneFramePNG []byte
 
 const (
-	// 立绘态手机逻辑尺寸（手机本体，不含右侧 34pt 的切换列）。
-	petPhoneWidth  = core.Points(300)
-	petPhoneHeight = core.Points(520)
-	// 立绘态屏幕开窗（逻辑坐标，对应 assets/phone_frame.png 的 2x 素材）。
-	petPhoneScreenX      = core.Points(16)
-	petPhoneScreenY      = core.Points(48)
-	petPhoneScreenW      = core.Points(268)
-	petPhoneScreenH      = core.Points(420)
-	petPhoneScreenRadius = core.Points(14)
-
 	// 对话态加宽手机（chat 屏幕开窗的 x/y/h/radius 与立绘态一致）。
 	petChatPhoneWidth   = core.Points(380)
 	petChatPhoneHeight  = core.Points(520)
@@ -38,19 +23,9 @@ const (
 )
 
 var (
-	petPhoneFrameOnce     sync.Once
-	petPhoneFrameSrc      core.ImageSource
 	petChatPhoneFrameOnce sync.Once
 	petChatPhoneFrameSrc  core.ImageSource
 )
-
-// phoneFrameSource returns the cached 2x 立绘态 phone frame image source.
-func phoneFrameSource() core.ImageSource {
-	petPhoneFrameOnce.Do(func() {
-		petPhoneFrameSrc = core.ImageSource{Data: petPhoneFramePNG}
-	})
-	return petPhoneFrameSrc
-}
 
 // chatPhoneFrameSource returns the cached 2x 对话态 wide phone frame image source.
 func chatPhoneFrameSource() core.ImageSource {

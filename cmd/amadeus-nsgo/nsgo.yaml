@@ -12,6 +12,12 @@ icon:
 url_schemes:
   - amadeus
 
+widgets:
+  - kind: companion
+    name: Amadeus
+    description: 牧濑红莉栖桌面陪伴小组件：红手机形象、时段台词与今日专注状态
+    families: [small, medium]
+
 dev:
   target: native
 
@@ -48,3 +54,4 @@ android:
     - android.permission.VIBRATE
     - android.permission.ACCESS_COARSE_LOCATION
     - android.permission.WAKE_LOCK
+    - android.permission.SYSTEM_ALERT_WINDOW

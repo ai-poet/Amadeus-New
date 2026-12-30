@@ -213,22 +213,25 @@ type AndroidHostBackend interface {
 	AudioBgOpenBackgroundPopupSettings() error
 }
 
-// StageStatePayload carries throttled stage/pet sync fields posted by the frontend.
+// StageStatePayload carries throttled stage/pet/widget sync fields posted by the frontend.
 type StageStatePayload struct {
-	Skin        string   `json:"skin,omitempty"`
-	Expression  string   `json:"expression,omitempty"`
-	Pose        string   `json:"pose,omitempty"`
-	Clip        string   `json:"clip,omitempty"`
-	Speaking    *bool    `json:"speaking,omitempty"`
-	Recording   *bool    `json:"recording,omitempty"`
-	InCall      *bool    `json:"inCall,omitempty"`
-	Focus       *bool    `json:"focus,omitempty"`
-	MouthLevel  *float32 `json:"mouthLevel,omitempty"`
-	Subtitle    *string  `json:"subtitle,omitempty"`
-	Connection  string   `json:"connection,omitempty"`
-	BackendName string   `json:"backendName,omitempty"`
-	ScenePlace  string   `json:"scenePlace,omitempty"`
-	SceneTime   string   `json:"sceneTime,omitempty"`
+	Skin          string   `json:"skin,omitempty"`
+	Expression    string   `json:"expression,omitempty"`
+	Pose          string   `json:"pose,omitempty"`
+	Clip          string   `json:"clip,omitempty"`
+	Speaking      *bool    `json:"speaking,omitempty"`
+	Recording     *bool    `json:"recording,omitempty"`
+	InCall        *bool    `json:"inCall,omitempty"`
+	Focus         *bool    `json:"focus,omitempty"`
+	FocusMinutes  *int     `json:"focusMinutes,omitempty"`
+	FocusSessions *int     `json:"focusSessions,omitempty"`
+	FocusPhase    string   `json:"focusPhase,omitempty"`
+	MouthLevel    *float32 `json:"mouthLevel,omitempty"`
+	Subtitle      *string  `json:"subtitle,omitempty"`
+	Connection    string   `json:"connection,omitempty"`
+	BackendName   string   `json:"backendName,omitempty"`
+	ScenePlace    string   `json:"scenePlace,omitempty"`
+	SceneTime     string   `json:"sceneTime,omitempty"`
 }
 
 // StageSyncBackend is an optional Backend extension for syncing main-window
@@ -249,6 +252,9 @@ type PetControlRequest struct {
 	AlwaysOnTop        *bool    `json:"alwaysOnTop,omitempty"`
 	AllWorkspaces      *bool    `json:"allWorkspaces,omitempty"`
 	ClickThroughLocked *bool    `json:"clickThroughLocked,omitempty"`
+	Passive            *bool    `json:"passive,omitempty"`
+	Style              *string  `json:"style,omitempty"`
+	Muted              *bool    `json:"muted,omitempty"`
 	Skin               *string  `json:"skin,omitempty"`
 	Scale              *float32 `json:"scale,omitempty"`
 	ChatOpen           *bool    `json:"chatOpen,omitempty"`
@@ -264,7 +270,7 @@ type PetControlRequest struct {
 	ChatURL *string `json:"chatUrl,omitempty"`
 }
 
-// PetStatus reports desktop pet availability and live preferences.
+// PetStatus reports desktop pet or mobile floating overlay availability and live preferences.
 type PetStatus struct {
 	Supported          bool    `json:"supported"`
 	Visible            bool    `json:"visible"`
@@ -272,11 +278,84 @@ type PetStatus struct {
 	AlwaysOnTop        bool    `json:"alwaysOnTop"`
 	AllWorkspaces      bool    `json:"allWorkspaces"`
 	ClickThroughLocked bool    `json:"clickThroughLocked"`
+	Passive            bool    `json:"passive,omitempty"`
+	Mode               string  `json:"mode,omitempty"`       // "desktop" | "overlay"
+	Style              string  `json:"style,omitempty"`      // "frameless" | "phone"
+	Muted              bool    `json:"muted,omitempty"`
+	Permission         string  `json:"permission,omitempty"` // "granted" | "denied" | "unavailable"
 	Skin               string  `json:"skin"`
 	Scale              float32 `json:"scale"`
 	// ChatOpen is true while the pet widget shows the RINE chat state.
 	ChatOpen bool   `json:"chatOpen"`
 	Reason   string `json:"reason,omitempty"`
+}
+
+// OverlayPermissionResult reports Android SYSTEM_ALERT_WINDOW overlay permission state.
+type OverlayPermissionResult struct {
+	Status    string `json:"status"` // "granted" | "denied" | "unavailable"
+	Supported bool   `json:"supported"`
+	Opened    bool   `json:"opened,omitempty"`
+}
+
+// OverlayBackend is an optional Backend extension managing Android floating overlay permission & settings.
+type OverlayBackend interface {
+	OverlayPermission() (OverlayPermissionResult, error)
+	RequestOverlayPermission() (OverlayPermissionResult, error)
+	OpenOverlaySettings(preferSystem bool) (bool, error)
+}
+
+// WidgetStatusResult reports Home Screen App Widget availability and last publish timestamp.
+type WidgetStatusResult struct {
+	Available     bool   `json:"available"`
+	CanPin        bool   `json:"canPin"`
+	Kind          string `json:"kind"`
+	LastUpdatedAt string `json:"lastUpdatedAt,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+}
+
+// WidgetRefreshResult reports an explicit App Widget timeline refresh attempt.
+type WidgetRefreshResult struct {
+	OK      bool   `json:"ok"`
+	Updated bool   `json:"updated"`
+	Kind    string `json:"kind,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// WidgetPinResult reports an Android launcher requestPinAppWidget attempt.
+type WidgetPinResult struct {
+	Supported bool   `json:"supported"`
+	Requested bool   `json:"requested"`
+	Kind      string `json:"kind,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+// WidgetBackend is an optional Backend extension managing Home Screen App Widgets.
+type WidgetBackend interface {
+	WidgetStatus() (WidgetStatusResult, error)
+	RefreshWidget() (WidgetRefreshResult, error)
+	PinWidget(kind string) (WidgetPinResult, error)
+}
+
+// PipStateRequest notifies the mobile host of active realtime call state & PiP preference.
+type PipStateRequest struct {
+	InCall  *bool `json:"inCall,omitempty"`
+	Enabled *bool `json:"enabled,omitempty"`
+	Enter   bool  `json:"enter,omitempty"`
+}
+
+// PipStatusResult reports Android Picture-in-Picture support and live state.
+type PipStatusResult struct {
+	OK        bool `json:"ok"`
+	Supported bool `json:"supported"`
+	Enabled   bool `json:"enabled"`
+	InCall    bool `json:"inCall"`
+	Active    bool `json:"active"`
+}
+
+// PipBackend is an optional Backend extension coordinating Android call Picture-in-Picture.
+type PipBackend interface {
+	PipStatus() (PipStatusResult, error)
+	SetPipState(req PipStateRequest) (PipStatusResult, error)
 }
 
 // PetControlBackend is an optional Backend extension controlling the desktop pet.
@@ -478,7 +557,7 @@ func isStickyEvent(event string) bool {
 
 func isQueueableEvent(event string) bool {
 	switch event {
-	case "amadeusIncomingCall", "reminder.deliveryFailed", "reminder.stageNotice", "file.dropped", "pet.quickAction", "dialog.focusInput":
+	case "amadeusIncomingCall", "reminder.deliveryFailed", "reminder.stageNotice", "file.dropped", "pet.quickAction", "pet.overlayEnded", "dialog.focusInput", "pip.modeChanged":
 		return true
 	default:
 		return false
@@ -952,6 +1031,110 @@ func (b *Bridge) dispatch(req Request) Response {
 			return errResp("failed", err.Error())
 		}
 		return Response{OK: true, Result: map[string]any{"hotkeys": list}}
+
+	case "overlay.permission":
+		ov, ok := b.host.(OverlayBackend)
+		if !ok {
+			return Response{OK: true, Result: OverlayPermissionResult{Status: "unavailable", Supported: false}}
+		}
+		res, err := ov.OverlayPermission()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: res}
+
+	case "overlay.requestPermission":
+		ov, ok := b.host.(OverlayBackend)
+		if !ok {
+			return Response{OK: true, Result: OverlayPermissionResult{Status: "unavailable", Supported: false}}
+		}
+		res, err := ov.RequestOverlayPermission()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: res}
+
+	case "overlay.openSettings":
+		ov, ok := b.host.(OverlayBackend)
+		if !ok {
+			return Response{OK: true, Result: map[string]any{"opened": false}}
+		}
+		var args struct {
+			PreferSystem bool `json:"preferSystem"`
+		}
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		opened, err := ov.OpenOverlaySettings(args.PreferSystem)
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: map[string]any{"opened": opened}}
+
+	case "widget.status":
+		wb, ok := b.host.(WidgetBackend)
+		if !ok {
+			return Response{OK: true, Result: WidgetStatusResult{Available: false, CanPin: false, Kind: "companion"}}
+		}
+		res, err := wb.WidgetStatus()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: res}
+
+	case "widget.refresh":
+		wb, ok := b.host.(WidgetBackend)
+		if !ok {
+			return Response{OK: true, Result: WidgetRefreshResult{OK: true, Updated: false, Reason: "当前平台不支持桌面小组件"}}
+		}
+		res, err := wb.RefreshWidget()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: res}
+
+	case "widget.pin":
+		wb, ok := b.host.(WidgetBackend)
+		if !ok {
+			return Response{OK: true, Result: WidgetPinResult{Supported: false, Requested: false, Reason: "当前平台不支持一键添加小组件"}}
+		}
+		var args struct {
+			Kind string `json:"kind"`
+		}
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		res, err := wb.PinWidget(strings.TrimSpace(args.Kind))
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: res}
+
+	case "pip.status":
+		pb, ok := b.host.(PipBackend)
+		if !ok {
+			return Response{OK: true, Result: PipStatusResult{OK: true, Supported: false}}
+		}
+		res, err := pb.PipStatus()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: res}
+
+	case "pip.setState":
+		pb, ok := b.host.(PipBackend)
+		if !ok {
+			return Response{OK: true, Result: PipStatusResult{OK: true, Supported: false}}
+		}
+		var args PipStateRequest
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		res, err := pb.SetPipState(args)
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: res}
 
 	case "alarm.sync", "alarm.capabilities", "alarm.openExactSettings", "alarm.openFullScreenSettings",
 		"call.consumePending",
