@@ -247,8 +247,11 @@ func startAndroidScreenCaptureWithCaller(
 		"sessionTtlSec": ttl,
 	}
 
+	var stopOnce sync.Once
 	stopHostSession := func() {
-		callHost("screen.stopSession", nil, 3*time.Second, func([]byte, error) {})
+		stopOnce.Do(func() {
+			callHost("screen.stopSession", nil, 3*time.Second, func([]byte, error) {})
+		})
 	}
 
 	var completed atomic.Bool
@@ -264,8 +267,10 @@ func startAndroidScreenCaptureWithCaller(
 		}
 		if err != nil {
 			completed.Store(true)
+			// C12: Unconditionally release any active/half-started MediaProjection session
+			// across BOTH timeout and non-timeout callHost error branches.
+			stopHostSession()
 			if errors.Is(err, context.DeadlineExceeded) || strings.Contains(strings.ToLower(err.Error()), "timeout") {
-				stopHostSession()
 				finish(host.ScreenCaptureResult{}, mapAndroidCaptureError(host.ScreenCaptureErrTimeout, "等待屏幕共享授权或画面超时，请重试"))
 				return
 			}
@@ -276,12 +281,9 @@ func startAndroidScreenCaptureWithCaller(
 			res, sessionActive, decErr := decodeAndVerifyMobileCaptureWithSession(raw, req)
 			completed.Store(true)
 			if decErr != nil {
-				var scErr *host.ScreenCaptureError
-				isPrivacyReject := errors.As(decErr, &scErr) &&
-					(scErr.Code == host.ScreenCaptureErrBlockedSensitive || scErr.Code == host.ScreenCaptureErrBlackScreen)
-				if sessionActive || isPrivacyReject {
-					stopHostSession()
-				}
+				_ = sessionActive
+				// C12: Stop session uniformly on all decode/privacy/host-reply error paths.
+				stopHostSession()
 			}
 			finish(res, decErr)
 		}()

@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -500,17 +501,30 @@ func (c *mobilePetOverlayController) closeOverlayOnEngine(clearEnabled bool, not
 	}
 }
 
+// captureHideWaitTimeout bounds how long TemporarilyHideForCapture waits for the
+// engine goroutine to execute Window.Hide(). Package var so unit tests can verify
+// timeout recovery deterministically.
+var captureHideWaitTimeout = 400 * time.Millisecond
+
 // TemporarilyHideForCapture hides the floating overlay during L1 frame capture
 // (without closing OverlayService or mutating prefs.Enabled) so Kurisu's bright
 // overlay never defeats FLAG_SECURE black-screen checks or photobombs the frame.
-// Returns an idempotent restore function.
+// Returns an idempotent restore function that cancels or undoes the hide even if
+// the initial 400ms wait timed out. Must NOT be called from the engine goroutine.
 func (c *mobilePetOverlayController) TemporarilyHideForCapture() func() {
 	if c == nil || c.cx == nil || c.cx.Disposed() {
 		return func() {}
 	}
+	var restored atomic.Bool
 	done := make(chan bool, 1)
 	c.cx.Post(func() {
 		if c.cx.Disposed() {
+			done <- false
+			return
+		}
+		// If restore already ran after a 400ms wait timeout before this queued hide
+		// reached the engine goroutine, cancel the hide so the overlay never stays hidden.
+		if restored.Load() {
 			done <- false
 			return
 		}
@@ -530,9 +544,11 @@ func (c *mobilePetOverlayController) TemporarilyHideForCapture() func() {
 		done <- wasVis
 	})
 	hid := false
+	timedOut := false
 	select {
 	case hid = <-done:
-	case <-time.After(400 * time.Millisecond):
+	case <-time.After(captureHideWaitTimeout):
+		timedOut = true
 	}
 	if hid {
 		// Brief settle so SurfaceFlinger composites without the overlay surface.
@@ -541,7 +557,8 @@ func (c *mobilePetOverlayController) TemporarilyHideForCapture() func() {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			if !hid || c.cx == nil || c.cx.Disposed() {
+			restored.Store(true)
+			if (!hid && !timedOut) || c.cx == nil || c.cx.Disposed() {
 				return
 			}
 			c.cx.Post(func() {

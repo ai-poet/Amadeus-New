@@ -806,6 +806,9 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			if runtime.GOOS == "android" {
 				cachedPlatformScreenCap.Store(true)
 			}
+			if rt := ownedRT.Load(); rt != nil && rt.scopeHost != nil {
+				rt.scopeHost.WarmAndroidHostCaches()
+			}
 			emitEvent("host.ready", map[string]any{
 				"androidHost":   true,
 				"callPip":       runtime.GOOS == "android",

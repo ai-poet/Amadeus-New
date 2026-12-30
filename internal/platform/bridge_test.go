@@ -66,3 +66,45 @@ func TestParseCallLinkAnsweredFlag(t *testing.T) {
 		t.Fatalf("ParseCallLink(no answered) = (%+v, %v), want Answered=false", c3, ok)
 	}
 }
+
+func TestNativeBridgeAnsweredCallIdempotencyAndColdStartDedup(t *testing.T) {
+	b := NewNativeBridge(nil)
+	var received []IncomingCall
+	b.OnIncomingCall(func(c IncomingCall) { received = append(received, c) })
+
+	// 1. Unanswered ring arrives first, then user answers on lock screen -> both transitions allowed.
+	ring := IncomingCall{Source: "amadeus", AlarmID: "amadeus:callme", Message: "喂？", Answered: false}
+	ans := IncomingCall{Source: "amadeus", AlarmID: "amadeus:callme", Message: "喂？", Answered: true}
+	b.deliverIncomingCall(ring)
+	b.deliverIncomingCall(ans)
+	if len(received) != 2 || received[0].Answered || !received[1].Answered {
+		t.Fatalf("C11: expected ring then answered transition, got %+v", received)
+	}
+
+	// 2. Once answered, duplicate answered delivery AND stale unanswered ring for same call MUST be suppressed.
+	b.deliverIncomingCall(ans)
+	b.deliverIncomingCall(ring)
+	if len(received) != 2 {
+		t.Fatalf("C11: answered call must suppress duplicate answered & stale ring, got %d deliveries: %+v", len(received), received)
+	}
+
+	// 3. A distinct new call still dispatches cleanly.
+	other := IncomingCall{Source: "alarm", AlarmID: "alarm-99", Message: "起床了", Answered: true}
+	b.deliverIncomingCall(other)
+	if len(received) != 3 {
+		t.Fatalf("C11: distinct new call should deliver, got %d", len(received))
+	}
+
+	// 4. Cold-start pendingCall captured before OnIncomingCall handler registers must also
+	// deduplicate any duplicate warm delivery of the same answered call.
+	cold := NewNativeBridge(nil)
+	coldCall := IncomingCall{Source: "amadeus", AlarmID: "amadeus:callme", Message: "冷启动接听", Answered: true}
+	cold.deliverIncomingCall(coldCall) // buffered into pendingCall while callHandlers is empty
+	coldCount := 0
+	cold.OnIncomingCall(func(IncomingCall) { coldCount++ })
+	cold.deliverIncomingCall(coldCall) // duplicate warm replay after cold launch
+	cold.deliverIncomingCall(IncomingCall{Source: "amadeus", AlarmID: "amadeus:callme", Message: "冷启动接听", Answered: false})
+	if coldCount != 1 {
+		t.Fatalf("C11: cold-start answered call replayed %d times, want 1", coldCount)
+	}
+}

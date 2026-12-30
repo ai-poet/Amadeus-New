@@ -11,12 +11,14 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/ai-poet/amadeus-system-new/core/appserver"
 	"github.com/ai-poet/amadeus-system-new/core/config"
 	"github.com/ai-poet/amadeus-system-new/core/host"
 	"github.com/ai-poet/amadeus-system-new/core/host/system"
 	"github.com/ai-poet/amadeus-system-new/core/mcp"
+	"github.com/ai-poet/amadeus-system-new/internal/platform"
 )
 
 func TestNativeBridgeScriptCapabilities(t *testing.T) {
@@ -478,5 +480,201 @@ func TestRequestPermissionUsageStatsAndCapabilitiesPreservesMobilePermissions(t 
 	)
 	if snap.Permissions["overlay"] != "granted" || snap.Permissions["usageStats"] != "granted" {
 		t.Fatalf("C13: Capabilities().Permissions dropped mobile perms: %+v", snap.Permissions)
+	}
+}
+
+func TestSidecarCorruptBackupFailSafeNoResurrectionAndStatError(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	provider := config.LocalConfigProvider{Path: cfgPath}
+	sidecarPath, err := provider.CapabilitiesSidecarPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Corrupt capabilities.json is explicitly backed up to capabilities.json.corrupt-*
+	// and falls back to fail-safe defaults (instead of silently reviving or bricking mobile).
+	if err := os.WriteFile(sidecarPath, []byte("{corrupt json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	boot := prepareReminders(context.Background(), reminderBootOptions{
+		provider:           provider,
+		defaultPersistPath: filepath.Join(dir, "reminders.json"),
+	})
+	defer boot.service.Close()
+
+	if boot.configInvalid {
+		t.Fatalf("corrupt sidecar after backup should recover cleanly, got invalid=%v problem=%q", boot.configInvalid, boot.configProblem)
+	}
+	sc := boot.capsHolder.Load().caps
+	if sc.Reminders.Enabled || sc.ScreenCapture.Enabled || sc.MCP.Enabled {
+		t.Fatalf("corrupt sidecar must fall back to fail-safe disabled capabilities, got %+v", sc)
+	}
+	if _, err := os.Stat(sidecarPath); !os.IsNotExist(err) {
+		t.Fatalf("corrupt capabilities.json should have been moved aside, stat err=%v", err)
+	}
+	backups, _ := filepath.Glob(sidecarPath + ".corrupt-*")
+	if len(backups) != 1 {
+		t.Fatalf("expected 1 corrupt sidecar backup file, found %v", backups)
+	}
+
+	// 2. Old sidecar must NOT resurrect if config.json is created, updated, and later removed.
+	if err := provider.SaveSystemCapabilitiesSidecar(config.SystemCapabilities{
+		ScreenCapture: config.ScreenCaptureConfig{Enabled: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(`{"apiKey":"test","role":{"name":"Kurisu","systemPrompt":"You are Kurisu."},"systemCapabilities":{"screenCapture":{"enabled":false}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bootCfg := prepareReminders(context.Background(), reminderBootOptions{
+		provider:           provider,
+		defaultPersistPath: filepath.Join(dir, "reminders.json"),
+	})
+	defer bootCfg.service.Close()
+	if _, err := os.Stat(sidecarPath); !os.IsNotExist(err) {
+		t.Fatalf("valid config.json startup must remove obsolete sidecar, stat err=%v", err)
+	}
+	// Even if a sidecar reappears before UpdateCapabilities against config.json, saving config.json removes it.
+	if err := provider.SaveSystemCapabilitiesSidecar(config.SystemCapabilities{
+		ScreenCapture: config.ScreenCaptureConfig{Enabled: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sh := &shellSystemHost{
+		provider:   provider,
+		capsHolder: bootCfg.capsHolder,
+		reminders:  bootCfg.service,
+		platform:   "android",
+	}
+	if _, err := sh.UpdateCapabilities(map[string]any{"reminders": map[string]any{"sound": false}}); err != nil {
+		t.Fatalf("UpdateCapabilities with config.json failed: %v", err)
+	}
+	if _, err := os.Stat(sidecarPath); !os.IsNotExist(err) {
+		t.Fatalf("saving config.json must remove obsolete sidecar to prevent resurrection, stat err=%v", err)
+	}
+	// Deleting config.json now must NOT resurrect screenCapture.enabled=true.
+	if err := os.Remove(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	bootAfterDel := prepareReminders(context.Background(), reminderBootOptions{
+		provider:           provider,
+		defaultPersistPath: filepath.Join(dir, "reminders.json"),
+	})
+	defer bootAfterDel.service.Close()
+	if bootAfterDel.capsHolder.Load().caps.ScreenCapture.Enabled {
+		t.Fatal("obsolete sidecar resurrected after config.json deletion")
+	}
+
+	// 3. Non-NotExist os.Stat error (e.g. parent path is a regular file -> ENOTDIR) MUST return an error, not silently succeed.
+	blocker := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badProvider := config.LocalConfigProvider{Path: filepath.Join(blocker, "config.json")}
+	shBad := &shellSystemHost{
+		provider:   badProvider,
+		capsHolder: bootAfterDel.capsHolder,
+		reminders:  bootAfterDel.service,
+		platform:   "android",
+	}
+	if _, err := shBad.UpdateCapabilities(map[string]any{"reminders": map[string]any{"sound": false}}); err == nil {
+		t.Fatal("UpdateCapabilities must return error on non-NotExist os.Stat failure instead of silently dropping persistence")
+	}
+}
+
+func TestCachedCanPinAndCachedPipStatusFirstFrameUnknownThenInitialized(t *testing.T) {
+	var nb *platform.NativeBridge
+	var app *nsgotest.App
+	canPinRelease := make(chan struct{})
+	pipRelease := make(chan struct{})
+
+	embeddedHost := core.NewHost()
+	embeddedHost.Handle("amadeus.ping", func(call *core.HostCall) {
+		call.Resolve(map[string]any{"ok": true, "pipSupported": true})
+	})
+	embeddedHost.Handle("widget.canPin", func(call *core.HostCall) {
+		go func() {
+			<-canPinRelease
+			call.Resolve(map[string]any{"supported": true})
+		}()
+	})
+	embeddedHost.Handle("pip.status", func(call *core.HostCall) {
+		go func() {
+			<-pipRelease
+			call.Resolve(map[string]any{"ok": true, "supported": true, "enabled": false, "inCall": false, "active": false})
+		}()
+	})
+
+	app = nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		nb = platform.NewNativeBridge(cx)
+		return core.View{Children: []core.Node{core.Text{Content: "root"}}}
+	}, nsgotest.Environment(core.Environment{OS: core.OSAndroid}), nsgotest.Host(embeddedHost))
+	app.Settle()
+
+	if !nb.WaitEmbeddedHost(2 * time.Second) {
+		t.Fatal("expected embedded host ping to succeed")
+	}
+	if sup, known := nb.HostPipSupported(); !known || !sup {
+		t.Fatalf("HostPipSupported = (%v, %v), want (true, true)", sup, known)
+	}
+
+	sh := newScopeHost(nil)
+	sh.SetNativeBridge(nb)
+	cacheUpdates := make(chan struct{}, 4)
+	sh.SetOnHostCacheUpdated(func() {
+		select {
+		case cacheUpdates <- struct{}{}:
+		default:
+		}
+	})
+
+	// First frame before IPC resolves: MUST report unknown instead of misleading false/true.
+	canPin, known := sh.CachedCanPinAndroidWidgetState(amadeusWidgetKind)
+	if known || canPin {
+		t.Fatalf("first-frame CachedCanPinAndroidWidgetState = (%v, %v), want (false, false/unknown)", canPin, known)
+	}
+	pipSt, pipKnown := sh.CachedPipStatus()
+	if pipKnown || pipSt.Enabled {
+		t.Fatalf("first-frame CachedPipStatus = (%+v, %v), want enabled=false and known=false (not optimistic true)", pipSt, pipKnown)
+	}
+
+	// Verify WidgetCap and PipCap expose explicit unknown status on first frame.
+	wc := newMobileWidgetController(mobileWidgetControllerOptions{
+		CachedCanPinStateFn: sh.CachedCanPinAndroidWidgetState,
+		AvailableFn:         func() bool { return true },
+	})
+	if wcap := wc.CapabilitySnapshot(); wcap.CanPinStatus != "unknown" {
+		t.Fatalf("first-frame WidgetCap.CanPinStatus = %q, want unknown", wcap.CanPinStatus)
+	}
+
+	// Release background probes and settle engine to let CallHost callbacks run.
+	close(canPinRelease)
+	close(pipRelease)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		app.Settle()
+		_, wKnown := sh.CachedCanPinAndroidWidgetState(amadeusWidgetKind)
+		_, pKnown := sh.CachedPipStatus()
+		if wKnown && pKnown {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	canPin, known = sh.CachedCanPinAndroidWidgetState(amadeusWidgetKind)
+	if !known || !canPin {
+		t.Fatalf("post-warmup CachedCanPinAndroidWidgetState = (%v, %v), want (true, true)", canPin, known)
+	}
+	if wcap := wc.CapabilitySnapshot(); wcap.CanPinStatus != "supported" || !wcap.CanPin {
+		t.Fatalf("post-warmup WidgetCap = %+v, want CanPin=true CanPinStatus=supported", wcap)
+	}
+	pipSt, pipKnown = sh.CachedPipStatus()
+	if !pipKnown || !pipSt.Supported || pipSt.Enabled {
+		t.Fatalf("post-warmup CachedPipStatus = (%+v, %v), want Supported=true Enabled=false known=true", pipSt, pipKnown)
+	}
+	if len(cacheUpdates) == 0 {
+		t.Fatal("expected onHostCacheUpdated to notify after background probes completed")
 	}
 }

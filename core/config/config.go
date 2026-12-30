@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // TTSModel is the default TTS model. It has to accept system voices:
@@ -254,13 +255,52 @@ func (p LocalConfigProvider) LoadSystemCapabilitiesSidecar() (SystemCapabilities
 		if os.IsNotExist(err) {
 			return SystemCapabilities{}, false, nil
 		}
-		return SystemCapabilities{}, false, fmt.Errorf("read capabilities sidecar: %w", err)
+		return SystemCapabilities{}, true, fmt.Errorf("read capabilities sidecar: %w", err)
 	}
 	var sc SystemCapabilities
 	if err := json.Unmarshal(raw, &sc); err != nil {
 		return SystemCapabilities{}, true, fmt.Errorf("invalid capabilities sidecar JSON: %w", err)
 	}
 	return sc.Normalized(), true, nil
+}
+
+// RemoveSystemCapabilitiesSidecar deletes any stale capabilities.json sidecar
+// once config.json becomes authoritative so deleting config.json later can never
+// silently resurrect obsolete sidecar settings.
+func (p LocalConfigProvider) RemoveSystemCapabilitiesSidecar() error {
+	sidecarPath, err := p.CapabilitiesSidecarPath()
+	if err != nil {
+		return err
+	}
+	configWriteMu.Lock()
+	defer configWriteMu.Unlock()
+	if err := os.Remove(sidecarPath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// BackupCorruptCapabilitiesSidecar quarantines a corrupted capabilities.json by
+// renaming it to capabilities.json.corrupt-<timestamp> so the broken file is
+// preserved for diagnostics without silently resurrecting or bricking startups.
+func (p LocalConfigProvider) BackupCorruptCapabilitiesSidecar() (string, error) {
+	sidecarPath, err := p.CapabilitiesSidecarPath()
+	if err != nil {
+		return "", err
+	}
+	configWriteMu.Lock()
+	defer configWriteMu.Unlock()
+	if _, statErr := os.Stat(sidecarPath); statErr != nil {
+		if os.IsNotExist(statErr) {
+			return "", nil
+		}
+		return "", statErr
+	}
+	backupPath := fmt.Sprintf("%s.corrupt-%s", sidecarPath, time.Now().UTC().Format("20060102-150405.000"))
+	if err := os.Rename(sidecarPath, backupPath); err != nil {
+		return "", err
+	}
+	return backupPath, nil
 }
 
 // SaveSystemCapabilitiesSidecar atomically writes normalized SystemCapabilities

@@ -507,29 +507,31 @@ func digestForWidget(snap StageSnapshot) widgetDigest {
 }
 
 type mobileWidgetControllerOptions struct {
-	Scope          *core.Scope
-	WebFS          fs.FS
-	Sprites        *petSpriteLibrary
-	Hub            *StageStateHub
-	CanPinFn       func(kind string) bool
-	CachedCanPinFn func(kind string) bool
-	PinFn          func(kind string) (host.WidgetPinResult, error)
-	Now            func() time.Time
-	AvailableFn    func() bool
-	UpdateFn       func(kind string, entries ...widget.Entry) error
+	Scope               *core.Scope
+	WebFS               fs.FS
+	Sprites             *petSpriteLibrary
+	Hub                 *StageStateHub
+	CanPinFn            func(kind string) bool
+	CachedCanPinFn      func(kind string) bool
+	CachedCanPinStateFn func(kind string) (canPin bool, known bool)
+	PinFn               func(kind string) (host.WidgetPinResult, error)
+	Now                 func() time.Time
+	AvailableFn         func() bool
+	UpdateFn            func(kind string, entries ...widget.Entry) error
 }
 
 // mobileWidgetController publishes StageStateHub snapshots into NSGo's
 // cross-platform App Widget timeline (widget.Update).
 type mobileWidgetController struct {
-	sprites        *petSpriteLibrary
-	hub            *StageStateHub
-	canPinFn       func(kind string) bool
-	cachedCanPinFn func(kind string) bool
-	pinFn          func(kind string) (host.WidgetPinResult, error)
-	nowFn          func() time.Time
-	availableFn    func() bool
-	updateFn       func(kind string, entries ...widget.Entry) error
+	sprites             *petSpriteLibrary
+	hub                 *StageStateHub
+	canPinFn            func(kind string) bool
+	cachedCanPinFn      func(kind string) bool
+	cachedCanPinStateFn func(kind string) (canPin bool, known bool)
+	pinFn               func(kind string) (host.WidgetPinResult, error)
+	nowFn               func() time.Time
+	availableFn         func() bool
+	updateFn            func(kind string, entries ...widget.Entry) error
 
 	mu            sync.Mutex
 	closed        bool
@@ -560,14 +562,15 @@ func newMobileWidgetController(opts mobileWidgetControllerOptions) *mobileWidget
 	}
 
 	c := &mobileWidgetController{
-		sprites:        sprites,
-		hub:            opts.Hub,
-		canPinFn:       opts.CanPinFn,
-		cachedCanPinFn: opts.CachedCanPinFn,
-		pinFn:          opts.PinFn,
-		nowFn:          nowFn,
-		availableFn:    availFn,
-		updateFn:       updateFn,
+		sprites:             sprites,
+		hub:                 opts.Hub,
+		canPinFn:            opts.CanPinFn,
+		cachedCanPinFn:      opts.CachedCanPinFn,
+		cachedCanPinStateFn: opts.CachedCanPinStateFn,
+		pinFn:               opts.PinFn,
+		nowFn:               nowFn,
+		availableFn:         availFn,
+		updateFn:            updateFn,
 	}
 
 	if opts.Hub != nil {
@@ -707,24 +710,43 @@ func (c *mobileWidgetController) Status() host.WidgetStatusResult {
 
 func (c *mobileWidgetController) CapabilitySnapshot() *host.WidgetCap {
 	if c == nil {
-		return &host.WidgetCap{Available: false, CanPin: false, Kind: amadeusWidgetKind}
+		return &host.WidgetCap{Available: false, CanPin: false, CanPinStatus: "unsupported", Kind: amadeusWidgetKind}
 	}
 	avail := c.availableFn()
 	canPin := false
-	if c.cachedCanPinFn != nil {
+	canPinStatus := "unsupported"
+	if c.cachedCanPinStateFn != nil {
+		val, known := c.cachedCanPinStateFn(amadeusWidgetKind)
+		canPin = val
+		switch {
+		case !known:
+			canPinStatus = "unknown"
+		case val:
+			canPinStatus = "supported"
+		default:
+			canPinStatus = "unsupported"
+		}
+	} else if c.cachedCanPinFn != nil {
 		canPin = c.cachedCanPinFn(amadeusWidgetKind)
+		if canPin {
+			canPinStatus = "supported"
+		}
 	} else if c.canPinFn != nil {
 		canPin = c.canPinFn(amadeusWidgetKind)
+		if canPin {
+			canPinStatus = "supported"
+		}
 	}
 	c.mu.Lock()
 	updated := c.lastUpdatedAt
 	lastErr := c.lastError
 	c.mu.Unlock()
 	capSnap := &host.WidgetCap{
-		Available: avail,
-		CanPin:    canPin,
-		Kind:      amadeusWidgetKind,
-		Reason:    lastErr,
+		Available:    avail,
+		CanPin:       canPin,
+		CanPinStatus: canPinStatus,
+		Kind:         amadeusWidgetKind,
+		Reason:       lastErr,
 	}
 	if !updated.IsZero() {
 		capSnap.LastUpdatedAt = updated.Format(time.RFC3339)

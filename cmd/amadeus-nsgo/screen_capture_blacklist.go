@@ -218,12 +218,18 @@ func sensitiveBlacklistSnapshot() host.SensitiveBlacklistResult {
 	}
 }
 
-// isLikelyBlackImage checks whether an image is nearly pure black (typical of
-// Android FLAG_SECURE / DRM protected surfaces) by cropping out top status bar
-// (~8%), bottom navigation bar (~7%), and side edges (~3%) for images >= 64px,
-// then sampling an evenly spaced 24x24 grid across the interior.
-// Returns true when >= 97% of interior samples are near-black (peak <= 10) and
-// the 98th-percentile channel peak is <= 16.
+// isLikelyBlackImage checks whether an image is a FLAG_SECURE / DRM black surface
+// using tiered luminance & spread statistics over a 64x64 interior grid (cropping
+// out top status bar ~8%, bottom navigation bar ~7%, and side edges ~3% when >= 64px).
+//
+// Tiered criteria (N8, bit-for-bit aligned with Kotlin ScreenCaptureBlacklist.isLikelyBlackScreen):
+//   - Tier 1 (pure/near-pure FLAG_SECURE black): >=98% interior samples have peak<=4,
+//     mean luma <=3, p99 peak <=12, and <0.5% clearly visible pixels (peak>=24).
+//   - Tier 2 (FLAG_SECURE black with minor dim watermark/edge bleed): >=95% peak<=4,
+//     >=98% peak<=10, mean luma <=3, p98<=10, p99<=20, and flat dark floor (p95-p10 <=4).
+//
+// Preserves reliable FLAG_SECURE black detection while avoiding false positives on
+// very dark night videos (nonzero floor/gradient) or OLED dark-mode pages with sparse text.
 func isLikelyBlackImage(img image.Image) bool {
 	if img == nil {
 		return true
@@ -249,14 +255,17 @@ func isLikelyBlackImage(img image.Image) bool {
 	cropW := max(1, xMax-xMin)
 	cropH := max(1, yMax-yMin)
 
-	cols := min(24, cropW)
-	rows := min(24, cropH)
+	cols := min(64, cropW)
+	rows := min(64, cropH)
 	total := cols * rows
 	if total == 0 {
 		return true
 	}
-	peaks := make([]uint8, 0, total)
-	dark := 0
+	peaks := make([]int, 0, total)
+	nearZeroCount := 0
+	darkCount := 0
+	visibleCount := 0
+	var sumLuma int64
 	for ry := 0; ry < rows; ry++ {
 		y := yMin + int((float64(ry)+0.5)*float64(cropH)/float64(rows))
 		if y >= b.Max.Y {
@@ -268,20 +277,42 @@ func isLikelyBlackImage(img image.Image) bool {
 				x = b.Max.X - 1
 			}
 			r16, g16, b16, _ := img.At(x, y).RGBA()
-			r := uint8(r16 >> 8)
-			g := uint8(g16 >> 8)
-			bl := uint8(b16 >> 8)
+			r := int(r16 >> 8)
+			g := int(g16 >> 8)
+			bl := int(b16 >> 8)
 			peak := max(r, max(g, bl))
+			luma := (299*r + 587*g + 114*bl) / 1000
 			peaks = append(peaks, peak)
+			sumLuma += int64(luma)
+			if peak <= 4 {
+				nearZeroCount++
+			}
 			if peak <= 10 {
-				dark++
+				darkCount++
+			}
+			if peak >= 24 {
+				visibleCount++
 			}
 		}
 	}
 	slices.Sort(peaks)
-	p98Idx := ((len(peaks) - 1) * 98) / 100
-	p98Peak := peaks[p98Idx]
-	return p98Peak <= 16 && dark*100 >= total*97
+	p10Peak := peaks[((total-1)*10)/100]
+	p95Peak := peaks[((total-1)*95)/100]
+	p98Peak := peaks[((total-1)*98)/100]
+	p99Peak := peaks[((total-1)*99)/100]
+
+	lowMeanLuma := sumLuma <= int64(total)*3
+	tier1PureBlack := nearZeroCount*100 >= total*98 &&
+		lowMeanLuma &&
+		p99Peak <= 12 &&
+		visibleCount*1000 < total*5
+	tier2FlatBlack := nearZeroCount*100 >= total*95 &&
+		darkCount*100 >= total*98 &&
+		lowMeanLuma &&
+		p98Peak <= 10 &&
+		p99Peak <= 20 &&
+		(p95Peak-p10Peak) <= 4
+	return tier1PureBlack || tier2FlatBlack
 }
 
 // encodeImageBytesAsJPEGUnderLimit decodes JPEG/PNG bytes, runs FLAG_SECURE black-screen

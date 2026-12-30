@@ -777,15 +777,19 @@ func TestL1StopSessionOnTimeoutBlacklistCancelMasterSwitchAndMutedL0(t *testing.
 		t.Fatalf("C12: disabling master switch must invoke screen.stopSession, got %d", gotStops)
 	}
 
-	// 2. C13: L0 muted visible overlay must NOT fall back to an audible OS notification.
+	// 2. C13 + unified mute semantics: L0 muted visible overlay shows a silent visual
+	// bubble on the overlay (not dropped!) and does NOT send an OS notification.
 	notifiedCount := 0
+	bubbleCount := 0
 	vwCtrl := newMobileVideoWatchController(mobileVideoWatchOptions{
 		Supported:        true,
 		Config:           func() config.VideoWatchConfig { return config.VideoWatchConfig{Enabled: true, Thresholds: []int{5}} },
 		IsOverlayVisible: func() bool { return true },
 		IsOverlayMuted:   func() bool { return true },
-		ShowOverlayAlert: func(string, string, string, time.Duration) {
-			t.Error("C13: muted overlay should not show ambient L0 alert bubble")
+		ShowOverlayAlert: func(text, _, _ string, _ time.Duration) {
+			if text != "" {
+				bubbleCount++
+			}
 		},
 		Notify: func(host.NotifyRequest) (bool, error) {
 			notifiedCount++
@@ -804,8 +808,8 @@ func TestL1StopSessionOnTimeoutBlacklistCancelMasterSwitchAndMutedL0(t *testing.
 		PackageName:       "com.ss.android.ugc.aweme",
 		ContinuousMinutes: 5,
 	})
-	if !fired || notifiedCount != 0 {
-		t.Fatalf("C13: muted visible overlay must not fire audible OS notification, fired=%v notified=%d", fired, notifiedCount)
+	if !fired || notifiedCount != 0 || bubbleCount != 1 {
+		t.Fatalf("muted visible overlay must show silent visual bubble and skip OS notify, fired=%v bubble=%d notified=%d", fired, bubbleCount, notifiedCount)
 	}
 }
 
@@ -941,5 +945,266 @@ func TestMobileVideoWatchNotifyAsyncNoEngineDeadlockAndActivePendingFrameTTL(t *
 		Answered: false,
 	}); !strings.HasPrefix(got, "/call?") || !strings.Contains(got, "alarmId=a1") {
 		t.Fatalf("H5: unanswered call target = %q, want /call?...", got)
+	}
+}
+
+func TestBlackScreenTieredClassificationN8(t *testing.T) {
+	// Category 1: FLAG_SECURE / DRM black screens -> MUST reject as black_screen.
+	pureBlack := image.NewRGBA(image.Rect(0, 0, 360, 780))
+	for y := 0; y < 780; y++ {
+		for x := 0; x < 360; x++ {
+			pureBlack.SetRGBA(x, y, color.RGBA{R: 0, G: 0, B: 0, A: 255})
+		}
+	}
+	if !isLikelyBlackImage(pureBlack) {
+		t.Fatal("N8: pure black FLAG_SECURE frame must be detected as black_screen")
+	}
+
+	barsBlack := makeBlackWithBrightSystemBarsJPEGBytes(t, 360, 780)
+	var scErr *host.ScreenCaptureError
+	barsJSON, _ := json.Marshal(androidHostScreenReply{
+		OK:                true,
+		ImageBase64:       base64.StdEncoding.EncodeToString(barsBlack),
+		ForegroundPackage: "com.ss.android.ugc.aweme",
+	})
+	if _, err := decodeAndVerifyMobileCapture(barsJSON, host.ScreenCaptureRequest{}); !errors.As(err, &scErr) || scErr.Code != host.ScreenCaptureErrBlackScreen {
+		t.Fatalf("N8: FLAG_SECURE black with bright bars err = %v, want black_screen", err)
+	}
+
+	// Category 2: Very dark real video / OLED dark page -> MUST NOT be falsely rejected!
+	veryDarkNight := image.NewRGBA(image.Rect(0, 0, 360, 780))
+	for y := 0; y < 780; y++ {
+		for x := 0; x < 360; x++ {
+			// Dim cinema night scene with subtle nonzero RGB 6..18 gradient (no bright highlights).
+			r := uint8(6 + (x*8)/360)
+			g := uint8(7 + (y*8)/780)
+			b := uint8(10 + ((x+y)*6)/(360+780))
+			veryDarkNight.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+		}
+	}
+	if isLikelyBlackImage(veryDarkNight) {
+		t.Fatal("N8: very dark night video scene was falsely flagged as black_screen")
+	}
+
+	oledSparseText := image.NewRGBA(image.Rect(0, 0, 360, 780))
+	for y := 0; y < 780; y++ {
+		for x := 0; x < 360; x++ {
+			// 98.5% pure black OLED background + sparse white text band (~1.5% pixels).
+			if y >= 280 && y < 292 && x >= 40 && x < 320 {
+				oledSparseText.SetRGBA(x, y, color.RGBA{R: 220, G: 220, B: 225, A: 255})
+			} else {
+				oledSparseText.SetRGBA(x, y, color.RGBA{R: 0, G: 0, B: 0, A: 255})
+			}
+		}
+	}
+	if isLikelyBlackImage(oledSparseText) {
+		t.Fatal("N8: OLED pure-black page with sparse text was falsely flagged as black_screen")
+	}
+
+	// Category 3: Normal colorful frame -> MUST be allowed.
+	normalPNG := makeColorPNGBytes(t, 360, 780, false)
+	normalJSON, _ := json.Marshal(androidHostScreenReply{
+		OK:                true,
+		ImageBase64:       base64.StdEncoding.EncodeToString(normalPNG),
+		MIME:              "image/png",
+		ForegroundPackage: "com.ss.android.ugc.aweme",
+	})
+	if res, err := decodeAndVerifyMobileCapture(normalJSON, host.ScreenCaptureRequest{}); err != nil || !res.OK {
+		t.Fatalf("N8: normal video frame should pass, got res=%+v err=%v", res, err)
+	}
+}
+
+func TestC12ScopeCleanupCancelsInFlightAndNonTimeoutErrorStopsSession(t *testing.T) {
+	// 1. C12: Non-timeout callHost error MUST invoke screen.stopSession.
+	var stopCalls atomic.Int32
+	doneCh := make(chan error, 1)
+	_ = startAndroidScreenCaptureWithCaller(func(method string, _ any, _ time.Duration, done func([]byte, error)) {
+		if method == "screen.stopSession" {
+			stopCalls.Add(1)
+			done([]byte(`{"sessionActive":false}`), nil)
+			return
+		}
+		if method == "screen.capture" {
+			done(nil, errors.New("bridge transport disconnected"))
+		}
+	}, host.ScreenCaptureRequest{}, func(_ host.ScreenCaptureResult, err error) {
+		doneCh <- err
+	})
+	if err := <-doneCh; err == nil {
+		t.Fatal("expected non-timeout callHost error")
+	}
+	if got := stopCalls.Load(); got != 1 {
+		t.Fatalf("C12: non-timeout callHost error stopSession calls = %d, want 1", got)
+	}
+
+	// 2. C12: Decode error (corrupt JSON even with sessionActive unknown) MUST invoke screen.stopSession.
+	stopCalls.Store(0)
+	_ = startAndroidScreenCaptureWithCaller(func(method string, _ any, _ time.Duration, done func([]byte, error)) {
+		if method == "screen.stopSession" {
+			stopCalls.Add(1)
+			done([]byte(`{"sessionActive":false}`), nil)
+			return
+		}
+		if method == "screen.capture" {
+			done([]byte(`{invalid-json`), nil)
+		}
+	}, host.ScreenCaptureRequest{}, func(_ host.ScreenCaptureResult, err error) {
+		doneCh <- err
+	})
+	if err := <-doneCh; err == nil {
+		t.Fatal("expected decode error")
+	}
+	if got := stopCalls.Load(); got != 1 {
+		t.Fatalf("C12: decode error stopSession calls = %d, want 1", got)
+	}
+
+	// 3. C12: Scope cleanup (Close) MUST cancel an in-flight capture AND unconditionally
+	// call screen.stopSession even when sessionActive mirror was still false.
+	stopCalls.Store(0)
+	capStarted := make(chan struct{})
+	capCancelled := make(chan struct{})
+	ctrl := newMobileScreenCommentaryController(mobileScreenCommentaryOptions{
+		Supported: func() bool { return true },
+		Enabled:   func() bool { return true },
+		CallHost: func(method string, _ any, _ time.Duration, done func([]byte, error)) {
+			if method == "screen.stopSession" {
+				stopCalls.Add(1)
+			}
+			done([]byte(`{"sessionActive":false}`), nil)
+		},
+		CaptureScreen: func(ctx context.Context, _ host.ScreenCaptureRequest) (host.ScreenCaptureResult, error) {
+			close(capStarted)
+			<-ctx.Done()
+			close(capCancelled)
+			return host.ScreenCaptureResult{}, ctx.Err()
+		},
+	})
+	lookDone := make(chan host.MobileLookLastResult, 1)
+	go func() {
+		lookDone <- ctrl.TriggerLookOnce(host.MobileScreenLookRequest{Source: "overlay"})
+	}()
+	<-capStarted
+	// Note: ctrl.sessionActive is STILL false here while capture is in flight.
+	ctrl.Close()
+	select {
+	case <-capCancelled:
+	case <-time.After(time.Second):
+		t.Fatal("C12: Scope cleanup did not cancel in-flight capture context")
+	}
+	<-lookDone
+	if got := stopCalls.Load(); got < 1 {
+		t.Fatalf("C12: Scope cleanup must unconditionally invoke screen.stopSession, got %d", got)
+	}
+}
+
+func TestL0UnifiedMuteSemanticsAndLateReplyIdempotencyAndN1ToctouGoGuard(t *testing.T) {
+	// 1. Unified mute semantics: overlay hidden + muted -> sends Silent=true notification (never dropped!).
+	var sentNotifs []host.NotifyRequest
+	var emittedEvents []map[string]any
+	vwMutedHidden := newMobileVideoWatchController(mobileVideoWatchOptions{
+		Supported:        true,
+		Config:           func() config.VideoWatchConfig { return config.VideoWatchConfig{Enabled: true, Thresholds: []int{5, 15}} },
+		IsOverlayVisible: func() bool { return false },
+		IsOverlayMuted:   func() bool { return true },
+		Notify: func(req host.NotifyRequest) (bool, error) {
+			sentNotifs = append(sentNotifs, req)
+			return true, nil
+		},
+		EmitEvent: func(ev string, data any) {
+			if ev == "videoWatch.threshold" {
+				if m, ok := data.(map[string]any); ok {
+					emittedEvents = append(emittedEvents, m)
+				}
+			}
+		},
+	})
+	_, fired := vwMutedHidden.HandleUsageThreshold(platform.UsageStatsThresholdEvent{
+		UsageStatsSnapshot: platform.UsageStatsSnapshot{
+			Permission:        "granted",
+			CurrentPackage:    "com.ss.android.ugc.aweme",
+			IsVideoApp:        true,
+			ContinuousSeconds: 300,
+			DayKey:            "2026-12-30",
+		},
+		ThresholdMinutes:  5,
+		PackageName:       "com.ss.android.ugc.aweme",
+		ContinuousMinutes: 5,
+	})
+	if !fired || len(sentNotifs) != 1 || !sentNotifs[0].Silent {
+		t.Fatalf("muted hidden overlay must send Silent=true OS notification, fired=%v notifs=%+v", fired, sentNotifs)
+	}
+	if len(emittedEvents) != 1 || emittedEvents[0]["silent"] != true {
+		t.Fatalf("expected videoWatch.threshold event with silent=true, got %+v", emittedEvents)
+	}
+
+	// Overlay hidden + unmuted -> sends Silent=false notification.
+	sentNotifs = nil
+	vwUnmutedHidden := newMobileVideoWatchController(mobileVideoWatchOptions{
+		Supported:        true,
+		Config:           func() config.VideoWatchConfig { return config.VideoWatchConfig{Enabled: true, Thresholds: []int{5}} },
+		IsOverlayVisible: func() bool { return false },
+		IsOverlayMuted:   func() bool { return false },
+		Notify: func(req host.NotifyRequest) (bool, error) {
+			sentNotifs = append(sentNotifs, req)
+			return true, nil
+		},
+	})
+	_, fired = vwUnmutedHidden.HandleUsageThreshold(platform.UsageStatsThresholdEvent{
+		UsageStatsSnapshot: platform.UsageStatsSnapshot{
+			Permission:        "granted",
+			CurrentPackage:    "com.ss.android.ugc.aweme",
+			IsVideoApp:        true,
+			ContinuousSeconds: 300,
+			DayKey:            "2026-12-30",
+		},
+		ThresholdMinutes:  5,
+		PackageName:       "com.ss.android.ugc.aweme",
+		ContinuousMinutes: 5,
+	})
+	if !fired || len(sentNotifs) != 1 || sentNotifs[0].Silent {
+		t.Fatalf("unmuted hidden overlay must send Silent=false OS notification, fired=%v notifs=%+v", fired, sentNotifs)
+	}
+
+	// 2. Late reply idempotency by requestId: duplicate late replies AND duplicate replies
+	// after normal in-flight completion MUST only pop bubble and recordResult once.
+	bubbleCalls := 0
+	resultEvents := 0
+	ctrl := newMobileScreenCommentaryController(mobileScreenCommentaryOptions{
+		Supported: func() bool { return true },
+		Enabled:   func() bool { return true },
+		ShowOverlayBubble: func(string, string, string, time.Duration, bool, string) {
+			bubbleCalls++
+		},
+		EmitEvent: func(ev string, _ any) {
+			if ev == "screen.lookResult" {
+				resultEvents++
+			}
+		},
+	})
+	_ = ctrl.AckLook(host.MobileScreenLookAck{RequestID: "mlook-late-1", Status: "reply", Text: "迟到点评一次", Emotion: "happy"})
+	_ = ctrl.AckLook(host.MobileScreenLookAck{RequestID: "mlook-late-1", Status: "reply", Text: "迟到点评重复", Emotion: "happy"})
+	if bubbleCalls != 1 || resultEvents != 1 {
+		t.Fatalf("late reply must be idempotent per requestId: bubbleCalls=%d resultEvents=%d, want 1/1", bubbleCalls, resultEvents)
+	}
+	// A distinct requestId still delivers normally.
+	_ = ctrl.AckLook(host.MobileScreenLookAck{RequestID: "mlook-late-2", Status: "reply", Text: "另一条点评", Emotion: "happy"})
+	if bubbleCalls != 2 || resultEvents != 2 {
+		t.Fatalf("distinct requestId late reply should still deliver: bubbleCalls=%d resultEvents=%d", bubbleCalls, resultEvents)
+	}
+
+	// 3. N1 Go defense-in-depth: if Kotlin reports live switched banking/WeChat/empty package,
+	// Go rejects blocked_sensitive even if the frame itself is valid and non-black.
+	colorPNG := makeColorPNGBytes(t, 360, 780, false)
+	for _, pkg := range []string{"com.tencent.mm", "com.icbc", "com.eg.android.alipaygphone", ""} {
+		raw, _ := json.Marshal(androidHostScreenReply{
+			OK:                true,
+			ImageBase64:       base64.StdEncoding.EncodeToString(colorPNG),
+			MIME:              "image/png",
+			ForegroundPackage: pkg,
+		})
+		var scErr *host.ScreenCaptureError
+		if _, err := decodeAndVerifyMobileCapture(raw, host.ScreenCaptureRequest{}); !errors.As(err, &scErr) || scErr.Code != host.ScreenCaptureErrBlockedSensitive {
+			t.Fatalf("N1 Go defense-in-depth: live pkg %q err = %v, want blocked_sensitive", pkg, err)
+		}
 	}
 }

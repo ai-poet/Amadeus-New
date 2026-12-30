@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,10 +110,21 @@ func loadInitialSystemCapabilities(ctx context.Context, provider config.LocalCon
 			if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
 				// No config.json (fresh mobile install / cloud-only providers.json mode):
 				// restore persisted capabilities from capabilities.json sidecar if present.
-				if sidecar, found, sErr := provider.LoadSystemCapabilitiesSidecar(); found {
-					if sErr != nil {
-						return failSafeSystemCapabilities(), true, sErr.Error()
+				sidecar, found, sErr := provider.LoadSystemCapabilitiesSidecar()
+				if sErr != nil {
+					if strings.Contains(sErr.Error(), "invalid capabilities sidecar JSON") {
+						backupPath, bErr := provider.BackupCorruptCapabilitiesSidecar()
+						if bErr != nil {
+							log.Printf("amadeus-nsgo: corrupt capabilities sidecar (%v), backup failed: %v", sErr, bErr)
+							return failSafeSystemCapabilities(), true, fmt.Sprintf("%v (backup failed: %v)", sErr, bErr)
+						}
+						log.Printf("amadeus-nsgo: corrupt capabilities sidecar (%v), backed up to %s and reset to fail-safe defaults", sErr, backupPath)
+						return failSafeSystemCapabilities(), false, ""
 					}
+					log.Printf("amadeus-nsgo: failed to read capabilities sidecar: %v", sErr)
+					return failSafeSystemCapabilities(), true, sErr.Error()
+				}
+				if found {
 					return sidecar.Normalized(), false, ""
 				}
 				return config.DefaultSystemCapabilities(), false, ""
@@ -121,6 +134,11 @@ func loadInitialSystemCapabilities(ctx context.Context, provider config.LocalCon
 			return config.DefaultSystemCapabilities(), false, ""
 		}
 		return failSafeSystemCapabilities(), true, err.Error()
+	}
+	// config.json is present and valid: remove any stale capabilities.json sidecar
+	// so deleting config.json later can never silently resurrect obsolete sidecar settings.
+	if rmErr := provider.RemoveSystemCapabilitiesSidecar(); rmErr != nil {
+		log.Printf("amadeus-nsgo: remove obsolete capabilities sidecar warning: %v", rmErr)
 	}
 	return cfg.SystemCapabilities.Normalized(), false, ""
 }

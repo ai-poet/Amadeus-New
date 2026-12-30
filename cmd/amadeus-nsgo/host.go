@@ -395,11 +395,14 @@ type ScopeHost struct {
 	mobileScreenCtrl *mobileScreenCommentaryController
 	dropQueuedEvent  func(event string)
 
-	pipCached       bool
-	pipCache        host.PipStatusResult
-	canPinCheckedAt time.Time
-	canPinKind      string
-	canPinCached    bool
+	pipCached          bool
+	pipCache           host.PipStatusResult
+	pipRefreshing      atomic.Bool
+	canPinCheckedAt    time.Time
+	canPinKind         string
+	canPinCached       bool
+	canPinRefreshing   atomic.Bool
+	onHostCacheUpdated func()
 }
 
 var (
@@ -1795,7 +1798,9 @@ func (h *ScopeHost) RequestOverlayPermission() (host.OverlayPermissionResult, er
 		if cur.Status == "granted" {
 			return host.OverlayPermissionResult{Status: "granted", Supported: true, Opened: false}, nil
 		}
-		opened, err := h.OpenOverlaySettings(false)
+		// L3: Prefer system ACTION_MANAGE_OVERLAY_PERMISSION by default so
+		// Settings.canDrawOverlays matches the toggled page directly.
+		opened, err := h.OpenOverlaySettings(true)
 		if err == nil && opened {
 			after, _ := h.OverlayPermission()
 			return host.OverlayPermissionResult{
@@ -1878,11 +1883,89 @@ func (h *ScopeHost) CanPinAndroidWidget(kind string) bool {
 	return out.Supported
 }
 
-// CachedCanPinAndroidWidget returns the cached widget-pin capability without
-// issuing a synchronous cross-process IPC; primes the cache asynchronously on miss.
-func (h *ScopeHost) CachedCanPinAndroidWidget(kind string) bool {
+// SetOnHostCacheUpdated registers a callback fired when background Android host
+// capability probes (widget.canPin / pip.status) populate or change cached values.
+func (h *ScopeHost) SetOnHostCacheUpdated(fn func()) {
+	h.mu.Lock()
+	h.onHostCacheUpdated = fn
+	h.mu.Unlock()
+}
+
+func (h *ScopeHost) notifyHostCacheUpdated() {
+	h.mu.RLock()
+	fn := h.onHostCacheUpdated
+	h.mu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// WarmAndroidHostCaches asynchronously primes widget.canPin and pip.status caches
+// once the embedded Android host becomes ready so first-frame capability snapshots
+// converge quickly without blocking the engine goroutine.
+func (h *ScopeHost) WarmAndroidHostCaches() {
+	if h == nil || !h.HasAndroidHost() {
+		return
+	}
+	h.refreshCanPinAsync(amadeusWidgetKind)
+	h.refreshPipStatusAsync()
+}
+
+func (h *ScopeHost) refreshCanPinAsync(kind string) {
+	if !h.canPinRefreshing.CompareAndSwap(false, true) {
+		return
+	}
+	go func(k string) {
+		defer h.canPinRefreshing.Store(false)
+		h.mu.RLock()
+		prevKnown := h.canPinKind == k && !h.canPinCheckedAt.IsZero()
+		prevVal := h.canPinCached
+		h.mu.RUnlock()
+
+		var out struct {
+			Supported bool `json:"supported"`
+		}
+		if err := h.callAndroidHost("widget.canPin", map[string]any{"kind": k}, &out); err != nil {
+			return
+		}
+		h.mu.Lock()
+		h.canPinKind = k
+		h.canPinCheckedAt = time.Now()
+		h.canPinCached = out.Supported
+		h.mu.Unlock()
+		if !prevKnown || prevVal != out.Supported {
+			h.notifyHostCacheUpdated()
+		}
+	}(kind)
+}
+
+func (h *ScopeHost) refreshPipStatusAsync() {
+	if !h.pipRefreshing.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer h.pipRefreshing.Store(false)
+		h.mu.RLock()
+		prevCached := h.pipCached
+		prev := h.pipCache
+		h.mu.RUnlock()
+		st, err := h.PipStatus()
+		if err != nil {
+			return
+		}
+		if !prevCached || prev != st {
+			h.notifyHostCacheUpdated()
+		}
+	}()
+}
+
+// CachedCanPinAndroidWidgetState returns (canPin, known) without issuing a
+// synchronous cross-process IPC. On first cache miss it returns (false, false)
+// so callers can surface "unknown" instead of a misleading false, while kicking
+// off a single-flight background refresh that notifies listeners on completion.
+func (h *ScopeHost) CachedCanPinAndroidWidgetState(kind string) (canPin bool, known bool) {
 	if !h.HasAndroidHost() {
-		return false
+		return false, true
 	}
 	if strings.TrimSpace(kind) == "" {
 		kind = amadeusWidgetKind
@@ -1893,8 +1976,15 @@ func (h *ScopeHost) CachedCanPinAndroidWidget(kind string) bool {
 	stale := fresh && time.Since(h.canPinCheckedAt) >= 60*time.Second
 	h.mu.RUnlock()
 	if !fresh || stale {
-		go func(k string) { _ = h.CanPinAndroidWidget(k) }(kind)
+		h.refreshCanPinAsync(kind)
 	}
+	return val, fresh
+}
+
+// CachedCanPinAndroidWidget returns the cached widget-pin capability without
+// issuing a synchronous cross-process IPC; primes the cache asynchronously on miss.
+func (h *ScopeHost) CachedCanPinAndroidWidget(kind string) bool {
+	val, _ := h.CachedCanPinAndroidWidgetState(kind)
 	return val
 }
 
@@ -1978,7 +2068,10 @@ func (h *ScopeHost) PipStatus() (host.PipStatusResult, error) {
 }
 
 // CachedPipStatus returns the last known PiP status without synchronous IPC,
-// triggering a background refresh on first miss.
+// triggering a single-flight background refresh on first miss.
+// Never synthesizes an optimistic Supported=true/Enabled=true on an unprimed first
+// frame: returns (hint, false) so Capabilities() marks PipCap.Status="unknown"
+// until the real host response arrives (or uses ping's pipSupported=false when known).
 func (h *ScopeHost) CachedPipStatus() (host.PipStatusResult, bool) {
 	if !h.HasAndroidHost() {
 		return host.PipStatusResult{}, false
@@ -1986,12 +2079,21 @@ func (h *ScopeHost) CachedPipStatus() (host.PipStatusResult, bool) {
 	h.mu.RLock()
 	ok := h.pipCached
 	st := h.pipCache
+	nb := h.nativeBridge
 	h.mu.RUnlock()
-	if !ok {
-		go func() { _, _ = h.PipStatus() }()
-		return host.PipStatusResult{OK: true, Supported: true, Enabled: true}, true
+	if ok {
+		return st, true
 	}
-	return st, true
+	h.refreshPipStatusAsync()
+	if nb != nil {
+		if pingSupported, pingKnown := nb.HostPipSupported(); pingKnown {
+			if !pingSupported {
+				return host.PipStatusResult{OK: true, Supported: false, Enabled: false}, true
+			}
+			return host.PipStatusResult{OK: false, Supported: true, Enabled: false}, false
+		}
+	}
+	return host.PipStatusResult{OK: false, Supported: false, Enabled: false}, false
 }
 
 func (h *ScopeHost) UpdateCachedPipActive(active bool) {
@@ -2603,6 +2705,13 @@ func (s *shellSystemHost) Capabilities() host.CapabilitiesSnapshot {
 				Enabled:   ps.Enabled,
 				InCall:    ps.InCall,
 				Active:    ps.Active,
+				Status:    "ready",
+			}
+		} else {
+			snap.Capabilities.Pip = &host.PipCap{
+				Supported: ps.Supported,
+				Enabled:   false,
+				Status:    "unknown",
 			}
 		}
 	}
@@ -2686,18 +2795,28 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 	// Persist into config.json when present; otherwise (fresh mobile install /
 	// cloud-only mode with only providers.json) persist into the sidecar
 	// capabilities.json so switches like callMe/videoWatch/screenCapture survive restarts.
-	if path, pErr := s.provider.ResolvedPath(); pErr == nil {
-		if _, statErr := os.Stat(path); statErr == nil {
-			if err := s.provider.SaveSystemCapabilities(next); err != nil {
-				s.mu.Unlock()
-				return host.CapabilitiesSnapshot{}, fmt.Errorf("save systemCapabilities: %w", err)
-			}
-		} else if os.IsNotExist(statErr) {
-			if err := s.provider.SaveSystemCapabilitiesSidecar(next); err != nil {
-				s.mu.Unlock()
-				return host.CapabilitiesSnapshot{}, fmt.Errorf("save capabilities sidecar: %w", err)
-			}
+	// Never silently ignore path resolution or non-NotExist stat errors.
+	path, pErr := s.provider.ResolvedPath()
+	if pErr != nil {
+		s.mu.Unlock()
+		return host.CapabilitiesSnapshot{}, fmt.Errorf("resolve config path: %w", pErr)
+	}
+	if _, statErr := os.Stat(path); statErr == nil {
+		if err := s.provider.SaveSystemCapabilities(next); err != nil {
+			s.mu.Unlock()
+			return host.CapabilitiesSnapshot{}, fmt.Errorf("save systemCapabilities: %w", err)
 		}
+		// Clean up any obsolete sidecar once config.json is authoritative so
+		// deleting config.json later cannot silently resurrect stale sidecar data.
+		_ = s.provider.RemoveSystemCapabilitiesSidecar()
+	} else if os.IsNotExist(statErr) {
+		if err := s.provider.SaveSystemCapabilitiesSidecar(next); err != nil {
+			s.mu.Unlock()
+			return host.CapabilitiesSnapshot{}, fmt.Errorf("save capabilities sidecar: %w", err)
+		}
+	} else {
+		s.mu.Unlock()
+		return host.CapabilitiesSnapshot{}, fmt.Errorf("stat local config: %w", statErr)
 	}
 	s.publishCaps(next)
 	init, lastErr := s.probeMcp()

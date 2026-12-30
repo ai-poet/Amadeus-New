@@ -529,3 +529,56 @@ func TestMobileOverlayMutedForcedBubbleAndAutoExpiryAndShySprite(t *testing.T) {
 		t.Fatal("C13: reminder bubble should auto-expire after 12s")
 	}
 }
+
+func TestTemporarilyHideForCaptureTimeoutNeverLeavesOverlayHidden(t *testing.T) {
+	oldWait := captureHideWaitTimeout
+	captureHideWaitTimeout = 20 * time.Millisecond
+	defer func() { captureHideWaitTimeout = oldWait }()
+
+	webFS, err := web.Dist()
+	if err != nil {
+		t.Fatalf("web.Dist: %v", err)
+	}
+	var ctrl *mobilePetOverlayController
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		ctrl = newMobilePetOverlayController(mobileOverlayControllerOptions{
+			Scope: cx,
+			WebFS: webFS,
+		})
+		return core.View{Children: []core.Node{core.Text{Content: "root"}}}
+	}, nsgotest.Environment(core.Environment{OS: core.OSAndroid}), nsgotest.Size(390, 844))
+	app.OverlayPermission = core.OverlayGranted
+	app.Settle()
+
+	app.Post(func() {
+		ctrl.openOverlayOnEngine()
+	})
+	app.Settle()
+	if !ctrl.IsVisible() {
+		t.Fatal("expected overlay to start visible")
+	}
+
+	// Case A: TemporarilyHideForCapture times out before engine runs hide;
+	// engine runs queued hide first, then restore runs -> overlay MUST be visible again.
+	restoreA := ctrl.TemporarilyHideForCapture()
+	// Flush engine so the delayed hide executes AFTER the 20ms timeout.
+	app.Settle()
+	if ctrl.IsVisible() {
+		t.Fatal("expected queued hide to execute when engine settled before restore")
+	}
+	restoreA()
+	app.Settle()
+	if !ctrl.IsVisible() {
+		t.Fatal("C12: timed-out TemporarilyHideForCapture restore left overlay permanently hidden (Case A)")
+	}
+
+	// Case B: TemporarilyHideForCapture times out AND caller invokes restore BEFORE
+	// the queued hide ever reaches the engine -> queued hide MUST be cancelled so
+	// overlay stays visible.
+	restoreB := ctrl.TemporarilyHideForCapture()
+	restoreB()
+	app.Settle()
+	if !ctrl.IsVisible() {
+		t.Fatal("C12: timed-out TemporarilyHideForCapture queued hide was not cancelled by early restore (Case B)")
+	}
+}

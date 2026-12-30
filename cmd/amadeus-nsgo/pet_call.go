@@ -202,6 +202,7 @@ type petCallScheduler struct {
 	initialDly time.Duration
 	onLog      func(format string, args ...any)
 
+	loadMu   sync.Mutex
 	mu       sync.Mutex
 	state    petCallState
 	loaded   bool
@@ -281,6 +282,27 @@ func (s *petCallScheduler) resolvedPath() (string, error) {
 }
 
 func (s *petCallScheduler) Load() error {
+	s.loadMu.Lock()
+	defer s.loadMu.Unlock()
+	return s.loadUnlocked()
+}
+
+// ensureLoaded loads persisted state at most once under loadMu so concurrent
+// cold-start Start() and RecordExternalDelivery() callers never race to load
+// and overwrite newer in-memory DayCount/LastFired updates with stale disk data.
+func (s *petCallScheduler) ensureLoaded() error {
+	s.loadMu.Lock()
+	defer s.loadMu.Unlock()
+	s.mu.Lock()
+	alreadyLoaded := s.loaded
+	s.mu.Unlock()
+	if alreadyLoaded {
+		return nil
+	}
+	return s.loadUnlocked()
+}
+
+func (s *petCallScheduler) loadUnlocked() error {
 	path, err := s.resolvedPath()
 	if err != nil || path == "" {
 		s.mu.Lock()
@@ -388,13 +410,10 @@ func (s *petCallScheduler) Start() {
 		s.mu.Unlock()
 		return
 	}
-	needLoad := !s.loaded
 	s.mu.Unlock()
 
-	if needLoad {
-		if err := s.Load(); err != nil && s.onLog != nil {
-			s.onLog("amadeus-nsgo: pet calls state load warning: %v", err)
-		}
+	if err := s.ensureLoaded(); err != nil && s.onLog != nil {
+		s.onLog("amadeus-nsgo: pet calls state load warning: %v", err)
 	}
 
 	s.mu.Lock()
@@ -440,12 +459,9 @@ func (s *petCallScheduler) RecordExternalDelivery(body string) {
 		s.mu.Unlock()
 		return
 	}
-	needLoad := !s.loaded
 	s.mu.Unlock()
 
-	if needLoad {
-		_ = s.Load()
-	}
+	_ = s.ensureLoaded()
 
 	s.mu.Lock()
 	if s.closed {

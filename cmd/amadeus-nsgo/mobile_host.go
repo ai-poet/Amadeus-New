@@ -84,6 +84,12 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 			}
 			return rt.scopeHost.CachedCanPinAndroidWidget(kind)
 		},
+		CachedCanPinStateFn: func(kind string) (bool, bool) {
+			if rt.scopeHost == nil {
+				return false, true
+			}
+			return rt.scopeHost.CachedCanPinAndroidWidgetState(kind)
+		},
 		PinFn: func(kind string) (host.WidgetPinResult, error) {
 			if rt.scopeHost == nil {
 				return host.WidgetPinResult{Supported: false, Kind: kind, Reason: "宿主桥未就绪"}, nil
@@ -192,7 +198,9 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 			return hub != nil && hub.Snapshot().IsBusyForProactive()
 		},
 		ShowOverlayAlert: func(text, emotion, clipID string, dur time.Duration) {
-			overlayCtrl.ShowAlertBubble(text, emotion, clipID, dur, false, "/chat")
+			// Unified mute semantics: L0 reminder displays as a silent visual bubble
+			// even when overlay audio/ambient bubbles are muted (never dropped).
+			overlayCtrl.ShowAlertBubble(text, emotion, clipID, dur, true, "/chat")
 		},
 		Notify: func(req host.NotifyRequest) (bool, error) {
 			if rt.scopeHost == nil {
@@ -288,6 +296,11 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 	if rt.scopeHost != nil {
 		rt.scopeHost.SetVideoWatchController(videoWatchCtrl)
 		rt.scopeHost.SetMobileScreenController(mobileScreenCtrl)
+		rt.scopeHost.SetOnHostCacheUpdated(func() {
+			if rt.sysHost != nil {
+				rt.sysHost.emit("system.capabilities", map[string]any{"changed": true})
+			}
+		})
 	}
 	if rt.sysHost != nil {
 		rt.sysHost.videoWatchFn = videoWatchCtrl.CapabilitySnapshot
@@ -301,10 +314,17 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 			go videoWatchCtrl.HandleUsageThreshold(ev)
 		})
 		nb.OnScreenSessionEnded(mobileScreenCtrl.HandleSessionEnded)
-		// Sync initial VideoWatch config (and re-sync if android-host ping completes late).
+		// Sync initial VideoWatch config and warm Android host widget/PiP caches
+		// (re-running if android-host ping completes late).
 		videoWatchCtrl.SyncConfig()
+		if rt.scopeHost != nil {
+			rt.scopeHost.WarmAndroidHostCaches()
+		}
 		nb.OnEmbeddedHostReady(func() {
 			videoWatchCtrl.SyncConfig()
+			if rt.scopeHost != nil {
+				rt.scopeHost.WarmAndroidHostCaches()
+			}
 		})
 	}
 }

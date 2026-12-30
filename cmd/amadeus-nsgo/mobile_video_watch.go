@@ -497,9 +497,10 @@ func (c *mobileVideoWatchController) HandleUsageThreshold(ev platform.UsageStats
 	overlayVis := c.isOverlayVisible != nil && c.isOverlayVisible()
 	overlayMuted := c.isOverlayMuted != nil && c.isOverlayMuted()
 	if overlayVis {
-		// When the overlay is visible and muted, respect the mute preference instead
-		// of degrading into an audible OS notification.
-		if !overlayMuted && c.showOverlayAlert != nil {
+		// Unified mute semantics: mute silences voice/notification sound without
+		// dropping L0 reminders. When the floating overlay is visible, show a silent
+		// visual bubble (even if muted) and do not double-post an OS notification.
+		if c.showOverlayAlert != nil {
 			c.showOverlayAlert(choice.Text, choice.Emotion, choice.ClipID, videoWatchOverlayBubbleDur)
 			deliveredOverlay = true
 		}
@@ -509,9 +510,10 @@ func (c *mobileVideoWatchController) HandleUsageThreshold(ev platform.UsageStats
 			title = fmt.Sprintf("牧濑红莉栖 · %s %d分钟", appName, contMin)
 		}
 		_, err := c.notifyFn(host.NotifyRequest{
-			ID:    fmt.Sprintf("amadeus:videowatch:%d", thMin),
-			Title: title,
-			Body:  choice.Text,
+			ID:     fmt.Sprintf("amadeus:videowatch:%d", thMin),
+			Title:  title,
+			Body:   choice.Text,
+			Silent: overlayMuted,
 		})
 		if err != nil && c.onLog != nil {
 			c.onLog("amadeus-nsgo: videoWatch notification warning: %v", err)
@@ -528,6 +530,7 @@ func (c *mobileVideoWatchController) HandleUsageThreshold(ev platform.UsageStats
 			"emotion":           choice.Emotion,
 			"clipId":            choice.ClipID,
 			"deliveredOverlay":  deliveredOverlay,
+			"silent":            overlayMuted,
 			"at":                now.Format(time.RFC3339),
 		})
 	}

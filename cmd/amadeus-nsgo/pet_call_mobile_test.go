@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -380,5 +381,46 @@ func TestAttachProactiveCallServiceReplaysColdStartExternalDeliveryBeforeStart(t
 	st := sched.Snapshot()
 	if st.FiredToday != 1 {
 		t.Fatalf("C11: cold-start pending external delivery not recorded, FiredToday=%d", st.FiredToday)
+	}
+}
+
+func TestPetCallSchedulerConcurrentExternalDeliveryAndStartNoOverwrite(t *testing.T) {
+	now := time.Date(2026, 12, 30, 11, 0, 0, 0, time.Local)
+	for iter := range 20 {
+		statePath := filepath.Join(t.TempDir(), "pet-calls.json")
+		// Seed an existing state file with dayCount=0 so a racing stale Load() would wipe DayCount=1.
+		seed := `{"dayCount":0,"countDate":"2026-12-30","lastText":"old"}`
+		if err := os.WriteFile(statePath, []byte(seed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sched := newPetCallScheduler(petCallOptions{
+			StatePath: statePath,
+			Config: func() config.CallMeConfig {
+				return config.CallMeConfig{Enabled: true, WakingHours: "10:00-21:00", MaxPerDay: 1, MinGapHours: 6}
+			},
+			Now:   func() time.Time { return now },
+			After: func(_ time.Duration, _ func()) func() { return func() {} },
+		})
+
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			sched.Start()
+		}()
+		go func() {
+			defer wg.Done()
+			sched.RecordExternalDelivery("并发离线来电")
+		}()
+		go func() {
+			defer wg.Done()
+			sched.RecordExternalDelivery("并发离线来电")
+		}()
+		wg.Wait()
+		sched.Close()
+
+		if got := sched.Snapshot().FiredToday; got != 1 {
+			t.Fatalf("iter %d: concurrent Start + RecordExternalDelivery lost count: FiredToday=%d, want 1", iter, got)
+		}
 	}
 }

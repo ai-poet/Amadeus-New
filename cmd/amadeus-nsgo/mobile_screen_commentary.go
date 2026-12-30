@@ -30,6 +30,7 @@ const (
 	mobileLookBubbleDuration    = 10 * time.Second
 	mobileLookDefaultSessionTTL = 180 // 3 minutes optional short session
 	mobileLookPendingFrameTTL   = 60 * time.Second
+	mobileLookMaxHandledReplies = 64
 )
 
 func buildMobileLookPrompt(appName string) string {
@@ -312,18 +313,26 @@ type mobileScreenCommentaryController struct {
 
 	reqSeq atomic.Uint64
 
-	mu               sync.Mutex
-	busy             bool
-	keepSession      bool
-	sessionTTLSec    int
-	sessionActive    bool
-	sessionExpiresAt string
-	lastResult       *host.MobileLookLastResult
-	pendingFrame     *host.PendingLookFrame
-	pendingExpiresAt time.Time
-	pendingTimer     *time.Timer
-	ackChans         map[string]chan host.MobileScreenLookAck
-	activePlayer     *audio.Player
+	lifeCtx         context.Context
+	lifeCancel      context.CancelFunc
+	stopOnCloseOnce sync.Once
+
+	mu                sync.Mutex
+	closed            bool
+	busy              bool
+	inFlightCancel    context.CancelFunc
+	keepSession       bool
+	sessionTTLSec     int
+	sessionActive     bool
+	sessionExpiresAt  string
+	lastResult        *host.MobileLookLastResult
+	pendingFrame      *host.PendingLookFrame
+	pendingExpiresAt  time.Time
+	pendingTimer      *time.Timer
+	ackChans          map[string]chan host.MobileScreenLookAck
+	handledReplyIDs   map[string]struct{}
+	handledReplyOrder []string
+	activePlayer      *audio.Player
 }
 
 func newMobileScreenCommentaryController(opts mobileScreenCommentaryOptions) *mobileScreenCommentaryController {
@@ -343,56 +352,84 @@ func newMobileScreenCommentaryController(opts mobileScreenCommentaryOptions) *mo
 	if pendingTTL <= 0 {
 		pendingTTL = mobileLookPendingFrameTTL
 	}
+	baseCtx := context.Background()
+	if opts.Scope != nil && opts.Scope.Context() != nil {
+		baseCtx = opts.Scope.Context()
+	}
+	lifeCtx, lifeCancel := context.WithCancel(baseCtx)
 	c := &mobileScreenCommentaryController{
-		cx:                opts.Scope,
-		supportedFn:       opts.Supported,
-		enabledFn:         opts.Enabled,
-		captureCfgFn:      opts.CaptureConfig,
-		captureFn:         opts.CaptureScreen,
-		callHost:          opts.CallHost,
-		isLocalBackendFn:  opts.IsLocalBackend,
-		supportsTTSFn:     opts.SupportsTTS,
-		directFn:          opts.DirectCommentary,
-		playWAVFn:         opts.PlayWAV,
+		cx:                    opts.Scope,
+		supportedFn:           opts.Supported,
+		enabledFn:             opts.Enabled,
+		captureCfgFn:          opts.CaptureConfig,
+		captureFn:             opts.CaptureScreen,
+		callHost:              opts.CallHost,
+		isLocalBackendFn:      opts.IsLocalBackend,
+		supportsTTSFn:         opts.SupportsTTS,
+		directFn:              opts.DirectCommentary,
+		playWAVFn:             opts.PlayWAV,
 		isOverlayMutedFn:      opts.IsOverlayMuted,
 		hideOverlayForCapture: opts.HideOverlayForCapture,
 		showOverlayBubble:     opts.ShowOverlayBubble,
-		setOverlayBusy:    opts.SetOverlayBusy,
-		setOverlayProj:    opts.SetOverlayProj,
-		syncStageSub:      opts.SyncStageSubtitle,
-		emitEvent:         opts.EmitEvent,
-		onFrameConsumed:   opts.OnFrameConsumed,
-		nowFn:             nowFn,
-		ackWaitTimeout:    ackWait,
-		replyWaitTimeout:  replyWait,
-		pendingFrameTTL:   pendingTTL,
-		onLog:             opts.OnLog,
-		keepSession:       false,
-		sessionTTLSec:     mobileLookDefaultSessionTTL,
-		ackChans:          make(map[string]chan host.MobileScreenLookAck),
+		setOverlayBusy:        opts.SetOverlayBusy,
+		setOverlayProj:        opts.SetOverlayProj,
+		syncStageSub:          opts.SyncStageSubtitle,
+		emitEvent:             opts.EmitEvent,
+		onFrameConsumed:       opts.OnFrameConsumed,
+		nowFn:                 nowFn,
+		ackWaitTimeout:        ackWait,
+		replyWaitTimeout:      replyWait,
+		pendingFrameTTL:       pendingTTL,
+		onLog:                 opts.OnLog,
+		lifeCtx:               lifeCtx,
+		lifeCancel:            lifeCancel,
+		keepSession:           false,
+		sessionTTLSec:         mobileLookDefaultSessionTTL,
+		ackChans:              make(map[string]chan host.MobileScreenLookAck),
+		handledReplyIDs:       make(map[string]struct{}),
 	}
 	if c.playWAVFn == nil && c.cx != nil {
 		c.playWAVFn = c.playWAVOnEngine
 	}
 	if opts.Scope != nil {
-		opts.Scope.Cleanup(func() {
-			c.mu.Lock()
-			prevPlayer := c.activePlayer
-			c.activePlayer = nil
-			wasActive := c.sessionActive
-			c.sessionActive = false
-			c.sessionExpiresAt = ""
-			c.clearPendingFrameLocked()
-			c.mu.Unlock()
-			if prevPlayer != nil {
-				prevPlayer.Close()
-			}
-			if wasActive && c.callHost != nil {
-				c.callHost("screen.stopSession", nil, 2*time.Second, func([]byte, error) {})
-			}
-		})
+		opts.Scope.Cleanup(c.Close)
 	}
 	return c
+}
+
+// Close tears down controller lifecycle: cancels any in-flight capture/commentary,
+// closes active audio playback, purges RAM pending frames, and unconditionally
+// issues an idempotent screen.stopSession to Android host (even if Go's local
+// sessionActive mirror had not flipped true yet; C12).
+func (c *mobileScreenCommentaryController) Close() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.closed = true
+	inFlightCancel := c.inFlightCancel
+	c.inFlightCancel = nil
+	prevPlayer := c.activePlayer
+	c.activePlayer = nil
+	c.sessionActive = false
+	c.sessionExpiresAt = ""
+	c.clearPendingFrameLocked()
+	c.mu.Unlock()
+
+	if inFlightCancel != nil {
+		inFlightCancel()
+	}
+	if c.lifeCancel != nil {
+		c.lifeCancel()
+	}
+	if prevPlayer != nil {
+		prevPlayer.Close()
+	}
+	if c.callHost != nil {
+		c.stopOnCloseOnce.Do(func() {
+			c.callHost("screen.stopSession", nil, 2*time.Second, func([]byte, error) {})
+		})
+	}
 }
 
 // clearPendingFrameLocked releases pendingFrame bytes and cancels its active TTL
@@ -435,16 +472,21 @@ func (c *mobileScreenCommentaryController) setPendingFrameLocked(frame host.Pend
 	})
 }
 
-// OnCapabilitiesChanged reconciles active MediaProjection sessions when the user
-// disables the master screenCapture.enabled toggle.
+// OnCapabilitiesChanged reconciles active MediaProjection sessions and cancels
+// any in-flight capture when the user disables the master screenCapture.enabled toggle.
 func (c *mobileScreenCommentaryController) OnCapabilitiesChanged() {
 	if c == nil || c.isEnabled() {
 		return
 	}
 	c.mu.Lock()
 	active := c.sessionActive
+	busy := c.busy
+	inFlightCancel := c.inFlightCancel
 	c.mu.Unlock()
-	if active {
+	if inFlightCancel != nil {
+		inFlightCancel()
+	}
+	if active || busy {
 		go func() {
 			_ = c.StopSession()
 		}()
@@ -639,18 +681,46 @@ func (c *mobileScreenCommentaryController) recordResult(res host.MobileLookLastR
 	}
 }
 
+func (c *mobileScreenCommentaryController) markReplyHandledLocked(reqID string) (alreadyHandled bool) {
+	if _, seen := c.handledReplyIDs[reqID]; seen {
+		return true
+	}
+	if c.handledReplyIDs == nil {
+		c.handledReplyIDs = make(map[string]struct{})
+	}
+	if len(c.handledReplyOrder) >= mobileLookMaxHandledReplies {
+		oldest := c.handledReplyOrder[0]
+		c.handledReplyOrder = c.handledReplyOrder[1:]
+		delete(c.handledReplyIDs, oldest)
+	}
+	c.handledReplyIDs[reqID] = struct{}{}
+	c.handledReplyOrder = append(c.handledReplyOrder, reqID)
+	return false
+}
+
 func (c *mobileScreenCommentaryController) AckLook(ack host.MobileScreenLookAck) error {
-	if c == nil || strings.TrimSpace(ack.RequestID) == "" {
+	reqID := strings.TrimSpace(ack.RequestID)
+	if c == nil || reqID == "" {
 		return nil
 	}
 	c.mu.Lock()
-	ch := c.ackChans[ack.RequestID]
+	ch := c.ackChans[reqID]
 	droppedPending := false
 	if ack.Status == "accepted" || ack.Status == "reply" || ack.Status == "error" {
-		if c.pendingFrame != nil && c.pendingFrame.RequestID == ack.RequestID {
+		if c.pendingFrame != nil && c.pendingFrame.RequestID == reqID {
 			c.clearPendingFrameLocked()
 			droppedPending = true
 		}
+	}
+	// Idempotency guard: each requestId's reply is processed at most once across
+	// both in-flight wait and late-reply paths so duplicate WebView ACKs never
+	// double-pop bubbles or overwrite lastResult.
+	if ack.Status == "reply" && c.markReplyHandledLocked(reqID) {
+		c.mu.Unlock()
+		if droppedPending && c.onFrameConsumed != nil {
+			c.onFrameConsumed()
+		}
+		return nil
 	}
 	c.mu.Unlock()
 	if droppedPending && c.onFrameConsumed != nil {
@@ -744,6 +814,10 @@ func (c *mobileScreenCommentaryController) TriggerLookOnce(req host.MobileScreen
 	}
 
 	c.mu.Lock()
+	if c.closed || (c.lifeCtx != nil && c.lifeCtx.Err() != nil) {
+		c.mu.Unlock()
+		return host.MobileLookLastResult{Status: "cancelled", Code: host.ScreenCaptureErrCancelled, Message: "看屏服务已关闭"}
+	}
 	if c.busy {
 		c.mu.Unlock()
 		if c.showOverlayBubble != nil {
@@ -769,6 +843,7 @@ func (c *mobileScreenCommentaryController) TriggerLookOnce(req host.MobileScreen
 	defer func() {
 		c.mu.Lock()
 		c.busy = false
+		c.inFlightCancel = nil
 		c.mu.Unlock()
 		if c.setOverlayBusy != nil {
 			c.setOverlayBusy(false)
@@ -783,8 +858,20 @@ func (c *mobileScreenCommentaryController) TriggerLookOnce(req host.MobileScreen
 	if c.captureCfgFn != nil {
 		scCfg = c.captureCfgFn()
 	}
-	capCtx, capCancel := context.WithTimeout(context.Background(), androidScreenCaptureTimeout+2*time.Second)
+	parentCtx := c.lifeCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	capCtx, capCancel := context.WithTimeout(parentCtx, androidScreenCaptureTimeout+2*time.Second)
 	defer capCancel()
+
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return host.MobileLookLastResult{Status: "cancelled", Code: host.ScreenCaptureErrCancelled, Message: "看屏服务已关闭"}
+	}
+	c.inFlightCancel = capCancel
+	c.mu.Unlock()
 
 	if c.captureFn == nil {
 		res := host.MobileLookLastResult{
@@ -837,7 +924,7 @@ func (c *mobileScreenCommentaryController) TriggerLookOnce(req host.MobileScreen
 		if c.showOverlayBubble != nil {
 			c.showOverlayBubble("画面拿到了，让我想一句吐槽…", "thinking", "", 15*time.Second, true, "/chat")
 		}
-		directCtx, directCancel := context.WithTimeout(context.Background(), 26*time.Second)
+		directCtx, directCancel := context.WithTimeout(parentCtx, 26*time.Second)
 		comment, dErr := c.directFn(directCtx, dataURL, prompt, wantTTS)
 		directCancel()
 		if dErr == nil && strings.TrimSpace(comment.Text) != "" {
@@ -990,8 +1077,23 @@ func (c *mobileScreenCommentaryController) dispatchToWebView(capRes host.ScreenC
 	ackTimer := time.NewTimer(c.ackWaitTimeout)
 	defer ackTimer.Stop()
 
+	var lifeDone <-chan struct{}
+	if c.lifeCtx != nil {
+		lifeDone = c.lifeCtx.Done()
+	}
+
 	for !accepted {
 		select {
+		case <-lifeDone:
+			return host.MobileLookLastResult{
+				Status:     "cancelled",
+				Code:       host.ScreenCaptureErrCancelled,
+				Message:    "看屏服务已关闭",
+				AppName:    capRes.ForegroundAppName,
+				Package:    capRes.ForegroundPackage,
+				CapturedAt: capRes.CapturedAt,
+				Mode:       "webview",
+			}
 		case ack := <-ackCh:
 			switch ack.Status {
 			case "accepted":
@@ -1025,6 +1127,16 @@ func (c *mobileScreenCommentaryController) dispatchToWebView(capRes host.ScreenC
 	defer replyTimer.Stop()
 	for {
 		select {
+		case <-lifeDone:
+			return host.MobileLookLastResult{
+				Status:     "cancelled",
+				Code:       host.ScreenCaptureErrCancelled,
+				Message:    "看屏服务已关闭",
+				AppName:    capRes.ForegroundAppName,
+				Package:    capRes.ForegroundPackage,
+				CapturedAt: capRes.CapturedAt,
+				Mode:       "webview",
+			}
 		case ack := <-ackCh:
 			switch ack.Status {
 			case "reply":

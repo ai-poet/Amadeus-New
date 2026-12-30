@@ -147,6 +147,7 @@ type PetCap struct {
 type WidgetCap struct {
 	Available     bool   `json:"available"`
 	CanPin        bool   `json:"canPin"`
+	CanPinStatus  string `json:"canPinStatus,omitempty"` // "supported" | "unsupported" | "unknown"
 	Kind          string `json:"kind,omitempty"`
 	LastUpdatedAt string `json:"lastUpdatedAt,omitempty"`
 	Reason        string `json:"reason,omitempty"`
@@ -154,10 +155,11 @@ type WidgetCap struct {
 
 // PipCap describes Android realtime-call Picture-in-Picture capability.
 type PipCap struct {
-	Supported bool `json:"supported"`
-	Enabled   bool `json:"enabled"`
-	InCall    bool `json:"inCall"`
-	Active    bool `json:"active"`
+	Supported bool   `json:"supported"`
+	Enabled   bool   `json:"enabled"`
+	InCall    bool   `json:"inCall"`
+	Active    bool   `json:"active"`
+	Status    string `json:"status,omitempty"` // "ready" | "unknown"
 }
 
 // HotKeyCap reports a registered desktop global shortcut and its OS state.

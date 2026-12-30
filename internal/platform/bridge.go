@@ -91,32 +91,71 @@ type UsageStatsThresholdEvent struct {
 	ContinuousMinutes int    `json:"continuousMinutes"`
 }
 
+const answeredCallIdempotencyWindow = 5 * time.Minute
+
 // NativeBridge unifies standalone NSGo services and Android embedded Gradle host
 // (NsgoView CallHost / OnHostEvent / openLink) capabilities.
 type NativeBridge struct {
-	mu                   sync.Mutex
-	cx                   *core.Scope
-	pendingCall          *IncomingCall
-	lastDeliveredCall    *IncomingCall
-	lastDeliveredCallAt  time.Time
-	pendingDeepLink      string
-	callHandlers         []func(IncomingCall)
-	linkHandlers         []func(string)
-	pipHandlers          []func(bool)
-	pcmHandlers          []func(PcmFramePayload)
-	errHandlers          []func(string)
-	usageUpdateHandlers  []func(UsageStatsSnapshot)
-	usageThreshHandlers  []func(UsageStatsThresholdEvent)
-	screenEndHandlers    []func(string)
-	hostReadyHandlers    []func()
-	keepAwakeRel         func()
-	hostPresent          bool
-	hostCheckedCh        chan struct{}
+	mu                    sync.Mutex
+	cx                    *core.Scope
+	pendingCall           *IncomingCall
+	lastDeliveredCall     *IncomingCall
+	lastDeliveredCallAt   time.Time
+	answeredCalls         map[string]time.Time
+	pendingDeepLink       string
+	callHandlers          []func(IncomingCall)
+	linkHandlers          []func(string)
+	pipHandlers           []func(bool)
+	pcmHandlers           []func(PcmFramePayload)
+	errHandlers           []func(string)
+	usageUpdateHandlers   []func(UsageStatsSnapshot)
+	usageThreshHandlers   []func(UsageStatsThresholdEvent)
+	screenEndHandlers     []func(string)
+	hostReadyHandlers     []func()
+	keepAwakeRel          func()
+	hostPresent           bool
+	hostPipSupported      bool
+	hostPipSupportedKnown bool
+	hostCheckedCh         chan struct{}
+}
+
+func incomingCallIdempotencyKey(call IncomingCall) string {
+	return strings.ToLower(strings.TrimSpace(call.Source)) + "\x00" +
+		strings.TrimSpace(call.AlarmID) + "\x00" +
+		strings.TrimSpace(call.Message)
+}
+
+func (b *NativeBridge) pruneAnsweredCallsLocked(now time.Time) {
+	for k, ts := range b.answeredCalls {
+		if now.Sub(ts) >= answeredCallIdempotencyWindow {
+			delete(b.answeredCalls, k)
+		}
+	}
+	if len(b.answeredCalls) > 64 {
+		clear(b.answeredCalls)
+	}
+}
+
+func (b *NativeBridge) recordDeliveredCallLocked(call IncomingCall, now time.Time) {
+	cp := call
+	b.lastDeliveredCall = &cp
+	b.lastDeliveredCallAt = now
+	if call.Answered {
+		if b.answeredCalls == nil {
+			b.answeredCalls = make(map[string]time.Time)
+		}
+		b.pruneAnsweredCallsLocked(now)
+		b.answeredCalls[incomingCallIdempotencyKey(call)] = now
+	}
 }
 
 // NewNativeBridge binds to an NSGo scope (cx may be nil in headless unit tests).
 func NewNativeBridge(cx *core.Scope) *NativeBridge {
-	b := &NativeBridge{cx: cx, hostCheckedCh: make(chan struct{})}
+	b := &NativeBridge{
+		cx:            cx,
+		hostCheckedCh: make(chan struct{}),
+		answeredCalls: make(map[string]time.Time),
+	}
 	if cx == nil {
 		close(b.hostCheckedCh)
 		return b
@@ -125,7 +164,11 @@ func NewNativeBridge(cx *core.Scope) *NativeBridge {
 	// 1. Cold-launch deep link (e.g. amadeus://call?... or amadeus://chat)
 	if opened := mobile.OpenedURL(cx); opened != "" {
 		if call, ok := ParseCallLink(opened); ok {
-			b.pendingCall = &call
+			b.mu.Lock()
+			cp := call
+			b.pendingCall = &cp
+			b.recordDeliveredCallLocked(cp, time.Now())
+			b.mu.Unlock()
 		} else if target, ok := ParseDeepLinkPath(opened); ok {
 			b.pendingDeepLink = target
 		}
@@ -245,11 +288,23 @@ func NewNativeBridge(cx *core.Scope) *NativeBridge {
 	})
 
 	// Probe whether an embedded native host (android-host) is attached.
-	cx.CallHost("amadeus.ping", nil, func(_ any, err error) {
+	cx.CallHost("amadeus.ping", nil, func(res any, err error) {
 		var readyCallbacks []func()
 		if err == nil {
+			pipKnown := false
+			pipSupported := false
+			if m, ok := res.(map[string]any); ok {
+				if v, ok := m["pipSupported"].(bool); ok {
+					pipKnown = true
+					pipSupported = v
+				}
+			}
 			b.mu.Lock()
 			b.hostPresent = true
+			if pipKnown {
+				b.hostPipSupported = pipSupported
+				b.hostPipSupportedKnown = true
+			}
 			readyCallbacks = append([]func(){}, b.hostReadyHandlers...)
 			b.hostReadyHandlers = nil
 			b.mu.Unlock()
@@ -282,6 +337,17 @@ func (b *NativeBridge) HasEmbeddedHost() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.hostPresent
+}
+
+// HostPipSupported returns the PiP hardware support bit reported by android-host
+// during the initial amadeus.ping handshake (known=false if unavailable).
+func (b *NativeBridge) HostPipSupported() (supported bool, known bool) {
+	if b == nil {
+		return false, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.hostPipSupported, b.hostPipSupportedKnown
 }
 
 // WaitEmbeddedHost waits briefly for the initial amadeus.ping probe to settle
@@ -445,18 +511,26 @@ func (b *NativeBridge) SetOverlayActive(active bool) {
 
 func (b *NativeBridge) deliverIncomingCall(call IncomingCall) {
 	now := time.Now()
+	key := incomingCallIdempotencyKey(call)
 	b.mu.Lock()
+	b.pruneAnsweredCallsLocked(now)
+	// C11 answered idempotency: once a call has been answered on lock-screen/native UI,
+	// suppress both duplicate answered dispatches and stale unanswered rings for the same
+	// call so it never re-rings /call or double-navigates.
+	if ts, answered := b.answeredCalls[key]; answered && now.Sub(ts) < answeredCallIdempotencyWindow {
+		b.mu.Unlock()
+		return
+	}
 	// Defense-in-depth deduplication against dual deep-link + host-event delivery
-	// of the same answered call within a 2-second window.
+	// of the same call within a 2-second window.
 	if b.lastDeliveredCall != nil && *b.lastDeliveredCall == call && now.Sub(b.lastDeliveredCallAt) < 2*time.Second {
 		b.mu.Unlock()
 		return
 	}
-	cp := call
-	b.lastDeliveredCall = &cp
-	b.lastDeliveredCallAt = now
+	b.recordDeliveredCallLocked(call, now)
 	handlers := append([]func(IncomingCall){}, b.callHandlers...)
 	if len(handlers) == 0 {
+		cp := call
 		b.pendingCall = &cp
 	}
 	b.mu.Unlock()
