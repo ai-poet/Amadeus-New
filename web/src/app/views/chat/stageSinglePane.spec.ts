@@ -85,7 +85,8 @@ describe('P2 杂项与 D-01 类型', () => {
   it('工具页桌面端不叫「这台手机」', () => {
     const sfc = read('../../views/tools/ToolsView.vue');
     expect(sfc).toContain("titleDesktop: '这台设备'");
-    expect(sfc).toContain('isNsgoDesktop');
+    expect(sfc).toContain('usePlatformCapabilities');
+    expect(sfc).toContain('caps.isDesktop');
   });
 
   it('桌面 rail 折叠态有自绘 tooltip 与 title', () => {

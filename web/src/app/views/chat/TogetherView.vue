@@ -6,13 +6,12 @@ import { pointInside } from '@/app/platform/inputFocus';
 import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
 import {
   getPipStatus,
-  hasNsgoAndroidHost,
-  isNsgoHost,
   nsgoCall,
   onPipModeChanged,
   setCallPipState,
   syncStageState,
 } from '@/app/platform/nsgo';
+import { usePlatformCapabilities } from '@/app/platform/platformCapabilities';
 import { createStageSyncBridge } from '@/app/platform/nsgoDesktopBridge';
 import { useAmDeviceStore } from '@/app/stores/device';
 import { AmStatusBar } from '@/app/components/am';
@@ -218,9 +217,10 @@ const bars = ref<number[]>(Array.from({ length: 15 }, () => 0.2));
 let raf = 0;
 
 const scene = useStageScene();
+const caps = usePlatformCapabilities();
 const display = ref({ ...stageBus.display });
 const inPip = ref(false);
-const pipSupported = ref(hasNsgoAndroidHost());
+const pipSupported = ref(caps.value.mobilePip);
 let offDisplay: (() => void) | null = null;
 let offPrefs: (() => void) | null = null;
 let offPip: (() => void) | null = null;
@@ -270,9 +270,9 @@ function tick() {
 }
 
 function setCallKeepAwake(on: boolean) {
-  if (isNsgoHost()) void nsgoCall('keepAwake', { on }).catch(() => {});
-  if (isNsgoHost()) syncStageState({ inCall: on });
-  if (isNsgoHost()) {
+  if (caps.value.inNsgo) void nsgoCall('keepAwake', { on }).catch(() => {});
+  if (caps.value.inNsgo) syncStageState({ inCall: on });
+  if (caps.value.mobilePip) {
     // 挂断仅结束通话态（inCall: false），绝不覆盖用户的 callPip 偏好开关（C6）。
     void setCallPipState(
       on ? { inCall: true, enabled: getPrefs().callPip } : { inCall: false },
@@ -281,14 +281,14 @@ function setCallKeepAwake(on: boolean) {
 }
 
 function enterCallPip() {
-  if (!isNsgoHost() || !pipSupported.value) return;
+  if (!caps.value.mobilePip || !pipSupported.value) return;
   // 手动点击进画中画只传 enter: true，不篡改自动画中画偏好。
   void setCallPipState({ inCall: true, enter: true }).catch(() => {});
 }
 
 onMounted(() => {
   setCallKeepAwake(true);
-  if (isNsgoHost()) {
+  if (caps.value.mobilePip) {
     void getPipStatus()
       .then((st) => {
         pipSupported.value = Boolean(st?.supported);
@@ -303,7 +303,7 @@ onMounted(() => {
   offDisplay = stageBus.onDisplayChange((p) => { display.value = { ...p }; });
   offPrefs = onPrefsChange((p) => {
     showSubtitles.value = p.showSubtitles;
-    if (isNsgoHost()) {
+    if (caps.value.mobilePip) {
       void setCallPipState({ inCall: true, enabled: p.callPip }).catch(() => {});
     }
   });

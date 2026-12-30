@@ -1,6 +1,7 @@
 import { playWindowTransition } from '@/app/composables/useWindowTransition';
 import { toast } from '@/app/platform/feedback';
-import { isNsgoHost, showDesktopPetBubble } from '@/app/platform/nsgo';
+import { showDesktopPetBubble } from '@/app/platform/nsgo';
+import { getPlatformCapabilities } from '@/app/platform/platformCapabilities';
 import { playSfx } from '@/app/services/audio/sfx';
 import type { Emotion } from '@/app/services/websocket/types';
 import { isSingingEmotion, prefersReducedMotion, type PlayClipOptions } from '@/app/stage';
@@ -419,6 +420,11 @@ export function attachFocusCompanionCoordinator(): () => void {
   const focus = useAmFocusStore();
   focus.hydrate();
 
+  const canShowPetBubble = () => {
+    const caps = getPlatformCapabilities();
+    return caps.desktopPetWindow || caps.mobileOverlayPet;
+  };
+
   const offTransition = onFocusTransition((ev) => {
     switch (ev.kind) {
       case 'focus-start':
@@ -427,7 +433,7 @@ export function attachFocusCompanionCoordinator(): () => void {
           'info',
           3600,
         );
-        if (isNsgoHost()) {
+        if (canShowPetBubble()) {
           void showDesktopPetBubble(ev.quote, {
             emotion: 'normal',
             durationMs: 4200,
@@ -440,7 +446,7 @@ export function attachFocusCompanionCoordinator(): () => void {
           'success',
           5000,
         );
-        if (isNsgoHost()) {
+        if (canShowPetBubble()) {
           void showDesktopPetBubble(ev.quote, {
             emotion: 'happy',
             durationMs: 6500,
@@ -449,7 +455,7 @@ export function attachFocusCompanionCoordinator(): () => void {
         break;
       case 'break-end':
         toast(`休息结束，开始新一轮 ${ev.focusMinutes} 分钟专注`, 'info', 3400);
-        if (isNsgoHost()) {
+        if (canShowPetBubble()) {
           void showDesktopPetBubble(ev.quote, {
             emotion: 'normal',
             durationMs: 4200,
@@ -459,7 +465,7 @@ export function attachFocusCompanionCoordinator(): () => void {
       case 'stop':
         if (ev.elapsedSeconds >= 60 || ev.sessions > 0) {
           toast(ev.summaryText, 'success', 4200);
-          if (isNsgoHost() && ev.elapsedSeconds >= 60) {
+          if (canShowPetBubble() && ev.elapsedSeconds >= 60) {
             void showDesktopPetBubble(ev.summaryText, {
               emotion: 'happy',
               durationMs: 5000,

@@ -94,6 +94,7 @@ export const TOOL_GROUPS: ToolGroupDef[] = [
     title: '这台手机',
     titleDesktop: '这台设备',
     desc: '看电量网络、调音量，偶尔震一下提醒你。',
+    descDesktop: '看电量网络与调音量，让她在需要时了解这台电脑的状态。',
     tools: {
       'self.get_device_status': '看设备状态',
       'self.audio_speaker.set_volume': '调音量',
@@ -153,7 +154,7 @@ export function groupOf(name: string): string | null {
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { AmBadge, AmCard, AmListRow, AmNavDrawer, AmPageHeader, AmStatusBar } from '@/app/components/am';
-import { isNsgoDesktop, isNsgoHost } from '@/app/platform/nsgo';
+import { supportsToolInView, usePlatformCapabilities } from '@/app/platform/platformCapabilities';
 import { toolRegistry } from '@/app/services/mcp';
 import { useAmChatStore } from '@/app/stores/chat';
 import { useAmDeviceStore } from '@/app/stores/device';
@@ -163,8 +164,7 @@ const router = useRouter();
 const perms = useAmPermissionStore();
 const chat = useAmChatStore();
 const device = useAmDeviceStore();
-const inNsgo = isNsgoHost();
-const onDesktop = isNsgoDesktop();
+const caps = usePlatformCapabilities();
 
 // list() 只回已授权的工具，敏感组默认关就会整组消失 —— 所以分组 chip
 // 用 has()（不看授权，注册了就算），只有「其它」兜底用 list() 的可见集
@@ -177,21 +177,22 @@ onMounted(() => {
   registered.value = new Set(known.filter((n) => toolRegistry.has(n)));
 });
 
-const groups = computed(() =>
-  TOOL_GROUPS.map((g) => ({
+const groups = computed(() => {
+  const c = caps.value;
+  return TOOL_GROUPS.map((g) => ({
     ...g,
-    title: onDesktop && g.titleDesktop ? g.titleDesktop : g.title,
-    desc: onDesktop && g.descDesktop ? g.descDesktop : g.desc,
+    title: c.isDesktop && g.titleDesktop ? g.titleDesktop : g.title,
+    desc: c.isDesktop && g.descDesktop ? g.descDesktop : g.desc,
     chips:
       g.id === 'system'
-        ? inNsgo
+        ? c.localReminders
           ? Object.entries(g.tools).map(([name, label]) => ({ name, label }))
           : []
         : Object.entries(g.tools)
-            .filter(([name]) => registered.value.has(name))
+            .filter(([name]) => registered.value.has(name) && supportsToolInView(c, name))
             .map(([name, label]) => ({ name, label })),
-  })).filter((g) => g.chips.length > 0),
-);
+  })).filter((g) => g.chips.length > 0);
+});
 
 /** 没归进任何组的注册工具。理想情况恒空（有测试锁），兜底渲染裸名 */
 const orphanTools = computed(() => exposed.value.filter((n) => !groupOf(n)));
@@ -271,9 +272,11 @@ function go(route?: string) {
       </div>
 
       <AmCard variant="hint">
-        {{ onDesktop
+        {{ caps.isDesktop
           ? '同名工具在你的 ESP32 上也存在。她不知道自己控制的是芯片还是这台电脑。'
-          : '同名工具在你的 ESP32 上也存在。她不知道自己控制的是芯片还是手机。' }}
+          : caps.isMobile
+            ? '同名工具在你的 ESP32 上也存在。她不知道自己控制的是芯片还是手机。'
+            : '同名工具在你的 ESP32 上也存在。她不知道自己控制的是芯片还是当前设备。' }}
       </AmCard>
     </div>
     <AmNavDrawer />

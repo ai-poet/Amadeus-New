@@ -26,9 +26,6 @@ import {
   getSensitiveBlacklist,
   getVideoWatchStatus,
   getWidgetStatus,
-  isNsgoAndroid,
-  isNsgoDesktop,
-  isNsgoHost,
   nsgoCall,
   onMobileLookResult,
   onMobileScreenSessionEnded,
@@ -54,6 +51,7 @@ import {
   type SystemCapabilitiesSnapshot,
   updateSystemCapabilities,
 } from '@/app/platform/nsgo';
+import { usePlatformCapabilities } from '@/app/platform/platformCapabilities';
 import { getPrefs, setPrefs } from '@/app/platform/prefs';
 import {
   getScreenCaptureGateState,
@@ -84,9 +82,7 @@ import { useAmChatStore } from '@/app/stores/chat';
 
 const router = useRouter();
 const chat = useAmChatStore();
-const supported = isNsgoHost();
-const isDesktop = isNsgoDesktop();
-const isAndroid = isNsgoAndroid();
+const caps = usePlatformCapabilities();
 const handTracking = useHandTracking();
 
 const loading = ref(false);
@@ -250,7 +246,7 @@ const screenCaptureGate = computed(() =>
 );
 
 async function lookOnceAtScreen() {
-  if (!supported || screenCapturing.value) return;
+  if (!caps.value.desktopScreenCapture || screenCapturing.value) return;
   if (!screenCaptureGate.value.canLookOnce) {
     const reason = screenCaptureGate.value.disabledReason || '请先开启看屏开关';
     screenCaptureError.value = reason;
@@ -293,7 +289,7 @@ function hotkeyStateTone(state: string): 'success' | 'danger' | 'gold' | 'neutra
 }
 
 async function refreshPetStatus() {
-  if (!supported) return;
+  if (!caps.value.desktopPetWindow && !caps.value.mobileOverlayPet) return;
   try {
     petStatus.value = await controlDesktopPet({ action: 'status' });
   } catch {
@@ -302,15 +298,18 @@ async function refreshPetStatus() {
 }
 
 async function refreshMobileCompanionStatus() {
-  if (!supported || isDesktop) return;
+  const c = caps.value;
+  if (!c.nativeSystemHost || !c.isMobile) return;
   const [ovPerm, wid, pip, vw, mScreen, bl, aCaps] = await Promise.all([
-    getOverlayPermission().catch(() => null),
-    getWidgetStatus().catch(() => null),
-    getPipStatus().catch(() => null),
-    getVideoWatchStatus().catch(() => null),
-    getMobileScreenStatus().catch(() => null),
-    sensitiveBlacklist.value ? Promise.resolve(sensitiveBlacklist.value) : getSensitiveBlacklist().catch(() => null),
-    isAndroid ? NativeAlarm.getCapabilities().catch(() => null) : Promise.resolve(null),
+    c.mobileOverlayPet ? getOverlayPermission().catch(() => null) : Promise.resolve(null),
+    c.mobileHomeWidget ? getWidgetStatus().catch(() => null) : Promise.resolve(null),
+    c.mobilePip ? getPipStatus().catch(() => null) : Promise.resolve(null),
+    c.mobileVideoWatchL0 ? getVideoWatchStatus().catch(() => null) : Promise.resolve(null),
+    c.mobileScreenCaptureL1 ? getMobileScreenStatus().catch(() => null) : Promise.resolve(null),
+    c.mobileScreenCaptureL1
+      ? (sensitiveBlacklist.value ? Promise.resolve(sensitiveBlacklist.value) : getSensitiveBlacklist().catch(() => null))
+      : Promise.resolve(null),
+    c.mobileExactAlarm ? NativeAlarm.getCapabilities().catch(() => null) : Promise.resolve(null),
   ]);
   overlayPerm.value = ovPerm;
   widgetStatus.value = wid;
@@ -325,7 +324,7 @@ async function refreshMobileCompanionStatus() {
 }
 
 async function openAndroidExactAlarmSettings() {
-  if (!supported || !isAndroid) return;
+  if (!caps.value.mobileExactAlarm) return;
   try {
     await NativeAlarm.openExactAlarmSettings();
     toast('请在系统「闹钟和提醒」中允许 Amadeus，返回后自动刷新状态', 'info', 4200);
@@ -335,9 +334,9 @@ async function openAndroidExactAlarmSettings() {
 }
 
 const videoWatchSupported = computed(() => {
-  if (isDesktop) return false;
+  if (!caps.value.mobileVideoWatchL0) return false;
   if (videoWatchStatus.value) return Boolean(videoWatchStatus.value.supported);
-  return isAndroid;
+  return true;
 });
 
 const videoWatchEnabled = computed(() => {
@@ -374,7 +373,7 @@ const videoWatchPerAppChips = computed(() => {
 });
 
 const mobileScreenSupported = computed(() => {
-  if (isDesktop) return false;
+  if (!caps.value.mobileScreenCaptureL1) return false;
   if (mobileScreenStatus.value) return Boolean(mobileScreenStatus.value.supported);
   return Boolean(snapshot.value?.capabilities.screenCapture.supported);
 });
@@ -392,7 +391,7 @@ const blacklistGroups = computed(() =>
 );
 
 async function openMobileUsageStatsPermission() {
-  if (!supported) return;
+  if (!caps.value.mobileVideoWatchL0) return;
   try {
     await openUsageStatsSettings();
     toast('请在系统「使用情况访问权限」中找到 Amadeus 并开启，返回后自动生效', 'info', 4800);
@@ -403,7 +402,7 @@ async function openMobileUsageStatsPermission() {
 }
 
 async function applyVideoWatchThresholds(next: number[]) {
-  if (!supported || videoWatchSaving.value) return;
+  if (!caps.value.mobileVideoWatchL0 || videoWatchSaving.value) return;
   videoWatchSaving.value = true;
   try {
     snapshot.value = await updateSystemCapabilities({
@@ -434,7 +433,7 @@ async function saveCustomVideoWatchThresholds() {
 }
 
 async function updateMobileScreenSessionMode(keepSession: boolean, sessionTtlSec: number) {
-  if (!supported || mobileScreenBusy.value) return;
+  if (!caps.value.mobileScreenCaptureL1 || mobileScreenBusy.value) return;
   mobileScreenBusy.value = true;
   try {
     mobileScreenStatus.value = await setMobileScreenSessionPrefs({ keepSession, sessionTtlSec });
@@ -453,7 +452,7 @@ async function updateMobileScreenSessionMode(keepSession: boolean, sessionTtlSec
 }
 
 async function triggerMobileLookFromSettings() {
-  if (!supported || mobileScreenLooking.value) return;
+  if (!caps.value.mobileScreenCaptureL1 || mobileScreenLooking.value) return;
   if (!mobileScreenSupported.value) {
     toast(mobileScreenStatus.value?.reason || '当前环境不支持 Android 按需截屏点评', 'info', 4000);
     return;
@@ -487,7 +486,7 @@ async function triggerMobileLookFromSettings() {
 }
 
 async function stopActiveMobileProjection() {
-  if (!supported || mobileScreenBusy.value) return;
+  if (!caps.value.mobileScreenCaptureL1 || mobileScreenBusy.value) return;
   mobileScreenBusy.value = true;
   try {
     mobileScreenStatus.value = await stopMobileScreenSession();
@@ -510,15 +509,15 @@ const mobileOverlayPermGranted = computed(() => {
 });
 
 const mobileOverlaySupported = computed(() => {
-  if (isDesktop) return false;
+  if (!caps.value.mobileOverlayPet) return false;
   if (petStatus.value) return Boolean(petStatus.value.supported);
-  return isAndroid;
+  return true;
 });
 
 const pendingAutoShowOverlay = ref(false);
 
 async function openMobileOverlayPermission() {
-  if (!supported) return;
+  if (!caps.value.mobileOverlayPet) return;
   try {
     await openOverlaySettings(true);
     toast('请在系统设置中允许 Amadeus「显示在其他应用上层」，完成后返回即可开启悬浮窗', 'info', 4500);
@@ -536,7 +535,7 @@ async function updateMobileOverlay(patch: {
   passive?: boolean;
   skin?: string;
 }) {
-  if (isDesktop || petSaving.value) return;
+  if (!caps.value.mobileOverlayPet || petSaving.value) return;
   if (patch.action === 'show' && !mobileOverlayPermGranted.value) {
     // Re-check live permission before bouncing to Settings so returning after grant never loops (C5).
     const livePerm = await getOverlayPermission().catch(() => null);
@@ -658,7 +657,7 @@ async function updatePet(patch: {
   scale?: number;
   skin?: string;
 }) {
-  if (!isDesktop || petSaving.value) return;
+  if (!caps.value.desktopPetWindow || petSaving.value) return;
   petSaving.value = true;
   try {
     petStatus.value = await controlDesktopPet({
@@ -733,7 +732,7 @@ async function saveHotKeyCombination(hk: NsgoHotKeyCap) {
 }
 
 async function savePetBubblesSettings() {
-  if (!supported || bubbleSaving.value) return;
+  if (!caps.value.nativeSystemHost || bubbleSaving.value) return;
   const quietHours = bubbleQuietHours.value.trim();
   const maxPerDay = Math.trunc(Number(bubbleMaxPerDay.value));
   if (!/^\d{2}:\d{2}-\d{2}:\d{2}$/.test(quietHours)) {
@@ -765,7 +764,7 @@ async function savePetBubblesSettings() {
 }
 
 async function saveCallMeSettings() {
-  if (!supported || callSaving.value) return;
+  if (!caps.value.nativeSystemHost || callSaving.value) return;
   const wakingHours = callWakingHours.value.trim();
   const maxPerDay = Math.trunc(Number(callMaxPerDay.value));
   const minGapHours = Math.trunc(Number(callMinGapHours.value));
@@ -802,25 +801,9 @@ async function saveCallMeSettings() {
   }
 }
 
-const DESKTOP_PERMISSION_KEYS = [
-  'microphone',
-  'camera',
-  'notifications',
-  'screenRecording',
-  'accessibility',
-  'inputMonitoring',
-] as const;
-
-const MOBILE_PERMISSION_KEYS = [
-  'microphone',
-  'camera',
-  'notifications',
-] as const;
-
 const permissionRows = computed(() => {
   const perms = snapshot.value?.permissions ?? {};
-  const keys = isDesktop ? DESKTOP_PERMISSION_KEYS : MOBILE_PERMISSION_KEYS;
-  return keys.map((name) => ({
+  return caps.value.systemPermissionKeys.map((name) => ({
     name,
     label: permissionNameLabel(name),
     status: perms[name] ?? 'unknown',
@@ -856,7 +839,7 @@ watch(
 
 let loadSeq = 0;
 async function load() {
-  if (!supported) return;
+  if (!caps.value.nativeSystemHost) return;
   const seq = ++loadSeq;
   loading.value = true;
   try {
@@ -874,8 +857,15 @@ async function load() {
   }
 }
 
+watch(
+  () => caps.value.hasAndroidHost,
+  (ready, prev) => {
+    if (ready && !prev && !unmounted) void load();
+  },
+);
+
 async function toggle(key: SystemCapabilityToggleKey, value: boolean) {
-  if (!supported || saving.value) return;
+  if (!caps.value.nativeSystemHost || saving.value) return;
   if (key === 'inputControl.enabled' && value) {
     // 控屏（P3-P2）未交付，不允许打开。
     toast('输入控制将在 P3-P2 交付后可用', 'info');
@@ -947,7 +937,7 @@ let foregroundRefreshing = false;
 let reloadTimer: ReturnType<typeof setTimeout> | null = null;
 
 async function handleReturnToForeground() {
-  if (unmounted || !supported || foregroundRefreshing) return;
+  if (unmounted || !caps.value.nativeSystemHost || foregroundRefreshing) return;
   foregroundRefreshing = true;
   try {
     await load();
@@ -1039,13 +1029,13 @@ onUnmounted(() => {
   <div class="page">
     <AmStatusBar />
     <div class="page__body">
-      <AmPageHeader title="系统能力" :eyebrow="isDesktop ? 'Desktop · System' : 'Mobile · System'">
+      <AmPageHeader title="系统能力" :eyebrow="caps.isDesktop ? 'Desktop · System' : 'Mobile · System'">
         <template #action>
           <button class="page__back" @click="router.back()">返回</button>
         </template>
       </AmPageHeader>
 
-      <AmCard v-if="!supported" variant="hint" class="card">
+      <AmCard v-if="!caps.nativeSystemHost" variant="hint" class="card">
         当前环境不支持系统能力管理（仅 NSGo 客户端可用）。
       </AmCard>
 
@@ -1079,7 +1069,7 @@ onUnmounted(() => {
           </AmListRow>
         </AmCard>
 
-        <AmCard v-if="isDesktop" ref="petCardEl" class="card pet-card">
+        <AmCard v-if="caps.desktopPetWindow" ref="petCardEl" class="card pet-card" data-testid="desktop-pet-card">
           <div class="meta-row">
             <h2 class="section__title" style="margin: 0">桌面透明桌宠</h2>
             <AmBadge :tone="petStatus?.supported ? (petStatus.visible ? 'success' : 'neutral') : 'amber'">
@@ -1231,14 +1221,16 @@ onUnmounted(() => {
           </template>
         </AmCard>
 
-        <AmCard v-if="snapshot.capabilities.fun?.callMe" class="card" data-testid="call-me-card">
+        <AmCard v-if="caps.proactiveCall && snapshot.capabilities.fun?.callMe" class="card" data-testid="call-me-card">
           <h2 class="section__title">她主动来电</h2>
           <AmListRow
             bare
             title="她可以打给我"
-            :desc="isDesktop
+            :desc="caps.isDesktop
               ? '每天在可打扰时段里随机挑一个时刻，她会主动打来（系统通知，点开进舞台接听）；通话中、播报中或免打扰时段会跳过并重排'
-              : '每天在可打扰时段里随机挑一个时刻，她会主动打来（Android 支持锁屏全屏来电，iOS 以通知送达）；通话中、专注或免打扰时段会跳过并重排'"
+              : caps.mobileLockScreenCall
+                ? '每天在可打扰时段里随机挑一个时刻，她会主动打来（Android 支持锁屏全屏来电）；通话中、专注或免打扰时段会跳过并重排'
+                : '每天在可打扰时段里随机挑一个时刻，她会主动打来（以系统通知送达，点开即可接听）；通话中、专注或免打扰时段会跳过并重排'"
           >
             <AmSwitch
               :model-value="snapshot.capabilities.fun.callMe.enabled"
@@ -1297,10 +1289,10 @@ onUnmounted(() => {
           </div>
           <p class="meta-sub num" style="margin-top: 8px; margin-bottom: 0">
             今日已打来 {{ snapshot.capabilities.fun.callMe.firedToday ?? 0 }} / {{ snapshot.capabilities.fun.callMe.maxPerDay }} 次 · 连续两次来电至少间隔 {{ snapshot.capabilities.fun.callMe.minGapHours }} 小时 ·
-            {{ isDesktop ? '免打扰时段沿用桌宠冒泡的「免打扰时段」' : `免打扰时段 ${bubbleQuietHours}（00:00–02:00 不打扰）` }}
+            {{ caps.isDesktop ? '免打扰时段沿用桌宠冒泡的「免打扰时段」' : `免打扰时段 ${bubbleQuietHours}（00:00–02:00 不打扰）` }}
           </p>
           <div
-            v-if="isAndroid && snapshot.capabilities.fun.callMe.enabled && alarmCaps && !alarmCaps.exactAlarm"
+            v-if="caps.mobileExactAlarm && snapshot.capabilities.fun.callMe.enabled && alarmCaps && !alarmCaps.exactAlarm"
             class="pet-restricted"
             role="status"
             style="margin-top: 10px; margin-bottom: 0"
@@ -1316,7 +1308,7 @@ onUnmounted(() => {
           </div>
         </AmCard>
 
-        <AmCard v-if="isDesktop && snapshot.capabilities.hotkeys?.length" class="card">
+        <AmCard v-if="caps.physicalKeyHotkeys && snapshot.capabilities.hotkeys?.length" class="card" data-testid="desktop-hotkeys-card">
           <h2 class="section__title">全局快捷键</h2>
           <p v-if="hasUnsupportedHotKey" class="meta-sub">
             当前平台或桌面会话不支持全局快捷键，快捷键不会在后台生效。
@@ -1438,7 +1430,7 @@ onUnmounted(() => {
           />
         </AmCard>
 
-        <AmCard v-if="isDesktop && snapshot.capabilities.fun?.petTouch" class="card" data-testid="pet-touch-card">
+        <AmCard v-if="caps.cameraHandTracking && snapshot.capabilities.fun?.petTouch" class="card" data-testid="pet-touch-card">
           <div class="meta-row">
             <h2 class="section__title" style="margin: 0">摄像头摸立绘</h2>
             <AmBadge :tone="petTouchBadgeTone">{{ petTouchBadgeText }}</AmBadge>
@@ -1482,7 +1474,7 @@ onUnmounted(() => {
           </div>
         </AmCard>
 
-        <AmCard v-if="isDesktop" class="card" data-testid="desktop-screen-card">
+        <AmCard v-if="caps.desktopScreenCapture" class="card" data-testid="desktop-screen-card">
           <h2 class="section__title">看屏与输入控制</h2>
           <AmListRow
             v-if="snapshot.capabilities.fun?.screenAware"
@@ -1575,22 +1567,24 @@ onUnmounted(() => {
           >
             {{ screenCaptureError }}
           </p>
-          <div class="sub-divider" />
-          <AmListRow
-            bare
-            title="输入控制（Input Control）"
-            :desc="snapshot.capabilities.inputControl.supported ? '已就绪' : 'P3-P2 未交付 · 暂不可开启'"
-          >
-            <AmSwitch
-              :model-value="snapshot.capabilities.inputControl.enabled"
-              label="输入控制开关"
-              :disabled="saving || !snapshot.capabilities.inputControl.supported"
-              @update:model-value="toggle('inputControl.enabled', $event)"
-            />
-          </AmListRow>
+          <template v-if="caps.desktopInputControl">
+            <div class="sub-divider" />
+            <AmListRow
+              bare
+              title="输入控制（Input Control）"
+              :desc="snapshot.capabilities.inputControl.supported ? '已就绪' : 'P3-P2 未交付 · 暂不可开启'"
+            >
+              <AmSwitch
+                :model-value="snapshot.capabilities.inputControl.enabled"
+                label="输入控制开关"
+                :disabled="saving || !snapshot.capabilities.inputControl.supported"
+                @update:model-value="toggle('inputControl.enabled', $event)"
+              />
+            </AmListRow>
+          </template>
         </AmCard>
 
-        <AmCard v-if="!isDesktop" class="card" data-testid="mobile-overlay-card">
+        <AmCard v-if="caps.mobileOverlayPet" class="card" data-testid="mobile-overlay-card">
           <div class="meta-row">
             <h2 class="section__title" style="margin: 0">悬浮窗形象</h2>
             <AmBadge
@@ -1689,7 +1683,7 @@ onUnmounted(() => {
           </template>
         </AmCard>
 
-        <AmCard v-if="!isDesktop" class="card" data-testid="mobile-widget-card">
+        <AmCard v-if="caps.mobileHomeWidget" class="card" data-testid="mobile-widget-card">
           <div class="meta-row">
             <h2 class="section__title" style="margin: 0">桌面小组件</h2>
             <AmBadge :tone="widgetStatus?.available ? 'success' : 'neutral'">
@@ -1697,10 +1691,15 @@ onUnmounted(() => {
             </AmBadge>
           </div>
           <p class="meta-sub" style="margin-bottom: 8px">
-            在手机桌面常驻「红手机外框 + 当前表情立绘 + 时段台词与今日专注进度」，无需悬浮窗权限，应用关闭后仍保留最后状态，点击直达对话舞台。
+            {{
+              caps.mobileWidgetPin
+                ? '在手机桌面常驻「红手机外框 + 当前表情立绘 + 时段台词与今日专注进度」，无需悬浮窗权限，应用关闭后仍保留最后状态，点击直达对话舞台。'
+                : '在主屏幕长按空白处 → 点左上角「+」搜索 Amadeus 添加「小 / 中」小组件，即可展示当前表情立绘、时段台词与今日专注状态。'
+            }}
           </p>
           <div class="screen-capture-acts">
             <AmButton
+              v-if="caps.mobileWidgetPin"
               size="sm"
               variant="outline"
               data-testid="mobile-widget-pin-btn"
@@ -1724,7 +1723,7 @@ onUnmounted(() => {
           </p>
         </AmCard>
 
-        <AmCard v-if="!isDesktop" class="card" data-testid="mobile-video-watch-card">
+        <AmCard v-if="caps.mobileVideoWatchL0" class="card" data-testid="mobile-video-watch-card">
           <div class="meta-row">
             <h2 class="section__title" style="margin: 0">屏幕使用感知 · 刷视频提醒（L0）</h2>
             <AmBadge
@@ -1864,7 +1863,7 @@ onUnmounted(() => {
           </template>
         </AmCard>
 
-        <AmCard v-if="!isDesktop" class="card" data-testid="mobile-screen-look-card">
+        <AmCard v-if="caps.mobileScreenCaptureL1" class="card" data-testid="mobile-screen-look-card">
           <div class="meta-row">
             <h2 class="section__title" style="margin: 0">看看这条 · 按需单帧看屏（L1）</h2>
             <AmBadge
@@ -1993,14 +1992,20 @@ onUnmounted(() => {
           </template>
         </AmCard>
 
-        <AmCard v-if="!isDesktop" class="card" data-testid="mobile-companion-card">
+        <AmCard v-if="caps.isMobile" class="card" data-testid="mobile-companion-card">
           <h2 class="section__title">移动端互动与陪伴</h2>
           <p class="meta-sub" style="margin-bottom: 8px">
-            已就绪：主舞台轻点立绘（点头部摸摸头、点脸颊/肩部三连戳与触觉反馈）、书桌↔休息角快切、她主动来电、悬浮窗形象、桌面小组件与 S;G 彩蛋原声图鉴。
+            {{
+              caps.isIOS
+                ? '已就绪：主舞台轻点立绘（摸摸头/三连戳与触觉反馈）、书桌↔休息角快切、她主动来电、桌面小组件、锁屏音频保活与 S;G 彩蛋原声图鉴。受 iOS 系统限制，不提供跨应用悬浮窗与跨应用看屏。'
+                : '已就绪：主舞台轻点立绘（点头部摸摸头、点脸颊/肩部三连戳与触觉反馈）、书桌↔休息角快切、她主动来电、悬浮窗形象、桌面小组件与 S;G 彩蛋原声图鉴。'
+            }}
           </p>
           <AmListRow
+            v-if="caps.mobilePip"
             bare
             title="通话切后台画中画（PiP）"
+            data-testid="mobile-pip-row"
             :desc="pipStatus?.supported === false
               ? '当前设备不支持系统画中画'
               : '实时通话中回到桌面时自动缩成系统画中画小窗，点击小窗即可回到通话页'"
@@ -2022,8 +2027,10 @@ onUnmounted(() => {
           <AmListRow
             bare
             chevron
-            title="权限与保活引导"
-            desc="检查悬浮窗、锁屏来电、精确闹钟与后台保活开关"
+            :title="caps.mobileLockScreenCall ? '权限与保活引导' : '权限与通知引导'"
+            :desc="caps.mobileLockScreenCall
+              ? '检查悬浮窗、锁屏来电、精确闹钟与后台保活开关'
+              : '检查麦克风、摄像头与系统通知权限'"
             @click="router.push({ name: 'permissions' })"
           />
         </AmCard>
@@ -2045,7 +2052,7 @@ onUnmounted(() => {
       </template>
     </div>
     <AmFooterNote>
-      {{ isDesktop
+      {{ caps.isDesktop
         ? '仅本机生效 · 能力与热键保存在本地，API Key 存于系统钥匙串'
         : '仅本机生效 · 能力配置保存在本机，API Key 存于系统安全存储' }}
     </AmFooterNote>

@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { AmBackdrop, AmButton, AmInput, AmLogo, AmStatusBar } from '@/app/components/am';
 import { useImageCaptcha } from '@/app/composables/useImageCaptcha';
 import { ApiError } from '@/app/platform/http';
-import { isNsgoHost } from '@/app/platform/nsgo';
+import { getPlatformCapabilities } from '@/app/platform/platformCapabilities';
 import { postAuthTarget } from '@/app/platform/onboarding';
 import { resolvePostLoginRedirect } from '@/app/router/authGuard';
 import { useAmAuthStore } from '@/app/stores/auth';
@@ -12,7 +12,7 @@ import { useAmAuthStore } from '@/app/stores/auth';
 const router = useRouter();
 const route = useRoute();
 const auth = useAmAuthStore();
-const canConfigureProviders = isNsgoHost();
+const canConfigureProviders = getPlatformCapabilities().localProviders;
 
 // 改密成功会失效所有 token，跳回登录时带上账号省一次手输
 const username = ref(typeof route.query.account === 'string' ? route.query.account : '');

@@ -17,7 +17,8 @@ import { useRoute, useRouter } from 'vue-router';
 import amadeusLogo from '@/app/assets/brand/amadeus-logo.png';
 import { AmStatusDot } from '@/app/components/am';
 import { toast } from '@/app/platform/feedback';
-import { controlDesktopPet, isNsgoDesktop, isNsgoHost } from '@/app/platform/nsgo';
+import { controlDesktopPet } from '@/app/platform/nsgo';
+import { usePlatformCapabilities } from '@/app/platform/platformCapabilities';
 import { activeBackendState } from '@/app/platform/nsgoProviders';
 import { getStorage, setStorage } from '@/app/platform/storage';
 import { useAmAuthStore } from '@/app/stores/auth';
@@ -41,8 +42,7 @@ const chat = useAmChatStore();
 const expanded = ref(getStorage(RAIL_KEY) === '1');
 /** 折叠态悬停提示（原生 title 在 WebKitGTK 下常不显示），以及键盘聚焦时同样可见。 */
 const hoveredTip = ref('');
-const inNsgo = isNsgoHost();
-const isDesktop = isNsgoDesktop();
+const caps = usePlatformCapabilities();
 const petVisible = ref(false);
 const petBusy = ref(false);
 /** 桌宠受限时的原因（launcher Sparkles 点击直接 toast 它）。 */
@@ -91,7 +91,7 @@ function explainPetRestricted() {
 }
 
 async function togglePet() {
-  if (!isDesktop || petBusy.value) return;
+  if (!caps.value.desktopPetWindow || petBusy.value) return;
   petBusy.value = true;
   try {
     const st = await controlDesktopPet({ action: 'toggle' });
@@ -120,7 +120,7 @@ function announcePetRestricted(reason: string) {
 }
 
 onMounted(async () => {
-  if (!isDesktop) return;
+  if (!caps.value.desktopPetWindow) return;
   try {
     const st = await controlDesktopPet({ action: 'status' });
     petVisible.value = st.visible;
@@ -187,7 +187,7 @@ onMounted(async () => {
 
     <div class="rail__bottom">
       <button
-        v-if="inNsgo"
+        v-if="caps.localProviders"
         type="button"
         class="rail__provider"
         :class="{ 'rail__item--active': route.name === 'providers' }"
@@ -213,7 +213,7 @@ onMounted(async () => {
       </button>
 
       <button
-        v-if="isDesktop"
+        v-if="caps.desktopPetWindow"
         type="button"
         class="rail__item"
         :class="{ 'rail__item--pet-on': petVisible }"
@@ -238,7 +238,7 @@ onMounted(async () => {
       </button>
 
       <button
-        v-if="inNsgo"
+        v-if="caps.localReminders"
         type="button"
         class="rail__item"
         :class="{ 'rail__item--active': route.name === 'reminders' }"
@@ -261,12 +261,12 @@ onMounted(async () => {
       </button>
 
       <button
-        v-if="isDesktop"
+        v-if="caps.nativeSystemHost"
         type="button"
         class="rail__item"
         :class="{ 'rail__item--active': route.name === 'system' }"
-        aria-label="系统能力与热键"
-        title="系统能力与热键"
+        :aria-label="caps.physicalKeyHotkeys ? '系统能力与热键' : '系统能力'"
+        :title="caps.physicalKeyHotkeys ? '系统能力与热键' : '系统能力'"
         @mouseenter="hoveredTip = 'system'"
         @mouseleave="hoveredTip = ''"
         @focus="hoveredTip = 'system'"
@@ -279,7 +279,7 @@ onMounted(async () => {
           <small>SYSTEM</small>
         </span>
         <span v-if="!expanded && hoveredTip === 'system'" class="rail__tip" aria-hidden="true">
-          系统能力与热键 · SYSTEM
+          {{ caps.physicalKeyHotkeys ? '系统能力与热键 · SYSTEM' : '系统能力 · SYSTEM' }}
         </span>
       </button>
 

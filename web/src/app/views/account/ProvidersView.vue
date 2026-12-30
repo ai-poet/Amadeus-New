@@ -37,7 +37,7 @@ import {
   AmStatusBar,
 } from '@/app/components/am';
 import { toast } from '@/app/platform/feedback';
-import { isNsgoHost } from '@/app/platform/nsgo';
+import { getPlatformCapabilities } from '@/app/platform/platformCapabilities';
 import { isPickerUnavailableError, pickNsgoFile, useNsgoFilePicker } from '@/app/platform/filePicker';
 import {
   BUILTIN_AMADEUS_KURISU_PRESET_ID,
@@ -85,7 +85,7 @@ const auth = useAmAuthStore();
 const chat = useAmChatStore();
 const device = useAmDeviceStore();
 
-const supported = isNsgoHost();
+const supported = getPlatformCapabilities().localProviders;
 const loading = ref(false);
 const activeId = ref('');
 const activeMode = ref('');

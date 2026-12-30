@@ -43,7 +43,8 @@ describe('权限引导页', () => {
     expect(template).toContain('v-for="it in items"');
     expect(template).toContain(':disabled="busy === it.key" @click="request(it)"');
     expect(template).toContain("it.viaSettings ? '去开启' : '授权'");
-    expect(template).toContain('v-for="p in PERMISSION_CATALOG"');
+    expect(template).toContain('v-for="p in visiblePermissionCatalog"');
+    expect(script).toContain('PERMISSION_CATALOG.filter');
     expect(template).toContain(':model-value="perms.isGranted(p.key)"');
     expect(template).toContain('@update:model-value="perms.toggle(p.key)"');
   });

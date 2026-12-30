@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue';
-import { isDesktopHost, isMobileHost } from '@/app/platform/native';
+import { getPlatformCapabilities } from '@/app/platform/platformCapabilities';
 
 /**
  * 设计稿里每屏都有的系统状态栏。
  * iOS / Android 真机自带系统状态栏，macOS / Windows / Linux 桌面端本身不是手机，
  * 都不再渲染虚假的 `5G · 86%` 状态栏，仅在普通浏览器窄屏预览时保留。
  */
-const hiddenInNativeHost = isMobileHost() || isDesktopHost();
+const hiddenInNativeHost = getPlatformCapabilities().nativeStatusBar;
 const now = ref(new Date());
 const t = hiddenInNativeHost ? null : setInterval(() => { now.value = new Date(); }, 30_000);
 onUnmounted(() => { if (t) clearInterval(t); });

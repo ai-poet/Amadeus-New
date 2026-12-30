@@ -19,7 +19,6 @@ import {
   createReminder,
   deleteReminder,
   fetchSystemCapabilities,
-  isNsgoHost,
   listReminders,
   nsgoCall,
   onNsgoEvent,
@@ -27,6 +26,7 @@ import {
   type SystemReminder,
   updateReminder,
 } from '@/app/platform/nsgo';
+import { usePlatformCapabilities } from '@/app/platform/platformCapabilities';
 import {
   defaultLocalDateTimeInput,
   formatNextAt,
@@ -35,7 +35,8 @@ import {
 } from '@/app/platform/nsgoReminders';
 
 const router = useRouter();
-const supported = isNsgoHost();
+const caps = usePlatformCapabilities();
+const supported = computed(() => caps.value.localReminders);
 const cleanups: Array<() => void> = [];
 
 // Server-side limits (core/host/system/reminder.go).
@@ -62,12 +63,12 @@ const bodyLen = computed(() => [...body.value.trim()].length);
 
 const needsNotifPermission = computed(
   () =>
-    supported &&
+    supported.value &&
     notifPermission.value !== 'granted' &&
     notifPermission.value !== 'not-gated',
 );
 const notifUnavailable = computed(
-  () => supported && notifPermission.value === 'unavailable',
+  () => supported.value && notifPermission.value === 'unavailable',
 );
 
 /** A one-time reminder whose scheduled time has passed and is already consumed. */
@@ -91,7 +92,7 @@ function onceOutcome(r: SystemReminder): 'delivered' | 'failed' | null {
 
 let loadSeq = 0;
 async function loadAll() {
-  if (!supported) return;
+  if (!supported.value) return;
   const seq = ++loadSeq;
   loading.value = true;
   try {
@@ -183,7 +184,7 @@ async function requestNotificationPermission() {
 }
 
 async function submitNew() {
-  if (!supported) return;
+  if (!supported.value) return;
   const trimmedBody = body.value.trim();
   if (!trimmedBody) {
     toast('请填写提醒内容', 'error');
@@ -292,14 +293,14 @@ onUnmounted(() => {
   <div class="page">
     <AmStatusBar />
     <div class="page__body">
-      <AmPageHeader title="定时提醒" eyebrow="Desktop · Reminders">
+      <AmPageHeader title="定时提醒" :eyebrow="caps.isDesktop ? 'Desktop · Reminders' : 'Mobile · Reminders'">
         <template #action>
           <button class="page__back" @click="router.back()">返回</button>
         </template>
       </AmPageHeader>
 
       <AmCard v-if="!supported" variant="hint" class="banner">
-        当前环境不支持本地提醒（仅 NSGo 桌面端可用）。
+        当前环境不支持本地提醒（仅 NSGo 客户端可用）。
       </AmCard>
 
       <AmCard v-if="needsNotifPermission" variant="hint" class="banner">
@@ -445,7 +446,12 @@ onUnmounted(() => {
       </div>
     </div>
     <AmFooterNote>
-      本地提醒由桌面端调度并持久化在本机；{{ trayVisible === false ? '当前未检测到系统托盘，关闭窗口会退出应用，退出期间提醒不会按时弹出。' : '关闭窗口后应用仍驻留托盘继续调度，请勿退出托盘。' }}
+      <template v-if="caps.isDesktop">
+        本地提醒由桌面端调度并持久化在本机；{{ trayVisible === false ? '当前未检测到系统托盘，关闭窗口会退出应用，退出期间提醒不会按时弹出。' : '关闭窗口后应用仍驻留托盘继续调度，请勿退出托盘。' }}
+      </template>
+      <template v-else>
+        本地提醒保存在本机，到点以系统通知送达；请保持通知权限开启以确保准时提醒。
+      </template>
     </AmFooterNote>
     <AmNavDrawer />
   </div>

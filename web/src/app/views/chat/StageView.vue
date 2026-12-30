@@ -51,21 +51,17 @@ import { confirmFeedback, tapFeedback, toast } from '@/app/platform/feedback';
 import { attachFieldFocusRepair, focusTextField, resolveClickTarget } from '@/app/platform/inputFocus';
 import { prepareChatImage } from '@/app/platform/image';
 import { MEDIA_UNAVAILABLE, mediaEntryDisabled, mediaInputsAvailable } from '@/app/platform/media';
-import { isIOS } from '@/app/platform/native';
 import { onBackButton } from '@/app/platform/navigation';
 import {
   captureSystemScreen,
   fetchSystemScreenStatus,
   getMobileScreenStatus,
-  hasNsgoAndroidHost,
-  isNsgoAndroid,
-  isNsgoDesktop,
-  isNsgoHost,
   onNsgoEvent,
   showDesktopPetBubble,
   triggerMobileLookOnce,
   type SystemScreenStatus,
 } from '@/app/platform/nsgo';
+import { usePlatformCapabilities } from '@/app/platform/platformCapabilities';
 import {
   clearStageReminderNotice,
   clearStageCallNotice,
@@ -133,9 +129,7 @@ const skin = useAmSkinStore();
 const eggGallery = useEasterEggGallery();
 
 const isGuest = computed(() => !auth.isLoggedIn);
-const inNsgo = isNsgoHost();
-const isDesktop = isNsgoDesktop();
-const isAndroidLookHost = inNsgo && !isDesktop && isNsgoAndroid() && hasNsgoAndroidHost();
+const caps = usePlatformCapabilities();
 const mobileLookBusy = ref(false);
 const mobileLookEnabled = ref(false);
 const voiceInputSupported = computed(() => activeBackendState.supportsVoiceInput !== false);
@@ -691,13 +685,7 @@ function closeStageContextMenu() {
 function canOpenDesktopContextMenu(): boolean {
   // 移动端/触屏环境不弹桌面右键菜单，避免 Android 长按 400-500ms 触发 contextmenu
   // 截杀 600ms 长按独处手势（C10）。
-  if (inNsgo) return isDesktop;
-  if (isIOS()) return false;
-  if (typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent)) return false;
-  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-    if (window.matchMedia('(pointer: coarse)').matches) return false;
-  }
-  return true;
+  return caps.value.petRightClickMenu;
 }
 
 function openStageContextMenu(e: MouseEvent) {
@@ -768,6 +756,7 @@ const wakeUpController = createStageWakeUpController({
 
 const showHandCursor = computed(
   () =>
+    caps.value.cameraHandTracking &&
     handTracking.enabled.value &&
     handTracking.surface.value === 'stage' &&
     handTracking.status.value === 'active' &&
@@ -1024,12 +1013,12 @@ const screenPlayVisual = createStageScreenPlayVisualHandler({
     screenPlaySubtitle.value = text;
     screenPlayFading.value = fading;
   },
-  isNsgo: () => inNsgo,
+  isNsgo: () => caps.value.inNsgo,
   showPetBubble: showDesktopPetBubble,
 });
 
 const screenPlayGate = computed(() =>
-  getStageScreenPlayGate(screenStatus.value, { isNsgo: inNsgo }),
+  getStageScreenPlayGate(screenStatus.value, { isNsgo: caps.value.inNsgo }),
 );
 
 const screenLookButtonDisabled = computed(
@@ -1075,7 +1064,7 @@ const screenWatchProgress = computed(() => {
 });
 
 async function refreshScreenStatus(): Promise<SystemScreenStatus | null> {
-  if (!inNsgo) return null;
+  if (!caps.value.desktopScreenCapture) return null;
   const seq = ++screenStatusSeq;
   try {
     const next = await fetchSystemScreenStatus();
@@ -1141,7 +1130,7 @@ async function triggerLookAtScreen() {
   void tapFeedback();
   screenReplyBaselineId = chat.lastAssistant?.id ?? '';
   const result = await runStageLookOnce({
-    isNsgo: inNsgo,
+    isNsgo: caps.value.inNsgo,
     isGuest: isGuest.value,
     status: screenStatus.value,
     refreshStatus: refreshScreenStatus,
@@ -1166,7 +1155,7 @@ async function startScreenWatchSession() {
     promptLogin();
     return;
   }
-  if (!screenStatus.value && inNsgo) {
+  if (!screenStatus.value && caps.value.desktopScreenCapture) {
     await refreshScreenStatus();
   }
   const gate = screenPlayGate.value;
@@ -1195,7 +1184,7 @@ async function startScreenWatchSession() {
 }
 
 async function refreshMobileLookStatus() {
-  if (!isAndroidLookHost) return;
+  if (!caps.value.mobileScreenCaptureL1) return;
   try {
     const st = await getMobileScreenStatus();
     mobileLookEnabled.value = Boolean(st?.supported && st?.enabled);
@@ -1205,7 +1194,7 @@ async function refreshMobileLookStatus() {
 }
 
 async function triggerAndroidStageLookOnce() {
-  if (!isAndroidLookHost || mobileLookBusy.value) return;
+  if (!caps.value.mobileScreenCaptureL1 || mobileLookBusy.value) return;
   if (isGuest.value) {
     promptLogin();
     return;
@@ -1284,29 +1273,31 @@ onMounted(async () => {
   // 捕获阶段显式聚焦命中的输入框，见 inputFocus.ts。
   offFocusRepair = attachFieldFocusRepair(rootEl.value);
 
-  offDropped = onDroppedFiles((files) => {
-    const firstImg = files.find(isImagePickedFile);
-    if (!firstImg) return;
-    if (isGuest.value) {
-      promptLogin();
-      return;
-    }
-    void (async () => {
-      try {
-        const f = await readDroppedFile(firstImg);
-        const { dataUrl } = await prepareChatImage(f);
-        if (!chat.isConnected) {
-          toast('连接已断开，请重新连接后发图', 'error');
-          return;
-        }
-        if (chat.speaking || chat.awaitingReply) chat.abort();
-        chat.sendImage(dataUrl, '');
-        await router.push({ name: 'history' });
-      } catch (err) {
-        toast(err instanceof Error ? err.message : '读取拖入图片失败', 'error');
+  if (caps.value.desktopFileDrop) {
+    offDropped = onDroppedFiles((files) => {
+      const firstImg = files.find(isImagePickedFile);
+      if (!firstImg) return;
+      if (isGuest.value) {
+        promptLogin();
+        return;
       }
-    })();
-  });
+      void (async () => {
+        try {
+          const f = await readDroppedFile(firstImg);
+          const { dataUrl } = await prepareChatImage(f);
+          if (!chat.isConnected) {
+            toast('连接已断开，请重新连接后发图', 'error');
+            return;
+          }
+          if (chat.speaking || chat.awaitingReply) chat.abort();
+          chat.sendImage(dataUrl, '');
+          await router.push({ name: 'history' });
+        } catch (err) {
+          toast(err instanceof Error ? err.message : '读取拖入图片失败', 'error');
+        }
+      })();
+    });
+  }
 
   offDisplay = stageBus.onDisplayChange((p) => {
     display.value = { ...p };
@@ -1334,12 +1325,12 @@ onMounted(async () => {
     focusVisualHandler.handle(ev);
   });
 
-  if (inNsgo && isDesktop) {
+  if (caps.value.desktopScreenCapture) {
     void refreshScreenStatus();
     offScreenCaps = onNsgoEvent('system.capabilities', () => {
       void refreshScreenStatus();
     });
-  } else if (isAndroidLookHost) {
+  } else if (caps.value.mobileScreenCaptureL1) {
     void refreshMobileLookStatus();
     offScreenCaps = onNsgoEvent('system.capabilities', () => {
       void refreshMobileLookStatus();
@@ -1733,7 +1724,7 @@ function cancelLonerPress(e?: PointerEvent) {
         <span v-if="activityLabel" class="stage__activity">{{ activityLabel }}</span>
         <span v-if="chat.loner" class="stage__loner">独处中</span>
         <button
-          v-if="isDesktop && handTracking.enabled.value && handCamIndicatorText"
+          v-if="caps.cameraHandTracking && handTracking.enabled.value && handCamIndicatorText"
           type="button"
           class="stage__cam-pill"
           :class="{
@@ -1749,7 +1740,7 @@ function cancelLonerPress(e?: PointerEvent) {
           <span>{{ handCamIndicatorText }}</span>
         </button>
         <button
-          v-if="inNsgo"
+          v-if="caps.localProviders"
           type="button"
           class="stage__provider-pill"
           title="切换模型与连接方案"
@@ -1821,7 +1812,7 @@ function cancelLonerPress(e?: PointerEvent) {
         <div class="stage__dock-right">
         <!-- M2 L1 移动端「看看这条」按需单帧入口（仅 Android 原生宿主展示，不影响桌面 E5 胶囊） -->
         <button
-          v-if="isAndroidLookHost"
+          v-if="caps.mobileScreenCaptureL1"
           type="button"
           class="stage__scene-pill"
           :class="{ 'stage__scene-pill--active': mobileLookBusy }"
@@ -1837,7 +1828,7 @@ function cancelLonerPress(e?: PointerEvent) {
 
         <!-- E5 看屏陪玩胶囊（仅桌面端展示，移动端不渲染灰钮）：「看看我在干嘛」+「陪我看一会儿」 -->
         <div
-          v-if="isDesktop"
+          v-if="caps.desktopScreenCapture"
           class="stage__screen-pill"
           :class="{
             'stage__screen-pill--ready': screenPlayGate.kind === 'ready' && !screenWatchState.active,
@@ -2029,7 +2020,7 @@ function cancelLonerPress(e?: PointerEvent) {
       <!-- E5 看屏状态浮层条（仅桌面端）：单次看屏中 / 2 分钟陪看倒计时与停止按钮 -->
       <Transition name="focus-pop">
         <div
-          v-if="isDesktop && (screenWatchState.active || screenLookPhase !== 'idle')"
+          v-if="caps.desktopScreenCapture && (screenWatchState.active || screenLookPhase !== 'idle')"
           class="stage__screen-banner"
           :class="{
             'stage__screen-banner--watch': screenWatchState.active,
@@ -2456,7 +2447,7 @@ function cancelLonerPress(e?: PointerEvent) {
     />
     <Teleport to="body">
       <div
-        v-if="stageContextMenu"
+        v-if="caps.petRightClickMenu && stageContextMenu"
         class="stage-ctx"
         role="menu"
         aria-label="互动菜单"

@@ -1,22 +1,25 @@
 <script setup lang="ts">
 import { BatteryCharging, Bell, Camera, Clock, Eye, Layers, MessageSquare, Mic, RotateCw } from 'lucide-vue-next';
-import { onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { AmBadge, AmButton, AmCard, AmSectionTitle, AmStatusBar, AmSwitch } from '@/app/components/am';
 import { getOemProfile } from '@/app/platform/audioBackground';
 import { toast } from '@/app/platform/feedback';
 import { getMediaDevices, MEDIA_UNAVAILABLE, microphonePermission, openMicrophone } from '@/app/platform/media';
-import { isIOS, onAppStateChange } from '@/app/platform/native';
+import { onAppStateChange } from '@/app/platform/native';
 import {
   getOverlayPermission,
   getVideoWatchStatus,
-  hasNsgoAndroidHost,
-  isNsgoDesktop,
-  isNsgoHost,
   nsgoCall,
   openOverlaySettings,
   openUsageStatsSettings,
 } from '@/app/platform/nsgo';
+import {
+  supportsPermissionGuideKey,
+  supportsToolPermissionKey,
+  usePlatformCapabilities,
+  type PermissionGuideKey,
+} from '@/app/platform/platformCapabilities';
 import { markPermissionsSeen } from '@/app/platform/onboarding';
 import { PERMISSION_CATALOG, useAmPermissionStore } from '@/app/stores/permissions';
 
@@ -43,7 +46,7 @@ const perms = useAmPermissionStore();
 type State = 'granted' | 'denied' | 'unknown';
 
 interface Item {
-  key: string;
+  key: PermissionGuideKey;
   icon: typeof Bell;
   label: string;
   desc: string;
@@ -52,7 +55,8 @@ interface Item {
   state: State;
 }
 
-const items = ref<Item[]>([
+function buildInitialItems(): Item[] {
+  return [
   {
     key: 'mic',
     icon: Mic,
@@ -124,7 +128,10 @@ const items = ref<Item[]>([
     viaSettings: true,
     state: 'unknown',
   },
-]);
+  ];
+}
+
+const items = ref<Item[]>(buildInitialItems());
 
 /** dontkillmyapp 式厂商定制引导：泛泛的「部分手机」等于没说 */
 const OEM_AUTOSTART_DESC: Record<string, string> = {
@@ -138,8 +145,13 @@ const OEM_AUTOSTART_DESC: Record<string, string> = {
 };
 
 const busy = ref('');
-const isDesktop = isNsgoDesktop();
-const showAndroidGates = !isIOS() && (!isNsgoHost() || hasNsgoAndroidHost());
+const caps = usePlatformCapabilities();
+const showAndroidGates = computed(
+  () => caps.value.mobileLockScreenCall || caps.value.mobileExactAlarm || caps.value.mobileBackgroundKeepAlive,
+);
+const visiblePermissionCatalog = computed(() =>
+  PERMISSION_CATALOG.filter((p) => supportsToolPermissionKey(caps.value, p.key)),
+);
 
 function mapNsgoPermState(status?: string): State {
   if (status === 'granted' || status === 'not-gated' || status === 'limited') return 'granted';
@@ -147,20 +159,19 @@ function mapNsgoPermState(status?: string): State {
   return 'unknown';
 }
 
-let oemInitialized = false;
+let initializedForAndroidHost: boolean | null = null;
 let probeInFlight = false;
 
 async function probe() {
   if (probeInFlight) return;
   probeInFlight = true;
   try {
-    if (!oemInitialized) {
-      oemInitialized = true;
-      // Android 专属的四道闸门在 iOS / 桌面 / 非 android-host 上不存在，整项拿掉而不是显示永远的 unknown
-      if (isIOS() || (isNsgoHost() && !hasNsgoAndroidHost())) {
-        const basicOnly = new Set(['mic', 'notify', 'camera']);
-        items.value = items.value.filter((it) => basicOnly.has(it.key));
-      } else {
+    const c = caps.value;
+    if (initializedForAndroidHost !== c.hasAndroidHost) {
+      initializedForAndroidHost = c.hasAndroidHost;
+      // 仅保留当前平台能力矩阵支持的权限项，不在桌面 / iOS / Web 渲染无效的 Android 闸门
+      items.value = buildInitialItems().filter((it) => supportsPermissionGuideKey(c, it.key));
+      if (c.mobileBackgroundKeepAlive) {
         const oem = await getOemProfile();
         const autostart = items.value.find((it) => it.key === 'autostart');
         if (autostart) {
@@ -186,14 +197,14 @@ async function probe() {
     }
     for (const it of items.value) {
       if (it.key === 'mic') {
-        if (isNsgoHost()) {
+        if (c.inNsgo) {
           const r = await nsgoCall<{ status?: string }>('permission.status', { name: 'microphone' }).catch(() => null);
           it.state = r ? mapNsgoPermState(r.status) : await microphonePermission();
         } else {
           it.state = await microphonePermission();
         }
       } else if (it.key === 'notify') {
-        if (isNsgoHost()) {
+        if (c.inNsgo) {
           const r = await nsgoCall<{ status?: string }>('notification.permission').catch(() => null);
           it.state = mapNsgoPermState(r?.status);
         } else if (typeof Notification !== 'undefined') {
@@ -205,7 +216,7 @@ async function probe() {
                 : 'unknown';
         }
       } else if (it.key === 'camera') {
-        if (isNsgoHost()) {
+        if (c.inNsgo) {
           const r = await nsgoCall<{ status?: string }>('permission.status', { name: 'camera' }).catch(() => null);
           it.state = mapNsgoPermState(r?.status);
         } else if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
@@ -216,10 +227,10 @@ async function probe() {
         // 这两项是可查的（AlarmPlugin.getCapabilities），进页面就该显示真实状态，
         // 而不是让用户对着「未知」去点一遍才知道
         const { NativeAlarm } = await import('@/app/platform/nativeAlarm');
-        const caps = await NativeAlarm.getCapabilities().catch(() => null);
-        if (caps) {
+        const capsRes = await NativeAlarm.getCapabilities().catch(() => null);
+        if (capsRes) {
           it.state =
-            (it.key === 'exact-alarm' ? caps.exactAlarm : caps.fullScreenIntent) ? 'granted' : 'denied';
+            (it.key === 'exact-alarm' ? capsRes.exactAlarm : capsRes.fullScreenIntent) ? 'granted' : 'denied';
         }
       } else if (it.key === 'battery') {
         const { AudioBackground } = await import('@/app/platform/audioBackground');
@@ -238,6 +249,13 @@ async function probe() {
     probeInFlight = false;
   }
 }
+
+watch(
+  () => caps.value.hasAndroidHost,
+  (ready, prev) => {
+    if (ready !== prev) void probe();
+  },
+);
 
 let offAppState: (() => void) | null = null;
 function onVisibilityProbe() {
@@ -275,9 +293,10 @@ onUnmounted(() => {
 
 async function request(it: Item) {
   busy.value = it.key;
+  const inNsgo = caps.value.inNsgo;
   try {
     if (it.key === 'mic') {
-      if (isNsgoHost()) {
+      if (inNsgo) {
         const r = await nsgoCall<{ status?: string }>('permission.request', { name: 'microphone' }).catch(() => null);
         if (r) {
           it.state = mapNsgoPermState(r.status);
@@ -294,7 +313,7 @@ async function request(it: Item) {
         it.state = await microphonePermission();
       }
     } else if (it.key === 'notify') {
-      if (isNsgoHost()) {
+      if (inNsgo) {
         const r = await nsgoCall<{ status?: string }>('notification.request').catch(() => null);
         it.state = mapNsgoPermState(r?.status);
       } else if (typeof Notification !== 'undefined') {
@@ -302,7 +321,7 @@ async function request(it: Item) {
         it.state = p === 'granted' ? 'granted' : 'denied';
       }
     } else if (it.key === 'camera') {
-      if (isNsgoHost()) {
+      if (inNsgo) {
         const r = await nsgoCall<{ status?: string }>('permission.request', { name: 'camera' }).catch(() => null);
         it.state = mapNsgoPermState(r?.status);
       } else {
@@ -414,20 +433,23 @@ const done = () => {
         </AmCard>
       </div>
 
-      <AmCard v-if="showAndroidGates" variant="hint">
+      <AmCard v-if="showAndroidGates" variant="hint" data-testid="permissions-hint-android">
         「锁屏上全屏显示」与「精确闹钟」是系统单独管的两道闸门（闹钟与「她主动来电」都会用到），
         需要在设置页里手动打开，应用无法代劳。
       </AmCard>
-      <AmCard v-else-if="isIOS()" variant="hint">
+      <AmCard v-else-if="caps.isIOS" variant="hint" data-testid="permissions-hint-ios">
         iOS 上她的来电以通知形式送达：点开通知就能接通。请保持通知权限开启。
       </AmCard>
-      <AmCard v-else-if="isDesktop" variant="hint">
+      <AmCard v-else-if="caps.isDesktop" variant="hint" data-testid="permissions-hint-desktop">
         桌面端支持麦克风、摄像头与系统通知权限；如需管理桌宠、全局快捷键或看屏能力，可前往「系统能力」页。
+      </AmCard>
+      <AmCard v-else variant="hint" data-testid="permissions-hint-web">
+        网页端使用浏览器的麦克风、摄像头与通知权限；跨应用悬浮窗与锁屏来电仅在客户端支持。
       </AmCard>
 
       <AmSectionTitle class="page__grants">能力授权</AmSectionTitle>
       <div class="page__list">
-        <AmCard v-for="p in PERMISSION_CATALOG" :key="p.key">
+        <AmCard v-for="p in visiblePermissionCatalog" :key="p.key">
           <div class="row">
             <div class="row__main">
               <div class="row__label">{{ p.label }}</div>

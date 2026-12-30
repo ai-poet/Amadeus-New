@@ -3,13 +3,11 @@ import { getMediaDevices } from '@/app/platform/media';
 import {
   controlDesktopPet,
   fetchSystemCapabilities,
-  isNsgoDesktop,
-  isNsgoHost,
-  isNsgoMobile,
   isNsgoPetWindow,
   onNsgoEvent,
   sendDesktopPetHand,
 } from '@/app/platform/nsgo';
+import { getPlatformCapabilities } from '@/app/platform/platformCapabilities';
 
 /**
  * E2 摄像头摸立绘（Hand-to-Pet）手势识别与状态机。
@@ -743,7 +741,8 @@ function stopCameraStream(nextStatus: HandTrackingStatus, nextReason = ''): void
 
 function computeDesiredSurface(): HandTrackingSurface {
   if (!enabledRef.value) return 'off';
-  if (isNsgoPetWindow() || isNsgoMobile()) return 'off';
+  const caps = getPlatformCapabilities();
+  if (isNsgoPetWindow() || !caps.cameraHandTracking) return 'off';
   if (CAMERA_CONFLICT_ROUTES.has(currentRouteName)) return 'paused';
   if (currentRouteName === 'chat' && !documentHidden) return 'stage';
   if (petReadyForHand) return 'pet';
@@ -978,7 +977,7 @@ function reconcileRuntime(forceRetry = false): void {
 }
 
 async function refreshDesktopPetAvailability(): Promise<void> {
-  if (!enabledRef.value || !isNsgoDesktop() || isNsgoPetWindow()) {
+  if (!enabledRef.value || !getPlatformCapabilities().desktopPetWindow || isNsgoPetWindow()) {
     petReadyForHand = false;
     return;
   }
@@ -994,7 +993,7 @@ async function refreshDesktopPetAvailability(): Promise<void> {
 function syncPetPolling(): void {
   const needPoll =
     enabledRef.value &&
-    isNsgoDesktop() &&
+    getPlatformCapabilities().desktopPetWindow &&
     !isNsgoPetWindow() &&
     (currentRouteName !== 'chat' || documentHidden) &&
     !CAMERA_CONFLICT_ROUTES.has(currentRouteName);
@@ -1059,7 +1058,7 @@ export function attachHandTrackingCoordinator(initialRouteName = ''): () => void
 
   let disposed = false;
   const pullEnabled = async () => {
-    if (!isNsgoHost() || disposed) return;
+    if (!getPlatformCapabilities().cameraHandTracking || disposed) return;
     try {
       const snap = await fetchSystemCapabilities();
       if (disposed) return;
@@ -1071,7 +1070,7 @@ export function attachHandTrackingCoordinator(initialRouteName = ''): () => void
 
   void pullEnabled();
 
-  const offCaps = isNsgoHost()
+  const offCaps = getPlatformCapabilities().cameraHandTracking
     ? onNsgoEvent('system.capabilities', () => {
         void pullEnabled();
       })
