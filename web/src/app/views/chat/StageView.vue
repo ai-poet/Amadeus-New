@@ -89,7 +89,9 @@ import {
 } from './stageGuest';
 import { createStageFocusVisualHandler } from './stageFocus';
 import { createStageHandTouchHandler } from './stageHandTouch';
-import { createStageClipTriggersController } from './stageClipTriggers';
+import { bootLogoVisible, createStageClipTriggersController } from './stageClipTriggers';
+import { createStageIdleAmbientController } from './stageIdleAmbient';
+import { createStageVoicePresenceController } from './stageVoicePresence';
 import { createStageWakeUpController } from './stageWakeUp';
 import {
   createScreenWatchSession,
@@ -252,6 +254,7 @@ async function focusStageInput() {
 
 watch(dialogFocusSeq, (seq) => {
   if (seq > 0) {
+    idleAmbient.recordInteraction({ interrupt: true });
     void focusStageInput();
     clipTriggers.triggerTurnSide({ queueIfNotReady: true });
   }
@@ -318,9 +321,16 @@ const gazeController = createGazeController({
       void eng.setGaze(dir);
     }
   },
+  onAmbientClear: () => {
+    const eng = stageBus.engine ?? stageEngine;
+    if (eng?.hasGaze()) {
+      void eng.setGaze(null);
+    }
+  },
 });
 
 function onStagePointerMove(e: PointerEvent) {
+  idleAmbient.onPointerMove();
   const eng = stageBus.engine ?? stageEngine;
   if (!eng?.hasGaze()) return;
   const el = rootEl.value;
@@ -356,6 +366,8 @@ function onEngineReady(eng: StageEngine) {
     focusing: focus.isFocusing,
     busy: chat.speaking || chat.recording || chat.awaitingReply,
   });
+  voicePresence.onEngineReady();
+  idleAmbient.sync();
 }
 
 // 显示偏好同样跟 bus：舞台设置页拨的开关要在这一屏生效
@@ -520,6 +532,7 @@ function mediaTitle(label: string): string {
 const { fileInput, processing, selectImage, openImagePicker, onPaste } = useChatImage(async (dataUrl) => {
   // 选图、压缩期间连接状态可能改变，不能把未发送的图片当作成功。
   if (!chat.isConnected) throw new Error('连接已断开，请重新连接后发图');
+  idleAmbient.recordInteraction({ interrupt: true });
   if (chat.speaking || chat.awaitingReply) chat.abort();
   chat.sendImage(dataUrl, '');
   // 舞台单屏没有对话气泡区：发图后切到 RINE 历史页看回复进度
@@ -567,7 +580,8 @@ const handTouchHandler = createStageHandTouchHandler({
   },
 });
 
-// 批次 A/B 场景片段触发器：wave_hello（会话首次进舞台）、yawn_tired（深夜 23:00–02:00 空闲）、turn_side（热键/主窗唤起）
+// 批次 A/B 场景片段触发器：enter / wave_hello（冷启动退场或首次进舞台）、turn_side（热键/主窗唤起）；
+// 深夜 yawn_tired 交由 stageIdleAmbient 统一调度，避免两个独立定时器抢引擎
 const clipTriggers = createStageClipTriggersController({
   getEngine: () => stageBus.engine ?? stageEngine,
   isLoggedIn: () => auth.isLoggedIn,
@@ -577,7 +591,110 @@ const clipTriggers = createStageClipTriggersController({
   isRecording: () => chat.recording,
   isAwaitingReply: () => chat.awaitingReply,
   isFocusing: () => focus.isFocusing,
+  enableYawnTimer: false,
 });
+
+// Phase 4 对话/通话体态控制器（listen_tilt 倾听 + thinking_loop 400ms 防抖思考）
+const voicePresence = createStageVoicePresenceController({
+  getEngine: () => stageBus.engine ?? stageEngine,
+  isRecording: () => chat.recording,
+  isMuted: () => chat.muted,
+  isSpeaking: () => chat.speaking,
+  isAwaitingReply: () => chat.awaitingReply,
+  isFocusing: () => focus.isFocusing,
+  getEmotion: () => chat.emotion,
+});
+
+// Phase 1 闲时行为调度器（三层节律：微视线漫游 + 姿态轮换协同 + 闲时 AI 片段）
+const idleAmbient = createStageIdleAmbientController({
+  getEngine: () => stageBus.engine ?? stageEngine,
+  getGazeController: () => gazeController,
+  isEnabled: () => display.value.idleAmbient !== false,
+  isFocusing: () => focus.isFocusing || focus.phase === 'focus' || focus.isBreak,
+  isRealtimeCall: () => chat.realtimeCall || route.name === 'voice',
+  hasCallNotice: () => Boolean(stageCallNotice.value),
+  isScreenWatching: () => screenLookPhase.value !== 'idle' || screenWatchState.value.active,
+  isSpeaking: () => chat.speaking,
+  isRecording: () => chat.recording,
+  isAwaitingReply: () => chat.awaitingReply,
+  getEmotion: () => chat.emotion,
+  isLoner: () => chat.loner,
+  hasTransientSubtitle: () =>
+    Boolean(petTouchSubtitle.value || focusSubtitle.value || screenPlaySubtitle.value),
+  isOverlayOpen: () => guestLoginOpen.value || skinPickerOpen.value,
+  getPlace: () => scene.value.place,
+});
+
+// 圣诞皮肤 CSS 飘雪：轻量纯视觉氛围补偿（无 AI clips 时）
+const CHRISTMAS_SNOWFLAKES = Array.from({ length: 18 }, (_, i) => ({
+  id: i,
+  left: `${((i * 19 + 7) % 94) + 3}%`,
+  size: `${3 + (i % 3) * 1.5}px`,
+  duration: `${8 + (i % 5) * 2.2}s`,
+  delay: `${-((i * 1.7) % 10)}s`,
+  drift: `${(i % 2 === 0 ? 1 : -1) * (10 + (i % 4) * 6)}px`,
+  opacity: 0.28 + (i % 4) * 0.14,
+}));
+
+// 主窗立绘右键极简互动菜单（摸摸头 / 戳一下，复用 stageHandTouch 链路）
+const stageContextMenu = ref<{ x: number; y: number } | null>(null);
+
+function closeStageContextMenu() {
+  stageContextMenu.value = null;
+}
+
+function openStageContextMenu(e: MouseEvent) {
+  cancelLonerPress();
+  const menuW = 148;
+  const menuH = 98;
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 800;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 600;
+  const x = Math.max(8, Math.min(e.clientX, vw - menuW - 8));
+  const y = Math.max(8, Math.min(e.clientY, vh - menuH - 8));
+  stageContextMenu.value = { x, y };
+}
+
+function onStageContextMenuKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && stageContextMenu.value) {
+    e.preventDefault();
+    closeStageContextMenu();
+  }
+}
+
+function onStageContextMenuOutside(e: Event) {
+  if (!stageContextMenu.value) return;
+  const target = e.target as HTMLElement | null;
+  if (target?.closest?.('.stage-ctx')) return;
+  closeStageContextMenu();
+}
+
+watch(stageContextMenu, (menu) => {
+  if (typeof window === 'undefined') return;
+  if (menu) {
+    window.addEventListener('keydown', onStageContextMenuKeydown);
+    window.addEventListener('pointerdown', onStageContextMenuOutside, true);
+  } else {
+    window.removeEventListener('keydown', onStageContextMenuKeydown);
+    window.removeEventListener('pointerdown', onStageContextMenuOutside, true);
+  }
+});
+
+function triggerStageMenuGesture(gesture: 'pet' | 'poke') {
+  const pos = stageContextMenu.value;
+  closeStageContextMenu();
+  const rect = rootEl.value?.getBoundingClientRect();
+  const normX =
+    pos && rect && rect.width > 0
+      ? Math.max(0.15, Math.min(0.85, (pos.x - rect.left) / rect.width))
+      : 0.5;
+  const normY =
+    pos && rect && rect.height > 0
+      ? Math.max(0.2, Math.min(0.8, (pos.y - rect.top) / rect.height))
+      : (gesture === 'pet' ? 0.36 : 0.5);
+  idleAmbient.recordInteraction({ interrupt: true });
+  clipTriggers.recordActivity();
+  handTouchHandler.trigger({ gesture, x: normX, y: normY });
+}
 
 // P1 试点：页面隐藏/主窗最小化 ≥5 分钟后恢复可见时播一次「她醒来」片段（wake_up）；
 // 短时唤起（未触发 wake_up）则触发 turn_side 回头片段
@@ -614,9 +731,11 @@ watch(
 );
 
 watch(
-  [() => auth.isLoggedIn, () => chat.isConnected],
+  [() => auth.isLoggedIn, () => chat.isConnected, () => bootLogoVisible.value],
   () => {
-    clipTriggers.tryWaveHello();
+    if (!clipTriggers.tryEntryIntro()) {
+      clipTriggers.tryWaveHello();
+    }
   },
 );
 
@@ -630,6 +749,64 @@ watch(
     if (speaking || recording || awaiting) {
       clipTriggers.recordActivity();
     }
+  },
+);
+
+watch(
+  [
+    () => chat.recording,
+    () => chat.muted,
+    () => chat.speaking,
+    () => chat.awaitingReply,
+    () => focus.isFocusing,
+    () => chat.emotion,
+  ],
+  () => {
+    voicePresence.sync();
+  },
+);
+
+watch(
+  [() => chat.speaking, () => chat.awaitingReply],
+  ([speaking, awaiting], [prevSpeaking, prevAwaiting]) => {
+    if (speaking && !prevSpeaking) {
+      idleAmbient.nudgeDialogueGaze('speaking');
+    } else if (awaiting && !prevAwaiting && !speaking) {
+      idleAmbient.nudgeDialogueGaze('thinking');
+    }
+  },
+);
+
+watch(
+  [
+    () => display.value.idleAmbient,
+    () => focus.isFocusing,
+    () => focus.phase,
+    () => chat.realtimeCall,
+    () => route.name,
+    () => stageCallNotice.value,
+    () => screenLookPhase.value,
+    () => screenWatchState.value.active,
+    () => chat.speaking,
+    () => chat.recording,
+    () => chat.awaitingReply,
+    () => chat.emotion,
+    () => chat.loner,
+    () => petTouchSubtitle.value,
+    () => focusSubtitle.value,
+    () => screenPlaySubtitle.value,
+    () => guestLoginOpen.value,
+    () => skinPickerOpen.value,
+  ],
+  () => {
+    idleAmbient.sync();
+  },
+);
+
+watch(
+  [() => scene.value.place, () => scene.value.time, () => skin.effectiveSkin],
+  () => {
+    idleAmbient.recordInteraction({ interrupt: true });
   },
 );
 
@@ -1030,16 +1207,20 @@ onMounted(async () => {
 
   handTracking.setStageBbox(STAGE_SPRITE_BBOX);
   offHandGesture = handTracking.onStageGesture((sample) => {
+    idleAmbient.recordInteraction({ interrupt: true });
     clipTriggers.recordActivity();
     handTouchHandler.trigger(sample);
   });
   wakeUpController.attach();
   clipTriggers.attach();
+  idleAmbient.attach();
+  voicePresence.sync();
 
   if (!focus.hydrated) {
     focus.hydrate();
   }
   offFocusTransition = onFocusTransition((ev) => {
+    idleAmbient.recordInteraction({ interrupt: true });
     focusVisualHandler.handle(ev);
   });
 
@@ -1086,6 +1267,13 @@ onBeforeUnmount(() => {
   handTouchHandler.dispose();
   wakeUpController.dispose();
   clipTriggers.dispose();
+  idleAmbient.dispose();
+  voicePresence.dispose();
+  closeStageContextMenu();
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', onStageContextMenuKeydown);
+    window.removeEventListener('pointerdown', onStageContextMenuOutside, true);
+  }
   offFocusTransition?.();
   offFocusTransition = null;
   focusVisualHandler.dispose();
@@ -1129,6 +1317,7 @@ function send() {
   if (chat.speaking || chat.awaitingReply) chat.abort();
   chat.sendText(t);
   draft.value = '';
+  idleAmbient.recordInteraction({ interrupt: true });
   clipTriggers.recordActivity();
   stageEngine?.resetIdleTimer();
 }
@@ -1160,12 +1349,15 @@ function autoGrowField(el: HTMLTextAreaElement) {
  */
 function autoGrow(e: Event) {
   autoGrowField(e.target as HTMLTextAreaElement);
+  idleAmbient.recordInteraction({ interrupt: true });
+  idleAmbient.nudgeDialogueGaze('typing');
 }
 
 /** P1-1：左键点输入框时显式聚焦（WebKitGTK 默认聚焦路径会被 GTK IME 吞掉）。 */
 function onFieldPointerDown(e: Event) {
   const mouse = e as MouseEvent;
   if (typeof mouse.button === 'number' && mouse.button !== 0) return;
+  idleAmbient.recordInteraction({ interrupt: true });
   focusTextField(e.currentTarget);
 }
 
@@ -1242,6 +1434,7 @@ async function toggleListen() {
   if (listenToggling) return;
   listenToggling = true;
   try {
+    idleAmbient.recordInteraction({ interrupt: true });
     clipTriggers.recordActivity();
     stageEngine?.resetIdleTimer();
     if (chat.recording) await chat.stopRecording();
@@ -1314,10 +1507,32 @@ function cancelLonerPress(e?: PointerEvent) {
         :breathing="display.breathing"
         :lip-sync="display.lipSync"
         :bottom-inset="114"
+        :enable-window-transitions="true"
         @ready="onEngineReady"
       />
       <SingingOverlay :active="singing" :level="chat.speaking ? chat.level : 0" :reduced-motion="reducedMotion" />
       <div class="stage__veil" aria-hidden="true" />
+      <div
+        v-if="skin.effectiveSkin === 'christmas' && !reducedMotion"
+        class="stage__snow"
+        aria-hidden="true"
+        data-testid="stage-christmas-snow"
+      >
+        <i
+          v-for="flake in CHRISTMAS_SNOWFLAKES"
+          :key="flake.id"
+          class="stage__snowflake"
+          :style="{
+            left: flake.left,
+            width: flake.size,
+            height: flake.size,
+            animationDuration: flake.duration,
+            animationDelay: flake.delay,
+            '--snow-drift': flake.drift,
+            '--snow-opacity': flake.opacity,
+          }"
+        />
+      </div>
     </div>
 
     <!-- E2 摄像头摸立绘：舞台上层的柔光指尖光点与轻微拖尾（完全透传指针） -->
@@ -1839,6 +2054,7 @@ function cancelLonerPress(e?: PointerEvent) {
       @pointercancel="cancelLonerPress"
       @pointerleave="cancelLonerPress"
       @lostpointercapture="cancelLonerPress"
+      @contextmenu.prevent="openStageContextMenu"
     >
       <!-- 「聆听」按钮：点击开始/结束聆听，是唯一触发录音的入口；点立绘不听 -->
       <button
@@ -2041,6 +2257,35 @@ function cancelLonerPress(e?: PointerEvent) {
       @confirm="confirmGuestLogin"
       @cancel="closeGuestLogin"
     />
+    <Teleport to="body">
+      <div
+        v-if="stageContextMenu"
+        class="stage-ctx"
+        role="menu"
+        aria-label="互动菜单"
+        data-testid="stage-context-menu"
+        :style="{ left: `${stageContextMenu.x}px`, top: `${stageContextMenu.y}px` }"
+      >
+        <button
+          type="button"
+          class="stage-ctx__item"
+          role="menuitem"
+          data-testid="stage-menu-pet"
+          @click="triggerStageMenuGesture('pet')"
+        >
+          摸摸头
+        </button>
+        <button
+          type="button"
+          class="stage-ctx__item"
+          role="menuitem"
+          data-testid="stage-menu-poke"
+          @click="triggerStageMenuGesture('poke')"
+        >
+          戳一下
+        </button>
+      </div>
+    </Teleport>
     <Teleport to="body">
       <Transition name="skin-pop">
         <div
@@ -3192,6 +3437,85 @@ function cancelLonerPress(e?: PointerEvent) {
   background: rgba(18, 14, 24, 0.92);
   box-shadow: var(--glow-card);
 }
+/* F3 call_ring：纯 CSS 400ms 暖金描边扫光 + 弹性入场，不遮挡接听按钮 */
+.stage__call {
+  overflow: hidden;
+  border-color: var(--gold);
+  box-shadow: 0 0 20px rgba(255, 200, 60, 0.28), var(--glow-card);
+  animation: stage-call-ring-enter 400ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.stage__call::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    110deg,
+    transparent 18%,
+    rgba(255, 224, 130, 0.32) 48%,
+    rgba(255, 215, 0, 0.14) 58%,
+    transparent 82%
+  );
+  transform: translateX(-120%);
+  pointer-events: none;
+  animation: stage-call-ring-sweep 420ms ease-out 60ms 1 forwards;
+}
+@keyframes stage-call-ring-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes stage-call-ring-sweep {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(130%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stage__call,
+  .stage__call::before {
+    animation: none;
+  }
+}
+
+/* 圣诞皮肤轻量 CSS 飘雪覆盖层（pointer-events:none，零视频体积） */
+.stage__snow {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  overflow: hidden;
+}
+.stage__snowflake {
+  position: absolute;
+  top: -12px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 250, 240, 0.95) 0%, rgba(255, 250, 240, 0) 75%);
+  opacity: var(--snow-opacity, 0.45);
+  animation: stage-snow-fall linear infinite;
+  will-change: transform;
+}
+@keyframes stage-snow-fall {
+  0% {
+    transform: translate3d(0, -10px, 0);
+  }
+  100% {
+    transform: translate3d(var(--snow-drift, 14px), 105vh, 0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stage__snow,
+  .stage__snowflake {
+    display: none;
+    animation: none;
+  }
+}
 .stage__reminder-head {
   display: flex;
   align-items: center;
@@ -3519,5 +3843,44 @@ function cancelLonerPress(e?: PointerEvent) {
     transition: opacity var(--t-fast) ease-out;
     transform: none;
   }
+}
+</style>
+
+<style>
+.stage-ctx {
+  position: fixed;
+  z-index: calc(var(--z-dialog, 9000) + 2);
+  min-width: 136px;
+  padding: 5px;
+  border: 1px solid var(--line-gold);
+  border-radius: 10px;
+  background: rgba(16, 13, 22, 0.94);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(255, 215, 0, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.stage-ctx__item {
+  width: 100%;
+  min-height: 36px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-hi);
+  font: 500 13px/1 var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--t-fast) ease, color var(--t-fast) ease;
+}
+.stage-ctx__item:hover,
+.stage-ctx__item:focus-visible {
+  background: rgba(255, 215, 0, 0.14);
+  color: var(--gold);
+  outline: none;
+}
+.stage-ctx__item:active {
+  filter: brightness(0.88);
 }
 </style>

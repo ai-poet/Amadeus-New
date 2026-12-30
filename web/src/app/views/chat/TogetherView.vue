@@ -5,6 +5,7 @@ import { useRouter } from 'vue-router';
 import { pointInside } from '@/app/platform/inputFocus';
 import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
 import { isNsgoHost, nsgoCall, syncStageState } from '@/app/platform/nsgo';
+import { createStageSyncBridge } from '@/app/platform/nsgoDesktopBridge';
 import { useAmDeviceStore } from '@/app/stores/device';
 import { AmStatusBar } from '@/app/components/am';
 import ChatMarkdown from '@/app/components/chat/ChatMarkdown.vue';
@@ -16,10 +17,11 @@ import { onBackButton } from '@/app/platform/navigation';
 import { backOrChat } from '@/app/router/backButton';
 import { VideoCall } from '@/app/services/media/videoCall';
 import { wsManager } from '@/app/services/websocket';
-import { isSingingEmotion, prefersReducedMotion } from '@/app/stage';
+import { isSingingEmotion, prefersReducedMotion, type StageEngine } from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
 import { useAmChatStore } from '@/app/stores/chat';
 import { clampSelfcamPosition, type SelfcamPosition } from './selfcamPosition';
+import { createStageVoicePresenceController } from './stageVoicePresence';
 
 /**
  * 全屏实时通话屏。进屏自动开麦（来电接通、舞台屏电话钮都走这里）。
@@ -212,6 +214,40 @@ const display = ref({ ...stageBus.display });
 let offDisplay: (() => void) | null = null;
 let offPrefs: (() => void) | null = null;
 
+// D7 + Phase 4: 通话屏引擎就绪、clip 同步桌宠与倾听/思考体态控制器
+let stageEngine: StageEngine | null = null;
+let offEngineClip: (() => void) | null = null;
+const stageSync = createStageSyncBridge(70);
+
+const voicePresence = createStageVoicePresenceController({
+  getEngine: () => stageBus.engine ?? stageEngine,
+  isRecording: () => chat.recording,
+  isMuted: () => chat.muted,
+  isSpeaking: () => chat.speaking,
+  isAwaitingReply: () => chat.awaitingReply,
+  getEmotion: () => chat.emotion,
+});
+
+function onEngineReady(eng: StageEngine) {
+  stageEngine = eng;
+  offEngineClip?.();
+  offEngineClip = eng.onClipChange((clipId, reason) => {
+    if (reason === 'start' && clipId) {
+      stageSync.pushImmediate({ clip: clipId });
+    } else if (clipId === null) {
+      stageSync.pushImmediate({ clip: 'none' });
+    }
+  });
+  voicePresence.onEngineReady();
+}
+
+watch(
+  [() => chat.recording, () => chat.muted, () => chat.speaking, () => chat.awaitingReply, () => chat.emotion],
+  () => {
+    voicePresence.sync();
+  },
+);
+
 /** 波形跟随真实电平，而不是空转动画 */
 function tick() {
   const l = chat.level;
@@ -248,6 +284,9 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(raf);
   offDisplay?.();
   offPrefs?.();
+  offEngineClip?.();
+  offEngineClip = null;
+  voicePresence.dispose();
   // 离屏统一收麦（含仍在握手/授权途中的开麦请求），别把「在听」带回舞台屏
   if (chat.realtimeCall || chat.recording) {
     void chat.stopRealtimeCall({ abort: true });
@@ -328,12 +367,14 @@ function hangup() {
       <StageCanvas
         :level="chat.speaking ? chat.level : 0"
         :emotion="chat.emotion"
+        :emotion-seq="chat.emotionSeq"
         :place="scene.place"
         :time="scene.time"
         :auto-blink="display.autoBlink"
         :breathing="display.breathing"
         :lip-sync="display.lipSync"
         :bottom-inset="72"
+        @ready="onEngineReady"
       /><!-- 72：通话屏底部只有一条渐变，脸部保护线留这么多就够 -->
       <SingingOverlay :active="singing" :level="chat.speaking ? chat.level : 0" :reduced-motion="reducedMotion" />
       <div class="tg__veil" aria-hidden="true" />

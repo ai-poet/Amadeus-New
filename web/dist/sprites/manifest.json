@@ -85,11 +85,13 @@
  "motionMap": {
   "wave": {
    "expression": "happy",
-   "pose": "pose-wave"
+   "pose": "pose-wave",
+   "clip": "wave_hello"
   },
   "sayhi": {
    "expression": "sided_pleasant",
-   "pose": "pose-wave"
+   "pose": "pose-wave",
+   "clip": "wave_hello"
   },
   "beckon": {
    "expression": "normal",
@@ -113,7 +115,8 @@
   },
   "shy": {
    "expression": "blush",
-   "pose": "pose-shy-clasp"
+   "pose": "pose-shy-clasp",
+   "clip": "shy_react"
   },
   "wink": {
    "expression": "winking",
@@ -129,7 +132,8 @@
   },
   "stretch": {
    "expression": "eyes_closed",
-   "pose": "pose-relaxed-folded-arms"
+   "pose": "pose-relaxed-folded-arms",
+   "clip": "stretch"
   },
   "dance": {
    "expression": "winking",
@@ -137,7 +141,8 @@
   },
   "surprise": {
    "expression": "sided_surprised",
-   "pose": "pose-raised-palms"
+   "pose": "pose-raised-palms",
+   "clip": "surprised_react"
   },
   "freeze": {
    "expression": "sided_surprised",
@@ -1208,6 +1213,7 @@
     "blink",
     "breath"
    ],
+   "interruptOnSpeech": true,
    "enterFadeMs": 100,
    "exitFadeMs": 160,
    "cooldownMs": 20000,
@@ -1276,6 +1282,7 @@
     "blink",
     "breath"
    ],
+   "interruptOnSpeech": true,
    "enterFadeMs": 100,
    "exitFadeMs": 160,
    "cooldownMs": 20000,
@@ -1344,6 +1351,7 @@
     "blink",
     "breath"
    ],
+   "interruptOnSpeech": true,
    "enterFadeMs": 100,
    "exitFadeMs": 160,
    "cooldownMs": 60000,
@@ -1412,6 +1420,7 @@
     "blink",
     "breath"
    ],
+   "interruptOnSpeech": true,
    "enterFadeMs": 100,
    "exitFadeMs": 160,
    "cooldownMs": 120000,
@@ -1480,6 +1489,7 @@
     "blink",
     "breath"
    ],
+   "interruptOnSpeech": true,
    "enterFadeMs": 100,
    "exitFadeMs": 160,
    "cooldownMs": 30000,
@@ -1549,6 +1559,7 @@
     "blink",
     "breath"
    ],
+   "interruptOnSpeech": true,
    "enterFadeMs": 100,
    "exitFadeMs": 160,
    "cooldownMs": 0,
@@ -1617,6 +1628,7 @@
     "blink",
     "breath"
    ],
+   "interruptOnSpeech": true,
    "enterFadeMs": 100,
    "exitFadeMs": 160,
    "cooldownMs": 15000,
@@ -1754,6 +1766,7 @@
     "blink",
     "breath"
    ],
+   "interruptOnSpeech": true,
    "enterFadeMs": 100,
    "exitFadeMs": 160,
    "cooldownMs": 60000,
