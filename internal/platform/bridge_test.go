@@ -51,3 +51,18 @@ func TestNativeBridgeDeduplicatesRapidDuplicateIncomingCalls(t *testing.T) {
 		t.Fatalf("distinct incoming call should be delivered, got %d", got)
 	}
 }
+
+func TestParseCallLinkAnsweredFlag(t *testing.T) {
+	c1, ok := ParseCallLink("amadeus://call?source=amadeus&alarmId=amadeus:callme&message=hi&answered=1")
+	if !ok || !c1.Answered || c1.Source != "amadeus" || c1.AlarmID != "amadeus:callme" || c1.Message != "hi" {
+		t.Fatalf("ParseCallLink(answered=1) = (%+v, %v)", c1, ok)
+	}
+	c2, ok := ParseCallLink("amadeus://call?source=alarm&answered=true")
+	if !ok || !c2.Answered {
+		t.Fatalf("ParseCallLink(answered=true) = (%+v, %v)", c2, ok)
+	}
+	c3, ok := ParseCallLink("amadeus://call?source=alarm&message=ring")
+	if !ok || c3.Answered {
+		t.Fatalf("ParseCallLink(no answered) = (%+v, %v), want Answered=false", c3, ok)
+	}
+}

@@ -31,16 +31,24 @@ import (
 
 const (
 	uiCallTimeout          = 5 * time.Second
+	permissionCallTimeout  = 120 * time.Second
 	interactiveCallTimeout = 5 * time.Minute
 	locationCallTimeout    = 15 * time.Second
 )
 
-// hostPickAnswerWait: how long a pick may go without any answer before we
-// assume the chooser never opened (Linux session with no xdg-desktop-portal
-// and no GTK GSettings schema: GtkFileDialog builds nothing and nobody
-// cancels). A real picker either answers at once (cancel) or keeps a human
-// in front of it — never minutes of silence. Kept small so the UI can fall
-// back to its own file input quickly. Variable so tests can shrink it.
+// hostPickTargetOS allows unit tests to simulate non-Linux (e.g. android) vs Linux
+// desktop file-chooser wait behavior without changing runtime.GOOS.
+var hostPickTargetOS = func() string { return runtime.GOOS }
+
+// hostPermissionWait is the interactive wait budget for OS runtime permission
+// prompts (microphone/camera/location/notifications; M12). Variable for tests.
+var hostPermissionWait = permissionCallTimeout
+
+// hostPickAnswerWait: how long a Linux desktop pick may go without any answer
+// before we assume the chooser never opened (Linux session with no
+// xdg-desktop-portal and no GTK GSettings schema: GtkFileDialog builds nothing
+// and nobody cancels). Only used on Linux; mobile/macOS/Windows use
+// interactiveCallTimeout so users browsing photos >4s are never rejected (H7).
 var hostPickAnswerWait = 4 * time.Second
 
 // noFileChooserMessage matches NSGo's core.ErrNoFileChooser wording so the
@@ -154,6 +162,7 @@ type scopeOps struct {
 	takePhoto           func(opts core.PhotoOptions, done func(*core.PickedFile, error))
 	pickImagesSilent    func() bool
 	notePickSilent      func()
+	clearPickSilent     func()
 	canInstallPackages     func(done func(bool))
 	openInstallSettings    func(done func(bool))
 	installPackage         func(path string, done func(bool, error))
@@ -162,13 +171,18 @@ type scopeOps struct {
 	captureScreen          func(req host.ScreenCaptureRequest, done func(host.ScreenCaptureResult, error)) (cancel func())
 }
 
-// pickSilence is the per-hostscope memory of a pick that never answered.
+// pickSilence is the per-hostscope memory of a Linux pick that never answered.
 type pickSilence struct{ flag atomic.Bool }
 
 func (p *pickSilence) silent() bool { return p != nil && p.flag.Load() }
 func (p *pickSilence) note() {
 	if p != nil {
 		p.flag.Store(true)
+	}
+}
+func (p *pickSilence) clear() {
+	if p != nil {
+		p.flag.Store(false)
 	}
 }
 
@@ -183,6 +197,7 @@ func opsFromScopeFor(cx *core.Scope, scopeHost *ScopeHost, trayVisible func() bo
 	return scopeOps{
 		pickImagesSilent: silence.silent,
 		notePickSilent:   silence.note,
+		clearPickSilent:  silence.clear,
 		post: func(fn func()) bool {
 			if cx == nil || cx.Disposed() {
 				return false
@@ -378,6 +393,7 @@ type ScopeHost struct {
 	widgetCtrl       *mobileWidgetController
 	videoWatchCtrl   *mobileVideoWatchController
 	mobileScreenCtrl *mobileScreenCommentaryController
+	dropQueuedEvent  func(event string)
 
 	pipCached       bool
 	pipCache        host.PipStatusResult
@@ -496,6 +512,21 @@ func (h *ScopeHost) SetMobileScreenController(ctrl *mobileScreenCommentaryContro
 	h.mu.Unlock()
 }
 
+func (h *ScopeHost) SetDropQueuedEvent(fn func(event string)) {
+	h.mu.Lock()
+	h.dropQueuedEvent = fn
+	h.mu.Unlock()
+}
+
+func (h *ScopeHost) DropQueuedEvent(event string) {
+	h.mu.RLock()
+	fn := h.dropQueuedEvent
+	h.mu.RUnlock()
+	if fn != nil {
+		fn(event)
+	}
+}
+
 func (h *ScopeHost) UpdateHotKey(req host.HotKeyUpdateRequest) ([]host.HotKeyCap, error) {
 	h.mu.RLock()
 	fn := h.hotKeyFn
@@ -608,11 +639,7 @@ func (h *ScopeHost) RefreshPermissions() {
 	}
 }
 
-func (h *ScopeHost) Notify(req host.NotifyRequest) (bool, error) {
-	ops, err := h.getOps()
-	if err != nil {
-		return false, err
-	}
+func buildCoreNotification(req host.NotifyRequest) core.Notification {
 	id := strings.TrimSpace(req.ID)
 	if id == "" {
 		id = "amadeus:notify"
@@ -630,6 +657,15 @@ func (h *ScopeHost) Notify(req host.NotifyRequest) (bool, error) {
 	if !req.Silent {
 		n.Sound = core.NotificationSound{Name: sanitizeSoundName(req.SoundName)}
 	}
+	return n
+}
+
+func (h *ScopeHost) Notify(req host.NotifyRequest) (bool, error) {
+	ops, err := h.getOps()
+	if err != nil {
+		return false, err
+	}
+	n := buildCoreNotification(req)
 	type res struct {
 		shown bool
 		err   error
@@ -657,6 +693,31 @@ func (h *ScopeHost) Notify(req host.NotifyRequest) (bool, error) {
 		return true, nil
 	case <-time.After(h.timeout):
 		return false, errors.New("notify timed out")
+	}
+}
+
+// NotifyAsync posts a native notification onto the engine goroutine without
+// blocking the caller on ops.post + <-ch (H6: safe from cx.OnHostEvent callbacks).
+func (h *ScopeHost) NotifyAsync(req host.NotifyRequest, onErr func(error)) {
+	ops, err := h.getOps()
+	if err != nil {
+		if onErr != nil {
+			onErr(err)
+		}
+		return
+	}
+	n := buildCoreNotification(req)
+	posted := ops.post(func() {
+		if showErr := ops.showNotification(n, func(shown bool) {
+			if !shown && onErr != nil {
+				onErr(errors.New("notification was not shown (system refused or notification service unavailable)"))
+			}
+		}); showErr != nil && onErr != nil {
+			onErr(showErr)
+		}
+	})
+	if !posted && onErr != nil {
+		onErr(errors.New("host scope disposed"))
 	}
 }
 
@@ -723,7 +784,7 @@ func (h *ScopeHost) RequestNotificationPermission() (string, error) {
 	case st := <-ch:
 		h.setCachedPerm("notifications", st)
 		return st, nil
-	case <-time.After(h.timeout):
+	case <-time.After(hostPermissionWait):
 		return "unknown", errors.New("requestNotificationPermission timed out")
 	}
 }
@@ -816,7 +877,7 @@ func (h *ScopeHost) RequestPermission(name string) (string, error) {
 	case st := <-ch:
 		h.setCachedPerm(name, st)
 		return st, nil
-	case <-time.After(h.timeout):
+	case <-time.After(hostPermissionWait):
 		return "unknown", errors.New("requestPermission timed out")
 	}
 }
@@ -1139,7 +1200,8 @@ func (h *ScopeHost) PickImages(req host.PickImagesRequest) ([]host.PickedFileInf
 	if ops.pickImages == nil {
 		return nil, errors.New("image picker unavailable")
 	}
-	if ops.pickImagesSilent != nil && ops.pickImagesSilent() {
+	linuxPortalFallback := hostPickTargetOS() == "linux"
+	if linuxPortalFallback && ops.pickImagesSilent != nil && ops.pickImagesSilent() {
 		return nil, errors.New(noFileChooserMessage)
 	}
 	store, err := h.getPickedStore()
@@ -1154,10 +1216,18 @@ func (h *ScopeHost) PickImages(req host.PickImagesRequest) ([]host.PickedFileInf
 			MaxDimension: req.MaxDimension,
 			Quality:      req.Quality,
 		}, func(files []core.PickedFile) {
+			// Clear any prior silence latch as soon as a real picker answers (H7).
+			if ops.clearPickSilent != nil {
+				ops.clearPickSilent()
+			}
 			ch <- files
 		})
 	}) {
 		return nil, errors.New("host scope disposed")
+	}
+	wait := interactiveCallTimeout
+	if linuxPortalFallback {
+		wait = hostPickAnswerWait
 	}
 	select {
 	case picked := <-ch:
@@ -1180,12 +1250,15 @@ func (h *ScopeHost) PickImages(req host.PickImagesRequest) ([]host.PickedFileInf
 			out = append(out, info)
 		}
 		return out, nil
-	case <-time.After(hostPickAnswerWait):
-		// 没有任何回应：选择器没打开（缺 portal/GTK schema）或引擎卡死。
-		if ops.notePickSilent != nil {
-			ops.notePickSilent()
+	case <-time.After(wait):
+		if linuxPortalFallback {
+			// Linux desktop without portal/GTK schema: chooser never opens.
+			if ops.notePickSilent != nil {
+				ops.notePickSilent()
+			}
+			return nil, errors.New(noFileChooserMessage)
 		}
-		return nil, errors.New(noFileChooserMessage)
+		return nil, errors.New("image picker timed out")
 	}
 }
 
@@ -1197,7 +1270,8 @@ func (h *ScopeHost) PickFiles(req host.PickFilesRequest) ([]host.PickedFileInfo,
 	if ops.pickFiles == nil {
 		return nil, errors.New("file picker unavailable")
 	}
-	if ops.pickImagesSilent != nil && ops.pickImagesSilent() {
+	linuxPortalFallback := hostPickTargetOS() == "linux"
+	if linuxPortalFallback && ops.pickImagesSilent != nil && ops.pickImagesSilent() {
 		return nil, errors.New(noFileChooserMessage)
 	}
 	store, err := h.getPickedStore()
@@ -1216,10 +1290,17 @@ func (h *ScopeHost) PickFiles(req host.PickFilesRequest) ([]host.PickedFileInfo,
 			Types:    req.Types,
 			Title:    req.Title,
 		}, func(files []core.File, err error) {
+			if ops.clearPickSilent != nil {
+				ops.clearPickSilent()
+			}
 			ch <- res{files: files, err: err}
 		})
 	}) {
 		return nil, errors.New("host scope disposed")
+	}
+	wait := interactiveCallTimeout
+	if linuxPortalFallback {
+		wait = hostPickAnswerWait
 	}
 	select {
 	case r := <-ch:
@@ -1254,11 +1335,14 @@ func (h *ScopeHost) PickFiles(req host.PickFilesRequest) ([]host.PickedFileInfo,
 			out = append(out, info)
 		}
 		return out, nil
-	case <-time.After(hostPickAnswerWait):
-		if ops.notePickSilent != nil {
-			ops.notePickSilent()
+	case <-time.After(wait):
+		if linuxPortalFallback {
+			if ops.notePickSilent != nil {
+				ops.notePickSilent()
+			}
+			return nil, errors.New(noFileChooserMessage)
 		}
-		return nil, errors.New(noFileChooserMessage)
+		return nil, errors.New("file picker timed out")
 	}
 }
 
@@ -1556,10 +1640,11 @@ func (h *ScopeHost) ConsumePendingCall() (*host.IncomingCallPayload, error) {
 	}
 	if pending := nb.ConsumePendingCall(); pending != nil {
 		return &host.IncomingCallPayload{
-			Pending: true,
-			Message: pending.Message,
-			Source:  pending.Source,
-			AlarmID: pending.AlarmID,
+			Pending:  true,
+			Message:  pending.Message,
+			Source:   pending.Source,
+			AlarmID:  pending.AlarmID,
+			Answered: pending.Answered,
 		}, nil
 	}
 	return &host.IncomingCallPayload{Pending: false}, nil

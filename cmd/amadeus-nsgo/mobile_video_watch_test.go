@@ -14,6 +14,7 @@ import (
 	"math/rand"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -805,5 +806,140 @@ func TestL1StopSessionOnTimeoutBlacklistCancelMasterSwitchAndMutedL0(t *testing.
 	})
 	if !fired || notifiedCount != 0 {
 		t.Fatalf("C13: muted visible overlay must not fire audible OS notification, fired=%v notified=%d", fired, notifiedCount)
+	}
+}
+
+func TestMobileVideoWatchNotifyAsyncNoEngineDeadlockAndActivePendingFrameTTL(t *testing.T) {
+	// 1. H6: Simulate a single-threaded NSGo engine loop where cx.Post queues work
+	// that only runs AFTER the currently running OnHostEvent callback returns.
+	// Calling ScopeHost.Notify synchronously here would deadlock for 5s; NotifyAsync
+	// must return immediately and deliver the notification on the next engine tick.
+	sh := newScopeHost(nil)
+	var postedQueue []func()
+	var queueMu sync.Mutex
+	var shownNotifs []core.Notification
+	sh.Attach(scopeOps{
+		post: func(fn func()) bool {
+			queueMu.Lock()
+			postedQueue = append(postedQueue, fn)
+			queueMu.Unlock()
+			return true
+		},
+		notificationPermission: func(done func(core.NotificationPermission)) { done(core.NotificationsGranted) },
+		permissionStatus:       func(_ core.Permission, done func(core.PermissionStatus)) { done(core.PermissionGranted) },
+		showNotification: func(n core.Notification, done func(bool)) error {
+			shownNotifs = append(shownNotifs, n)
+			if done != nil {
+				done(true)
+			}
+			return nil
+		},
+	})
+
+	var notifyErr error
+	vwCtrl := newMobileVideoWatchController(mobileVideoWatchOptions{
+		Supported:        true,
+		Config:           func() config.VideoWatchConfig { return config.VideoWatchConfig{Enabled: true, Thresholds: []int{5}} },
+		IsOverlayVisible: func() bool { return false },
+		IsOverlayMuted:   func() bool { return false },
+		Notify: func(req host.NotifyRequest) (bool, error) {
+			sh.NotifyAsync(req, func(err error) { notifyErr = err })
+			return true, nil
+		},
+	})
+
+	start := time.Now()
+	_, fired := vwCtrl.HandleUsageThreshold(platform.UsageStatsThresholdEvent{
+		UsageStatsSnapshot: platform.UsageStatsSnapshot{
+			Permission:        "granted",
+			CurrentPackage:    "com.ss.android.ugc.aweme",
+			IsVideoApp:        true,
+			ContinuousSeconds: 300,
+			DayKey:            "2026-12-30",
+		},
+		ThresholdMinutes:  5,
+		PackageName:       "com.ss.android.ugc.aweme",
+		ContinuousMinutes: 5,
+	})
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("H6: HandleUsageThreshold blocked engine goroutine for %v (self-deadlock!)", elapsed)
+	}
+	if !fired {
+		t.Fatal("H6: expected threshold to fire")
+	}
+	// Drain queued engine tasks (simulating next tick after OnHostEvent returns).
+	queueMu.Lock()
+	tasks := append([]func(){}, postedQueue...)
+	postedQueue = nil
+	queueMu.Unlock()
+	for _, fn := range tasks {
+		fn()
+	}
+	if notifyErr != nil || len(shownNotifs) != 1 || shownNotifs[0].ID != "amadeus:videowatch:5" {
+		t.Fatalf("H6: async notification delivery failed: err=%v shown=%+v", notifyErr, shownNotifs)
+	}
+
+	// 2. Item 5: pendingFrame must be actively purged by timer after TTL even when
+	// nobody polls Status() or ConsumePendingLook(), and must notify OnFrameConsumed.
+	var dropCalls atomic.Int32
+	scrCtrl := newMobileScreenCommentaryController(mobileScreenCommentaryOptions{
+		Supported:       func() bool { return true },
+		Enabled:         func() bool { return true },
+		IsLocalBackend:  func() bool { return false },
+		AckWaitTimeout:  20 * time.Millisecond,
+		PendingFrameTTL: 60 * time.Millisecond,
+		OnFrameConsumed: func() { dropCalls.Add(1) },
+		CaptureScreen: func(_ context.Context, _ host.ScreenCaptureRequest) (host.ScreenCaptureResult, error) {
+			return host.ScreenCaptureResult{
+				OK:                true,
+				ImageBase64:       "RkFLRQ==",
+				MIME:              "image/jpeg",
+				ForegroundPackage: "com.ss.android.ugc.aweme",
+				ForegroundAppName: "抖音",
+				CapturedAt:        "2026-12-30T12:00:00Z",
+			}, nil
+		},
+	})
+	res := scrCtrl.TriggerLookOnce(host.MobileScreenLookRequest{Source: "overlay"})
+	if res.Status != "pending_foreground" {
+		t.Fatalf("expected pending_foreground, got %+v", res)
+	}
+	// Wait past 60ms TTL WITHOUT calling Status() or ConsumePendingLook(), then inspect RAM field directly.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		scrCtrl.mu.Lock()
+		cleared := scrCtrl.pendingFrame == nil
+		scrCtrl.mu.Unlock()
+		if cleared && dropCalls.Load() >= 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	scrCtrl.mu.Lock()
+	stillHeld := scrCtrl.pendingFrame != nil
+	scrCtrl.mu.Unlock()
+	if stillHeld {
+		t.Fatal("pendingFrame was not actively cleared by TTL timer")
+	}
+	if dropCalls.Load() < 1 {
+		t.Fatalf("expected OnFrameConsumed to fire on TTL expiry, got %d", dropCalls.Load())
+	}
+
+	// 3. H5: Answered lock-screen call navigates straight to /voice?from=call without /call re-ringing.
+	if got := incomingCallNavigationTarget(platform.IncomingCall{
+		Source:   "amadeus",
+		AlarmID:  "amadeus:callme",
+		Message:  "喂？",
+		Answered: true,
+	}); got != "/voice?from=call" {
+		t.Fatalf("H5: answered call target = %q, want /voice?from=call", got)
+	}
+	if got := incomingCallNavigationTarget(platform.IncomingCall{
+		Source:   "alarm",
+		AlarmID:  "a1",
+		Message:  "起床",
+		Answered: false,
+	}); !strings.HasPrefix(got, "/call?") || !strings.Contains(got, "alarmId=a1") {
+		t.Fatalf("H5: unanswered call target = %q, want /call?...", got)
 	}
 }

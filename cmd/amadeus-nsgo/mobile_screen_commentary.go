@@ -201,8 +201,11 @@ func runDirectGoVisionCommentary(
 		TurnTimeout:      22 * time.Second,
 		IdleClose:        30 * time.Second,
 		// Deliberately omit MCP tools for single-frame screen commentary so untrusted
-		// text on screen can never invoke tools.
-		MCP: nil,
+		// text on screen can never invoke tools, and keep the one-shot session
+		// strictly ephemeral so internal anti-injection prompts never pollute or
+		// race with the user's main local JSON chat history file.
+		MCP:            nil,
+		DisableHistory: true,
 	})
 	if err != nil {
 		return directCommentaryResult{}, err
@@ -265,9 +268,11 @@ type mobileScreenCommentaryOptions struct {
 	SetOverlayProj     func(active bool)
 	SyncStageSubtitle  func(text, emotion string)
 	EmitEvent          func(event string, data any)
+	OnFrameConsumed    func()
 	Now                func() time.Time
 	AckWaitTimeout     time.Duration
 	ReplyWaitTimeout   time.Duration
+	PendingFrameTTL    time.Duration
 	OnLog              func(format string, args ...any)
 }
 
@@ -298,9 +303,11 @@ type mobileScreenCommentaryController struct {
 	setOverlayProj    func(active bool)
 	syncStageSub      func(text, emotion string)
 	emitEvent         func(event string, data any)
+	onFrameConsumed   func()
 	nowFn             func() time.Time
 	ackWaitTimeout    time.Duration
 	replyWaitTimeout  time.Duration
+	pendingFrameTTL   time.Duration
 	onLog             func(format string, args ...any)
 
 	reqSeq atomic.Uint64
@@ -314,6 +321,7 @@ type mobileScreenCommentaryController struct {
 	lastResult       *host.MobileLookLastResult
 	pendingFrame     *host.PendingLookFrame
 	pendingExpiresAt time.Time
+	pendingTimer     *time.Timer
 	ackChans         map[string]chan host.MobileScreenLookAck
 	activePlayer     *audio.Player
 }
@@ -330,6 +338,10 @@ func newMobileScreenCommentaryController(opts mobileScreenCommentaryOptions) *mo
 	replyWait := opts.ReplyWaitTimeout
 	if replyWait <= 0 {
 		replyWait = 20 * time.Second
+	}
+	pendingTTL := opts.PendingFrameTTL
+	if pendingTTL <= 0 {
+		pendingTTL = mobileLookPendingFrameTTL
 	}
 	c := &mobileScreenCommentaryController{
 		cx:                opts.Scope,
@@ -349,9 +361,11 @@ func newMobileScreenCommentaryController(opts mobileScreenCommentaryOptions) *mo
 		setOverlayProj:    opts.SetOverlayProj,
 		syncStageSub:      opts.SyncStageSubtitle,
 		emitEvent:         opts.EmitEvent,
+		onFrameConsumed:   opts.OnFrameConsumed,
 		nowFn:             nowFn,
 		ackWaitTimeout:    ackWait,
 		replyWaitTimeout:  replyWait,
+		pendingFrameTTL:   pendingTTL,
 		onLog:             opts.OnLog,
 		keepSession:       false,
 		sessionTTLSec:     mobileLookDefaultSessionTTL,
@@ -368,6 +382,7 @@ func newMobileScreenCommentaryController(opts mobileScreenCommentaryOptions) *mo
 			wasActive := c.sessionActive
 			c.sessionActive = false
 			c.sessionExpiresAt = ""
+			c.clearPendingFrameLocked()
 			c.mu.Unlock()
 			if prevPlayer != nil {
 				prevPlayer.Close()
@@ -378,6 +393,46 @@ func newMobileScreenCommentaryController(opts mobileScreenCommentaryOptions) *mo
 		})
 	}
 	return c
+}
+
+// clearPendingFrameLocked releases pendingFrame bytes and cancels its active TTL
+// timer immediately. Caller must hold c.mu.
+func (c *mobileScreenCommentaryController) clearPendingFrameLocked() {
+	if c.pendingTimer != nil {
+		c.pendingTimer.Stop()
+		c.pendingTimer = nil
+	}
+	c.pendingFrame = nil
+	c.pendingExpiresAt = time.Time{}
+}
+
+// setPendingFrameLocked stores a new RAM-only pending frame and arms an active
+// timer so its base64 bytes are proactively purged after pendingFrameTTL even if
+// no caller polls Status() or ConsumePendingLook(). Caller must hold c.mu.
+func (c *mobileScreenCommentaryController) setPendingFrameLocked(frame host.PendingLookFrame) {
+	c.clearPendingFrameLocked()
+	cp := frame
+	c.pendingFrame = &cp
+	ttl := c.pendingFrameTTL
+	if ttl <= 0 {
+		ttl = mobileLookPendingFrameTTL
+	}
+	c.pendingExpiresAt = c.nowFn().Add(ttl)
+	reqID := frame.RequestID
+	c.pendingTimer = time.AfterFunc(ttl, func() {
+		expired := false
+		c.mu.Lock()
+		if c.pendingFrame != nil && c.pendingFrame.RequestID == reqID {
+			c.pendingFrame = nil
+			c.pendingExpiresAt = time.Time{}
+			c.pendingTimer = nil
+			expired = true
+		}
+		c.mu.Unlock()
+		if expired && c.onFrameConsumed != nil {
+			c.onFrameConsumed()
+		}
+	})
 }
 
 // OnCapabilitiesChanged reconciles active MediaProjection sessions when the user
@@ -545,8 +600,7 @@ func (c *mobileScreenCommentaryController) Status() host.MobileScreenStatusResul
 	c.mu.Lock()
 	now := c.nowFn()
 	if c.pendingFrame != nil && !c.pendingExpiresAt.IsZero() && now.After(c.pendingExpiresAt) {
-		c.pendingFrame = nil
-		c.pendingExpiresAt = time.Time{}
+		c.clearPendingFrameLocked()
 	}
 	hasPending := c.pendingFrame != nil
 	var lastCopy *host.MobileLookLastResult
@@ -591,13 +645,17 @@ func (c *mobileScreenCommentaryController) AckLook(ack host.MobileScreenLookAck)
 	}
 	c.mu.Lock()
 	ch := c.ackChans[ack.RequestID]
+	droppedPending := false
 	if ack.Status == "accepted" || ack.Status == "reply" || ack.Status == "error" {
 		if c.pendingFrame != nil && c.pendingFrame.RequestID == ack.RequestID {
-			c.pendingFrame = nil
-			c.pendingExpiresAt = time.Time{}
+			c.clearPendingFrameLocked()
+			droppedPending = true
 		}
 	}
 	c.mu.Unlock()
+	if droppedPending && c.onFrameConsumed != nil {
+		c.onFrameConsumed()
+	}
 	if ch != nil {
 		select {
 		case ch <- ack:
@@ -625,18 +683,24 @@ func (c *mobileScreenCommentaryController) ConsumePendingLook() host.PendingLook
 		return host.PendingLookFrame{Pending: false}
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.pendingFrame == nil {
+		c.mu.Unlock()
 		return host.PendingLookFrame{Pending: false}
 	}
 	if !c.pendingExpiresAt.IsZero() && c.nowFn().After(c.pendingExpiresAt) {
-		c.pendingFrame = nil
-		c.pendingExpiresAt = time.Time{}
+		c.clearPendingFrameLocked()
+		c.mu.Unlock()
+		if c.onFrameConsumed != nil {
+			c.onFrameConsumed()
+		}
 		return host.PendingLookFrame{Pending: false}
 	}
 	out := *c.pendingFrame
-	c.pendingFrame = nil
-	c.pendingExpiresAt = time.Time{}
+	c.clearPendingFrameLocked()
+	c.mu.Unlock()
+	if c.onFrameConsumed != nil {
+		c.onFrameConsumed()
+	}
 	return out
 }
 
@@ -908,8 +972,7 @@ func (c *mobileScreenCommentaryController) dispatchToWebView(capRes host.ScreenC
 
 	ackCh := make(chan host.MobileScreenLookAck, 4)
 	c.mu.Lock()
-	c.pendingFrame = &frame
-	c.pendingExpiresAt = c.nowFn().Add(mobileLookPendingFrameTTL)
+	c.setPendingFrameLocked(frame)
 	c.ackChans[reqID] = ackCh
 	c.mu.Unlock()
 	defer func() {

@@ -2,7 +2,9 @@ package host
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 )
 
 type stubStagePetHost struct {
@@ -374,5 +376,49 @@ func TestBridgeVideoWatchAndMobileScreenOps(t *testing.T) {
 	checkOK(`{"id":"v10","op":"screen.setSessionPrefs","args":{"keepSession":true,"sessionTtlSec":180}}`)
 	if !sh.lastPrefs.KeepSession || sh.lastPrefs.SessionTTLSec != 180 {
 		t.Fatalf("screen.setSessionPrefs lost fields: %+v", sh.lastPrefs)
+	}
+}
+
+func TestBridgeQueuedEventsLookFrame60sTTLAndDrop(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	var sent []string
+	b := NewBridge(BridgeOptions{
+		EnableReplayBuffer: true,
+		Now:                func() time.Time { return now },
+		Send: func(msg []byte) {
+			sent = append(sent, string(msg))
+		},
+	})
+
+	// 1. Queuing a second screen.lookFrame replaces the older one (no pileup).
+	b.EmitEvent("screen.lookFrame", map[string]any{"requestId": "req-old", "imageBase64": "OLD"})
+	b.EmitEvent("screen.lookFrame", map[string]any{"requestId": "req-new", "imageBase64": "NEW"})
+	b.EmitEvent("videoWatch.threshold", map[string]any{"thresholdMinutes": 5})
+
+	// 2. Advancing past 60s expires screen.lookFrame before MarkReady while keeping non-TTL events.
+	now = now.Add(61 * time.Second)
+	replayed := b.MarkReady()
+	if replayed != 1 || len(sent) != 1 || !strings.Contains(sent[0], "videoWatch.threshold") {
+		t.Fatalf("expired screen.lookFrame should be pruned on MarkReady: replayed=%d sent=%v", replayed, sent)
+	}
+
+	// 3. Within 60s, DropQueuedEvent removes screen.lookFrame so ConsumePendingLook never double-delivers.
+	sent = nil
+	b.ResetReady()
+	b.EmitEvent("screen.lookFrame", map[string]any{"requestId": "req-live", "imageBase64": "LIVE"})
+	if dropped := b.DropQueuedEvent("screen.lookFrame"); dropped != 1 {
+		t.Fatalf("DropQueuedEvent = %d, want 1", dropped)
+	}
+	if n := b.MarkReady(); n != 0 || len(sent) != 0 {
+		t.Fatalf("dropped screen.lookFrame must not replay: n=%d sent=%v", n, sent)
+	}
+
+	// 4. Unexpired screen.lookFrame (<60s) still replays cleanly when not dropped.
+	sent = nil
+	b.ResetReady()
+	b.EmitEvent("screen.lookFrame", map[string]any{"requestId": "req-fresh", "imageBase64": "FRESH"})
+	now = now.Add(30 * time.Second)
+	if n := b.MarkReady(); n != 1 || len(sent) != 1 || !strings.Contains(sent[0], "req-fresh") {
+		t.Fatalf("fresh screen.lookFrame (<60s) should replay: n=%d sent=%v", n, sent)
 	}
 }

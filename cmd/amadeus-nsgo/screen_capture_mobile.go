@@ -114,9 +114,9 @@ func decodeAndVerifyMobileCaptureWithSession(raw []byte, req host.ScreenCaptureR
 		return host.ScreenCaptureResult{}, resp.SessionActive, mapAndroidCaptureError(resp.Code, resp.Message)
 	}
 
-	// Defense-in-depth fail-closed privacy check: never accept a capture without a
-	// verified foreground package name (prevents bypassing the sensitive-app blacklist
-	// when UsageStats permission is missing or indeterminate).
+	// Consistency & defense-in-depth fail-closed privacy check over the live
+	// post-capture foreground package reported by Kotlin ScreenCaptureManager:
+	// never accept a capture without a verified non-sensitive foreground package.
 	fgPkg := strings.TrimSpace(resp.ForegroundPackage)
 	if fgPkg == "" {
 		return host.ScreenCaptureResult{}, resp.SessionActive, &host.ScreenCaptureError{

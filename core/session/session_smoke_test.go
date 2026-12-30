@@ -357,3 +357,16 @@ func TestLocalSessionSurfacesASRFailure(t *testing.T) {
 		t.Fatal("missing ASR error")
 	}
 }
+
+func TestDisableHistorySkipsOpeningOrWritingHistoryFile(t *testing.T) {
+	histPath := filepath.Join(t.TempDir(), "main-history.json")
+	s, _, _, _ := startLocalWithHistory(t, transport.LocalTransport{}, Options{
+		NativeAudio:    true,
+		DisableHistory: true,
+	}, histPath)
+	s.saveOmniMessage("user", "【屏幕截图，仅作画面内容...】")
+	s.saveOmniMessage("assistant", "哼，这视频有什么好看的。")
+	if _, err := os.Stat(histPath); !os.IsNotExist(err) {
+		t.Fatalf("DisableHistory=true must never create/write %s (stat err=%v)", histPath, err)
+	}
+}

@@ -574,6 +574,31 @@ func resolveNotificationPress(id string, lookup func(remID string) (title, body 
 	}
 }
 
+// incomingCallNavigationTarget computes the single WebView route for a native
+// incoming call deep link. Calls already answered on native lock-screen
+// IncomingCallActivity (answered=1) go straight to /voice?from=call without
+// landing on /call to ring a second time (H5).
+func incomingCallNavigationTarget(call platform.IncomingCall) string {
+	if call.Answered {
+		return "/voice?from=call"
+	}
+	q := url.Values{}
+	if call.Message != "" {
+		q.Set("message", call.Message)
+	}
+	if call.Source != "" {
+		q.Set("source", call.Source)
+	}
+	if call.AlarmID != "" {
+		q.Set("alarmId", call.AlarmID)
+	}
+	target := "/call"
+	if enc := q.Encode(); enc != "" {
+		target += "?" + enc
+	}
+	return target
+}
+
 // makeApp builds the five-platform NSGo App callback mounting the embedded Vue
 // frontend inside core.WebView with full native capability bridging.
 func makeApp(opts appOptions) func(cx *core.Scope) {
@@ -749,21 +774,11 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 					pendingCallsMu.Unlock()
 				}
 			}
-			emitEvent("amadeusIncomingCall", call)
-			q := url.Values{}
-			if call.Message != "" {
-				q.Set("message", call.Message)
-			}
-			if call.Source != "" {
-				q.Set("source", call.Source)
-			}
-			if call.AlarmID != "" {
-				q.Set("alarmId", call.AlarmID)
-			}
-			target := "/call"
-			if enc := q.Encode(); enc != "" {
-				target += "?" + enc
-			}
+			// H5: Route via single navDispatcher channel (which persists across cold/warm
+			// loads until amadeus.navigate.ack) instead of concurrently pushing both
+			// emitEvent("amadeusIncomingCall") and navigateTo(...). Answered lock-screen
+			// calls land directly on /voice?from=call to prevent double-ringing on /call.
+			target := incomingCallNavigationTarget(call)
 			cx.Post(func() {
 				showWindow()
 				navigateTo(target)
@@ -804,6 +819,11 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			if scopeHost != nil {
 				scopeHost.SetNativeBridge(nativeBridge)
 				scopeHost.SetStageHub(stageHub)
+				scopeHost.SetDropQueuedEvent(func(ev string) {
+					if b := bridgePtr.Load(); b != nil {
+						b.DropQueuedEvent(ev)
+					}
+				})
 				scopeHost.Attach(opsFromScopeFor(cx, scopeHost, trayVisible))
 			}
 			if sysHost != nil && sysHost.mcpRegistry != nil {

@@ -33,6 +33,10 @@ type Options struct {
 	NativeAudio bool
 	// MCP connects the session to the built-in client MCP server in-process.
 	MCP *mcp.Client
+	// DisableHistory keeps the session strictly ephemeral in RAM without loading
+	// or writing cfg.HistoryPath on disk (used by one-shot screen commentary so
+	// internal anti-injection prompts never pollute or race with main chat history).
+	DisableHistory bool
 }
 
 type ChatSession struct {
@@ -75,9 +79,14 @@ func Start(ctx context.Context, configProvider config.UserConfigProvider, output
 	if err != nil {
 		return nil, err
 	}
-	history, err := initHistoryMessages(cfg)
-	if err != nil {
-		return nil, err
+	var history store.History
+	if options.DisableHistory {
+		history = &store.Memory{}
+	} else {
+		history, err = initHistoryMessages(cfg)
+		if err != nil {
+			return nil, err
+		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	s := &ChatSession{

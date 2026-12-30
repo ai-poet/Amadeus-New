@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ai-poet/amadeus-system-new/core/host/system"
 )
@@ -170,10 +171,11 @@ type AlarmCapabilities struct {
 
 // IncomingCallPayload carries a cold/warm full-screen incoming call event.
 type IncomingCallPayload struct {
-	Pending bool   `json:"pending"`
-	Message string `json:"message"`
-	Source  string `json:"source"`
-	AlarmID string `json:"alarmId"`
+	Pending  bool   `json:"pending"`
+	Message  string `json:"message"`
+	Source   string `json:"source"`
+	AlarmID  string `json:"alarmId"`
+	Answered bool   `json:"answered,omitempty"`
 }
 
 // AudioBgStatus mirrors the Android foreground audio service state.
@@ -530,6 +532,15 @@ type BridgeOptions struct {
 	AllowedOrigins     []string
 	OnLog              func(format string, args ...any)
 	EnableReplayBuffer bool
+	Now                func() time.Time
+}
+
+const bridgeLookFrameEventTTL = 60 * time.Second
+
+type queuedBridgeEvent struct {
+	event     string
+	payload   []byte
+	expiresAt time.Time
 }
 
 // Bridge validates origins, decodes bridge requests, dispatches ops to Host,
@@ -541,11 +552,12 @@ type Bridge struct {
 	allowedOrigins     []string
 	onLog              func(format string, args ...any)
 	enableReplayBuffer bool
+	nowFn              func() time.Time
 
 	replayMu     sync.Mutex
 	pageReady    bool
 	stickyEvents map[string][]byte
-	queuedEvents [][]byte
+	queuedEvents []queuedBridgeEvent
 }
 
 // NewBridge builds a Bridge with default loopback allowed origins.
@@ -554,6 +566,10 @@ func NewBridge(opts BridgeOptions) *Bridge {
 	if len(origins) == 0 {
 		origins = []string{"http://127.0.0.1:", "http://localhost:"}
 	}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	return &Bridge{
 		host:               opts.Host,
 		capabilities:       opts.Capabilities,
@@ -561,6 +577,7 @@ func NewBridge(opts BridgeOptions) *Bridge {
 		allowedOrigins:     origins,
 		onLog:              opts.OnLog,
 		enableReplayBuffer: opts.EnableReplayBuffer,
+		nowFn:              nowFn,
 		stickyEvents:       make(map[string][]byte),
 	}
 }
@@ -691,6 +708,51 @@ func isQueueableEvent(event string) bool {
 	}
 }
 
+func queuedEventTTL(event string) time.Duration {
+	if event == "screen.lookFrame" {
+		return bridgeLookFrameEventTTL
+	}
+	return 0
+}
+
+func (b *Bridge) pruneExpiredQueuedLocked(now time.Time) {
+	if len(b.queuedEvents) == 0 {
+		return
+	}
+	kept := b.queuedEvents[:0]
+	for _, ev := range b.queuedEvents {
+		if !ev.expiresAt.IsZero() && now.After(ev.expiresAt) {
+			continue
+		}
+		kept = append(kept, ev)
+	}
+	b.queuedEvents = kept
+}
+
+// DropQueuedEvent removes any buffered replay events matching [event] (for example
+// dropping a queued screen.lookFrame once ConsumePendingLook/AckLook claims it).
+func (b *Bridge) DropQueuedEvent(event string) int {
+	if b == nil || strings.TrimSpace(event) == "" {
+		return 0
+	}
+	b.replayMu.Lock()
+	defer b.replayMu.Unlock()
+	if len(b.queuedEvents) == 0 {
+		return 0
+	}
+	removed := 0
+	kept := b.queuedEvents[:0]
+	for _, ev := range b.queuedEvents {
+		if ev.event == event {
+			removed++
+			continue
+		}
+		kept = append(kept, ev)
+	}
+	b.queuedEvents = kept
+	return removed
+}
+
 // ResetReady marks the WebView page as unready (for example when reloading after
 // a renderer crash) so subsequent events buffer until bridge.ready fires again.
 func (b *Bridge) ResetReady() {
@@ -699,10 +761,12 @@ func (b *Bridge) ResetReady() {
 	b.replayMu.Unlock()
 }
 
-// MarkReady marks the page ready and replays buffered sticky + queued events in order.
+// MarkReady marks the page ready and replays buffered sticky + unexpired queued events in order.
 func (b *Bridge) MarkReady() int {
+	now := b.nowFn()
 	b.replayMu.Lock()
 	b.pageReady = true
+	b.pruneExpiredQueuedLocked(now)
 	var toSend [][]byte
 	for _, name := range []string{"backend.changed", "app.stateChange", "network.change"} {
 		if raw, ok := b.stickyEvents[name]; ok {
@@ -710,7 +774,9 @@ func (b *Bridge) MarkReady() int {
 		}
 	}
 	if len(b.queuedEvents) > 0 {
-		toSend = append(toSend, b.queuedEvents...)
+		for _, ev := range b.queuedEvents {
+			toSend = append(toSend, ev.payload)
+		}
 		b.queuedEvents = nil
 	}
 	b.replayMu.Unlock()
@@ -725,7 +791,8 @@ func (b *Bridge) MarkReady() int {
 
 // EmitEvent pushes an unsolicited event (no id) to the WebView page. When
 // EnableReplayBuffer is active, events arriving before bridge.ready are
-// buffered and replayed once the page confirms readiness.
+// buffered (with 60s TTL enforcement for screen.lookFrame) and replayed once
+// the page confirms readiness.
 func (b *Bridge) EmitEvent(event string, data any) {
 	if b.send == nil || strings.TrimSpace(event) == "" {
 		return
@@ -742,16 +809,36 @@ func (b *Bridge) EmitEvent(event string, data any) {
 		b.send(msg)
 		return
 	}
+	now := b.nowFn()
 	b.replayMu.Lock()
 	if isStickyEvent(event) {
 		b.stickyEvents[event] = msg
 	}
 	if !b.pageReady {
 		if isQueueableEvent(event) {
+			b.pruneExpiredQueuedLocked(now)
+			// Keep at most one queued screen.lookFrame so stale frames never pile up.
+			if event == "screen.lookFrame" && len(b.queuedEvents) > 0 {
+				kept := b.queuedEvents[:0]
+				for _, ev := range b.queuedEvents {
+					if ev.event != "screen.lookFrame" {
+						kept = append(kept, ev)
+					}
+				}
+				b.queuedEvents = kept
+			}
 			if len(b.queuedEvents) >= 32 {
 				b.queuedEvents = b.queuedEvents[1:]
 			}
-			b.queuedEvents = append(b.queuedEvents, msg)
+			var exp time.Time
+			if ttl := queuedEventTTL(event); ttl > 0 {
+				exp = now.Add(ttl)
+			}
+			b.queuedEvents = append(b.queuedEvents, queuedBridgeEvent{
+				event:     event,
+				payload:   msg,
+				expiresAt: exp,
+			})
 		}
 		b.replayMu.Unlock()
 		return

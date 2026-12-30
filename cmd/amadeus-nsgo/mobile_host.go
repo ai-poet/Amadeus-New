@@ -198,7 +198,12 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 			if rt.scopeHost == nil {
 				return false, nil
 			}
-			return rt.scopeHost.Notify(req)
+			// H6: Post notification asynchronously so engine-goroutine host event
+			// callbacks never self-deadlock waiting on ops.post + <-ch.
+			rt.scopeHost.NotifyAsync(req, func(err error) {
+				log.Printf("amadeus-nsgo: videoWatch notification warning: %v", err)
+			})
+			return true, nil
 		},
 		EmitEvent: emitEvent,
 		OnLog:     log.Printf,
@@ -261,7 +266,12 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 			})
 		},
 		EmitEvent: emitEvent,
-		OnLog:     log.Printf,
+		OnFrameConsumed: func() {
+			if rt.scopeHost != nil {
+				rt.scopeHost.DropQueuedEvent("screen.lookFrame")
+			}
+		},
+		OnLog: log.Printf,
 	})
 
 	overlayCtrl.SetLookHandlers(
@@ -287,7 +297,8 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 	if nb != nil {
 		nb.OnUsageStatsUpdate(videoWatchCtrl.HandleUsageUpdate)
 		nb.OnUsageStatsThreshold(func(ev platform.UsageStatsThresholdEvent) {
-			videoWatchCtrl.HandleUsageThreshold(ev)
+			// H6: Dispatch off the engine goroutine so threshold handling never stalls NSGo UI ticks.
+			go videoWatchCtrl.HandleUsageThreshold(ev)
 		})
 		nb.OnScreenSessionEnded(mobileScreenCtrl.HandleSessionEnded)
 		// Sync initial VideoWatch config (and re-sync if android-host ping completes late).

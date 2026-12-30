@@ -29,9 +29,10 @@ type AlarmCapabilities struct {
 
 // IncomingCall mirrors amadeus-system/src/app/platform/fullScreenCall.ts.
 type IncomingCall struct {
-	Message string `json:"message"`
-	Source  string `json:"source"`
-	AlarmID string `json:"alarmId"`
+	Message  string `json:"message"`
+	Source   string `json:"source"`
+	AlarmID  string `json:"alarmId"`
+	Answered bool   `json:"answered,omitempty"`
 }
 
 // AudioBackgroundStatus mirrors amadeus-system/src/app/platform/audioBackground.ts.
@@ -311,7 +312,7 @@ func (b *NativeBridge) OnEmbeddedHostReady(fn func()) {
 	b.mu.Unlock()
 }
 
-// ParseCallLink decodes amadeus://call?source=...&alarmId=...&message=...
+// ParseCallLink decodes amadeus://call?source=...&alarmId=...&message=...&answered=1
 func ParseCallLink(raw string) (IncomingCall, bool) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || !strings.EqualFold(u.Scheme, "amadeus") {
@@ -321,10 +322,13 @@ func ParseCallLink(raw string) (IncomingCall, bool) {
 		return IncomingCall{}, false
 	}
 	q := u.Query()
+	ansRaw := strings.TrimSpace(q.Get("answered"))
+	answered := ansRaw == "1" || strings.EqualFold(ansRaw, "true")
 	return IncomingCall{
-		Message: q.Get("message"),
-		Source:  q.Get("source"),
-		AlarmID: q.Get("alarmId"),
+		Message:  q.Get("message"),
+		Source:   q.Get("source"),
+		AlarmID:  q.Get("alarmId"),
+		Answered: answered,
 	}, true
 }
 
