@@ -145,10 +145,11 @@ describe('圣诞皮肤包与双 manifest 回退（模块二验收 B1–B8）', (
     expect(engine.currentExpression).toBe('xmas_normal');
     expect(loadedPaths()).toContain('/sprites/christmas/sprites/xmas_normal/body.webp');
 
-    // 4. 背景回退：lounge/night 与 desk/noon 在圣诞包缺失 → 走 /sprites/backgrounds/*
+    // 4. 背景回退：圣诞包已有 lounge/night（圣诞版休息角）与 desk/night → 走 /sprites/christmas/backgrounds/*；
+    //    desk/noon 在圣诞包缺失 → 回退 /sprites/backgrounds/desk-noon.webp
     const img = { src: '' } as HTMLImageElement;
     engine.setScene('lounge', 'night', img);
-    expect(img.src).toBe('/sprites/backgrounds/lounge-night.webp');
+    expect(img.src).toBe('/sprites/christmas/backgrounds/lounge-night.webp');
     engine.setScene('desk', 'noon', img);
     expect(img.src).toBe('/sprites/backgrounds/desk-noon.webp');
     engine.setScene('lounge', 'noon', img);

@@ -38,6 +38,7 @@ func TestPetSpriteLibraryBackgroundFor(t *testing.T) {
 	loungeNoon := mustReadWebAsset(t, webFS, "sprites/backgrounds/lounge-noon.webp")
 	loungeNight := mustReadWebAsset(t, webFS, "sprites/backgrounds/lounge-night.webp")
 	xmasDeskNight := mustReadWebAsset(t, webFS, "sprites/christmas/backgrounds/desk-night.webp")
+	xmasLoungeNight := mustReadWebAsset(t, webFS, "sprites/christmas/backgrounds/lounge-night.webp")
 
 	if bytes.Equal(xmasDeskNight, deskNight) {
 		t.Fatal("expected christmas desk-night background to differ from default desk-night")
@@ -57,7 +58,7 @@ func TestPetSpriteLibraryBackgroundFor(t *testing.T) {
 		{"christmas desk night uses skin pack", "christmas", "desk", "night", xmasDeskNight},
 		{"christmas desk noon falls back to default", "christmas", "desk", "noon", deskNoon},
 		{"christmas lounge noon falls back to default", "christmas", "lounge", "noon", loungeNoon},
-		{"christmas lounge night falls back to default", "christmas", "lounge", "night", loungeNight},
+		{"christmas lounge night uses skin pack", "christmas", "lounge", "night", xmasLoungeNight},
 		{"empty place and time default to desk noon", "default", "", "", deskNoon},
 		{"empty skin place time default to desk noon", "", "", "", deskNoon},
 		{"unknown place and time fall back to default desk noon", "default", "unknown", "midnight", deskNoon},
