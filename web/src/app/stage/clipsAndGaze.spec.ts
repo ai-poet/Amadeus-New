@@ -213,7 +213,7 @@ describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
       expect(clip?.from?.expression).toBe(expectedFrom);
       expect(clip?.to?.expression).toBe(expectedTo);
       expect(clip?.cooldownMs).toBe(20000);
-      expect(clip?.frames).toHaveLength(24);
+      expect(clip?.frames).toHaveLength(36);
 
       let totalBytes = 0;
       for (const rel of clip?.frames ?? []) {
