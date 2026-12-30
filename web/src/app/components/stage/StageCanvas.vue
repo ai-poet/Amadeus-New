@@ -72,7 +72,8 @@ defineExpose({ engine });
   width: 100%;
   height: 100%;
   object-fit: cover;
-  opacity: 0.5;
+  /* 新 Lab 风背景按 100% 亮度定稿（2026-12-30），0.5 会暗一档；抬到 0.88 保留一点压暗，舞台上下还有 .stage__veil 渐变护字幕 */
+  opacity: 0.88;
 }
 
 .stagec__canvas {
