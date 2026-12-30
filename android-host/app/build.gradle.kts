@@ -3,6 +3,23 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.trim().orEmpty()
+val releaseStorePassword = (System.getenv("ANDROID_STORE_PASSWORD") ?: System.getenv("NSGO_KEYSTORE_PASSWORD"))?.trim().orEmpty()
+val releaseKeyAlias = (System.getenv("ANDROID_KEY_ALIAS") ?: System.getenv("NSGO_KEY_ALIAS"))?.trim().orEmpty()
+val releaseKeyPassword = (System.getenv("ANDROID_KEY_PASSWORD") ?: System.getenv("NSGO_KEY_PASSWORD") ?: releaseStorePassword).trim()
+val requireReleaseSigning = System.getenv("AMADEUS_REQUIRE_RELEASE_SIGNING") == "1"
+val hasReleaseSigning = releaseKeystorePath.isNotEmpty() &&
+    file(releaseKeystorePath).isFile &&
+    releaseStorePassword.isNotEmpty() &&
+    releaseKeyAlias.isNotEmpty() &&
+    releaseKeyPassword.isNotEmpty()
+
+if (requireReleaseSigning && !hasReleaseSigning) {
+    throw GradleException(
+        "AMADEUS_REQUIRE_RELEASE_SIGNING=1 requires valid ANDROID_KEYSTORE_PATH, ANDROID_STORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD"
+    )
+}
+
 android {
     namespace = "dev.amadeus.host"
     compileSdk = 35
@@ -19,9 +36,23 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

@@ -1,0 +1,1183 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Optional release version (X.Y.Z); defaults to cmd/amadeus-nsgo/nsgo.yaml version
+        required: false
+        type: string
+      channel:
+        description: Update distribution stream (direct = stable default, beta = beta channel, none = no auto-update)
+        required: false
+        default: direct
+        type: choice
+        options:
+          - direct
+          - beta
+          - none
+      draft:
+        description: Create or update GitHub Release as draft
+        required: false
+        default: true
+        type: boolean
+      allow_unsigned:
+        description: Smoke mode (workflow_dispatch only) — allow building without signing/update secrets
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Validate version & prepare notes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      build_number: ${{ steps.resolve.outputs.build_number }}
+      update_channel: ${{ steps.resolve.outputs.update_channel }}
+      release_channel: ${{ steps.resolve.outputs.release_channel }}
+      allow_unsigned: ${{ steps.resolve.outputs.allow_unsigned }}
+      is_draft: ${{ steps.resolve.outputs.is_draft }}
+      published: ${{ steps.published.outputs.published }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Verify versions across nsgo.yaml, main.go and build.gradle.kts
+        id: resolve
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          INPUT_ALLOW_UNSIGNED: ${{ inputs.allow_unsigned }}
+        run: |
+          set -euo pipefail
+
+          yaml_version=$(sed -n 's/^version:[[:space:]]*\([^[:space:]#]*\).*/\1/p' cmd/amadeus-nsgo/nsgo.yaml | head -1)
+          yaml_build=$(sed -n 's/^build_number:[[:space:]]*\([0-9]*\).*/\1/p' cmd/amadeus-nsgo/nsgo.yaml | head -1)
+          yaml_key=$(awk '/^updates:/{in_u=1;next} /^[^[:space:]]/{in_u=0} in_u && /^[[:space:]]+key:/{print $2; exit}' cmd/amadeus-nsgo/nsgo.yaml)
+
+          go_version=$(sed -n 's/^[[:space:]]*appVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' cmd/amadeus-nsgo/main.go | head -1)
+          go_build=$(sed -n 's/^[[:space:]]*appBuild[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' cmd/amadeus-nsgo/main.go | head -1)
+
+          gradle_version=$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' android-host/app/build.gradle.kts | head -1)
+          gradle_build=$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' android-host/app/build.gradle.kts | head -1)
+
+          if [ -z "$yaml_version" ] || [ -z "$yaml_build" ]; then
+            echo "::error::cmd/amadeus-nsgo/nsgo.yaml must define version and build_number"
+            exit 1
+          fi
+          if [ -z "$yaml_key" ]; then
+            echo "::error::cmd/amadeus-nsgo/nsgo.yaml must define updates.key"
+            exit 1
+          fi
+          if [ "$yaml_version" != "$go_version" ] || [ "$yaml_version" != "$gradle_version" ]; then
+            echo "::error::Version mismatch: nsgo.yaml=${yaml_version}, main.go=${go_version}, build.gradle.kts=${gradle_version}"
+            exit 1
+          fi
+          if [ "$yaml_build" != "$go_build" ] || [ "$yaml_build" != "$gradle_build" ]; then
+            echo "::error::Build number mismatch: nsgo.yaml=${yaml_build}, main.go=${go_build}, build.gradle.kts=${gradle_build}"
+            exit 1
+          fi
+
+          # Validate SemVer and expected numeric build_number monotonicity
+          if ! [[ "$yaml_version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid SemVer version: ${yaml_version}"
+            exit 1
+          fi
+          v_major="${BASH_REMATCH[1]}"
+          v_minor="${BASH_REMATCH[2]}"
+          v_patch="${BASH_REMATCH[3]}"
+          v_pre="${BASH_REMATCH[4]}"
+          min_build=$((10#$v_major * 100 + 10#$v_minor * 10 + 10#$v_patch))
+          if [ "$yaml_build" -lt "$min_build" ]; then
+            echo "::error::build_number (${yaml_build}) must be >= ${min_build} for version ${yaml_version}"
+            exit 1
+          fi
+
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            tag_ver="${GITHUB_REF_NAME#v}"
+            if [ "$tag_ver" != "$yaml_version" ]; then
+              echo "::error::Git tag ${GITHUB_REF_NAME} does not match nsgo.yaml version ${yaml_version}"
+              exit 1
+            fi
+          elif [ -n "${INPUT_VERSION:-}" ] && [ "${INPUT_VERSION#v}" != "$yaml_version" ]; then
+            echo "::error::Requested version ${INPUT_VERSION} does not match nsgo.yaml version ${yaml_version}"
+            exit 1
+          fi
+
+          update_channel="direct"
+          release_channel=""
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            case "${INPUT_CHANNEL:-direct}" in
+              direct)
+                update_channel="direct"
+                release_channel=""
+                ;;
+              beta)
+                update_channel="direct"
+                release_channel="beta"
+                ;;
+              none)
+                update_channel="none"
+                release_channel=""
+                ;;
+            esac
+          elif [ -n "$v_pre" ]; then
+            release_channel="beta"
+          fi
+
+          if [ -n "$v_pre" ] && [ -z "$release_channel" ] && [ "$update_channel" = "direct" ]; then
+            echo "::error::Prerelease version ${yaml_version} cannot be published to the default stable stream; select channel=beta"
+            exit 1
+          fi
+
+          # Official v* tags NEVER allow unsigned builds and always create a draft release first.
+          allow_unsigned="false"
+          is_draft="true"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "${INPUT_ALLOW_UNSIGNED:-false}" = "true" ]; then
+              allow_unsigned="true"
+              is_draft="true"
+            elif [ "${INPUT_DRAFT:-true}" = "false" ]; then
+              is_draft="false"
+            fi
+          fi
+
+          echo "version=${yaml_version}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${yaml_version}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${yaml_build}" >> "$GITHUB_OUTPUT"
+          echo "update_channel=${update_channel}" >> "$GITHUB_OUTPUT"
+          echo "release_channel=${release_channel}" >> "$GITHUB_OUTPUT"
+          echo "allow_unsigned=${allow_unsigned}" >> "$GITHUB_OUTPUT"
+          echo "is_draft=${is_draft}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version=${yaml_version} tag=v${yaml_version} build=${yaml_build} update_channel=${update_channel} release_channel=${release_channel:-stable} allow_unsigned=${allow_unsigned} draft=${is_draft}"
+
+      - name: Guard against overwriting an already published release
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null) || draft=missing
+          if [ "$draft" = "false" ]; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release ${TAG} is already published; skipping duplicate release run"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate release-notes.md
+        if: steps.published.outputs.published != 'true'
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-meta
+          notes_file="release-meta/release-notes.md"
+
+          if [ -f CHANGELOG.md ]; then
+            python3 - "$VERSION" "$notes_file" <<'PY'
+          import re, sys
+          version, out_path = sys.argv[1], sys.argv[2]
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          pattern = re.compile(rf"^##\s+\[?v?{re.escape(version)}\]?.*$", re.MULTILINE)
+          m = pattern.search(text)
+          if m:
+              start = m.end()
+              nxt = re.search(r"^##\s+", text[start:], re.MULTILINE)
+              body = text[start:start + nxt.start()] if nxt else text[start:]
+              body = body.strip()
+              if body:
+                  open(out_path, "w", encoding="utf-8").write(body + "\n")
+          PY
+          fi
+
+          if [ ! -s "$notes_file" ]; then
+            prev_tag=$(git tag --list 'v*' --sort=-v:refname | grep -Fxv "$TAG" | head -1 || true)
+            {
+              echo "### Amadeus v${VERSION}"
+              echo ""
+              if [ -n "$prev_tag" ]; then
+                git log "${prev_tag}..HEAD" --pretty=format:'- %s (%h)' --no-merges | head -n 40
+              else
+                git log -n 20 --pretty=format:'- %s (%h)' --no-merges
+              fi
+              echo ""
+            } > "$notes_file"
+          fi
+          cat "$notes_file"
+
+      - name: Upload release notes
+        if: steps.published.outputs.published != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: meta-release-notes
+          path: release-meta/release-notes.md
+          if-no-files-found: error
+
+  build-web:
+    name: Build embedded web dist
+    needs: version
+    if: needs.version.outputs.published != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 8.15.9
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Verify sprites and build frontend
+        run: |
+          set -euo pipefail
+          node web/scripts/build-sprites.mjs --check
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web test
+          pnpm --dir web typecheck
+          pnpm --dir web build
+
+      - name: Upload web/dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (arm64)
+    needs: [version, build-web]
+    if: needs.version.outputs.published != 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Download built web/dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Download release notes
+        uses: actions/download-artifact@v4
+        with:
+          name: meta-release-notes
+          path: release-meta
+
+      - name: Verify macOS signing & update secrets
+        id: secrets
+        env:
+          ALLOW_UNSIGNED: ${{ needs.version.outputs.allow_unsigned }}
+          UPDATE_CHANNEL: ${{ needs.version.outputs.update_channel }}
+          NSGO_UPDATES_KEY: ${{ secrets.NSGO_UPDATES_KEY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          NSGO_NOTARY_KEY: ${{ secrets.NSGO_NOTARY_KEY }}
+          NSGO_NOTARY_KEY_ID: ${{ secrets.NSGO_NOTARY_KEY_ID }}
+          NSGO_NOTARY_ISSUER: ${{ secrets.NSGO_NOTARY_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          has_updates_key="false"
+          if [ -n "$NSGO_UPDATES_KEY" ]; then
+            has_updates_key="true"
+          elif [ "$UPDATE_CHANNEL" = "direct" ] && [ "$ALLOW_UNSIGNED" != "true" ]; then
+            echo "::error::NSGO_UPDATES_KEY secret is required for official direct releases"
+            exit 1
+          fi
+
+          has_apple_sign="false"
+          if [ -n "$APPLE_CERTIFICATE" ] || [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            if [ -z "$APPLE_CERTIFICATE" ] || [ -z "$APPLE_CERTIFICATE_PASSWORD" ] || [ -z "$APPLE_SIGNING_IDENTITY" ]; then
+              echo "::error::APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD and APPLE_SIGNING_IDENTITY must all be set together"
+              exit 1
+            fi
+            has_apple_sign="true"
+          elif [ "$ALLOW_UNSIGNED" != "true" ]; then
+            echo "::error::APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD and APPLE_SIGNING_IDENTITY are required on official releases (use workflow_dispatch allow_unsigned=true for unsigned smoke builds)"
+            exit 1
+          else
+            echo "::warning::Smoke mode (allow_unsigned=true): building ad-hoc unsigned macOS bundle"
+          fi
+
+          notary_mode="none"
+          if [ -n "$NSGO_NOTARY_KEY" ] && [ -n "$NSGO_NOTARY_KEY_ID" ] && [ -n "$NSGO_NOTARY_ISSUER" ]; then
+            notary_mode="api-key"
+          elif [ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            notary_mode="apple-id"
+          elif [ "$has_apple_sign" = "true" ] && [ "$ALLOW_UNSIGNED" != "true" ]; then
+            echo "::error::macOS notarization requires either (NSGO_NOTARY_KEY + NSGO_NOTARY_KEY_ID + NSGO_NOTARY_ISSUER) or (APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID)"
+            exit 1
+          fi
+
+          echo "has_updates_key=${has_updates_key}" >> "$GITHUB_OUTPUT"
+          echo "has_apple_sign=${has_apple_sign}" >> "$GITHUB_OUTPUT"
+          echo "notary_mode=${notary_mode}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Import Apple Developer ID certificate
+        if: steps.secrets.outputs.has_apple_sign == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PASSWORD=$(openssl rand -base64 24)
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security set-keychain-settings -t 3600 -u build.keychain
+          security import "$RUNNER_TEMP/certificate.p12" -k build.keychain -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" build.keychain
+          security list-keychains -d user -s build.keychain login.keychain
+          security find-identity -v -p codesigning build.keychain
+          rm -f "$RUNNER_TEMP/certificate.p12"
+
+      - name: Configure Apple notarization credentials
+        if: steps.secrets.outputs.notary_mode != 'none'
+        env:
+          NOTARY_MODE: ${{ steps.secrets.outputs.notary_mode }}
+          NSGO_NOTARY_KEY: ${{ secrets.NSGO_NOTARY_KEY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [ "$NOTARY_MODE" = "api-key" ]; then
+            key_path="$RUNNER_TEMP/notary-key.p8"
+            if printf '%s' "$NSGO_NOTARY_KEY" | grep -q "BEGIN PRIVATE KEY"; then
+              printf '%s\n' "$NSGO_NOTARY_KEY" > "$key_path"
+            else
+              printf '%s' "$NSGO_NOTARY_KEY" | base64 --decode > "$key_path"
+            fi
+            chmod 600 "$key_path"
+            echo "NSGO_NOTARY_KEY_FILE=${key_path}" >> "$GITHUB_ENV"
+          elif [ "$NOTARY_MODE" = "apple-id" ]; then
+            xcrun notarytool store-credentials AMADEUS_NOTARY \
+              --apple-id "$APPLE_ID" \
+              --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+              --team-id "$APPLE_TEAM_ID"
+            echo "AMADEUS_NOTARY_PROFILE=AMADEUS_NOTARY" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build macOS arm64 installer via NSGo
+        working-directory: cmd/amadeus-nsgo
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+          UPDATE_CHANNEL: ${{ needs.version.outputs.update_channel }}
+          RELEASE_CHANNEL: ${{ needs.version.outputs.release_channel }}
+          HAS_UPDATES_KEY: ${{ steps.secrets.outputs.has_updates_key }}
+          HAS_APPLE_SIGN: ${{ steps.secrets.outputs.has_apple_sign }}
+          NOTARY_MODE: ${{ steps.secrets.outputs.notary_mode }}
+          NSGO_UPDATES_KEY: ${{ secrets.NSGO_UPDATES_KEY }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          NSGO_NOTARY_KEY_ID: ${{ secrets.NSGO_NOTARY_KEY_ID }}
+          NSGO_NOTARY_ISSUER: ${{ secrets.NSGO_NOTARY_ISSUER }}
+        run: |
+          set -euo pipefail
+          channel="$UPDATE_CHANNEL"
+          if [ "$HAS_UPDATES_KEY" != "true" ]; then
+            channel="none"
+          fi
+          args=(
+            -target macos_arm64
+            -release
+            -channel "$channel"
+            -version "$VERSION"
+            -build-number "$BUILD_NUMBER"
+            -release-notes "${GITHUB_WORKSPACE}/release-meta/release-notes.md"
+          )
+          if [ -n "$RELEASE_CHANNEL" ]; then
+            args+=(-release-channel "$RELEASE_CHANNEL")
+          fi
+          if [ "$HAS_APPLE_SIGN" = "true" ]; then
+            args+=(-sign "$APPLE_SIGNING_IDENTITY")
+          fi
+          if [ "$NOTARY_MODE" = "api-key" ]; then
+            export NSGO_NOTARY_KEY="${NSGO_NOTARY_KEY_FILE}"
+          elif [ "$NOTARY_MODE" = "apple-id" ]; then
+            args+=(-notarize "${AMADEUS_NOTARY_PROFILE}")
+          fi
+
+          go tool nsgo build "${args[@]}"
+
+          if [ -f dist/releases/nsgo-update.yaml ]; then
+            mv dist/releases/nsgo-update.yaml dist/releases/nsgo-update-macos_arm64.yaml
+            rm -f dist/releases/nsgo-update.yaml.sha256
+          fi
+          ls -la dist/releases/
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-arm64
+          path: cmd/amadeus-nsgo/dist/releases/*.*
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (x64)
+    needs: [version, build-web]
+    if: needs.version.outputs.published != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Download built web/dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Download release notes
+        uses: actions/download-artifact@v4
+        with:
+          name: meta-release-notes
+          path: release-meta
+
+      - name: Verify Windows signing & update secrets
+        id: secrets
+        shell: bash
+        env:
+          ALLOW_UNSIGNED: ${{ needs.version.outputs.allow_unsigned }}
+          UPDATE_CHANNEL: ${{ needs.version.outputs.update_channel }}
+          NSGO_UPDATES_KEY: ${{ secrets.NSGO_UPDATES_KEY }}
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          NSGO_CERTIFICATE_PASSWORD: ${{ secrets.NSGO_CERTIFICATE_PASSWORD || secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          has_updates_key="false"
+          if [ -n "$NSGO_UPDATES_KEY" ]; then
+            has_updates_key="true"
+          elif [ "$UPDATE_CHANNEL" = "direct" ] && [ "$ALLOW_UNSIGNED" != "true" ]; then
+            echo "::error::NSGO_UPDATES_KEY secret is required for official direct releases"
+            exit 1
+          fi
+
+          has_win_sign="false"
+          if [ -n "$WINDOWS_CERTIFICATE" ]; then
+            if [ -z "$NSGO_CERTIFICATE_PASSWORD" ]; then
+              echo "::error::WINDOWS_CERTIFICATE is set, so NSGO_CERTIFICATE_PASSWORD (or WINDOWS_CERTIFICATE_PASSWORD) is required"
+              exit 1
+            fi
+            has_win_sign="true"
+          elif [ "$ALLOW_UNSIGNED" != "true" ]; then
+            echo "::error::WINDOWS_CERTIFICATE and NSGO_CERTIFICATE_PASSWORD are required on official releases (use workflow_dispatch allow_unsigned=true for unsigned smoke builds)"
+            exit 1
+          else
+            echo "::warning::Smoke mode (allow_unsigned=true): building unsigned Windows installer"
+          fi
+
+          echo "has_updates_key=${has_updates_key}" >> "$GITHUB_OUTPUT"
+          echo "has_win_sign=${has_win_sign}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Decode Windows Authenticode certificate
+        if: steps.secrets.outputs.has_win_sign == 'true'
+        shell: bash
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+        run: |
+          set -euo pipefail
+          cert_path="${RUNNER_TEMP}/amadeus-codesign.pfx"
+          printf '%s' "$WINDOWS_CERTIFICATE" | base64 --decode > "$cert_path"
+          echo "WIN_CERT_PATH=${cert_path}" >> "$GITHUB_ENV"
+
+      - name: Build Windows x64 installer via NSGo (pure Go, no Inno Setup required)
+        working-directory: cmd/amadeus-nsgo
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+          UPDATE_CHANNEL: ${{ needs.version.outputs.update_channel }}
+          RELEASE_CHANNEL: ${{ needs.version.outputs.release_channel }}
+          HAS_UPDATES_KEY: ${{ steps.secrets.outputs.has_updates_key }}
+          HAS_WIN_SIGN: ${{ steps.secrets.outputs.has_win_sign }}
+          NSGO_UPDATES_KEY: ${{ secrets.NSGO_UPDATES_KEY }}
+          NSGO_CERTIFICATE_PASSWORD: ${{ secrets.NSGO_CERTIFICATE_PASSWORD || secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          set -euo pipefail
+          channel="$UPDATE_CHANNEL"
+          if [ "$HAS_UPDATES_KEY" != "true" ]; then
+            channel="none"
+          fi
+          args=(
+            -target windows_x64
+            -release
+            -channel "$channel"
+            -version "$VERSION"
+            -build-number "$BUILD_NUMBER"
+            -release-notes "${GITHUB_WORKSPACE}/release-meta/release-notes.md"
+          )
+          if [ -n "$RELEASE_CHANNEL" ]; then
+            args+=(-release-channel "$RELEASE_CHANNEL")
+          fi
+          if [ "$HAS_WIN_SIGN" = "true" ]; then
+            args+=(-certificate "$WIN_CERT_PATH")
+            if [ -n "${WINDOWS_TIMESTAMP_URL:-}" ]; then
+              args+=(-timestamp-url "$WINDOWS_TIMESTAMP_URL")
+            fi
+          fi
+
+          go tool nsgo build "${args[@]}"
+
+          if [ -f dist/releases/nsgo-update.yaml ]; then
+            mv dist/releases/nsgo-update.yaml dist/releases/nsgo-update-windows_x64.yaml
+            rm -f dist/releases/nsgo-update.yaml.sha256
+          fi
+          ls -la dist/releases/
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: cmd/amadeus-nsgo/dist/releases/*.*
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux (x64)
+    needs: [version, build-web]
+    if: needs.version.outputs.published != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Download built web/dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Download release notes
+        uses: actions/download-artifact@v4
+        with:
+          name: meta-release-notes
+          path: release-meta
+
+      - name: Verify update signing secret
+        id: secrets
+        env:
+          ALLOW_UNSIGNED: ${{ needs.version.outputs.allow_unsigned }}
+          UPDATE_CHANNEL: ${{ needs.version.outputs.update_channel }}
+          NSGO_UPDATES_KEY: ${{ secrets.NSGO_UPDATES_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "$NSGO_UPDATES_KEY" ]; then
+            echo "has_updates_key=true" >> "$GITHUB_OUTPUT"
+          elif [ "$UPDATE_CHANNEL" = "direct" ] && [ "$ALLOW_UNSIGNED" != "true" ]; then
+            echo "::error::NSGO_UPDATES_KEY secret is required for official direct releases"
+            exit 1
+          else
+            echo "::warning::Smoke mode: building Linux packages with -channel none"
+            echo "has_updates_key=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Build Linux x64 packages via NSGo (.deb, .pkg.tar.gz, .AppImage)
+        working-directory: cmd/amadeus-nsgo
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+          UPDATE_CHANNEL: ${{ needs.version.outputs.update_channel }}
+          RELEASE_CHANNEL: ${{ needs.version.outputs.release_channel }}
+          HAS_UPDATES_KEY: ${{ steps.secrets.outputs.has_updates_key }}
+          NSGO_UPDATES_KEY: ${{ secrets.NSGO_UPDATES_KEY }}
+        run: |
+          set -euo pipefail
+          channel="$UPDATE_CHANNEL"
+          if [ "$HAS_UPDATES_KEY" != "true" ]; then
+            channel="none"
+          fi
+          args=(
+            -target linux_x64
+            -release
+            -channel "$channel"
+            -version "$VERSION"
+            -build-number "$BUILD_NUMBER"
+            -release-notes "${GITHUB_WORKSPACE}/release-meta/release-notes.md"
+          )
+          if [ -n "$RELEASE_CHANNEL" ]; then
+            args+=(-release-channel "$RELEASE_CHANNEL")
+          fi
+
+          go tool nsgo build "${args[@]}"
+
+          if [ -f dist/releases/nsgo-update.yaml ]; then
+            mv dist/releases/nsgo-update.yaml dist/releases/nsgo-update-linux_x64.yaml
+            rm -f dist/releases/nsgo-update.yaml.sha256
+          fi
+          ls -la dist/releases/
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x64
+          path: cmd/amadeus-nsgo/dist/releases/*.*
+          if-no-files-found: error
+
+  build-android:
+    name: Build Android (arm64 embedded host APK & AAB)
+    needs: [version, build-web]
+    if: needs.version.outputs.published != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Download built web/dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Verify Android signing & update secrets
+        id: secrets
+        env:
+          ALLOW_UNSIGNED: ${{ needs.version.outputs.allow_unsigned }}
+          UPDATE_CHANNEL: ${{ needs.version.outputs.update_channel }}
+          NSGO_UPDATES_KEY: ${{ secrets.NSGO_UPDATES_KEY }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          has_updates_key="false"
+          if [ -n "$NSGO_UPDATES_KEY" ]; then
+            has_updates_key="true"
+          elif [ "$UPDATE_CHANNEL" = "direct" ] && [ "$ALLOW_UNSIGNED" != "true" ]; then
+            echo "::error::NSGO_UPDATES_KEY secret is required for official direct releases"
+            exit 1
+          fi
+
+          has_android_sign="false"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] || [ -n "$ANDROID_STORE_PASSWORD" ] || [ -n "$ANDROID_KEY_ALIAS" ]; then
+            for name in ANDROID_KEYSTORE_BASE64 ANDROID_STORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+              if [ -z "${!name:-}" ]; then
+                echo "::error::${name} secret is required when Android keystore signing is configured"
+                exit 1
+              fi
+            done
+            has_android_sign="true"
+          elif [ "$ALLOW_UNSIGNED" != "true" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64, ANDROID_STORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD are required on official releases"
+            exit 1
+          else
+            echo "::warning::Smoke mode (allow_unsigned=true): building unsigned Android APK/AAB"
+          fi
+
+          echo "has_updates_key=${has_updates_key}" >> "$GITHUB_OUTPUT"
+          echo "has_android_sign=${has_android_sign}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Install JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK (API 35)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-35 build-tools;35.0.0
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Build NSGo embedded Amadeus.aar (android_arm64)
+        working-directory: cmd/amadeus-nsgo
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+          UPDATE_CHANNEL: ${{ needs.version.outputs.update_channel }}
+          RELEASE_CHANNEL: ${{ needs.version.outputs.release_channel }}
+          HAS_UPDATES_KEY: ${{ steps.secrets.outputs.has_updates_key }}
+          NSGO_UPDATES_KEY: ${{ secrets.NSGO_UPDATES_KEY }}
+        run: |
+          set -euo pipefail
+          channel="$UPDATE_CHANNEL"
+          if [ "$HAS_UPDATES_KEY" != "true" ]; then
+            channel="none"
+          fi
+          args=(
+            -embed
+            -target android_arm64
+            -release
+            -channel "$channel"
+            -version "$VERSION"
+            -build-number "$BUILD_NUMBER"
+          )
+          if [ -n "$RELEASE_CHANNEL" ]; then
+            args+=(-release-channel "$RELEASE_CHANNEL")
+          fi
+          go tool nsgo build "${args[@]}"
+
+          aar="dist/Amadeus-${VERSION}-android_arm64/Amadeus.aar"
+          test -f "$aar"
+          mkdir -p ../../android-host/app/libs
+          cp "$aar" ../../android-host/app/libs/Amadeus.aar
+
+      - name: Decode Android release keystore
+        if: steps.secrets.outputs.has_android_sign == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          keystore="${RUNNER_TEMP}/amadeus-release.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          chmod 600 "$keystore"
+          echo "ANDROID_KEYSTORE_PATH=${keystore}" >> "$GITHUB_ENV"
+          echo "AMADEUS_REQUIRE_RELEASE_SIGNING=1" >> "$GITHUB_ENV"
+
+      - name: Run android-host unit tests & build release APK + AAB
+        working-directory: android-host
+        env:
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -uo pipefail
+          for attempt in 1 2 3; do
+            if gradle --no-daemon testDebugUnitTest assembleRelease bundleRelease; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::Gradle failed after 3 attempts"
+              exit 1
+            fi
+            echo "Gradle attempt ${attempt} failed; retrying in 25s..."
+            sleep 25
+          done
+
+      - name: Stage & verify Android APK and AAB
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          HAS_ANDROID_SIGN: ${{ steps.secrets.outputs.has_android_sign }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-android
+          apk_out="dist-android/amadeus-${VERSION}-android-arm64.apk"
+          aab_out="dist-android/amadeus-${VERSION}-android-arm64.aab"
+
+          if [ -f android-host/app/build/outputs/apk/release/app-release.apk ]; then
+            cp android-host/app/build/outputs/apk/release/app-release.apk "$apk_out"
+          else
+            cp android-host/app/build/outputs/apk/release/app-release-unsigned.apk "$apk_out"
+          fi
+          cp android-host/app/build/outputs/bundle/release/app-release.aab "$aab_out"
+
+          if [ "$HAS_ANDROID_SIGN" = "true" ]; then
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk_out" | head -n 20
+          fi
+
+          listing=$(unzip -Z1 "$apk_out")
+          if ! grep -qx "lib/arm64-v8a/libnsgo.so" <<<"$listing"; then
+            echo "::error::Android APK is missing lib/arm64-v8a/libnsgo.so"
+            exit 1
+          fi
+
+          (
+            cd dist-android
+            sha256sum "amadeus-${VERSION}-android-arm64.apk" > "amadeus-${VERSION}-android-arm64.apk.sha256"
+            sha256sum "amadeus-${VERSION}-android-arm64.aab" > "amadeus-${VERSION}-android-arm64.aab.sha256"
+          )
+          ls -la dist-android/
+
+      - name: Upload Android release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android-arm64
+          path: dist-android/*
+          if-no-files-found: error
+
+  build-ios:
+    name: Build iOS (optional when Apple Store secrets configured)
+    needs: [version, build-web]
+    if: needs.version.outputs.published != 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Check iOS signing configuration
+        id: check
+        env:
+          NSGO_APP_STORE_KEY: ${{ secrets.NSGO_APP_STORE_KEY }}
+          NSGO_APP_STORE_KEY_ID: ${{ secrets.NSGO_APP_STORE_KEY_ID }}
+          NSGO_APP_STORE_ISSUER: ${{ secrets.NSGO_APP_STORE_ISSUER }}
+          NSGO_APPLE_CERTIFICATE: ${{ secrets.NSGO_APPLE_CERTIFICATE || secrets.APPLE_IOS_CERTIFICATE }}
+          NSGO_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.NSGO_APPLE_CERTIFICATE_PASSWORD || secrets.APPLE_IOS_CERTIFICATE_PASSWORD }}
+          APPLE_IOS_PROFILE: ${{ secrets.APPLE_IOS_PROFILE }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-ios
+          if [ -n "$NSGO_APP_STORE_KEY" ] && [ -n "$NSGO_APP_STORE_KEY_ID" ] && [ -n "$NSGO_APP_STORE_ISSUER" ]; then
+            echo "mode=asc" >> "$GITHUB_OUTPUT"
+          elif [ -n "$APPLE_IOS_PROFILE" ] && [ -n "$NSGO_APPLE_CERTIFICATE" ] && [ -n "$NSGO_APPLE_CERTIFICATE_PASSWORD" ]; then
+            echo "mode=profile" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
+            echo "skipped" > dist-ios/ios-status.txt
+            echo "::notice::iOS signing secrets not configured; skipping iOS IPA build (iOS updates via App Store)"
+          fi
+
+      - name: Download built web/dist
+        if: steps.check.outputs.mode != 'skip'
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Install Go
+        if: steps.check.outputs.mode != 'skip'
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Build signed iOS IPA via NSGo (store channel)
+        if: steps.check.outputs.mode != 'skip'
+        working-directory: cmd/amadeus-nsgo
+        env:
+          MODE: ${{ steps.check.outputs.mode }}
+          VERSION: ${{ needs.version.outputs.version }}
+          BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+          NSGO_APP_STORE_KEY: ${{ secrets.NSGO_APP_STORE_KEY }}
+          NSGO_APP_STORE_KEY_ID: ${{ secrets.NSGO_APP_STORE_KEY_ID }}
+          NSGO_APP_STORE_ISSUER: ${{ secrets.NSGO_APP_STORE_ISSUER }}
+          NSGO_APPLE_CERTIFICATE: ${{ secrets.NSGO_APPLE_CERTIFICATE || secrets.APPLE_IOS_CERTIFICATE }}
+          NSGO_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.NSGO_APPLE_CERTIFICATE_PASSWORD || secrets.APPLE_IOS_CERTIFICATE_PASSWORD }}
+          APPLE_IOS_PROFILE: ${{ secrets.APPLE_IOS_PROFILE }}
+          APPLE_IOS_WIDGETS_PROFILE: ${{ secrets.APPLE_IOS_WIDGETS_PROFILE }}
+        run: |
+          set -euo pipefail
+          args=(
+            -target ios
+            -release
+            -channel store
+            -version "$VERSION"
+            -build-number "$BUILD_NUMBER"
+          )
+
+          if [ "$MODE" = "asc" ]; then
+            key_path="${RUNNER_TEMP}/asc-key.p8"
+            if printf '%s' "$NSGO_APP_STORE_KEY" | grep -q "BEGIN PRIVATE KEY"; then
+              printf '%s\n' "$NSGO_APP_STORE_KEY" > "$key_path"
+            else
+              printf '%s' "$NSGO_APP_STORE_KEY" | base64 --decode > "$key_path"
+            fi
+            chmod 600 "$key_path"
+            export NSGO_APP_STORE_KEY="$key_path"
+            go tool nsgo sign -target ios
+          else
+            KEYCHAIN_PASSWORD=$(openssl rand -base64 24)
+            printf '%s' "$NSGO_APPLE_CERTIFICATE" | base64 --decode > "${RUNNER_TEMP}/ios-cert.p12"
+            security create-keychain -p "$KEYCHAIN_PASSWORD" ios-build.keychain
+            security default-keychain -s ios-build.keychain
+            security unlock-keychain -p "$KEYCHAIN_PASSWORD" ios-build.keychain
+            security set-keychain-settings -t 3600 -u ios-build.keychain
+            security import "${RUNNER_TEMP}/ios-cert.p12" -k ios-build.keychain -P "$NSGO_APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" ios-build.keychain
+            security list-keychains -d user -s ios-build.keychain login.keychain
+            rm -f "${RUNNER_TEMP}/ios-cert.p12"
+
+            printf '%s' "$APPLE_IOS_PROFILE" | base64 --decode > "${RUNNER_TEMP}/app.mobileprovision"
+            args+=(-profile "${RUNNER_TEMP}/app.mobileprovision")
+            if [ -n "${APPLE_IOS_WIDGETS_PROFILE:-}" ]; then
+              printf '%s' "$APPLE_IOS_WIDGETS_PROFILE" | base64 --decode > "${RUNNER_TEMP}/widgets.mobileprovision"
+              args+=(-widgets-profile "${RUNNER_TEMP}/widgets.mobileprovision")
+            fi
+          fi
+
+          go tool nsgo build "${args[@]}"
+          ipa=$(find dist -maxdepth 3 -name '*.ipa' | head -1)
+          test -n "$ipa"
+          cp "$ipa" "${GITHUB_WORKSPACE}/dist-ios/amadeus-${VERSION}-ios.ipa"
+          (
+            cd "${GITHUB_WORKSPACE}/dist-ios"
+            sha256sum "amadeus-${VERSION}-ios.ipa" > "amadeus-${VERSION}-ios.ipa.sha256"
+            echo "built" > ios-status.txt
+          )
+
+      - name: Upload iOS artifacts/status
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-ios
+          path: dist-ios/*
+          if-no-files-found: error
+
+  publish:
+    name: Sign NSGo update manifest & draft GitHub Release
+    needs: [version, build-macos, build-windows, build-linux, build-android, build-ios]
+    if: needs.version.outputs.published != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Download release notes
+        uses: actions/download-artifact@v4
+        with:
+          name: meta-release-notes
+          path: release-meta
+
+      - name: Download platform release packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: cmd/amadeus-nsgo/dist/releases
+          merge-multiple: true
+
+      - name: Verify required platform packages landed
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          rel="cmd/amadeus-nsgo/dist/releases"
+          mv "$rel/ios-status.txt" release-meta/ios-status.txt || echo "skipped" > release-meta/ios-status.txt
+          rm -f "$rel/release-notes.md"
+
+          for pattern in \
+            "amadeus-${VERSION}-macos-arm64.dmg" \
+            "amadeus-${VERSION}-windows-x64-setup.exe" \
+            "amadeus-${VERSION}-linux-x64.AppImage" \
+            "amadeus-${VERSION}-android-arm64.apk"; do
+            if [ ! -f "$rel/$pattern" ]; then
+              echo "::error::Missing expected release artifact: $rel/$pattern"
+              ls -la "$rel"
+              exit 1
+            fi
+          done
+          ls -la "$rel"
+
+      - name: Merge & sign nsgo-update.yaml and run preflight verification
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          TAG: ${{ needs.version.outputs.tag }}
+          BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+          UPDATE_CHANNEL: ${{ needs.version.outputs.update_channel }}
+          RELEASE_CHANNEL: ${{ needs.version.outputs.release_channel }}
+          ALLOW_UNSIGNED: ${{ needs.version.outputs.allow_unsigned }}
+          NSGO_UPDATES_KEY: ${{ secrets.NSGO_UPDATES_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rel="cmd/amadeus-nsgo/dist/releases"
+
+          if [ "$UPDATE_CHANNEL" != "direct" ] || [ -z "$NSGO_UPDATES_KEY" ]; then
+            if [ "$UPDATE_CHANNEL" = "direct" ] && [ "$ALLOW_UNSIGNED" != "true" ]; then
+              echo "::error::NSGO_UPDATES_KEY is required to sign nsgo-update.yaml"
+              exit 1
+            fi
+            rm -f "$rel"/nsgo-update-*.yaml
+            echo "::warning::Skipping nsgo-update.yaml signing (channel=${UPDATE_CHANNEL}, allow_unsigned=${ALLOW_UNSIGNED})"
+            exit 0
+          fi
+
+          cd cmd/amadeus-nsgo
+          sign_args=(
+            -o dist/releases/nsgo-update.yaml
+            -name Amadeus
+            -version "$VERSION"
+            -build-number "$BUILD_NUMBER"
+            -page "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+            -release-notes "${GITHUB_WORKSPACE}/release-meta/release-notes.md"
+          )
+          if [ -n "$RELEASE_CHANNEL" ]; then
+            sign_args+=(-release-channel "$RELEASE_CHANNEL")
+          fi
+
+          # Merge per-target signed manifests + embedded Android APK into one signed manifest
+          for m in \
+            dist/releases/nsgo-update-macos_arm64.yaml \
+            dist/releases/nsgo-update-windows_x64.yaml \
+            dist/releases/nsgo-update-linux_x64.yaml; do
+            test -f "$m"
+            sign_args+=("$m")
+          done
+          sign_args+=("android_arm64:apk=dist/releases/amadeus-${VERSION}-android-arm64.apk")
+
+          go tool nsgo sign updates "${sign_args[@]}"
+          rm -f dist/releases/nsgo-update-macos_arm64.yaml \
+                dist/releases/nsgo-update-windows_x64.yaml \
+                dist/releases/nsgo-update-linux_x64.yaml
+
+          # Offline preflight verifies manifest Ed25519 signature against updates.key and every installer's size + SHA-256
+          preflight_args=(
+            -target macos_arm64,windows_x64,linux_x64,android_arm64
+            -channel direct
+            -installers
+            -version "$VERSION"
+            -build-number "$BUILD_NUMBER"
+            -json
+          )
+          if [ -n "$RELEASE_CHANNEL" ]; then
+            preflight_args+=(-release-channel "$RELEASE_CHANNEL")
+          fi
+          go tool nsgo publish preflight updates "${preflight_args[@]}"
+
+          # Carry up to 5 previous published releases in the feed so multi-version upgrades show full notes
+          prev_tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 10 --json tagName,isPrerelease \
+            --jq '.[] | select(.isPrerelease == false) | .tagName' 2>/dev/null | grep -Fxv "$TAG" | head -1 || true)
+          if [ -n "$prev_tag" ]; then
+            mkdir -p "${RUNNER_TEMP}/prev-feed"
+            if gh release download "$prev_tag" --repo "$GITHUB_REPOSITORY" -p nsgo-update.yaml -D "${RUNNER_TEMP}/prev-feed" 2>/dev/null; then
+              go tool nsgo sign feed -keep 5 -o dist/releases/nsgo-update.yaml \
+                "${RUNNER_TEMP}/prev-feed/nsgo-update.yaml=https://github.com/${GITHUB_REPOSITORY}/releases/download/${prev_tag}/nsgo-update.yaml" \
+                && go tool nsgo publish preflight updates "${preflight_args[@]}" -manifest dist/releases/nsgo-update.yaml
+            fi
+          fi
+
+          (cd dist/releases && sha256sum nsgo-update.yaml > nsgo-update.yaml.sha256)
+
+      - name: Write SHA256SUMS.txt & finalize release-notes.md
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          rel="cmd/amadeus-nsgo/dist/releases"
+          (
+            cd "$rel"
+            rm -f SHA256SUMS.txt
+            find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' ! -name '*.sha256' -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS.txt
+          )
+
+          ios_state=$(cat release-meta/ios-status.txt 2>/dev/null || echo "skipped")
+          {
+            echo ""
+            echo "---"
+            echo ""
+            echo "### 平台说明与自动更新"
+            echo "- **macOS (arm64) / Windows (x64) / Linux (x64) / Android (arm64)**：内置 NSGo 签名校验自动更新（读取本 Release 附带的 \`nsgo-update.yaml\`）。"
+            if [ "$ios_state" = "built" ]; then
+              echo "- **iOS**：已生成签名 IPA（通过 App Store 渠道分发与更新）。"
+            else
+              echo "- **iOS**：本次构建未配置 Apple 签名证书/描述文件，未产出 IPA；iOS 客户端通过 App Store 更新。"
+            fi
+          } >> release-meta/release-notes.md
+
+      - name: Create or update draft GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          draft: ${{ needs.version.outputs.is_draft == 'true' }}
+          prerelease: ${{ needs.version.outputs.release_channel != '' }}
+          tag_name: ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: "Amadeus ${{ needs.version.outputs.tag }}"
+          body_path: release-meta/release-notes.md
+          fail_on_unmatched_files: true
+          files: |
+            cmd/amadeus-nsgo/dist/releases/*.*
+
+      - name: Optional S3/OSS mirror upload (skipped when secrets unset)
+        env:
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+          S3_REGION: ${{ secrets.S3_REGION }}
+          S3_PREFIX: ${{ secrets.S3_PREFIX }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$S3_BUCKET" ] || [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
+            echo "S3/OSS mirror secrets not configured; using GitHub Releases (releases/latest/download/) as the default update feed."
+            exit 0
+          fi
+          prefix="${S3_PREFIX:-amadeus-releases}"
+          prefix="${prefix#/}"
+          prefix="${prefix%/}"
+          endpoint_args=()
+          if [ -n "$S3_ENDPOINT" ]; then
+            endpoint_args+=(--endpoint-url "$S3_ENDPOINT")
+          fi
+          export AWS_DEFAULT_REGION="${S3_REGION:-us-east-1}"
+          aws s3 sync cmd/amadeus-nsgo/dist/releases/ "s3://${S3_BUCKET}/${prefix}/${TAG}/" "${endpoint_args[@]}" --no-progress
+          aws s3 sync cmd/amadeus-nsgo/dist/releases/ "s3://${S3_BUCKET}/${prefix}/latest/" "${endpoint_args[@]}" --no-progress

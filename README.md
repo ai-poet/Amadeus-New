@@ -105,6 +105,48 @@ go test -count=1 ./core/... ./internal/... ./cmd/...
 go vet ./...
 ```
 
+## 跨端发布与自动更新
+
+仓库内置两条 GitHub Actions 流水线，采用 **NSGo 原生签名更新器**（Ed25519 签名清单 `nsgo-update.yaml` + 安装包 SHA-256 校验），默认以 GitHub Releases（`releases/latest/download/`）作为更新源：
+
+- **持续集成（`.github/workflows/ci.yml`）**：每次 `push` / `pull_request` 自动执行立绘清单校验、前端单测/类型检查/构建、Go 全量构建/vet/单测、Android arm64 交叉编译以及 Linux x64 冒烟打包。
+- **多端发版（`.github/workflows/release.yml`）**：推送 `v*` tag 或手动 `workflow_dispatch` 触发，自动校验 `cmd/amadeus-nsgo/nsgo.yaml`、`cmd/amadeus-nsgo/main.go` 与 `android-host/app/build.gradle.kts` 版本号/构建号一致性，并行构建 **macOS (arm64)**、**Windows (x64)**、**Linux (x64)**、**Android (arm64 嵌入式 APK/AAB)** 与可选 **iOS (IPA)**，合并签名 `nsgo-update.yaml` 并执行 `go tool nsgo publish preflight updates` 离线验签，最后生成带 `SHA256SUMS.txt` 的 **Draft GitHub Release**。
+
+### 发版流程
+
+1. 同步更新以下三处的版本号与构建号（`build_number` 需单调递增）：
+   - `cmd/amadeus-nsgo/nsgo.yaml`：`version`、`build_number`
+   - `cmd/amadeus-nsgo/main.go`：`appVersion`、`appBuild`
+   - `android-host/app/build.gradle.kts`：`versionName`、`versionCode`
+2. 运行前端构建同步 `web/dist` 并提交代码，然后打 tag 推送：
+   ```bash
+   git tag v2.1.0
+   git push origin v2.1.0
+   ```
+3. 等待 `Release` workflow 完成后，在 GitHub Releases 页面检查 Draft 产物与说明并点击 **Publish release**。
+
+### 需配置的 GitHub Secrets
+
+| Secret 名称 | 适用平台 | 说明 |
+| --- | --- | --- |
+| `NSGO_UPDATES_KEY` | 全端（必需） | Ed25519 更新私钥（与 `nsgo.yaml` 中 `updates.key` 公钥配对，严禁提交到仓库） |
+| `APPLE_CERTIFICATE` / `APPLE_CERTIFICATE_PASSWORD` / `APPLE_SIGNING_IDENTITY` | macOS（正式版必需） | Developer ID Application `.p12`（Base64）、密码与签名身份名 |
+| `NSGO_NOTARY_KEY` / `NSGO_NOTARY_KEY_ID` / `NSGO_NOTARY_ISSUER`（或 `APPLE_ID` / `APPLE_APP_SPECIFIC_PASSWORD` / `APPLE_TEAM_ID`） | macOS（正式版必需） | Apple 公证凭据（推荐 App Store Connect API Key `.p8`） |
+| `WINDOWS_CERTIFICATE` / `NSGO_CERTIFICATE_PASSWORD`（可选 `WINDOWS_TIMESTAMP_URL`） | Windows（正式版必需） | Authenticode `.pfx`（Base64）与密码（纯 Go 签名，无需 Inno Setup） |
+| `ANDROID_KEYSTORE_BASE64` / `ANDROID_STORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` | Android（正式版必需） | Android 发布签名 keystore（Base64）及口令 |
+| `NSGO_APP_STORE_KEY` / `NSGO_APP_STORE_KEY_ID` / `NSGO_APP_STORE_ISSUER`（或 `APPLE_IOS_CERTIFICATE` / `APPLE_IOS_CERTIFICATE_PASSWORD` / `APPLE_IOS_PROFILE` / `APPLE_IOS_WIDGETS_PROFILE`） | iOS（可选） | 配置后自动构建 iOS IPA；未配置时自动跳过并在 Release Notes 注明 |
+| `S3_BUCKET` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY`（可选 `S3_ENDPOINT` / `S3_REGION` / `S3_PREFIX`） | 镜像（可选） | 配置后自动同步发布产物到 S3/OSS 镜像；未配置时默认使用 GitHub Releases |
+
+> 仅在手动触发 `workflow_dispatch` 且显式勾选 `allow_unsigned=true` 时允许无签名冒烟构建（强制 Draft，不会污染正式 tag）。
+
+### 各平台自动更新行为
+
+- **macOS (arm64)**：启动及每日自动检查 `nsgo-update.yaml`，校验 Ed25519 签名与 `.dmg` SHA-256 及同 Team 签名，支持立即重启替换或退出时自动安装（菜单栏「Amadeus → 检查更新…」与设置页均可触发）。
+- **Windows (x64)**：校验签名与 `setup.exe` SHA-256，支持静默重启安装或退出时自动安装。
+- **Linux (x64)**：AppImage 原地原子替换，`.deb` / Arch 包通过系统包管理器提权安装；非直发包回退打开 Release 页面。
+- **Android (arm64)**：检测安装未知来源权限后下载并校验签名 APK 的 SHA-256，直接调起系统安装器完成升级。
+- **iOS**：通过 App Store 检测与跳转更新，不在应用内下载安装二进制包。
+
 ## 致谢
 
 感谢《命运石之门 0（Steins;Gate 0）》以及所有开源项目与贡献者。
