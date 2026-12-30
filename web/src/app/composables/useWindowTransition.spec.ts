@@ -548,6 +548,9 @@ describe('E3 专注进入触发 focus_enter 转场与 Overlay/AppShell 挂载契
     expect(overlay).toContain('pointerdown');
     expect(overlay).toContain('skipWindowTransition');
     expect(overlay).toContain('completeWindowTransition');
+    expect(overlay).toContain('.wtrans--day_night .wtrans__fade');
+    expect(overlay).toContain('.wtrans--skin_switch .wtrans__fade');
+    expect(overlay).toContain('.wtrans--focus_exit .wtrans__fade');
 
     const mountMatches = appShell.match(/<WindowTransitionOverlay\s*\/>/g) ?? [];
     expect(mountMatches).toHaveLength(1);

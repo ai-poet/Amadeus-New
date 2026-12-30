@@ -222,7 +222,7 @@ describe('useStageEngine', () => {
     } as never);
 
     const { useStageEngine } = await import('./useStageEngine');
-    const props = makeProps({ place: 'lounge', time: 'night' });
+    const props = makeProps({ place: 'lounge', time: 'night', enableWindowTransitions: true });
     useStageEngine({
       stageEl: ref(host.root as unknown as HTMLElement),
       bgEl: ref(host.img as unknown as HTMLImageElement),
@@ -274,7 +274,7 @@ describe('useStageEngine', () => {
   it('manifest 无 windowTransitions 时切 place 立即换底图、不触发 overlay，与原行为一致', async () => {
     vi.useFakeTimers();
     const { useStageEngine } = await import('./useStageEngine');
-    const props = makeProps({ place: 'lounge', time: 'night' });
+    const props = makeProps({ place: 'lounge', time: 'night', enableWindowTransitions: true });
     useStageEngine({
       stageEl: ref(host.root as unknown as HTMLElement),
       bgEl: ref(host.img as unknown as HTMLImageElement),
@@ -293,7 +293,7 @@ describe('useStageEngine', () => {
 
   it('无 bgLoop 配置时不渲染视频（bgLoopSrc 为 null，bgLoopVisible 为 false）', async () => {
     const { useStageEngine } = await import('./useStageEngine');
-    const props = makeProps({ place: 'desk', time: 'night' });
+    const props = makeProps({ place: 'desk', time: 'night', enableWindowTransitions: true });
     const { bgLoopSrc, bgLoopVisible } = useStageEngine({
       stageEl: ref(host.root as unknown as HTMLElement),
       bgEl: ref(host.img as unknown as HTMLImageElement),
@@ -350,7 +350,7 @@ describe('useStageEngine', () => {
     const bgLoopEl = ref(fakeVideo as unknown as HTMLVideoElement);
 
     const { useStageEngine } = await import('./useStageEngine');
-    const props = makeProps({ place: 'desk', time: 'night' });
+    const props = makeProps({ place: 'desk', time: 'night', enableWindowTransitions: true });
     const { bgLoopSrc, bgLoopVisible } = useStageEngine({
       stageEl: ref(host.root as unknown as HTMLElement),
       bgEl: ref(host.img as unknown as HTMLImageElement),
@@ -500,5 +500,128 @@ describe('useStageEngine', () => {
     expect(fakeVideo.pause).toHaveBeenCalled();
     expect(status.value).toBe('ready');
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('D4 + Phase 3：默认 enableWindowTransitions=false 不误播转场；开启后支持 day_night、skin_switch（零闪白预拉+swap）、后台静默换底与多场景 bgLoops', async () => {
+    vi.useFakeTimers();
+    let docVisibility: 'visible' | 'hidden' = 'visible';
+    vi.stubGlobal('document', {
+      createElement: documentCreateElement,
+      get visibilityState() {
+        return docVisibility;
+      },
+    });
+
+    const fullManifest = {
+      baseUrl: '/sprites',
+      windowTransitions: {
+        scene_switch: {
+          kind: 'video',
+          src: 'transition/scene_switch.webm',
+          durationMs: 1000,
+          alpha: true,
+          swapAtMs: 550,
+        },
+        day_night: {
+          kind: 'video',
+          src: 'transition/day_night.webm',
+          durationMs: 900,
+          alpha: true,
+          swapAtMs: 450,
+        },
+        skin_switch: {
+          kind: 'video',
+          src: 'transition/skin_switch.webm',
+          durationMs: 800,
+          alpha: true,
+          swapAtMs: 400,
+        },
+      },
+      bgLoops: {
+        'desk-night': { kind: 'video', src: 'transition/bg_loop.webm', scene: 'desk-night' },
+        'lounge-night': { kind: 'video', src: 'transition/lounge_night.webm', scene: 'lounge-night' },
+      },
+    };
+    vi.mocked(loadSpriteManifest).mockImplementation(async (skin = 'default') => (
+      skin === 'christmas'
+        ? ({ baseUrl: '/sprites/christmas' } as never)
+        : (fullManifest as never)
+    ));
+
+    const { useStageEngine } = await import('./useStageEngine');
+
+    // 1. 默认 enableWindowTransitions=false（StageSettingsView / TogetherView）：切 place/time/skin 均不播全屏转场
+    const previewProps = makeProps({ place: 'lounge', time: 'night' });
+    useStageEngine({
+      stageEl: ref(host.root as unknown as HTMLElement),
+      bgEl: ref(host.img as unknown as HTMLImageElement),
+      props: previewProps,
+    });
+    await h.hooks.mounted();
+    previewProps.place = 'desk';
+    await nextTick();
+    expect(windowTransitionState.activeId).toBeNull();
+    previewProps.time = 'noon';
+    await nextTick();
+    expect(windowTransitionState.activeId).toBeNull();
+    await h.hooks.beforeUnmount();
+
+    // 2. 开启 enableWindowTransitions=true（StageView）：
+    h.engines.length = 0;
+    const stageProps = makeProps({ place: 'desk', time: 'night', enableWindowTransitions: true });
+    const { status, bgLoopSrc, bgLoopVisible } = useStageEngine({
+      stageEl: ref(host.root as unknown as HTMLElement),
+      bgEl: ref(host.img as unknown as HTMLImageElement),
+      props: stageProps,
+    });
+    await h.hooks.mounted();
+    await flush();
+    expect(bgLoopSrc.value).toBe('/sprites/transition/bg_loop.webm');
+    expect(bgLoopVisible.value).toBe(true);
+
+    // 2a. 仅切 time（night → noon）：播 day_night，450ms 才换底
+    h.engines[0].setScene.mockClear();
+    stageProps.time = 'noon';
+    await nextTick();
+    expect(windowTransitionState.activeId).toBe('day_night');
+    expect(h.engines[0].setScene).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(450);
+    expect(h.engines[0].setScene).toHaveBeenCalledWith('desk', 'noon', host.img);
+    vi.advanceTimersByTime(450);
+    expect(windowTransitionState.activeId).toBeNull();
+
+    // 2b. 后台（visibilityState === 'hidden'）autoTick 切昼夜：静默换底不播 day_night
+    docVisibility = 'hidden';
+    h.engines[0].setScene.mockClear();
+    stageProps.time = 'night';
+    await nextTick();
+    expect(windowTransitionState.activeId).toBeNull();
+    expect(h.engines[0].setScene).toHaveBeenCalledWith('desk', 'night', host.img);
+
+    // 2c. 回到前台，多场景 bgLoops 切到 lounge-night
+    docVisibility = 'visible';
+    stageProps.place = 'lounge';
+    await nextTick();
+    expect(windowTransitionState.activeId).toBe('scene_switch');
+    vi.advanceTimersByTime(550);
+    await flush();
+    expect(bgLoopSrc.value).toBe('/sprites/transition/lounge_night.webm');
+    expect(bgLoopVisible.value).toBe(true);
+    vi.advanceTimersByTime(450);
+
+    // 2d. 换肤（default → christmas）：播 skin_switch，onSwap(400ms) 前保留旧引擎，400ms 才换新引擎且不闪 loading
+    const enginesBefore = h.engines.length;
+    h.holder.skin.effectiveSkin = 'christmas';
+    await nextTick();
+    expect(windowTransitionState.activeId).toBe('skin_switch');
+    expect(h.engines.length).toBe(enginesBefore);
+    expect(status.value).toBe('ready');
+
+    vi.advanceTimersByTime(400);
+    await flush();
+    expect(h.engines.length).toBe(enginesBefore + 1);
+    expect(status.value).toBe('ready');
+    vi.advanceTimersByTime(400);
+    expect(windowTransitionState.activeId).toBeNull();
   });
 });

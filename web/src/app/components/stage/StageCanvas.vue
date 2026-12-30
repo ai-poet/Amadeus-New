@@ -31,8 +31,21 @@ const props = withDefaults(
      * **不再是**「脚底站在余量之上」。沉浸模式传 0。
      */
     bottomInset?: number;
+    /** 是否允许在场景/昼夜/换肤切换时触发全局全屏转场（默认 false，仅主舞台 StageView 开启） */
+    enableWindowTransitions?: boolean;
   }>(),
-  { level: 0, emotion: 'neutral', emotionSeq: 0, place: 'lounge', time: 'night', autoBlink: true, breathing: true, lipSync: true, bottomInset: 0 },
+  {
+    level: 0,
+    emotion: 'neutral',
+    emotionSeq: 0,
+    place: 'lounge',
+    time: 'night',
+    autoBlink: true,
+    breathing: true,
+    lipSync: true,
+    bottomInset: 0,
+    enableWindowTransitions: false,
+  },
 );
 
 const emit = defineEmits<{ ready: [StageEngine]; error: [string] }>();

@@ -1,5 +1,6 @@
 export const MIN_CLIP_FRAMES: number;
 export const MAX_CLIP_BYTES: number;
+export const MAX_WINDOW_TRANSITION_BYTES: number;
 
 export interface WebpDimensions {
   width: number;

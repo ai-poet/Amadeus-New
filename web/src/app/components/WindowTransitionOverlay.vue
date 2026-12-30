@@ -166,6 +166,28 @@ onBeforeUnmount(() => {
   background: radial-gradient(circle at 50% 45%, rgba(255, 198, 120, 0.16), rgba(18, 20, 34, 0.72));
 }
 
+.wtrans--day_night .wtrans__fade {
+  background: radial-gradient(circle at 50% 42%, rgba(255, 206, 128, 0.36), rgba(24, 30, 68, 0.68));
+}
+
+.wtrans--skin_switch .wtrans__fade {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 224, 130, 0.16) 0%,
+    rgba(255, 215, 0, 0.44) 50%,
+    rgba(20, 16, 26, 0.66) 100%
+  );
+}
+
+.wtrans--focus_exit .wtrans__fade {
+  background: radial-gradient(
+    circle at 50% 48%,
+    rgba(255, 215, 140, 0) 36%,
+    rgba(255, 198, 110, 0.32) 78%,
+    rgba(24, 18, 14, 0.56) 100%
+  );
+}
+
 @keyframes wtrans-fade {
   0% { opacity: 0; }
   50% { opacity: 1; }

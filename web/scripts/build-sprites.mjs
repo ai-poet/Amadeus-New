@@ -15,6 +15,8 @@ import { fileURLToPath } from 'node:url';
 export const MIN_CLIP_FRAMES = 8;
 /** 单条 clip 帧总体积上限：0.8 MiB（838,860 字节） */
 export const MAX_CLIP_BYTES = Math.floor(0.8 * 1024 * 1024);
+/** 单条 windowTransition 视频体积上限：1.0 MiB（1,048,576 字节） */
+export const MAX_WINDOW_TRANSITION_BYTES = 1 * 1024 * 1024;
 
 const VALID_CLIP_KINDS = new Set(['frames', 'morph']);
 const VALID_WINDOW_TRANSITION_KINDS = new Set(['video', 'frames']);
@@ -82,8 +84,14 @@ function checkClipMap(skinDir, manifestPackWidth, mapName, clipMap, errors) {
       errors.push(`${prefix}: kind 无效（${String(clip.kind)}），应为 "frames" 或 "morph"`);
     }
 
-    if (typeof clip.fps !== 'number' || !Number.isFinite(clip.fps) || clip.fps <= 0) {
+    if (clip.fps !== undefined && (typeof clip.fps !== 'number' || !Number.isFinite(clip.fps) || clip.fps <= 0)) {
       errors.push(`${prefix}: fps 必须是正数（当前: ${String(clip.fps)}）`);
+    } else if (clip.fps === undefined) {
+      errors.push(`${prefix}: fps 必须是正数（当前: undefined）`);
+    }
+
+    if (clip.interruptOnSpeech !== undefined && typeof clip.interruptOnSpeech !== 'boolean') {
+      errors.push(`${prefix}: interruptOnSpeech 必须是 boolean（当前: ${String(clip.interruptOnSpeech)}）`);
     }
 
     let expectedWidth = manifestPackWidth;
@@ -273,56 +281,106 @@ function checkWindowTransitions(skinDir, windowTransitions, errors) {
     const st = statSync(fullPath);
     if (!st.isFile() || st.size === 0) {
       errors.push(`${prefix}.src: 文件为空或不是普通文件 (${entry.src})`);
+    } else if (st.size > MAX_WINDOW_TRANSITION_BYTES) {
+      const mb = (st.size / (1024 * 1024)).toFixed(2);
+      errors.push(
+        `${prefix}.src: 单条体积 ${mb}MB（${st.size} bytes）超过上限 1.0MB（${MAX_WINDOW_TRANSITION_BYTES} bytes）`,
+      );
     }
   }
   return count;
 }
 
-function checkBgLoop(skinDir, bgLoop, errors) {
-  if (bgLoop === undefined || bgLoop === null) return 0;
-  if (typeof bgLoop !== 'object' || Array.isArray(bgLoop)) {
-    errors.push('bgLoop 必须是对象');
+function checkBgLoopEntry(skinDir, prefix, bgLoop, errors) {
+  if (!bgLoop || typeof bgLoop !== 'object' || Array.isArray(bgLoop)) {
+    errors.push(`${prefix} 必须是对象`);
     return 0;
   }
 
   if (typeof bgLoop.kind !== 'string' || !VALID_BG_LOOP_KINDS.has(bgLoop.kind)) {
-    errors.push(`bgLoop: kind 无效（${String(bgLoop.kind)}），应为 "video" 或 "frames"`);
+    errors.push(`${prefix}: kind 无效（${String(bgLoop.kind)}），应为 "video" 或 "frames"`);
   }
 
   if (
     bgLoop.durationMs !== undefined &&
     (typeof bgLoop.durationMs !== 'number' || !Number.isFinite(bgLoop.durationMs) || bgLoop.durationMs <= 0)
   ) {
-    errors.push(`bgLoop: durationMs 必须是正数（当前: ${String(bgLoop.durationMs)}）`);
+    errors.push(`${prefix}: durationMs 必须是正数（当前: ${String(bgLoop.durationMs)}）`);
   }
 
   if (
     bgLoop.fps !== undefined &&
     (typeof bgLoop.fps !== 'number' || !Number.isFinite(bgLoop.fps) || bgLoop.fps <= 0)
   ) {
-    errors.push(`bgLoop: fps 必须是正数（当前: ${String(bgLoop.fps)}）`);
+    errors.push(`${prefix}: fps 必须是正数（当前: ${String(bgLoop.fps)}）`);
   }
 
   if (
     bgLoop.frames !== undefined &&
     (typeof bgLoop.frames !== 'number' || !Number.isInteger(bgLoop.frames) || bgLoop.frames <= 0)
   ) {
-    errors.push(`bgLoop: frames 必须是正整数（当前: ${String(bgLoop.frames)}）`);
+    errors.push(`${prefix}: frames 必须是正整数（当前: ${String(bgLoop.frames)}）`);
   }
 
   const fullPath = resolveSafeRelative(skinDir, bgLoop.src);
   if (!fullPath) {
-    errors.push(`bgLoop.src: 非法相对路径 "${String(bgLoop.src)}"`);
+    errors.push(`${prefix}.src: 非法相对路径 "${String(bgLoop.src)}"`);
   } else if (!existsSync(fullPath)) {
-    errors.push(`bgLoop.src: 文件不存在 (${bgLoop.src})`);
+    errors.push(`${prefix}.src: 文件不存在 (${bgLoop.src})`);
   } else {
     const st = statSync(fullPath);
     if (!st.isFile() || st.size === 0) {
-      errors.push(`bgLoop.src: 文件为空或不是普通文件 (${bgLoop.src})`);
+      errors.push(`${prefix}.src: 文件为空或不是普通文件 (${bgLoop.src})`);
     }
   }
 
   return 1;
+}
+
+function checkBgLoop(skinDir, bgLoop, errors) {
+  if (bgLoop === undefined || bgLoop === null) return 0;
+  return checkBgLoopEntry(skinDir, 'bgLoop', bgLoop, errors);
+}
+
+function checkBgLoops(skinDir, bgLoops, errors) {
+  if (bgLoops === undefined || bgLoops === null) return 0;
+  if (typeof bgLoops !== 'object' || Array.isArray(bgLoops)) {
+    errors.push('bgLoops 必须是对象');
+    return 0;
+  }
+  let count = 0;
+  for (const [sceneKey, entry] of Object.entries(bgLoops)) {
+    count += checkBgLoopEntry(skinDir, `bgLoops.${sceneKey}`, entry, errors);
+  }
+  return count;
+}
+
+function checkMotionMapClipRefs(manifest, errors) {
+  const motionMap = manifest.motionMap;
+  if (!motionMap || typeof motionMap !== 'object' || Array.isArray(motionMap)) return;
+
+  const knownClips = new Set();
+  for (const map of [manifest.clips, manifest.transitions]) {
+    if (map && typeof map === 'object' && !Array.isArray(map)) {
+      for (const id of Object.keys(map)) {
+        const trimmed = id.trim();
+        if (trimmed) knownClips.add(trimmed);
+      }
+    }
+  }
+
+  for (const [action, spec] of Object.entries(motionMap)) {
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) continue;
+    for (const field of ['clip', 'transition']) {
+      if (!(field in spec) || spec[field] === undefined || spec[field] === null) continue;
+      const ref = spec[field];
+      if (typeof ref !== 'string' || !ref.trim()) {
+        errors.push(`motionMap.${action}.${field}: 必须是非空字符串（当前: ${String(ref)}）`);
+      } else if (!knownClips.has(ref.trim())) {
+        errors.push(`motionMap.${action}.${field}: 引用了不存在的片段 "${ref}"`);
+      }
+    }
+  }
 }
 
 /**
@@ -417,14 +475,17 @@ export function checkManifestFile(manifestPath) {
   stats.clips += checkClipMap(skinDir, manifestPackWidth, 'clips', manifest.clips, errors);
   stats.clips += checkClipMap(skinDir, manifestPackWidth, 'transitions', manifest.transitions, errors);
 
+  // 3.5 校验 motionMap.*.clip / transition 引用有效性
+  checkMotionMapClipRefs(manifest, errors);
+
   // 4. 校验 gaze 引用（缺省直接通过）
   stats.gaze = checkGaze(skinDir, manifestPackWidth, manifest.gaze, errors);
 
   // 5. 校验 windowTransitions 引用（缺省直接通过）
   stats.windowTransitions = checkWindowTransitions(skinDir, manifest.windowTransitions, errors);
 
-  // 6. 校验 bgLoop 引用（缺省直接通过）
-  stats.bgLoop = checkBgLoop(skinDir, manifest.bgLoop, errors);
+  // 6. 校验 bgLoop 与多场景 bgLoops 引用（缺省直接通过）
+  stats.bgLoop = checkBgLoop(skinDir, manifest.bgLoop, errors) + checkBgLoops(skinDir, manifest.bgLoops, errors);
 
   return {
     ok: errors.length === 0,
