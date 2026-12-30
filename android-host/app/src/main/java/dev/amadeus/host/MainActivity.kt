@@ -1,57 +1,43 @@
 package dev.amadeus.host
 
+import android.app.PictureInPictureParams
+import android.app.PictureInPictureUiState
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.view.ViewGroup
-import android.widget.FrameLayout
+import android.util.Rational
+import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
 import dev.oneo.nsgo.NsgoView
-import java.io.File
 
 /**
- * Embedded Android host Activity mounting NSGo's Amadeus.aar via NsgoView.
+ * Embedded Android host Activity mounting NSGo's Amadeus.aar via the Application-scoped
+ * NsgoEngine and primary NsgoView held by [AmadeusApp].
  *
- * Bridges Android-only system capabilities (exact alarms, FullScreenIntent lock-screen
- * calls, Android 15 two-step AudioBackgroundService, OEM battery/autostart pages) to
- * internal/platform/bridge.go over NsgoView's native JSON CallHost / OnHostEvent / openLink channel.
+ * Lifecycle guarantee:
+ *   - onCreate attaches to the singleton NsgoEngine/NsgoView (reusing the running Go process).
+ *   - onDestroy detaches the Activity without calling stop() or engine.destroy(), so
+ *     floating overlays (mobile.OpenOverlay) and AudioBackgroundService stay alive when
+ *     returning home or swiping MainActivity away.
+ *   - Call Picture-in-Picture (PiP) automatically shrinks the active realtime call into a
+ *     system PiP window when leaving the app and restores when tapped.
  */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var nsgoView: NsgoView
 
+    private val amadeusApp: AmadeusApp
+        get() = application as AmadeusApp
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        nsgoView = NsgoView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-            setStorageDirectory(File(filesDir, "nsgo"))
-            setAppearance(NsgoView.APPEARANCE_DARK)
-            setBackgroundAudioPlaybackEnabled(true)
-            setParams(
-                mapOf(
-                    "host" to "android-host",
-                    "sdkInt" to Build.VERSION.SDK_INT,
-                    "manufacturer" to Build.MANUFACTURER,
-                ),
-            )
-        }
-
-        registerBridgeHandlers(nsgoView)
-        AudioBackgroundService.setListeners(
-            onPcm = { dataB64, samples ->
-                nsgoView.send("audioBg.pcmFrame", mapOf("data" to dataB64, "samples" to samples))
-            },
-            onError = { message ->
-                nsgoView.send("audioBg.captureError", mapOf("message" to message))
-            },
-        )
+        nsgoView = amadeusApp.attachPrimaryView(this)
         setContentView(nsgoView)
 
+        syncCallPipState(enterNow = false)
         handleIncomingIntent(intent)
     }
 
@@ -64,13 +50,73 @@ class MainActivity : AppCompatActivity() {
     @Deprecated("Forwarded to NsgoView per NSGo embedding contract")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        nsgoView.activityResult(requestCode, resultCode, data)
+        if (::nsgoView.isInitialized) {
+            nsgoView.activityResult(requestCode, resultCode, data)
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (::nsgoView.isInitialized) {
+            nsgoView.onUserLeaveHint()
+        }
+        // Android 8-11 (API 26-30): autoEnterEnabled is API 31+, so enter PiP manually
+        // when the user leaves the app during an active realtime call.
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S) {
+            if (amadeusApp.pipInCall && amadeusApp.pipEnabled && amadeusApp.isPipSupported() && !isInPictureInPictureMode) {
+                runCatching { enterPictureInPictureMode(buildCallPipParams(autoEnter = false)) }
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (::nsgoView.isInitialized) {
+            nsgoView.onPictureInPictureModeChanged(isInPictureInPictureMode)
+            nsgoView.send("pip.modeChanged", mapOf("active" to isInPictureInPictureMode))
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    override fun onPictureInPictureUiStateChanged(pipState: PictureInPictureUiState) {
+        super.onPictureInPictureUiStateChanged(pipState)
+        if (Build.VERSION.SDK_INT >= 35 && ::nsgoView.isInitialized) {
+            nsgoView.onPictureInPictureTransition(pipState.isTransitioningToPip)
+        }
     }
 
     override fun onDestroy() {
-        AudioBackgroundService.setListeners(null, null)
-        nsgoView.stop()
+        amadeusApp.detachPrimaryView(this)
         super.onDestroy()
+    }
+
+    internal fun syncCallPipState(enterNow: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !amadeusApp.isPipSupported()) return
+        val shouldAuto = amadeusApp.pipInCall && amadeusApp.pipEnabled
+        val params = buildCallPipParams(autoEnter = shouldAuto)
+        runCatching { setPictureInPictureParams(params) }
+        if (enterNow && shouldAuto && !isInPictureInPictureMode && !isFinishing && !isDestroyed) {
+            runCatching { enterPictureInPictureMode(params) }
+        } else if (!amadeusApp.pipInCall && isInPictureInPictureMode) {
+            // The call ended while in PiP; dismiss PiP cleanly without killing the engine.
+            runCatching { moveTaskToBack(true) }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun buildCallPipParams(autoEnter: Boolean): PictureInPictureParams {
+        // 9:14 portrait ratio stays comfortably inside Android's [1/2.39, 2.39] PiP bounds
+        // while keeping Kurisu's portrait framed nicely in the PiP window.
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(9, 14))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
@@ -107,135 +153,6 @@ class MainActivity : AppCompatActivity() {
             nsgoView.send(
                 "amadeusIncomingCall",
                 mapOf("source" to source, "alarmId" to alarmId, "message" to message),
-            )
-        }
-    }
-
-    private fun registerBridgeHandlers(view: NsgoView) {
-        view.handle("amadeus.ping") { _, reply ->
-            reply.resolve(mapOf("ok" to true, "host" to "android-host", "sdk" to Build.VERSION.SDK_INT))
-        }
-
-        view.handle("alarm.sync") { data, reply ->
-            val alarms = parseAlarmRecords(data)
-            AlarmScheduler.sync(applicationContext, alarms)
-            reply.resolve(AlarmScheduler.capabilitiesMap(applicationContext))
-        }
-
-        view.handle("alarm.capabilities") { _, reply ->
-            reply.resolve(AlarmScheduler.capabilitiesMap(applicationContext))
-        }
-
-        view.handle("alarm.openExactSettings") { _, reply ->
-            AlarmScheduler.openExactAlarmSettings(this)
-            reply.resolve(mapOf("ok" to true))
-        }
-
-        view.handle("alarm.openFullScreenSettings") { _, reply ->
-            AlarmScheduler.openFullScreenIntentSettings(this)
-            reply.resolve(mapOf("ok" to true))
-        }
-
-        view.handle("call.scheduleProactive") { data, reply ->
-            val m = data as? Map<*, *>
-            val triggerAtMs = (m?.get("triggerAtMs") as? Number)?.toLong() ?: 0L
-            val title = m?.get("title")?.toString().orEmpty()
-            val message = m?.get("message")?.toString().orEmpty()
-            val source = m?.get("source")?.toString().orEmpty().ifBlank { "amadeus" }
-            if (triggerAtMs > 0L && message.isNotBlank()) {
-                AlarmScheduler.scheduleProactiveCall(applicationContext, triggerAtMs, title, message, source)
-            } else {
-                AlarmScheduler.cancelProactiveCall(applicationContext)
-            }
-            reply.resolve(mapOf("ok" to true))
-        }
-
-        view.handle("call.cancelProactive") { _, reply ->
-            AlarmScheduler.cancelProactiveCall(applicationContext)
-            reply.resolve(mapOf("ok" to true))
-        }
-
-        view.handle("call.triggerIncoming") { data, reply ->
-            val m = data as? Map<*, *>
-            val title = m?.get("title")?.toString().orEmpty()
-            val message = m?.get("message")?.toString().orEmpty()
-            val source = m?.get("source")?.toString().orEmpty().ifBlank { "amadeus" }
-            val alarmId = m?.get("alarmId")?.toString().orEmpty().ifBlank { AlarmScheduler.PROACTIVE_ALARM_ID }
-            AlarmScheduler.showIncomingCallNotification(applicationContext, alarmId, title, message, source)
-            reply.resolve(mapOf("ok" to true))
-        }
-
-        view.handle("audioBg.startBackground") { _, reply ->
-            AudioBackgroundService.startStandby(applicationContext)
-            reply.resolve(AudioBackgroundService.statusMap(applicationContext))
-        }
-
-        view.handle("audioBg.stopBackground") { _, reply ->
-            AudioBackgroundService.stop(applicationContext)
-            reply.resolve(AudioBackgroundService.statusMap(applicationContext))
-        }
-
-        view.handle("audioBg.activateCapture") { _, reply ->
-            AudioBackgroundService.activateCapture(applicationContext)
-            reply.resolve(AudioBackgroundService.statusMap(applicationContext))
-        }
-
-        view.handle("audioBg.deactivateCapture") { _, reply ->
-            AudioBackgroundService.deactivateCapture(applicationContext)
-            reply.resolve(AudioBackgroundService.statusMap(applicationContext))
-        }
-
-        view.handle("audioBg.getStatus") { _, reply ->
-            reply.resolve(AudioBackgroundService.statusMap(applicationContext))
-        }
-
-        view.handle("audioBg.wasServiceKilled") { _, reply ->
-            reply.resolve(mapOf("killed" to AudioBackgroundService.wasServiceKilled(applicationContext)))
-        }
-
-        view.handle("audioBg.isBatteryOptimizationExempt") { _, reply ->
-            reply.resolve(mapOf("exempt" to AudioBackgroundService.isBatteryOptimizationExempt(applicationContext)))
-        }
-
-        view.handle("audioBg.getOemProfile") { _, reply ->
-            reply.resolve(OemSettingsHelper.profileMap(applicationContext))
-        }
-
-        view.handle("audioBg.requestBatteryExemption") { _, reply ->
-            OemSettingsHelper.requestBatteryOptimizationExemption(this)
-            reply.resolve(AudioBackgroundService.statusMap(applicationContext))
-        }
-
-        view.handle("audioBg.openManufacturerBattery") { _, reply ->
-            OemSettingsHelper.openManufacturerBatterySettings(this)
-            reply.resolve(mapOf("ok" to true))
-        }
-
-        view.handle("audioBg.openPopupSettings") { _, reply ->
-            OemSettingsHelper.openBackgroundPopupSettings(this)
-            reply.resolve(mapOf("ok" to true))
-        }
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    private fun parseAlarmRecords(data: Any?): List<AlarmRecord> {
-        val root = data as? Map<*, *> ?: return emptyList()
-        val rawList = root["alarms"] as? List<*> ?: return emptyList()
-        return rawList.mapNotNull { entry ->
-            val m = entry as? Map<*, *> ?: return@mapNotNull null
-            val id = m["id"]?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val hour = (m["hour"] as? Number)?.toInt() ?: 7
-            val minute = (m["minute"] as? Number)?.toInt() ?: 0
-            val repeatDays = m["repeatDays"]?.toString().orEmpty()
-            val message = m["message"]?.toString().orEmpty().ifBlank { "到点了。" }
-            val enabled = (m["enabled"] as? Boolean) ?: true
-            AlarmRecord(
-                id = id,
-                hour = hour.coerceIn(0, 23),
-                minute = minute.coerceIn(0, 59),
-                repeatDays = repeatDays,
-                message = message,
-                enabled = enabled,
             )
         }
     }

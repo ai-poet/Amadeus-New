@@ -1,0 +1,483 @@
+package dev.amadeus.host
+
+import android.app.Application
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.MutableContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import android.view.ContextThemeWrapper
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import dev.oneo.nsgo.NsgoEngine
+import dev.oneo.nsgo.NsgoView
+import java.io.File
+import java.lang.ref.WeakReference
+
+/**
+ * Application-scoped owner of Amadeus's embedded NSGo engine and primary view.
+ *
+ * Keeping NsgoEngine at Application scope (instead of tearing it down inside
+ * MainActivity.onDestroy) guarantees that:
+ *   1. Android floating companion overlays (NSGo mobile.OpenOverlay + OverlayService)
+ *      and background voice capture survive when the user returns home or swipes
+ *      MainActivity out of Recents.
+ *   2. Recreating MainActivity (from launcher, widget deep link, incoming call,
+ *      or overlay tap) cleanly reattaches to the live Go runtime without leaks.
+ */
+class AmadeusApp : Application() {
+
+    private var engineInstance: NsgoEngine? = null
+    private var engineHasRun = false
+    private var primaryContext: MutableContextWrapper? = null
+    private var primaryView: NsgoView? = null
+    private var primaryAttached = false
+
+    private var activeActivity: WeakReference<MainActivity>? = null
+
+    @Volatile
+    var overlayActive: Boolean = false
+        private set
+
+    @Volatile
+    var pipInCall: Boolean = false
+        private set
+
+    @Volatile
+    var pipEnabled: Boolean = true
+        private set
+
+    fun currentActivity(): MainActivity? {
+        val act = activeActivity?.get() ?: return null
+        return if (act.isFinishing || act.isDestroyed) null else act
+    }
+
+    fun currentActivityOrApp(): Context = currentActivity() ?: applicationContext
+
+    fun isPipSupported(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        return packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    }
+
+    private fun resetEngineState() {
+        primaryView = null
+        primaryContext = null
+        primaryAttached = false
+        engineInstance = null
+        engineHasRun = false
+    }
+
+    private fun ensureEngine(): NsgoEngine {
+        val existing = engineInstance
+        if (existing != null) {
+            if (existing.isAlive()) {
+                engineHasRun = true
+                return existing
+            }
+            if (!engineHasRun) {
+                return existing
+            }
+        }
+        val created = NsgoEngine(applicationContext).apply {
+            setStateCheckpointingEnabled(true)
+        }
+        engineInstance = created
+        engineHasRun = false
+        return created
+    }
+
+    /**
+     * Attaches (or reattaches) the singleton primary NsgoView to [activity] on the UI thread.
+     */
+    fun attachPrimaryView(activity: MainActivity): NsgoView {
+        activeActivity = WeakReference(activity)
+
+        val existingEngine = engineInstance
+        if (existingEngine != null) {
+            if (existingEngine.isAlive()) {
+                engineHasRun = true
+            } else if (engineHasRun) {
+                // The previous Go process ended while foreground or detached; recreate cleanly.
+                resetEngineState()
+            }
+        }
+
+        val existingView = primaryView
+        val ctxWrapper = primaryContext
+        val liveEngine = engineInstance
+        if (existingView != null && ctxWrapper != null && liveEngine != null) {
+            (existingView.parent as? ViewGroup)?.removeView(existingView)
+            ctxWrapper.baseContext = activity
+            if (!primaryAttached) {
+                val reattached = runCatching {
+                    existingView.attachToEngine(liveEngine, 0)
+                    true
+                }.getOrDefault(false)
+                if (!reattached) {
+                    // Engine process ended between checks; recreate engine and view cleanly.
+                    resetEngineState()
+                } else {
+                    primaryAttached = true
+                    return existingView
+                }
+            } else {
+                return existingView
+            }
+        }
+
+        val engine = ensureEngine()
+
+        val wrapper = MutableContextWrapper(activity)
+        val view = NsgoView(wrapper).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            setStorageDirectory(File(filesDir, "nsgo"))
+            setAppearance(NsgoView.APPEARANCE_DARK)
+            setBackgroundAudioPlaybackEnabled(true)
+            setParams(
+                mapOf(
+                    "host" to "android-host",
+                    "sdkInt" to Build.VERSION.SDK_INT,
+                    "manufacturer" to Build.MANUFACTURER,
+                ),
+            )
+        }
+        registerBridgeHandlers(view)
+        AudioBackgroundService.setListeners(
+            onPcm = { dataB64, samples ->
+                view.send("audioBg.pcmFrame", mapOf("data" to dataB64, "samples" to samples))
+            },
+            onError = { message ->
+                view.send("audioBg.captureError", mapOf("message" to message))
+            },
+        )
+        view.attachToEngine(engine, 0)
+
+        primaryContext = wrapper
+        primaryView = view
+        primaryAttached = true
+        return view
+    }
+
+    /**
+     * Detaches [activity] from the primary NsgoView without stopping NsgoEngine.
+     *
+     * When a floating overlay or background audio capture is active, surface 0 stays
+     * attached to NsgoEngine with its MutableContextWrapper swapped to a themed
+     * ApplicationContext (preventing Activity leaks while keeping overlay batches
+     * routed through surface 0). Otherwise detachFromEngine() releases the native view
+     * tree while keeping the Go engine ready for fast reattach.
+     */
+    fun detachPrimaryView(activity: MainActivity) {
+        if (activeActivity?.get() === activity) {
+            activeActivity = null
+        }
+        if (engineInstance?.isAlive() == true) {
+            engineHasRun = true
+        }
+        val view = primaryView ?: return
+        val ctxWrapper = primaryContext ?: return
+
+        // Only detach if this activity still hosts primaryView.
+        if (ctxWrapper.baseContext === activity) {
+            (view.parent as? ViewGroup)?.removeView(view)
+            ctxWrapper.baseContext = ContextThemeWrapper(applicationContext, R.style.Theme_AmadeusHost)
+        }
+
+        val keepLive = overlayActive || AudioBackgroundService.isRunning()
+        if (!keepLive && primaryAttached) {
+            view.detachFromEngine()
+            primaryAttached = false
+        }
+    }
+
+    private fun registerBridgeHandlers(view: NsgoView) {
+        view.handle("amadeus.ping") { _, reply ->
+            reply.resolve(
+                mapOf(
+                    "ok" to true,
+                    "host" to "android-host",
+                    "sdk" to Build.VERSION.SDK_INT,
+                    "pipSupported" to isPipSupported(),
+                ),
+            )
+        }
+
+        view.handle("host.bringToFront") { _, reply ->
+            val launch = Intent(applicationContext, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT,
+                )
+            }
+            val ok = runCatching {
+                applicationContext.startActivity(launch)
+                true
+            }.getOrDefault(false)
+            reply.resolve(mapOf("ok" to ok))
+        }
+
+        // Floating overlay keep-alive & permission helpers
+        view.handle("overlay.state") { data, reply ->
+            val m = data as? Map<*, *>
+            overlayActive = (m?.get("active") as? Boolean) ?: false
+            reply.resolve(mapOf("ok" to true, "active" to overlayActive))
+        }
+
+        view.handle("overlay.permission") { _, reply ->
+            val granted = Settings.canDrawOverlays(applicationContext)
+            reply.resolve(
+                mapOf(
+                    "status" to if (granted) "granted" else "denied",
+                    "granted" to granted,
+                    "supported" to true,
+                ),
+            )
+        }
+
+        view.handle("overlay.openSettings") { data, reply ->
+            val m = data as? Map<*, *>
+            val preferSystem = (m?.get("preferSystem") as? Boolean) ?: false
+            val opened = OemSettingsHelper.openOverlaySettings(currentActivityOrApp(), preferSystem)
+            reply.resolve(
+                mapOf(
+                    "opened" to opened,
+                    "granted" to Settings.canDrawOverlays(applicationContext),
+                ),
+            )
+        }
+
+        // Home-screen App Widget pin helpers (providers are merged from Amadeus.aar)
+        view.handle("widget.canPin") { data, reply ->
+            val m = data as? Map<*, *>
+            val kind = m?.get("kind")?.toString().orEmpty().ifBlank { "companion" }
+            val comp = findWidgetComponent(applicationContext, kind)
+            val supported = comp != null &&
+                AppWidgetManager.getInstance(applicationContext).isRequestPinAppWidgetSupported
+            reply.resolve(
+                mapOf(
+                    "supported" to supported,
+                    "hasProvider" to (comp != null),
+                    "kind" to kind,
+                ),
+            )
+        }
+
+        view.handle("widget.pin") { data, reply ->
+            val m = data as? Map<*, *>
+            val kind = m?.get("kind")?.toString().orEmpty().ifBlank { "companion" }
+            val comp = findWidgetComponent(applicationContext, kind)
+            if (comp == null) {
+                reply.resolve(
+                    mapOf(
+                        "supported" to false,
+                        "requested" to false,
+                        "reason" to "当前安装包尚未包含桌面小组件提供器，请在桌面长按空白处检查是否支持添加 Amadeus 小组件",
+                    ),
+                )
+                return@handle
+            }
+            val mgr = AppWidgetManager.getInstance(applicationContext)
+            if (!mgr.isRequestPinAppWidgetSupported) {
+                reply.resolve(
+                    mapOf(
+                        "supported" to false,
+                        "requested" to false,
+                        "reason" to "当前桌面启动器不支持一键添加，请在手机桌面长按空白处 → 添加小组件 → 选择 Amadeus",
+                    ),
+                )
+                return@handle
+            }
+            val requested = runCatching { mgr.requestPinAppWidget(comp, null, null) }.getOrDefault(false)
+            reply.resolve(mapOf("supported" to true, "requested" to requested))
+        }
+
+        // Realtime call Picture-in-Picture coordination
+        view.handle("pip.status") { _, reply ->
+            val act = currentActivity()
+            reply.resolve(
+                mapOf(
+                    "supported" to isPipSupported(),
+                    "enabled" to pipEnabled,
+                    "inCall" to pipInCall,
+                    "active" to (act?.isInPictureInPictureMode == true),
+                ),
+            )
+        }
+
+        view.handle("pip.setState") { data, reply ->
+            val m = data as? Map<*, *>
+            (m?.get("inCall") as? Boolean)?.let { pipInCall = it }
+            (m?.get("enabled") as? Boolean)?.let { pipEnabled = it }
+            val enterNow = (m?.get("enter") as? Boolean) ?: false
+            val act = currentActivity()
+            act?.runOnUiThread {
+                act.syncCallPipState(enterNow = enterNow)
+            }
+            reply.resolve(
+                mapOf(
+                    "ok" to true,
+                    "supported" to isPipSupported(),
+                    "enabled" to pipEnabled,
+                    "inCall" to pipInCall,
+                    "active" to (act?.isInPictureInPictureMode == true),
+                ),
+            )
+        }
+
+        // Exact alarms & proactive lock-screen incoming calls
+        view.handle("alarm.sync") { data, reply ->
+            val alarms = parseAlarmRecords(data)
+            AlarmScheduler.sync(applicationContext, alarms)
+            reply.resolve(AlarmScheduler.capabilitiesMap(applicationContext))
+        }
+
+        view.handle("alarm.capabilities") { _, reply ->
+            reply.resolve(AlarmScheduler.capabilitiesMap(applicationContext))
+        }
+
+        view.handle("alarm.openExactSettings") { _, reply ->
+            AlarmScheduler.openExactAlarmSettings(currentActivityOrApp())
+            reply.resolve(mapOf("ok" to true))
+        }
+
+        view.handle("alarm.openFullScreenSettings") { _, reply ->
+            AlarmScheduler.openFullScreenIntentSettings(currentActivityOrApp())
+            reply.resolve(mapOf("ok" to true))
+        }
+
+        view.handle("call.scheduleProactive") { data, reply ->
+            val m = data as? Map<*, *>
+            val triggerAtMs = (m?.get("triggerAtMs") as? Number)?.toLong() ?: 0L
+            val title = m?.get("title")?.toString().orEmpty()
+            val message = m?.get("message")?.toString().orEmpty()
+            val source = m?.get("source")?.toString().orEmpty().ifBlank { "amadeus" }
+            if (triggerAtMs > 0L && message.isNotBlank()) {
+                AlarmScheduler.scheduleProactiveCall(applicationContext, triggerAtMs, title, message, source)
+            } else {
+                AlarmScheduler.cancelProactiveCall(applicationContext)
+            }
+            reply.resolve(mapOf("ok" to true))
+        }
+
+        view.handle("call.cancelProactive") { _, reply ->
+            AlarmScheduler.cancelProactiveCall(applicationContext)
+            reply.resolve(mapOf("ok" to true))
+        }
+
+        view.handle("call.triggerIncoming") { data, reply ->
+            val m = data as? Map<*, *>
+            val title = m?.get("title")?.toString().orEmpty()
+            val message = m?.get("message")?.toString().orEmpty()
+            val source = m?.get("source")?.toString().orEmpty().ifBlank { "amadeus" }
+            val alarmId = m?.get("alarmId")?.toString().orEmpty().ifBlank { AlarmScheduler.PROACTIVE_ALARM_ID }
+            AlarmScheduler.showIncomingCallNotification(applicationContext, alarmId, title, message, source)
+            reply.resolve(mapOf("ok" to true))
+        }
+
+        // Background audio capture & OEM keep-alive
+        view.handle("audioBg.startBackground") { _, reply ->
+            AudioBackgroundService.startStandby(applicationContext)
+            reply.resolve(AudioBackgroundService.statusMap(applicationContext))
+        }
+
+        view.handle("audioBg.stopBackground") { _, reply ->
+            AudioBackgroundService.stop(applicationContext)
+            reply.resolve(AudioBackgroundService.statusMap(applicationContext))
+        }
+
+        view.handle("audioBg.activateCapture") { _, reply ->
+            AudioBackgroundService.activateCapture(applicationContext)
+            reply.resolve(AudioBackgroundService.statusMap(applicationContext))
+        }
+
+        view.handle("audioBg.deactivateCapture") { _, reply ->
+            AudioBackgroundService.deactivateCapture(applicationContext)
+            reply.resolve(AudioBackgroundService.statusMap(applicationContext))
+        }
+
+        view.handle("audioBg.getStatus") { _, reply ->
+            reply.resolve(AudioBackgroundService.statusMap(applicationContext))
+        }
+
+        view.handle("audioBg.wasServiceKilled") { _, reply ->
+            reply.resolve(mapOf("killed" to AudioBackgroundService.wasServiceKilled(applicationContext)))
+        }
+
+        view.handle("audioBg.isBatteryOptimizationExempt") { _, reply ->
+            reply.resolve(mapOf("exempt" to AudioBackgroundService.isBatteryOptimizationExempt(applicationContext)))
+        }
+
+        view.handle("audioBg.getOemProfile") { _, reply ->
+            reply.resolve(OemSettingsHelper.profileMap(applicationContext))
+        }
+
+        view.handle("audioBg.requestBatteryExemption") { _, reply ->
+            OemSettingsHelper.requestBatteryOptimizationExemption(currentActivityOrApp())
+            reply.resolve(AudioBackgroundService.statusMap(applicationContext))
+        }
+
+        view.handle("audioBg.openManufacturerBattery") { _, reply ->
+            OemSettingsHelper.openManufacturerBatterySettings(currentActivityOrApp())
+            reply.resolve(mapOf("ok" to true))
+        }
+
+        view.handle("audioBg.openPopupSettings") { _, reply ->
+            OemSettingsHelper.openBackgroundPopupSettings(currentActivityOrApp())
+            reply.resolve(mapOf("ok" to true))
+        }
+    }
+
+    private fun findWidgetComponent(context: Context, kind: String): ComponentName? {
+        val flags = (PackageManager.GET_RECEIVERS or PackageManager.GET_META_DATA).toLong()
+        val info = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(flags),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, flags.toInt())
+            }
+        }.getOrNull() ?: return null
+
+        val receivers = info.receivers ?: return null
+        var firstNsgoWidget: ComponentName? = null
+        for (receiver in receivers) {
+            val receiverKind = receiver.metaData?.getString("dev.oneo.nsgo.widget.kind") ?: continue
+            val comp = ComponentName(context.packageName, receiver.name)
+            if (firstNsgoWidget == null) firstNsgoWidget = comp
+            if (receiverKind == kind) return comp
+        }
+        return if (kind.isBlank()) firstNsgoWidget else null
+    }
+
+    private fun parseAlarmRecords(data: Any?): List<AlarmRecord> {
+        val root = data as? Map<*, *> ?: return emptyList()
+        val rawList = root["alarms"] as? List<*> ?: return emptyList()
+        return rawList.mapNotNull { entry ->
+            val m = entry as? Map<*, *> ?: return@mapNotNull null
+            val id = m["id"]?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val hour = (m["hour"] as? Number)?.toInt() ?: 7
+            val minute = (m["minute"] as? Number)?.toInt() ?: 0
+            val repeatDays = m["repeatDays"]?.toString().orEmpty()
+            val message = m["message"]?.toString().orEmpty().ifBlank { "到点了。" }
+            val enabled = (m["enabled"] as? Boolean) ?: true
+            AlarmRecord(
+                id = id,
+                hour = hour.coerceIn(0, 23),
+                minute = minute.coerceIn(0, 59),
+                repeatDays = repeatDays,
+                message = message,
+                enabled = enabled,
+            )
+        }
+    }
+}

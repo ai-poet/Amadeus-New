@@ -98,6 +98,8 @@ class AudioBackgroundService : Service() {
             capturing.set(false)
         }
 
+        fun isRunning(): Boolean = running.get()
+
         fun wasServiceKilled(context: Context): Boolean {
             val expected = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .getBoolean(KEY_EXPECTED_RUNNING, false)
@@ -282,7 +284,7 @@ class AudioBackgroundService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Amadeus")
+            .setContentTitle("Amadeus · 后台语音")
             .setContentText(content)
             .setOngoing(true)
             .setSilent(true)

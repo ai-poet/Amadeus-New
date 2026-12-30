@@ -15,6 +15,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- 悬浮窗形象（NSGo mobile.OpenOverlay + OverlayService）：
+         NSGo Amadeus.aar 会在 Manifest 合并阶段自动声明 dev.oneo.nsgo.OverlayService
+         （foregroundServiceType="specialUse" + property android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE
+          = "Keeps a window the user opened over other apps showing"）以及桌面小组件 receiver，
+         此处仅补齐宿主侧权限声明，不重复声明 AAR 已合并的 Service/Receiver 以免冲突。 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
@@ -22,6 +29,7 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <application
+        android:name=".AmadeusApp"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -31,11 +39,18 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:usesCleartextTraffic="false">
 
+        <!-- 桌面小组件点击深链回拉宿主主 Activity（遵循 NSGo embedding.md 约定） -->
+        <meta-data
+            android:name="dev.oneo.nsgo.widget.activity"
+            android:value="dev.amadeus.host.MainActivity" />
+
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode|density|fontScale|locale|layoutDirection"
             android:exported="true"
             android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

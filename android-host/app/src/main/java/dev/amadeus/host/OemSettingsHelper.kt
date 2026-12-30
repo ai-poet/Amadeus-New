@@ -67,6 +67,31 @@ object OemSettingsHelper {
         openAppDetails(context)
     }
 
+    /**
+     * Opens the floating-window / SYSTEM_ALERT_WINDOW grant page.
+     * On Xiaomi/Huawei/Honor/OPPO/OnePlus/vivo, tries the OEM float-window
+     * permission editor first (unless [preferSystem] is set), then falls back
+     * to Android's standard ACTION_MANAGE_OVERLAY_PERMISSION and app details.
+     */
+    fun openOverlaySettings(context: Context, preferSystem: Boolean = false): Boolean {
+        val systemOverlay = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        if (preferSystem && tryStart(context, systemOverlay)) {
+            return true
+        }
+        for (intent in popupIntents(context, normalizedVendor())) {
+            if (tryStart(context, intent)) return true
+        }
+        if (tryStart(context, systemOverlay)) {
+            return true
+        }
+        openAppDetails(context)
+        return true
+    }
+
     private fun autostartIntents(context: Context, vendor: String): List<Intent> {
         val pkg = context.packageName
         return when (vendor) {
