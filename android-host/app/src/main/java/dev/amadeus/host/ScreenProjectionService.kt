@@ -395,6 +395,12 @@ class ScreenProjectionService : Service() {
                 r.setOnImageAvailableListener(null, null)
                 try {
                     processImageAndRespond(img, maxWidth, jpegQuality, keepSession, ttlSec)
+                } catch (t: Throwable) {
+                    // L8: Prevent uncaught Bitmap/OOM exceptions from crashing the HandlerThread.
+                    ScreenCaptureManager.deliverCaptureError("internal", "屏幕帧处理异常：${t.message}")
+                    if (!keepSession || ttlSec <= 0) {
+                        runCatching { teardownAndStop("exception") }
+                    }
                 } finally {
                     img.close()
                     captureInFlight.set(false)
@@ -458,7 +464,7 @@ class ScreenProjectionService : Service() {
             }
 
             val b64 = Base64.encodeToString(encoded.bytes, Base64.NO_WRAP)
-            ScreenCaptureManager.deliverCaptureSuccess(
+            val delivered = ScreenCaptureManager.deliverCaptureSuccess(
                 imageBase64 = b64,
                 width = encoded.width,
                 height = encoded.height,
@@ -468,9 +474,11 @@ class ScreenProjectionService : Service() {
                 sessionExpiresAtMs = sessionExpiresAtMs,
             )
 
-            // Default single-shot mode: release everything immediately so the status bar
-            // recording indicator disappears right away.
-            if (!activeAfter) {
+            // Default single-shot mode or post-capture privacy block: release immediately so
+            // the status bar recording indicator disappears right away.
+            if (!delivered) {
+                teardownAndStop("privacy_blocked")
+            } else if (!activeAfter) {
                 teardownAndStop("single_shot_done")
             }
         } finally {

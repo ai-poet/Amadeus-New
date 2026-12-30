@@ -33,6 +33,7 @@ class ScreenCapturePermissionActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         suppressTransition()
+        ScreenCaptureManager.registerConsentActivity(this)
 
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
         if (mpm == null) {
@@ -68,11 +69,21 @@ class ScreenCapturePermissionActivity : Activity() {
     }
 
     override fun onDestroy() {
+        ScreenCaptureManager.unregisterConsentActivity(this)
         if (!deliveredResult) {
             deliveredResult = true
             ScreenCaptureManager.onConsentResult(RESULT_CANCELED, null, null)
         }
         super.onDestroy()
+    }
+
+    internal fun finishFromTimeout() {
+        runOnUiThread {
+            deliveredResult = true
+            if (!isFinishing && !isDestroyed) {
+                finishQuietly()
+            }
+        }
     }
 
     private fun finishQuietly() {

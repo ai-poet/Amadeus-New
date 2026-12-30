@@ -35,6 +35,8 @@ class IncomingCallActivity : AppCompatActivity() {
         const val EXTRA_ALARM_ID = "amadeus_alarm_id"
         const val EXTRA_TITLE = "amadeus_title"
         const val EXTRA_MESSAGE = "amadeus_message"
+        const val EXTRA_ANSWERED = "amadeus_answered"
+        const val EXTRA_NOTIFICATION_ID = "amadeus_notification_id"
         const val NOTIFICATION_ID = 41001
         private const val AUTO_DISMISS_MS = 60_000L
     }
@@ -43,6 +45,12 @@ class IncomingCallActivity : AppCompatActivity() {
     private var vibrator: Vibrator? = null
     private val handler = Handler(Looper.getMainLooper())
     private val autoDismiss = Runnable { dismissCall() }
+
+    private var currentSource: String = "alarm"
+    private var currentAlarmId: String = ""
+    private var currentTitle: String = "牧瀬红莉栖"
+    private var currentMessage: String = "喂？到点了，接一下电话。"
+    private var currentNotificationId: Int = NOTIFICATION_ID
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -60,12 +68,28 @@ class IncomingCallActivity : AppCompatActivity() {
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        val source = intent.getStringExtra(EXTRA_SOURCE).orEmpty().ifBlank { "alarm" }
-        val alarmId = intent.getStringExtra(EXTRA_ALARM_ID).orEmpty()
-        val callerName = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "牧瀬红莉栖" }
-        val message = intent.getStringExtra(EXTRA_MESSAGE).orEmpty().ifBlank { "喂？到点了，接一下电话。" }
+        bindIncomingIntent(intent)
+    }
 
-        setContentView(buildCallLayout(callerName, source, alarmId, message))
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        bindIncomingIntent(intent)
+    }
+
+    private fun bindIncomingIntent(incoming: Intent?) {
+        currentSource = incoming?.getStringExtra(EXTRA_SOURCE).orEmpty().ifBlank { "alarm" }
+        currentAlarmId = incoming?.getStringExtra(EXTRA_ALARM_ID).orEmpty()
+        currentTitle = incoming?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "牧瀬红莉栖" }
+        currentMessage = incoming?.getStringExtra(EXTRA_MESSAGE).orEmpty().ifBlank { "喂？到点了，接一下电话。" }
+        currentNotificationId = incoming?.getIntExtra(
+            EXTRA_NOTIFICATION_ID,
+            AlarmScheduler.notificationIdFor(currentAlarmId),
+        ) ?: NOTIFICATION_ID
+
+        setContentView(buildCallLayout(currentTitle, currentSource, currentMessage))
+        handler.removeCallbacks(autoDismiss)
+        stopAlerting()
         startAlerting()
         handler.postDelayed(autoDismiss, AUTO_DISMISS_MS)
     }
@@ -76,7 +100,7 @@ class IncomingCallActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun buildCallLayout(callerName: String, source: String, alarmId: String, message: String): LinearLayout {
+    private fun buildCallLayout(callerName: String, source: String, message: String): LinearLayout {
         val gold = Color.parseColor("#FFB900")
         val bg = Color.parseColor("#000000")
         val surface = Color.parseColor("#1A1A1A")
@@ -142,7 +166,7 @@ class IncomingCallActivity : AppCompatActivity() {
             setTextColor(Color.BLACK)
             setBackgroundColor(gold)
             setPadding(44, 28, 44, 28)
-            setOnClickListener { answerCall(source, alarmId, message) }
+            setOnClickListener { answerCall() }
         }
         btnRow.addView(declineBtn)
         btnRow.addView(spacer)
@@ -156,16 +180,21 @@ class IncomingCallActivity : AppCompatActivity() {
         return root
     }
 
-    private fun answerCall(source: String, alarmId: String, message: String) {
-        stopAlerting()
-        cancelNotification()
+    private fun answerCall() {
+        val source = currentSource
+        val alarmId = currentAlarmId
+        val message = currentMessage
         val launch = {
+            handler.removeCallbacks(autoDismiss)
+            stopAlerting()
+            cancelNotification()
             val deepLink = Uri.Builder()
                 .scheme("amadeus")
                 .authority("call")
                 .appendQueryParameter("source", source)
                 .appendQueryParameter("alarmId", alarmId)
                 .appendQueryParameter("message", message)
+                .appendQueryParameter("answered", "1")
                 .build()
             val intent = Intent(Intent.ACTION_VIEW, deepLink, this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -173,6 +202,7 @@ class IncomingCallActivity : AppCompatActivity() {
                 putExtra(EXTRA_SOURCE, source)
                 putExtra(EXTRA_ALARM_ID, alarmId)
                 putExtra(EXTRA_MESSAGE, message)
+                putExtra(EXTRA_ANSWERED, true)
             }
             startActivity(intent)
             finish()
@@ -180,12 +210,29 @@ class IncomingCallActivity : AppCompatActivity() {
 
         val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && km.isKeyguardLocked) {
+            // Pause ringtone while the system unlock prompt is shown; resume if user cancels.
+            stopAlerting()
             km.requestDismissKeyguard(
                 this,
                 object : KeyguardManager.KeyguardDismissCallback() {
-                    override fun onDismissSucceeded() = launch()
-                    override fun onDismissCancelled() = launch()
-                    override fun onDismissError() = launch()
+                    override fun onDismissSucceeded() {
+                        launch()
+                    }
+
+                    override fun onDismissCancelled() {
+                        // M3: User explicitly cancelled unlocking — keep incoming call screen active
+                        // instead of launching MainActivity in the background.
+                        if (!isFinishing && !isDestroyed) {
+                            handler.removeCallbacks(autoDismiss)
+                            handler.postDelayed(autoDismiss, AUTO_DISMISS_MS)
+                            startAlerting()
+                        }
+                    }
+
+                    override fun onDismissError() {
+                        // M3: Keyguard dismiss failed — dismiss cleanly instead of launching MainActivity.
+                        dismissCall()
+                    }
                 },
             )
         } else {
@@ -194,6 +241,7 @@ class IncomingCallActivity : AppCompatActivity() {
     }
 
     private fun dismissCall() {
+        handler.removeCallbacks(autoDismiss)
         stopAlerting()
         cancelNotification()
         finish()
@@ -201,7 +249,7 @@ class IncomingCallActivity : AppCompatActivity() {
 
     private fun cancelNotification() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.cancel(NOTIFICATION_ID)
+        nm.cancel(currentNotificationId)
     }
 
     private fun startAlerting() {

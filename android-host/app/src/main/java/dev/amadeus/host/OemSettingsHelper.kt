@@ -69,11 +69,12 @@ object OemSettingsHelper {
 
     /**
      * Opens the floating-window / SYSTEM_ALERT_WINDOW grant page.
-     * On Xiaomi/Huawei/Honor/OPPO/OnePlus/vivo, tries the OEM float-window
-     * permission editor first (unless [preferSystem] is set), then falls back
-     * to Android's standard ACTION_MANAGE_OVERLAY_PERMISSION and app details.
+     * Prefers Android's standard package-targeted ACTION_MANAGE_OVERLAY_PERMISSION
+     * by default (L3) so Settings.canDrawOverlays matches the toggled switch directly,
+     * falling back to OEM permission editors and app details. Pass [preferSystem]=false
+     * to try OEM popup editors first.
      */
-    fun openOverlaySettings(context: Context, preferSystem: Boolean = false): Boolean {
+    fun openOverlaySettings(context: Context, preferSystem: Boolean = true): Boolean {
         val systemOverlay = Intent(
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
             Uri.parse("package:${context.packageName}"),
@@ -85,11 +86,10 @@ object OemSettingsHelper {
         for (intent in popupIntents(context, normalizedVendor())) {
             if (tryStart(context, intent)) return true
         }
-        if (tryStart(context, systemOverlay)) {
+        if (!preferSystem && tryStart(context, systemOverlay)) {
             return true
         }
-        openAppDetails(context)
-        return true
+        return openAppDetails(context)
     }
 
     /**
@@ -110,8 +110,7 @@ object OemSettingsHelper {
         if (tryStart(context, listIntent)) {
             return true
         }
-        openAppDetails(context)
-        return true
+        return openAppDetails(context)
     }
 
     private fun autostartIntents(context: Context, vendor: String): List<Intent> {
@@ -192,17 +191,22 @@ object OemSettingsHelper {
     private fun tryStart(context: Context, intent: Intent): Boolean {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return runCatching {
-            if (!canResolve(context, intent)) return false
+            // M5: Explicit ComponentName intents bypass Android 11+ package-visibility
+            // filtering on startActivity; do not block them behind queryIntentActivities.
+            if (intent.component == null && !canResolve(context, intent)) return false
             context.startActivity(intent)
             true
         }.getOrDefault(false)
     }
 
-    private fun openAppDetails(context: Context) {
+    private fun openAppDetails(context: Context): Boolean {
         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.parse("package:${context.packageName}")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        runCatching { context.startActivity(intent) }
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
     }
 }

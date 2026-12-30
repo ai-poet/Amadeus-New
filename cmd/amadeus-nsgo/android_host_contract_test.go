@@ -4,8 +4,11 @@ import (
 	"encoding/xml"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/ai-poet/amadeus-system-new/core/host"
 )
 
 type androidManifestDoc struct {
@@ -148,5 +151,140 @@ func TestAndroidHostMinSdk28AndKotlinContracts(t *testing.T) {
 	redrawIdx := strings.Index(projKt, "if (forceRedraw)")
 	if listenIdx < 0 || redrawIdx < 0 || listenIdx > redrawIdx {
 		t.Fatal("C9: ScreenProjectionService must register OnImageAvailableListener BEFORE toggling vd.surface for forceRedraw")
+	}
+	// L8: worker catches Throwable so Bitmap/OOM failures never crash the HandlerThread.
+	if !strings.Contains(projKt, "catch (t: Throwable)") {
+		t.Fatal("L8: ScreenProjectionService worker must catch Throwable around processImageAndRespond")
+	}
+}
+
+func TestAndroidHostStaticReviewContractsAndBridgeOpCounts(t *testing.T) {
+	// Validate ALL XML files under android-host/app/src/main are well-formed XML.
+	xmlRoot := filepath.Join("..", "..", "android-host", "app", "src", "main")
+	xmlCount := 0
+	if err := filepath.WalkDir(xmlRoot, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".xml") {
+			return err
+		}
+		xmlCount++
+		raw, rErr := os.ReadFile(p)
+		if rErr != nil {
+			return rErr
+		}
+		dec := xml.NewDecoder(strings.NewReader(string(raw)))
+		for {
+			_, tokErr := dec.Token()
+			if tokErr != nil {
+				if tokErr.Error() == "EOF" {
+					break
+				}
+				t.Fatalf("XML parse error in %s: %v", p, tokErr)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk xmlRoot: %v", err)
+	}
+	if xmlCount < 4 {
+		t.Fatalf("expected >=4 XML files under android-host/app/src/main, found %d", xmlCount)
+	}
+
+	// M5 + M6 + L5: AndroidManifest contracts.
+	manifest := readAndroidHostFile(t, filepath.Join("app", "src", "main", "AndroidManifest.xml"))
+	if !strings.Contains(manifest, `android.permission.ACCESS_COARSE_LOCATION`) {
+		t.Fatal("M6: AndroidManifest.xml must declare ACCESS_COARSE_LOCATION")
+	}
+	if !strings.Contains(manifest, "<queries>") || !strings.Contains(manifest, `com.miui.securitycenter`) {
+		t.Fatal("M5: AndroidManifest.xml must declare <queries> OEM packages for Android 11+ visibility")
+	}
+	if strings.Contains(manifest, `LOCKED_BOOT_COMPLETED`) {
+		t.Fatal("L5: BootReceiver without directBootAware must not declare LOCKED_BOOT_COMPLETED")
+	}
+
+	// H2 + L4: AudioBackgroundService catches SecurityException and promotes before capturing=true.
+	audioKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "AudioBackgroundService.kt"))
+	if !strings.Contains(audioKt, "catch (e: SecurityException)") {
+		t.Fatal("H2: AudioBackgroundService must catch SecurityException in promoteForeground")
+	}
+	promIdx := strings.Index(audioKt, "if (promoteForeground(withMic = true))")
+	capIdx := strings.Index(audioKt, "capturing.set(true)")
+	if promIdx < 0 || capIdx < 0 || capIdx < promIdx {
+		t.Fatal("H2: AudioBackgroundService must set capturing.set(true) only AFTER promoteForeground(withMic = true) succeeds")
+	}
+
+	// H3 + M9: MainActivity forwards onBackPressed -> nsgoView.back() and guards PiP foreground state.
+	mainKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "MainActivity.kt"))
+	if !strings.Contains(mainKt, "override fun onBackPressed()") || !strings.Contains(mainKt, "nsgoView.back()") {
+		t.Fatal("H3: MainActivity must override onBackPressed() and forward to nsgoView.back()")
+	}
+	if !strings.Contains(mainKt, "!isInPictureInPictureMode") {
+		t.Fatal("M9: MainActivity must factor !isInPictureInPictureMode into onActivityForegroundChanged")
+	}
+
+	// H4 + M1: ScreenCaptureManager timeout cleanup + post-capture live foreground re-check.
+	mgrKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "ScreenCaptureManager.kt"))
+	if !strings.Contains(mgrKt, "PENDING_CAPTURE_TIMEOUT_MS") || !strings.Contains(mgrKt, "armPendingTimeoutLocked()") {
+		t.Fatal("H4: ScreenCaptureManager must arm a local timeout to unstick pendingCallback")
+	}
+	if !strings.Contains(mgrKt, "val liveMatch = ScreenCaptureBlacklist.isSensitivePackage(livePkg)") {
+		t.Fatal("M1: ScreenCaptureManager.deliverCaptureSuccess must re-verify live foreground package post-capture")
+	}
+
+	// H5 + M3 + M4: IncomingCallActivity singleTop onNewIntent, answered=1, cancel/error do not launch.
+	callKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "IncomingCallActivity.kt"))
+	if !strings.Contains(callKt, "override fun onNewIntent(") {
+		t.Fatal("M4: IncomingCallActivity must override onNewIntent")
+	}
+	if !strings.Contains(callKt, `appendQueryParameter("answered", "1")`) {
+		t.Fatal("H5: IncomingCallActivity.answerCall must pass answered=1 so Go routes directly to /voice")
+	}
+	if strings.Contains(callKt, "onDismissCancelled() = launch()") || strings.Contains(callKt, "onDismissError() = launch()") {
+		t.Fatal("M3: IncomingCallActivity must not call launch() on keyguard cancel/error")
+	}
+
+	// M4 + L1: AlarmReceiver distinct actions, isolated notificationIdFor, no autoCancel+ongoing mix.
+	alarmKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "AlarmReceiver.kt"))
+	if !strings.Contains(alarmKt, "ACTION_PROACTIVE_CALL") || !strings.Contains(alarmKt, "ACTION_USER_ALARM") || !strings.Contains(alarmKt, "fun notificationIdFor(") {
+		t.Fatal("M4/L1: AlarmReceiver must isolate PendingIntent actions and notification IDs")
+	}
+	if strings.Contains(alarmKt, ".setAutoCancel(true)") {
+		t.Fatal("M4: ongoing incoming-call notification must not mix setAutoCancel(true)")
+	}
+
+	// M5 + L3: OemSettingsHelper explicit ComponentName bypasses canResolve, openAppDetails returns Boolean.
+	oemKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "OemSettingsHelper.kt"))
+	if !strings.Contains(oemKt, "intent.component == null && !canResolve(") || !strings.Contains(oemKt, "private fun openAppDetails(context: Context): Boolean") {
+		t.Fatal("M5: OemSettingsHelper must allow explicit ComponentName starts and return real openAppDetails status")
+	}
+
+	// Item 2 + M1 + M2 + L2 + L6: UsageStatsWatcher multi-tier lookback + UsageStats fallback + KeyguardManager.
+	usageKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "UsageStatsWatcher.kt"))
+	for _, needle := range []string{
+		"object ForegroundPackageResolver",
+		"fun queryForegroundPackageFromUsageStats(",
+		"KeyguardManager",
+		"isKeyguardLocked",
+		"L0_LOOKBACK_WINDOWS_MS",
+		"triggeredThresholdsMinutes",
+		"KEY_ENABLED",
+	} {
+		if !strings.Contains(usageKt, needle) {
+			t.Fatalf("Item2/M1/M2/L2/L6: UsageStatsWatcher.kt missing %q", needle)
+		}
+	}
+
+	// M10: AmadeusApp deferred surface-0 detach grace window & exact Kotlin view.handle count = 33.
+	appKt := readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "AmadeusApp.kt"))
+	if !strings.Contains(appKt, "SURFACE_DETACH_GRACE_MS") || !strings.Contains(appKt, "scheduleDeferredDetachIfIdle()") {
+		t.Fatal("M10: AmadeusApp must defer surface-0 detach across async overlay.state races")
+	}
+
+	// Bridge op count invariants (WebView SupportedBridgeOps = 61, Kotlin view.handle = 33).
+	if got := len(host.SupportedBridgeOps()); got != 61 {
+		t.Fatalf("WebView SupportedBridgeOps count = %d, want 61 (44 baseline + 17 new)", got)
+	}
+	reHandle := regexp.MustCompile(`view\.handle\("([^"]+)"\)`)
+	if got := len(reHandle.FindAllStringSubmatch(appKt, -1)); got != 33 {
+		t.Fatalf("Kotlin AmadeusApp view.handle count = %d, want 33 (16 baseline + 17 new)", got)
 	}
 }

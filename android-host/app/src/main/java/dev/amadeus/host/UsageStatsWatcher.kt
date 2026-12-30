@@ -2,6 +2,7 @@ package dev.amadeus.host
 
 import android.Manifest
 import android.app.AppOpsManager
+import android.app.KeyguardManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
@@ -15,6 +16,88 @@ import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+
+/**
+ * Pure JVM-testable resolver for foreground package determination across
+ * UsageEvents windows, queryUsageStats fallback (by lastTimeUsed), and cached state.
+ */
+object ForegroundPackageResolver {
+    data class EventSample(
+        val packageName: String,
+        val className: String = "",
+        val isForeground: Boolean,
+        val timestampMs: Long,
+    )
+
+    data class UsageStatSample(
+        val packageName: String,
+        val lastTimeUsedMs: Long,
+    )
+
+    fun resolveFromEvents(
+        events: List<EventSample>,
+        ignoredPackages: Set<String>,
+        ignoredClasses: Set<String> = emptySet(),
+    ): String {
+        var latestPkg = ""
+        var latestTs = Long.MIN_VALUE
+        for (ev in events) {
+            if (!ev.isForeground) continue
+            val pkg = ev.packageName.trim()
+            if (pkg.isEmpty() || pkg in ignoredPackages) continue
+            val cls = ev.className.trim()
+            if (cls.isNotEmpty() && cls in ignoredClasses) continue
+            if (ev.timestampMs >= latestTs) {
+                latestPkg = pkg
+                latestTs = ev.timestampMs
+            }
+        }
+        return latestPkg
+    }
+
+    fun resolveFromUsageStats(
+        stats: List<UsageStatSample>,
+        ignoredPackages: Set<String>,
+        minLastTimeUsedMs: Long = 0L,
+    ): String {
+        var latestPkg = ""
+        var latestTs = minLastTimeUsedMs
+        for (st in stats) {
+            val pkg = st.packageName.trim()
+            if (pkg.isEmpty() || pkg in ignoredPackages) continue
+            if (st.lastTimeUsedMs > latestTs) {
+                latestPkg = pkg
+                latestTs = st.lastTimeUsedMs
+            }
+        }
+        return latestPkg
+    }
+
+    /**
+     * Resolves the foreground package with multi-tier fallback:
+     *   1. Fresh UsageEvents across expanding lookback windows (first non-empty wins)
+     *   2. queryUsageStats highest lastTimeUsed (covers >10m / >24h single-activity dwell)
+     *   3. Recently cached foreground package (only when permission & interactive allow it)
+     */
+    fun resolveWithFallbacks(
+        eventWindowResults: Sequence<String>,
+        usageStatsFallback: () -> String,
+        cachedPackage: String,
+        allowCachedFallback: Boolean,
+    ): String {
+        for (candidate in eventWindowResults) {
+            val trimmed = candidate.trim()
+            if (trimmed.isNotEmpty()) return trimmed
+        }
+        val fromStats = usageStatsFallback().trim()
+        if (fromStats.isNotEmpty()) return fromStats
+        if (allowCachedFallback) {
+            val cached = cachedPackage.trim()
+            if (cached.isNotEmpty()) return cached
+        }
+        return ""
+    }
+}
 
 /**
  * Pure state machine tracking continuous short-video watching streaks, grace resets,
@@ -37,6 +120,7 @@ class VideoUsageTracker(
         val todayVideoSeconds: Long,
         val todayPerAppSeconds: Map<String, Long>,
         val triggeredThresholdMinutes: Int?,
+        val triggeredThresholdsMinutes: List<Int> = emptyList(),
         val stateChanged: Boolean,
     )
 
@@ -121,11 +205,9 @@ class VideoUsageTracker(
         }
 
         val normPkg = foregroundPackage?.trim()?.lowercase().orEmpty()
-        val effectivePkg = when {
-            !screenInteractive -> ""
-            normPkg.isNotEmpty() -> normPkg
-            else -> currentPackage
-        }
+        // M2: Do not infinitely inherit stale currentPackage when screen is non-interactive
+        // (locked/off) or foreground package could not be determined by multi-tier lookup.
+        val effectivePkg = if (screenInteractive && normPkg.isNotEmpty()) normPkg else ""
 
         if (effectivePkg != currentPackage) {
             currentPackage = effectivePkg
@@ -141,7 +223,7 @@ class VideoUsageTracker(
         lastTickMs = nowMs
 
         val isVideo = screenInteractive && effectivePkg.isNotEmpty() && effectivePkg in trackedPackages
-        var triggeredThreshold: Int? = null
+        val newlyTriggered = mutableListOf<Int>()
 
         if (isVideo) {
             awaySinceMs = 0L
@@ -152,10 +234,11 @@ class VideoUsageTracker(
                 changed = true
             }
             val continuousMin = (continuousMs / 60_000L).toInt()
+            // L2: Preserve every threshold crossed on this tick in ascending order.
             for (th in thresholdsMin) {
                 if (continuousMin >= th && th !in firedThresholdsInStreak) {
                     firedThresholdsInStreak.add(th)
-                    triggeredThreshold = th
+                    newlyTriggered.add(th)
                 }
             }
         } else {
@@ -184,7 +267,8 @@ class VideoUsageTracker(
             continuousSeconds = continuousMs / 1000L,
             todayVideoSeconds = todayTotalMs / 1000L,
             todayPerAppSeconds = perAppSec,
-            triggeredThresholdMinutes = triggeredThreshold,
+            triggeredThresholdMinutes = newlyTriggered.lastOrNull(),
+            triggeredThresholdsMinutes = newlyTriggered,
             stateChanged = changed,
         )
     }
@@ -221,14 +305,32 @@ class UsageStatsWatcher(
         private const val KEY_DAY = "day_key"
         private const val KEY_TODAY_SEC = "today_video_sec"
         private const val KEY_PER_APP_JSON = "today_per_app_json"
+        private const val KEY_ENABLED = "enabled"
 
         private const val POLL_ACTIVE_MS = 30_000L
         private const val POLL_SELF_FG_MS = 60_000L
         private const val POLL_SCREEN_OFF_MS = 120_000L
 
+        private val L0_LOOKBACK_WINDOWS_MS = longArrayOf(
+            10 * 60 * 1000L,
+            60 * 60 * 1000L,
+            24 * 60 * 60 * 1000L,
+        )
+        private val L1_LOOKBACK_WINDOWS_MS = longArrayOf(
+            120_000L,
+            30 * 60 * 1000L,
+            24 * 60 * 60 * 1000L,
+        )
+
         private val TRANSIENT_SYSTEM_PACKAGES = setOf(
             "com.android.systemui",
             "android",
+        )
+
+        // Exclude our transparent MediaProjection consent trampoline Activity so it never
+        // masks the underlying app during L1 post-capture blacklist verification (M1).
+        private val TRANSIENT_ACTIVITY_CLASSES = setOf(
+            ScreenCapturePermissionActivity::class.java.name,
         )
 
         fun hasUsageStatsPermission(context: Context): Boolean {
@@ -267,8 +369,7 @@ class UsageStatsWatcher(
             val begin = maxOf(0L, end - lookbackMs)
             val events = runCatching { usm.queryEvents(begin, end) }.getOrNull() ?: return ""
             val ev = UsageEvents.Event()
-            var latestPkg = ""
-            var latestTs = 0L
+            val samples = ArrayList<ForegroundPackageResolver.EventSample>()
             while (events.hasNextEvent()) {
                 events.getNextEvent(ev)
                 val isForegroundEvent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -277,15 +378,50 @@ class UsageStatsWatcher(
                     @Suppress("DEPRECATION")
                     ev.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND
                 }
-                if (isForegroundEvent && !ev.packageName.isNullOrBlank() && ev.timeStamp >= latestTs) {
-                    val pkg = ev.packageName.trim()
-                    if (pkg !in TRANSIENT_SYSTEM_PACKAGES) {
-                        latestPkg = pkg
-                        latestTs = ev.timeStamp
-                    }
+                if (isForegroundEvent && !ev.packageName.isNullOrBlank()) {
+                    samples.add(
+                        ForegroundPackageResolver.EventSample(
+                            packageName = ev.packageName.trim(),
+                            className = ev.className?.trim().orEmpty(),
+                            isForeground = true,
+                            timestampMs = ev.timeStamp,
+                        ),
+                    )
                 }
             }
-            return latestPkg
+            return ForegroundPackageResolver.resolveFromEvents(
+                events = samples,
+                ignoredPackages = TRANSIENT_SYSTEM_PACKAGES,
+                ignoredClasses = TRANSIENT_ACTIVITY_CLASSES,
+            )
+        }
+
+        /**
+         * Fallback probe using UsageStatsManager.queryUsageStats() ordered by highest
+         * lastTimeUsed. Handles long (>10m / >24h) continuous dwell in a single Activity
+         * when UsageEvents no longer contains a recent ACTIVITY_RESUMED event.
+         */
+        fun queryForegroundPackageFromUsageStats(
+            context: Context,
+            lookbackMs: Long = 24 * 60 * 60 * 1000L,
+        ): String {
+            if (!hasUsageStatsPermission(context)) return ""
+            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+                ?: return ""
+            val end = System.currentTimeMillis()
+            val begin = maxOf(0L, end - lookbackMs)
+            val stats = runCatching {
+                usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, begin, end)
+            }.getOrNull() ?: return ""
+            val samples = stats.mapNotNull { st ->
+                val pkg = st?.packageName?.trim().orEmpty()
+                if (pkg.isEmpty()) null else ForegroundPackageResolver.UsageStatSample(pkg, st.lastTimeUsed)
+            }
+            return ForegroundPackageResolver.resolveFromUsageStats(
+                stats = samples,
+                ignoredPackages = TRANSIENT_SYSTEM_PACKAGES,
+                minLastTimeUsedMs = 0L,
+            )
         }
     }
 
@@ -296,7 +432,7 @@ class UsageStatsWatcher(
     private var pollRunnable: Runnable? = null
 
     @Volatile
-    private var enabled: Boolean = true
+    private var enabled: Boolean = false
 
     @Volatile
     private var running: Boolean = false
@@ -311,7 +447,7 @@ class UsageStatsWatcher(
     private var onThresholdListener: ((Map<String, Any>) -> Unit)? = null
 
     init {
-        loadPersistedToday()
+        loadPersistedState()
     }
 
     fun setListeners(
@@ -329,6 +465,7 @@ class UsageStatsWatcher(
     ): Map<String, Any> {
         synchronized(lock) {
             this.enabled = enabled
+            persistEnabled(enabled)
             tracker.updateConfig(packages, thresholds)
             if (!enabled) {
                 destroyLoopLocked()
@@ -363,8 +500,9 @@ class UsageStatsWatcher(
     }
 
     /**
-     * Returns the most recent foreground package (preferring a fresh UsageEvents
-     * query so L1 sensitive-app blacklist checks are always up to date).
+     * Returns the most recent foreground package (preferring expanding UsageEvents
+     * windows, falling back to queryUsageStats by lastTimeUsed, and finally cached
+     * state so long single-app stays >10min never return empty).
      * Never returns stale cached packages when UsageStats permission is not granted.
      */
     fun currentForegroundPackage(): String {
@@ -372,24 +510,28 @@ class UsageStatsWatcher(
             lastObservedForegroundPkg = ""
             return ""
         }
-        val lookbacks = longArrayOf(120_000L, 30 * 60 * 1000L, 24 * 60 * 60 * 1000L)
-        for (windowMs in lookbacks) {
-            val fresh = queryForegroundPackageNow(appContext, lookbackMs = windowMs)
-            if (fresh.isNotEmpty()) {
-                lastObservedForegroundPkg = fresh
-                return fresh
-            }
+        val cached = lastObservedForegroundPkg.ifEmpty {
+            synchronized(lock) { tracker.currentPackageName() }
         }
-        val cached = lastObservedForegroundPkg
-        if (cached.isNotEmpty()) return cached
-        return synchronized(lock) { tracker.currentPackageName() }
+        val resolved = ForegroundPackageResolver.resolveWithFallbacks(
+            eventWindowResults = L1_LOOKBACK_WINDOWS_MS.asSequence().map { windowMs ->
+                queryForegroundPackageNow(appContext, lookbackMs = windowMs)
+            },
+            usageStatsFallback = { queryForegroundPackageFromUsageStats(appContext) },
+            cachedPackage = cached,
+            allowCachedFallback = true,
+        )
+        if (resolved.isNotEmpty()) {
+            lastObservedForegroundPkg = resolved
+        }
+        return resolved
     }
 
-    fun statusMap(): Map<String, Any> {
+    fun statusMap(sampleNow: Boolean = true): Map<String, Any> {
         val granted = hasUsageStatsPermission(appContext)
         // Opportunistically sample when granted so status queries reflect the latest app.
-        if (granted && enabled) {
-            val fresh = queryForegroundPackageNow(appContext, lookbackMs = 180_000L)
+        if (sampleNow && granted && enabled) {
+            val fresh = currentForegroundPackage()
             if (fresh.isNotEmpty()) {
                 lastObservedForegroundPkg = fresh
             }
@@ -443,18 +585,32 @@ class UsageStatsWatcher(
 
     private fun pollOnce(): Long {
         if (!enabled || !hasUsageStatsPermission(appContext)) {
+            lastObservedForegroundPkg = ""
             synchronized(lock) { destroyLoopLocked() }
             return POLL_SCREEN_OFF_MS
         }
 
         val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val interactive = pm?.isInteractive ?: true
+        val km = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        // M2: Treat locked keyguard (lit lock screen) as non-interactive so watch time never inflates.
+        val interactive = (pm?.isInteractive ?: true) && !(km?.isKeyguardLocked ?: false)
 
         val fgPkg = if (interactive) {
-            queryForegroundPackageNow(appContext, lookbackMs = 10 * 60 * 1000L).also {
+            val cached = lastObservedForegroundPkg.ifEmpty {
+                synchronized(lock) { tracker.currentPackageName() }
+            }
+            ForegroundPackageResolver.resolveWithFallbacks(
+                eventWindowResults = L0_LOOKBACK_WINDOWS_MS.asSequence().map { windowMs ->
+                    queryForegroundPackageNow(appContext, lookbackMs = windowMs)
+                },
+                usageStatsFallback = { queryForegroundPackageFromUsageStats(appContext) },
+                cachedPackage = cached,
+                allowCachedFallback = true,
+            ).also {
                 if (it.isNotEmpty()) lastObservedForegroundPkg = it
             }
         } else {
+            lastObservedForegroundPkg = ""
             ""
         }
 
@@ -472,12 +628,12 @@ class UsageStatsWatcher(
 
         if (result.stateChanged) {
             persistToday(dayKey, result.todayVideoSeconds, result.todayPerAppSeconds)
-            val payload = statusMap()
+            val payload = statusMap(sampleNow = false)
             onUpdateListener?.invoke(payload)
         }
 
-        result.triggeredThresholdMinutes?.let { thMin ->
-            val event = statusMap().toMutableMap()
+        for (thMin in result.triggeredThresholdsMinutes) {
+            val event = statusMap(sampleNow = false).toMutableMap()
             event["thresholdMinutes"] = thMin
             event["packageName"] = result.currentPackage
             event["appName"] = result.currentAppName
@@ -493,8 +649,10 @@ class UsageStatsWatcher(
         }
     }
 
-    private fun loadPersistedToday() {
+    private fun loadPersistedState() {
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        // L6: Persist enabled preference (defaults to false until Go SyncConfig explicitly enables).
+        enabled = prefs.getBoolean(KEY_ENABLED, false)
         val savedDay = prefs.getString(KEY_DAY, "").orEmpty()
         val today = LocalDate.now().toString()
         if (savedDay != today) return
@@ -515,6 +673,13 @@ class UsageStatsWatcher(
         synchronized(lock) {
             tracker.restoreToday(today, totalSec, perApp)
         }
+    }
+
+    private fun persistEnabled(value: Boolean) {
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_ENABLED, value)
+            .apply()
     }
 
     private fun persistToday(dayKey: String, totalSec: Long, perApp: Map<String, Long>) {

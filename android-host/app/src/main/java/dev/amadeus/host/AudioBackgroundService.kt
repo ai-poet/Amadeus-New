@@ -65,19 +65,31 @@ class AudioBackgroundService : Service() {
         }
 
         fun startStandby(context: Context) {
-            markExpectedRunning(context, true)
             val intent = Intent(context, AudioBackgroundService::class.java).apply {
                 action = ACTION_START_STANDBY
             }
-            ContextCompat.startForegroundService(context, intent)
+            try {
+                ContextCompat.startForegroundService(context, intent)
+                markExpectedRunning(context, true)
+            } catch (e: Exception) {
+                markExpectedRunning(context, false)
+                errorListener?.invoke("无法启动后台语音保活服务：${e.message}")
+                throw e
+            }
         }
 
         fun activateCapture(context: Context) {
-            markExpectedRunning(context, true)
             val intent = Intent(context, AudioBackgroundService::class.java).apply {
                 action = ACTION_ACTIVATE_CAPTURE
             }
-            ContextCompat.startForegroundService(context, intent)
+            try {
+                ContextCompat.startForegroundService(context, intent)
+                markExpectedRunning(context, true)
+            } catch (e: Exception) {
+                markExpectedRunning(context, false)
+                errorListener?.invoke("无法启动后台录音前台服务：${e.message}")
+                throw e
+            }
         }
 
         fun deactivateCapture(context: Context) {
@@ -147,22 +159,51 @@ class AudioBackgroundService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_ACTIVATE_CAPTURE -> {
-                running.set(true)
-                capturing.set(true)
-                promoteForeground(withMic = true)
-                startCaptureLoop()
+                // H2: Only mark capturing=true and start AudioRecord after microphone FGS promotion succeeds.
+                if (promoteForeground(withMic = true)) {
+                    running.set(true)
+                    capturing.set(true)
+                    startCaptureLoop()
+                } else {
+                    stopCaptureLoop()
+                    capturing.set(false)
+                    // Gracefully degrade to mediaPlayback standby FGS if allowed; otherwise stop cleanly.
+                    if (promoteForeground(withMic = false)) {
+                        running.set(true)
+                    } else {
+                        running.set(false)
+                        markExpectedRunning(applicationContext, false)
+                        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
+                }
             }
             ACTION_DEACTIVATE_CAPTURE -> {
                 stopCaptureLoop()
-                running.set(true)
                 capturing.set(false)
-                promoteForeground(withMic = false)
+                if (promoteForeground(withMic = false)) {
+                    running.set(true)
+                } else {
+                    running.set(false)
+                    markExpectedRunning(applicationContext, false)
+                    runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
             }
             else -> {
                 stopCaptureLoop()
-                running.set(true)
                 capturing.set(false)
-                promoteForeground(withMic = false)
+                if (promoteForeground(withMic = false)) {
+                    running.set(true)
+                } else {
+                    running.set(false)
+                    markExpectedRunning(applicationContext, false)
+                    runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
             }
         }
         return START_STICKY
@@ -257,7 +298,7 @@ class AudioBackgroundService : Service() {
         captureThread = null
     }
 
-    private fun promoteForeground(withMic: Boolean) {
+    private fun promoteForeground(withMic: Boolean): Boolean {
         val text = if (withMic) "实时语音通话进行中（锁屏保活）" else "Amadeus 待机连接保持中"
         val notif = buildNotification(text)
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -270,7 +311,26 @@ class AudioBackgroundService : Service() {
         } else {
             0
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notif, type)
+        return try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notif, type)
+            true
+        } catch (e: SecurityException) {
+            if (withMic) {
+                capturing.set(false)
+                errorListener?.invoke("后台麦克风前台服务受系统限制，已降级待机：${e.message}")
+            } else {
+                errorListener?.invoke("后台语音前台服务受系统限制：${e.message}")
+            }
+            false
+        } catch (e: Exception) {
+            if (withMic) {
+                capturing.set(false)
+                errorListener?.invoke("提升后台录音前台服务失败：${e.message}")
+            } else {
+                errorListener?.invoke("启动后台语音前台服务失败：${e.message}")
+            }
+            false
+        }
     }
 
     private fun buildNotification(content: String): Notification {

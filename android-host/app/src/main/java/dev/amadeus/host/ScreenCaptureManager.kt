@@ -3,7 +3,10 @@ package dev.amadeus.host
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.ContextCompat
+import java.lang.ref.WeakReference
 import java.time.Instant
 
 /**
@@ -24,7 +27,10 @@ object ScreenCaptureManager {
         val sessionTtlSec: Int = 0,
     )
 
+    private const val PENDING_CAPTURE_TIMEOUT_MS = 40_000L
+
     private val lock = Any()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private var appContext: Context? = null
     private var foregroundPkgProvider: (() -> String)? = null
@@ -35,6 +41,8 @@ object ScreenCaptureManager {
     private var pendingRequest: CaptureRequest? = null
     private var pendingForegroundPkg: String = ""
     private var pendingForegroundApp: String = ""
+    private var pendingTimeoutRunnable: Runnable? = null
+    private var activeConsentActivity: WeakReference<ScreenCapturePermissionActivity>? = null
 
     // Last capture metadata (RAM only; no image data is ever stored here).
     @Volatile private var lastCapturedAt: String = ""
@@ -55,6 +63,40 @@ object ScreenCaptureManager {
             usagePermProvider = usagePermissionProvider
             sessionEndedListener = onSessionEnded
         }
+    }
+
+    internal fun registerConsentActivity(activity: ScreenCapturePermissionActivity) {
+        synchronized(lock) {
+            activeConsentActivity = WeakReference(activity)
+        }
+    }
+
+    internal fun unregisterConsentActivity(activity: ScreenCapturePermissionActivity) {
+        synchronized(lock) {
+            if (activeConsentActivity?.get() === activity) {
+                activeConsentActivity = null
+            }
+        }
+    }
+
+    private fun armPendingTimeoutLocked() {
+        cancelPendingTimeoutLocked()
+        val r = Runnable {
+            val consentAct = synchronized(lock) {
+                val act = activeConsentActivity?.get()
+                activeConsentActivity = null
+                act
+            }
+            consentAct?.finishFromTimeout()
+            deliverCaptureError("timeout", "等待屏幕共享授权超时，请重试")
+        }
+        pendingTimeoutRunnable = r
+        mainHandler.postDelayed(r, PENDING_CAPTURE_TIMEOUT_MS)
+    }
+
+    private fun cancelPendingTimeoutLocked() {
+        pendingTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingTimeoutRunnable = null
     }
 
     fun captureOnce(
@@ -135,6 +177,7 @@ object ScreenCaptureManager {
             pendingRequest = request
             pendingForegroundPkg = fgPkg
             pendingForegroundApp = fgName
+            armPendingTimeoutLocked()
         }
 
         // 2. If an active short session already holds a valid MediaProjection, reuse it directly.
@@ -199,14 +242,53 @@ object ScreenCaptureManager {
         capturedAt: String,
         sessionActive: Boolean,
         sessionExpiresAtMs: Long,
-    ) {
-        val cb: ((Map<String, Any>) -> Unit)?
-        val fgPkg: String
-        val fgApp: String
+    ): Boolean {
+        val ctx: Context?
+        val permProvider: (() -> Boolean)?
+        val pkgProvider: (() -> String)?
         synchronized(lock) {
+            ctx = appContext
+            permProvider = usagePermProvider
+            pkgProvider = foregroundPkgProvider
+        }
+
+        // M1: Post-capture live foreground re-check defeats authorization-window TOCTOU
+        // (e.g., user switched to WeChat/Alipay/banking while consent dialog was open).
+        val hasUsagePerm = if (ctx != null) {
+            runCatching {
+                permProvider?.invoke() ?: UsageStatsWatcher.hasUsageStatsPermission(ctx)
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (!hasUsagePerm) {
+            val msg = "使用情况访问权限已关闭，为保护隐私已丢弃本次画面"
+            deliverCaptureError("usage_permission_required", msg)
+            return false
+        }
+
+        val livePkg = runCatching { pkgProvider?.invoke().orEmpty().trim() }.getOrDefault("")
+        if (livePkg.isEmpty()) {
+            val msg = "抓帧后无法确认当前前台应用，为保护隐私已丢弃本次画面"
+            deliverBlockedSensitive(msg, "", "unknown_foreground", "未知前台应用")
+            return false
+        }
+        val liveMatch = ScreenCaptureBlacklist.isSensitivePackage(livePkg)
+        if (liveMatch.blocked) {
+            deliverBlockedSensitive(
+                message = liveMatch.userMessage,
+                blockedPackage = liveMatch.packageName,
+                category = liveMatch.category,
+                label = liveMatch.label,
+            )
+            return false
+        }
+
+        val liveApp = ScreenCaptureBlacklist.videoDisplayName(livePkg)
+        val cb: ((Map<String, Any>) -> Unit)?
+        synchronized(lock) {
+            cancelPendingTimeoutLocked()
             cb = pendingCallback
-            fgPkg = pendingForegroundPkg
-            fgApp = pendingForegroundApp
             pendingCallback = null
             pendingRequest = null
             pendingForegroundPkg = ""
@@ -215,8 +297,8 @@ object ScreenCaptureManager {
         lastCapturedAt = capturedAt
         lastErrorCode = ""
         lastErrorMessage = ""
-        lastPackage = fgPkg
-        lastAppName = fgApp
+        lastPackage = livePkg
+        lastAppName = liveApp
 
         cb?.invoke(
             mapOf(
@@ -228,10 +310,40 @@ object ScreenCaptureManager {
                 "bytes" to bytes,
                 "capturedAt" to capturedAt,
                 "display" to "android-main",
-                "foregroundPackage" to fgPkg,
-                "foregroundAppName" to fgApp,
+                "foregroundPackage" to livePkg,
+                "foregroundAppName" to liveApp,
                 "sessionActive" to sessionActive,
                 "sessionExpiresAt" to formatEpochMs(sessionExpiresAtMs),
+            ),
+        )
+        return true
+    }
+
+    private fun deliverBlockedSensitive(
+        message: String,
+        blockedPackage: String,
+        category: String,
+        label: String,
+    ) {
+        val cb: ((Map<String, Any>) -> Unit)?
+        synchronized(lock) {
+            cancelPendingTimeoutLocked()
+            cb = pendingCallback
+            pendingCallback = null
+            pendingRequest = null
+            pendingForegroundPkg = ""
+            pendingForegroundApp = ""
+        }
+        recordFailure("blocked_sensitive", message, blockedPackage, label)
+        cb?.invoke(
+            mapOf(
+                "ok" to false,
+                "code" to "blocked_sensitive",
+                "message" to message,
+                "blockedPackage" to blockedPackage,
+                "category" to category,
+                "label" to label,
+                "sessionActive" to ScreenProjectionService.isSessionActive(),
             ),
         )
     }
@@ -241,6 +353,7 @@ object ScreenCaptureManager {
         val fgPkg: String
         val fgApp: String
         synchronized(lock) {
+            cancelPendingTimeoutLocked()
             cb = pendingCallback
             fgPkg = pendingForegroundPkg
             fgApp = pendingForegroundApp
@@ -260,13 +373,18 @@ object ScreenCaptureManager {
 
     fun stopSession(context: Context): Map<String, Any> {
         val staleCb: ((Map<String, Any>) -> Unit)?
+        val consentAct: ScreenCapturePermissionActivity?
         synchronized(lock) {
+            cancelPendingTimeoutLocked()
             staleCb = pendingCallback
+            consentAct = activeConsentActivity?.get()
+            activeConsentActivity = null
             pendingCallback = null
             pendingRequest = null
             pendingForegroundPkg = ""
             pendingForegroundApp = ""
         }
+        consentAct?.finishFromTimeout()
         ScreenProjectionService.requestStop(context)
         staleCb?.invoke(errorPayload("cancelled", "投屏会话已手动停止"))
         return statusMap()

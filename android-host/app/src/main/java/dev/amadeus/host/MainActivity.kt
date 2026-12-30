@@ -50,12 +50,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        amadeusApp.onActivityForegroundChanged(true)
+        amadeusApp.onActivityForegroundChanged(!isInPictureInPictureMode)
     }
 
     override fun onResume() {
         super.onResume()
-        amadeusApp.onActivityForegroundChanged(true)
+        amadeusApp.onActivityForegroundChanged(!isInPictureInPictureMode)
         amadeusApp.onActivityResumed()
         syncCallPipParamsOnly()
         window?.decorView?.post { syncCallPipParamsOnly() }
@@ -64,6 +64,13 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         amadeusApp.onActivityForegroundChanged(false)
         super.onStop()
+    }
+
+    @Deprecated("Forwarded to NsgoView per NSGo embedding contract for API 28-32")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (::nsgoView.isInitialized && nsgoView.back()) return
+        super.onBackPressed()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -124,6 +131,7 @@ class MainActivity : AppCompatActivity() {
         newConfig: Configuration,
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        amadeusApp.onActivityForegroundChanged(!isInPictureInPictureMode)
         if (::nsgoView.isInitialized) {
             nsgoView.onPictureInPictureModeChanged(isInPictureInPictureMode)
             nsgoView.send("pip.modeChanged", mapOf("active" to isInPictureInPictureMode))
@@ -202,15 +210,17 @@ class MainActivity : AppCompatActivity() {
             val source = intent.getStringExtra(IncomingCallActivity.EXTRA_SOURCE).orEmpty()
             val alarmId = intent.getStringExtra(IncomingCallActivity.EXTRA_ALARM_ID).orEmpty()
             val message = intent.getStringExtra(IncomingCallActivity.EXTRA_MESSAGE).orEmpty()
-            val deepLink = Uri.Builder()
+            val answered = intent.getBooleanExtra(IncomingCallActivity.EXTRA_ANSWERED, false)
+            val builder = Uri.Builder()
                 .scheme("amadeus")
                 .authority("call")
                 .appendQueryParameter("source", source)
                 .appendQueryParameter("alarmId", alarmId)
                 .appendQueryParameter("message", message)
-                .build()
-                .toString()
-            nsgoView.openLink(deepLink)
+            if (answered) {
+                builder.appendQueryParameter("answered", "1")
+            }
+            nsgoView.openLink(builder.build().toString())
         }
     }
 }

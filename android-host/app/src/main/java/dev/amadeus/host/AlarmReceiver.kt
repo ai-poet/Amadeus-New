@@ -38,6 +38,21 @@ object AlarmScheduler {
     const val PROACTIVE_ALARM_ID = "amadeus:callme"
     const val EXTRA_PROACTIVE = "amadeus_proactive"
     const val CHANNEL_CALL = "amadeus_incoming_call"
+    const val ACTION_USER_ALARM = "dev.amadeus.host.ACTION_USER_ALARM"
+    const val ACTION_PROACTIVE_CALL = "dev.amadeus.host.ACTION_PROACTIVE_CALL"
+    const val ACTION_INCOMING_CALL_UI = "dev.amadeus.host.ACTION_INCOMING_CALL_UI"
+
+    /**
+     * Isolates user alarm notifications from the proactive incoming call notification
+     * (41001) so concurrent alerts neither overwrite nor cancel each other (M4).
+     */
+    fun notificationIdFor(alarmId: String): Int {
+        val clean = alarmId.trim()
+        if (clean.isEmpty() || clean == PROACTIVE_ALARM_ID) {
+            return IncomingCallActivity.NOTIFICATION_ID
+        }
+        return 41100 + (clean.hashCode() and 0x7fff)
+    }
 
     fun capabilitiesMap(context: Context): Map<String, Boolean> {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -93,8 +108,15 @@ object AlarmScheduler {
                 Intent(context, MainActivity::class.java),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, showIntent), pi)
+            try {
+                am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, showIntent), pi)
+            } catch (_: SecurityException) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            }
         } else {
+            // Android 12+ requires SCHEDULE_EXACT_ALARM for both setAlarmClock and
+            // setExactAndAllowWhileIdle; when withheld, setAndAllowWhileIdle is the only
+            // safe non-throwing fallback (Doze may defer delivery by several minutes; M11).
             am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
         }
     }
@@ -104,7 +126,7 @@ object AlarmScheduler {
         val pi = PendingIntent.getBroadcast(
             context,
             requestCode(alarmId),
-            Intent(context, AlarmReceiver::class.java),
+            userAlarmBaseIntent(context, alarmId),
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
         )
         if (pi != null) {
@@ -142,7 +164,7 @@ object AlarmScheduler {
             .apply()
 
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val intent = Intent(context, AlarmReceiver::class.java).apply {
+        val intent = proactiveBaseIntent(context).apply {
             putExtra(IncomingCallActivity.EXTRA_ALARM_ID, PROACTIVE_ALARM_ID)
             putExtra(IncomingCallActivity.EXTRA_TITLE, cleanTitle)
             putExtra(IncomingCallActivity.EXTRA_MESSAGE, message)
@@ -167,8 +189,14 @@ object AlarmScheduler {
                 Intent(context, MainActivity::class.java),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAtMs, showIntent), pi)
+            try {
+                am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAtMs, showIntent), pi)
+            } catch (_: SecurityException) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+            }
         } else {
+            // Without SCHEDULE_EXACT_ALARM, Android 12+ rejects setExactAndAllowWhileIdle
+            // as well; fall back to setAndAllowWhileIdle (may defer in Doze; UI guides user, M11).
             am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
         }
     }
@@ -178,7 +206,7 @@ object AlarmScheduler {
         val pi = PendingIntent.getBroadcast(
             context,
             PROACTIVE_REQUEST_CODE,
-            Intent(context, AlarmReceiver::class.java),
+            proactiveBaseIntent(context),
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
         )
         if (pi != null) {
@@ -220,12 +248,16 @@ object AlarmScheduler {
         val cleanMessage = message.ifBlank { "喂？方便说两句吗。" }
         val cleanSource = source.ifBlank { "alarm" }
 
+        val notifId = notificationIdFor(alarmId)
         val fullScreenIntent = Intent(context, IncomingCallActivity::class.java).apply {
+            action = ACTION_INCOMING_CALL_UI
+            data = Uri.parse("amadeus-incoming://call/${Uri.encode(alarmId.ifBlank { "default" })}")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             putExtra(IncomingCallActivity.EXTRA_ALARM_ID, alarmId)
             putExtra(IncomingCallActivity.EXTRA_TITLE, cleanTitle)
             putExtra(IncomingCallActivity.EXTRA_MESSAGE, cleanMessage)
             putExtra(IncomingCallActivity.EXTRA_SOURCE, cleanSource)
+            putExtra(IncomingCallActivity.EXTRA_NOTIFICATION_ID, notifId)
         }
         val fullScreenPi = PendingIntent.getActivity(
             context,
@@ -246,14 +278,14 @@ object AlarmScheduler {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setAutoCancel(true)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setFullScreenIntent(fullScreenPi, true)
             .setContentIntent(fullScreenPi)
             .build()
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(IncomingCallActivity.NOTIFICATION_ID, notif)
+        nm.notify(notifId, notif)
     }
 
     fun openExactAlarmSettings(context: Context) {
@@ -299,8 +331,20 @@ object AlarmScheduler {
         nm.createNotificationChannel(ch)
     }
 
+    private fun userAlarmBaseIntent(context: Context, alarmId: String): Intent =
+        Intent(context, AlarmReceiver::class.java).apply {
+            action = ACTION_USER_ALARM
+            data = Uri.parse("amadeus-alarm://user/${Uri.encode(alarmId)}")
+        }
+
+    private fun proactiveBaseIntent(context: Context): Intent =
+        Intent(context, AlarmReceiver::class.java).apply {
+            action = ACTION_PROACTIVE_CALL
+            data = Uri.parse("amadeus-alarm://proactive")
+        }
+
     private fun buildBroadcastPendingIntent(context: Context, alarm: AlarmRecord): PendingIntent {
-        val intent = Intent(context, AlarmReceiver::class.java).apply {
+        val intent = userAlarmBaseIntent(context, alarm.id).apply {
             putExtra(IncomingCallActivity.EXTRA_ALARM_ID, alarm.id)
             putExtra(IncomingCallActivity.EXTRA_MESSAGE, alarm.message)
             putExtra(IncomingCallActivity.EXTRA_SOURCE, "alarm")

@@ -8,6 +8,8 @@ import android.content.Intent
 import android.content.MutableContextWrapper
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.ContextThemeWrapper
 import android.view.ViewGroup
@@ -29,6 +31,15 @@ import java.lang.ref.WeakReference
  *      or overlay tap) cleanly reattaches to the live Go runtime without leaks.
  */
 class AmadeusApp : Application() {
+
+    companion object {
+        // M10: Grace window before detaching surface 0 after MainActivity.onDestroy or
+        // overlay.state(false), eliminating races with in-flight async overlay.state(true).
+        private const val SURFACE_DETACH_GRACE_MS = 1500L
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingDetachRunnable: Runnable? = null
 
     private var engineInstance: NsgoEngine? = null
     private var engineHasRun = false
@@ -66,11 +77,34 @@ class AmadeusApp : Application() {
     }
 
     private fun resetEngineState() {
+        cancelPendingDetach()
         primaryView = null
         primaryContext = null
         primaryAttached = false
         engineInstance = null
         engineHasRun = false
+    }
+
+    private fun shouldKeepSurfaceAttached(): Boolean =
+        overlayActive || AudioBackgroundService.isRunning() || ScreenProjectionService.isSessionActive()
+
+    private fun cancelPendingDetach() {
+        pendingDetachRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingDetachRunnable = null
+    }
+
+    private fun scheduleDeferredDetachIfIdle() {
+        cancelPendingDetach()
+        if (!primaryAttached || currentActivity() != null || shouldKeepSurfaceAttached()) return
+        val r = Runnable {
+            pendingDetachRunnable = null
+            if (primaryAttached && currentActivity() == null && !shouldKeepSurfaceAttached()) {
+                runCatching { primaryView?.detachFromEngine() }
+                primaryAttached = false
+            }
+        }
+        pendingDetachRunnable = r
+        mainHandler.postDelayed(r, SURFACE_DETACH_GRACE_MS)
     }
 
     private fun ensureEngine(): NsgoEngine {
@@ -116,6 +150,7 @@ class AmadeusApp : Application() {
     }
 
     fun attachPrimaryView(activity: MainActivity): NsgoView {
+        cancelPendingDetach()
         activeActivity = WeakReference(activity)
         // Reconcile UsageStats watcher whenever returning to MainActivity (e.g. after granting permission).
         usageWatcher?.reconcile()
@@ -233,10 +268,13 @@ class AmadeusApp : Application() {
             ctxWrapper.baseContext = ContextThemeWrapper(applicationContext, R.style.Theme_AmadeusHost)
         }
 
-        val keepLive = overlayActive || AudioBackgroundService.isRunning() || ScreenProjectionService.isSessionActive()
-        if (!keepLive && primaryAttached) {
-            view.detachFromEngine()
-            primaryAttached = false
+        // M10: Activity reference is already released above; defer engine surface-0 detach
+        // briefly so an in-flight async overlay.state(true) cancels detach instead of
+        // starving newly opened overlay batches.
+        if (shouldKeepSurfaceAttached()) {
+            cancelPendingDetach()
+        } else {
+            scheduleDeferredDetachIfIdle()
         }
     }
 
@@ -272,8 +310,15 @@ class AmadeusApp : Application() {
             val m = data as? Map<*, *>
             val prevActive = overlayActive
             overlayActive = (m?.get("active") as? Boolean) ?: false
-            if (prevActive && !overlayActive && ScreenProjectionService.isSessionActive()) {
-                ScreenCaptureManager.stopSession(applicationContext)
+            if (overlayActive) {
+                cancelPendingDetach()
+            } else {
+                if (prevActive && ScreenProjectionService.isSessionActive()) {
+                    ScreenCaptureManager.stopSession(applicationContext)
+                }
+                // M10: If MainActivity was already destroyed while overlay ran, detach surface 0
+                // cleanly after the grace window once no keep-live service remains.
+                scheduleDeferredDetachIfIdle()
             }
             reply.resolve(mapOf("ok" to true, "active" to overlayActive))
         }
@@ -345,7 +390,9 @@ class AmadeusApp : Application() {
 
         view.handle("overlay.openSettings") { data, reply ->
             val m = data as? Map<*, *>
-            val preferSystem = (m?.get("preferSystem") as? Boolean) ?: false
+            // L3: Default to system ACTION_MANAGE_OVERLAY_PERMISSION so Settings.canDrawOverlays
+            // matches the page directly unless caller explicitly requests OEM-first.
+            val preferSystem = (m?.get("preferSystem") as? Boolean) ?: true
             val opened = OemSettingsHelper.openOverlaySettings(currentActivityOrApp(), preferSystem)
             reply.resolve(
                 mapOf(
