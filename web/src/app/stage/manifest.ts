@@ -8,6 +8,8 @@ import type {
   SkinId,
   SpriteManifest,
   StageContent,
+  WindowTransitionEntry,
+  WindowTransitionKind,
 } from './types';
 
 /**
@@ -166,6 +168,69 @@ export function normalizeGazeConfig(raw: unknown): GazeConfig | undefined {
   return out;
 }
 
+const VALID_WINDOW_TRANSITION_KINDS: ReadonlySet<string> = new Set(['video', 'frames']);
+
+export function normalizeWindowTransitionEntry(raw: unknown): WindowTransitionEntry | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+
+  if (typeof obj.kind !== 'string' || !VALID_WINDOW_TRANSITION_KINDS.has(obj.kind)) {
+    return null;
+  }
+  const kind = obj.kind as WindowTransitionKind;
+
+  if (typeof obj.src !== 'string' || !obj.src.trim()) {
+    return null;
+  }
+  const src = obj.src.trim();
+
+  const durationMs = finiteNumber(obj.durationMs);
+  if (durationMs === undefined || durationMs <= 0) {
+    return null;
+  }
+
+  const entry: WindowTransitionEntry = {
+    kind,
+    src,
+    durationMs,
+  };
+
+  const width = finiteNumber(obj.width);
+  if (width !== undefined && width > 0) entry.width = width;
+
+  const height = finiteNumber(obj.height);
+  if (height !== undefined && height > 0) entry.height = height;
+
+  const fps = finiteNumber(obj.fps);
+  if (fps !== undefined && fps > 0) entry.fps = fps;
+
+  const frames = finiteNumber(obj.frames);
+  if (frames !== undefined && frames > 0) entry.frames = frames;
+
+  if (typeof obj.alpha === 'boolean') entry.alpha = obj.alpha;
+
+  const swapAtMs = finiteNumber(obj.swapAtMs);
+  if (swapAtMs !== undefined && swapAtMs >= 0) {
+    entry.swapAtMs = Math.min(durationMs, swapAtMs);
+  }
+
+  return entry;
+}
+
+export function normalizeWindowTransitions(
+  raw: unknown,
+): Record<string, WindowTransitionEntry> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, WindowTransitionEntry> = {};
+  for (const [rawId, val] of Object.entries(raw as Record<string, unknown>)) {
+    const id = rawId.trim();
+    if (!id) continue;
+    const entry = normalizeWindowTransitionEntry(val);
+    if (entry) out[id] = entry;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 /**
  * 旧素材包（没有 content 字段）的兜底。
  *
@@ -217,6 +282,7 @@ export function normalizeSpriteManifest(raw: unknown, baseUrl?: string): SpriteM
     clips?: unknown;
     transitions?: unknown;
     gaze?: unknown;
+    windowTransitions?: unknown;
   };
 
   const normalizedEmotionMap: Record<string, string[]> = {};
@@ -228,6 +294,7 @@ export function normalizeSpriteManifest(raw: unknown, baseUrl?: string): SpriteM
 
   const clips = normalizeClipsMap(input.clips, input.transitions);
   const gaze = normalizeGazeConfig(input.gaze);
+  const windowTransitions = normalizeWindowTransitions(input.windowTransitions);
 
   return {
     version: input.version ?? 2,
@@ -241,6 +308,7 @@ export function normalizeSpriteManifest(raw: unknown, baseUrl?: string): SpriteM
     backgrounds: input.backgrounds ?? {},
     clips,
     ...(gaze ? { gaze } : {}),
+    ...(windowTransitions ? { windowTransitions } : {}),
     content: input.content ?? LEGACY_CONTENT,
     ...(baseUrl ? { baseUrl } : {}),
   };

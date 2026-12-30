@@ -1,9 +1,19 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { Ref } from 'vue';
 import type { Emotion } from '@/app/services/websocket/types';
-import { loadSpriteManifest, spritesBase, SPRITES_BASE, StageEngine, type ScenePlace, type SceneTime } from '@/app/stage';
+import {
+  loadSpriteManifest,
+  spritesBase,
+  SPRITES_BASE,
+  StageEngine,
+  type ScenePlace,
+  type SceneTime,
+  type WindowTransitionEntry,
+} from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
+import { prefersReducedMotion } from '@/app/stage/singingFx';
 import { useAmSkinStore } from '@/app/stores/skin';
+import { playWindowTransition, registerWindowTransitions } from './useWindowTransition';
 
 /**
  * 舞台引擎的生命周期逻辑（建 canvas、建/销毁引擎、ResizeObserver、stageBus 接入、
@@ -58,6 +68,9 @@ export function useStageEngine(opts: UseStageEngineOptions) {
   let unmounted = false;
   /** 防止并发切皮肤/重载时旧异步流程覆盖新引擎 */
   let mountSeq = 0;
+  /** 当前加载到的 manifest 所含 windowTransitions（优先当前皮肤，回落默认皮肤） */
+  let loadedWindowTransitions: Record<string, WindowTransitionEntry> | undefined;
+  let loadedWindowTransitionsBase = SPRITES_BASE;
 
   // 只依赖 manifest 和 img，不等 Pixi 初始化或立绘纹理加载成功。
   function updateBackground() {
@@ -111,6 +124,14 @@ export function useStageEngine(opts: UseStageEngineOptions) {
       // await 之后组件可能已经卸了或已有更新的重载：这时再建引擎就没人负责销毁，
       // 快速切几次路由 WebGL 上下文就耗尽了（WebView 上限 8~16 个）
       if (unmounted || seq !== mountSeq || !stageEl.value) return;
+
+      const wt = manifest.windowTransitions ?? defaultManifest.windowTransitions;
+      const wtBase = manifest.windowTransitions
+        ? (manifest.baseUrl ?? spritesBase(activeSkin))
+        : (defaultManifest.baseUrl ?? SPRITES_BASE);
+      loadedWindowTransitions = wt;
+      loadedWindowTransitionsBase = wtBase;
+      registerWindowTransitions(wt, wtBase);
 
       const prev = engine;
       if (prev) {
@@ -203,7 +224,23 @@ export function useStageEngine(opts: UseStageEngineOptions) {
   // 关口型同步的瞬间把嘴收回闭合态，而不是停在最后一帧张着
   watch(() => props.lipSync, (on) => { if (!on) engine?.closeMouth(); });
   watch([() => props.emotion, () => props.emotionSeq], ([v]) => { void engine?.applyEmotion(v); });
-  watch([() => props.place, () => props.time], updateBackground);
+  watch(
+    [() => props.place, () => props.time],
+    ([nextPlace], [prevPlace]) => {
+      // 仅地点（desk↔lounge）变化且 manifest 配置了 scene_switch、未开启减少动态效果时播主窗口转场，
+      // 把底图切换延后到 swapAtMs 满闪峰值处；昼夜（time）变化或无转场配置时立即换底图。
+      const sceneSwitch = loadedWindowTransitions?.scene_switch;
+      if (nextPlace !== prevPlace && sceneSwitch && !prefersReducedMotion()) {
+        void playWindowTransition('scene_switch', {
+          entry: sceneSwitch,
+          baseUrl: loadedWindowTransitionsBase,
+          onSwap: updateBackground,
+        });
+        return;
+      }
+      updateBackground();
+    },
+  );
   watch(() => props.autoBlink, (v) => engine?.setAutoBlink(v));
   watch(() => props.breathing, (v) => engine?.setBreathing(v));
   watch(() => props.bottomInset, (v) => engine?.setBottomInset(v));

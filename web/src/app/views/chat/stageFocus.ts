@@ -1,3 +1,4 @@
+import { playWindowTransition } from '@/app/composables/useWindowTransition';
 import { toast } from '@/app/platform/feedback';
 import { isNsgoHost, showDesktopPetBubble } from '@/app/platform/nsgo';
 import { playSfx } from '@/app/services/audio/sfx';
@@ -14,6 +15,7 @@ export const FOCUS_SIT_DOWN_CLIP = 'sit_down';
 export const FOCUS_IDLE_LOOP_CLIP = 'idle_loop';
 export const FOCUS_STRETCH_CLIP = 'stretch';
 export const FOCUS_STAND_UP_CLIP = 'stand_up';
+export const FOCUS_ENTER_TRANSITION = 'focus_enter';
 
 export interface StageFocusVisualEngine {
   playMotion: (action: string) => unknown;
@@ -232,12 +234,20 @@ export function createStageFocusVisualHandler(
     }
   }
 
+  function triggerFocusEnterTransition() {
+    if (disposed || isReducedMotion()) return;
+    void playWindowTransition(FOCUS_ENTER_TRANSITION, { isReducedMotion });
+  }
+
   function handle(ev: FocusTransitionEvent) {
     switch (ev.kind) {
-      case 'focus-start':
+      case 'focus-start': {
+        const enteringFocus = !focusing;
         showSubtitle(ev.quote, 4500);
         startFocusClipSequence();
+        if (enteringFocus) triggerFocusEnterTransition();
         break;
+      }
       case 'focus-complete': {
         focusing = false;
         sitDownPending = false;
@@ -281,10 +291,13 @@ export function createStageFocusVisualHandler(
         }
         break;
       }
-      case 'break-end':
+      case 'break-end': {
+        const enteringFocus = !focusing;
         showSubtitle(ev.quote, 4500);
         startFocusClipSequence('salute');
+        if (enteringFocus) triggerFocusEnterTransition();
         break;
+      }
       case 'stop': {
         focusing = false;
         sitDownPending = false;

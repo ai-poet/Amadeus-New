@@ -7,7 +7,12 @@ import {
   resolveExpressionName,
 } from './closedEyes';
 import { FadeLayer } from './FadeLayer';
-import { normalizeClipsMap, normalizeGazeConfig, toExpressionList } from './manifest';
+import {
+  normalizeClipsMap,
+  normalizeGazeConfig,
+  normalizeWindowTransitions,
+  toExpressionList,
+} from './manifest';
 import { mouthOffsetFor } from './mouthOffsets';
 import { prefersReducedMotion } from './singingFx';
 import {
@@ -23,6 +28,7 @@ import {
   type ScenePlace,
   type SceneTime,
   type SpriteManifest,
+  type WindowTransitionEntry,
 } from './types';
 
 export { closedEyesEnabled } from './closedEyes';
@@ -369,6 +375,7 @@ export class StageEngine {
   private bottomInset = 0;
   private clipsMap: Record<string, ClipEntry>;
   private gazeConfig: GazeConfig | null;
+  private windowTransitionsMap: Record<string, WindowTransitionEntry>;
   private activeClip: ActiveClipState | null = null;
   private pendingClip: { seq: number; toExpression: string | null; emotion: string | null } | null = null;
   private clipCooldownUntil = new Map<string, number>();
@@ -471,6 +478,7 @@ export class StageEngine {
     this.emotionClipsEnabled = opts.emotionClipsEnabled ?? true;
     this.clipsMap = normalizeClipsMap(opts.manifest.clips, opts.manifest.transitions);
     this.gazeConfig = normalizeGazeConfig(opts.manifest.gaze) ?? null;
+    this.windowTransitionsMap = normalizeWindowTransitions(opts.manifest.windowTransitions) ?? {};
     this.gazeContainer.visible = false;
     this.gazeContainer.addChild(this.gazeSprite);
     this.clipContainer.visible = false;
@@ -512,6 +520,15 @@ export class StageEngine {
 
   getGazeConfig(): GazeConfig | null {
     return this.gazeConfig ? { ...this.gazeConfig } : null;
+  }
+
+  getWindowTransitions(): Record<string, WindowTransitionEntry> {
+    return { ...this.windowTransitionsMap };
+  }
+
+  getWindowTransition(id: string): WindowTransitionEntry | null {
+    const key = id.trim();
+    return key ? (this.windowTransitionsMap[key] ?? null) : null;
   }
 
   isEmotionClipsEnabled(): boolean {

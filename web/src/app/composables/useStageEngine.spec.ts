@@ -1,7 +1,12 @@
 import { nextTick, reactive, ref } from 'vue';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Emotion } from '@/app/services/websocket/types';
+import { loadSpriteManifest, type ScenePlace, type SceneTime } from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
+import {
+  resetWindowTransitionForTests,
+  windowTransitionState,
+} from './useWindowTransition';
 
 // 测试环境是 node（没有 jsdom）：组件生命周期钩子抓回调手动触发，
 // manifest/skin/引擎都是替身，只验证 useStageEngine 自己的接线与不变量。
@@ -92,6 +97,8 @@ const documentCreateElement = vi.fn();
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetWindowTransitionForTests();
+  vi.mocked(loadSpriteManifest).mockResolvedValue({ baseUrl: '/sprites' } as never);
   h.engines.length = 0;
   Object.keys(h.hooks).forEach((k) => delete h.hooks[k]);
   const root = new FakeNode();
@@ -107,13 +114,19 @@ beforeEach(() => {
   h.holder.skin = reactive({ effectiveSkin: 'default', skinVersion: 1, waitInFlight: async () => {} });
 });
 
+afterEach(() => {
+  resetWindowTransitionForTests();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
 function makeProps(patch: Partial<Record<string, unknown>> = {}) {
   return reactive({
     level: 0,
     emotion: 'neutral' as Emotion,
     emotionSeq: 0,
-    place: 'lounge' as const,
-    time: 'night' as const,
+    place: 'lounge' as ScenePlace,
+    time: 'night' as SceneTime,
     autoBlink: true,
     breathing: true,
     lipSync: true,
@@ -187,5 +200,94 @@ describe('useStageEngine', () => {
     h.holder.skin.skinVersion = 3;
     await flush();
     expect(h.engines).toHaveLength(1);
+  });
+
+  it('manifest 有 scene_switch 时：切 place 走主窗口转场并延后到 swapAtMs 换底图，切 time 立即换底图不播转场', async () => {
+    vi.useFakeTimers();
+    vi.mocked(loadSpriteManifest).mockResolvedValue({
+      baseUrl: '/sprites',
+      windowTransitions: {
+        scene_switch: {
+          kind: 'video',
+          src: 'transition/scene_switch.webm',
+          width: 1280,
+          height: 720,
+          fps: 24,
+          durationMs: 1000,
+          frames: 24,
+          alpha: true,
+          swapAtMs: 550,
+        },
+      },
+    } as never);
+
+    const { useStageEngine } = await import('./useStageEngine');
+    const props = makeProps({ place: 'lounge', time: 'night' });
+    useStageEngine({
+      stageEl: ref(host.root as unknown as HTMLElement),
+      bgEl: ref(host.img as unknown as HTMLImageElement),
+      props,
+    });
+
+    await h.hooks.mounted();
+    h.engines[0].setScene.mockClear();
+
+    // 1. 仅切换 time（昼夜）：立即换底图，不触发 scene_switch
+    props.time = 'noon';
+    await nextTick();
+    expect(windowTransitionState.activeId).toBeNull();
+    expect(h.engines[0].setScene).toHaveBeenCalledTimes(1);
+    expect(h.engines[0].setScene).toHaveBeenCalledWith('lounge', 'noon', host.img);
+
+    // 2. 切换 place（lounge → desk）：激活 scene_switch，不立即换底图
+    h.engines[0].setScene.mockClear();
+    props.place = 'desk';
+    await nextTick();
+    expect(windowTransitionState.activeId).toBe('scene_switch');
+    expect(windowTransitionState.srcUrl).toBe('/sprites/transition/scene_switch.webm');
+    expect(h.engines[0].setScene).not.toHaveBeenCalled();
+
+    // 未到 550ms 仍不换底图
+    vi.advanceTimersByTime(549);
+    expect(h.engines[0].setScene).not.toHaveBeenCalled();
+
+    // 满 550ms 在满闪处换底图
+    vi.advanceTimersByTime(1);
+    expect(h.engines[0].setScene).toHaveBeenCalledTimes(1);
+    expect(h.engines[0].setScene).toHaveBeenCalledWith('desk', 'noon', host.img);
+    expect(windowTransitionState.activeId).toBe('scene_switch');
+
+    // 满 1000ms 清理 overlay
+    vi.advanceTimersByTime(450);
+    expect(windowTransitionState.activeId).toBeNull();
+
+    // 3. prefers-reduced-motion 下切 place 不播 overlay，立即换底图
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    h.engines[0].setScene.mockClear();
+    props.place = 'lounge';
+    await nextTick();
+    expect(windowTransitionState.activeId).toBeNull();
+    expect(h.engines[0].setScene).toHaveBeenCalledTimes(1);
+    expect(h.engines[0].setScene).toHaveBeenCalledWith('lounge', 'noon', host.img);
+  });
+
+  it('manifest 无 windowTransitions 时切 place 立即换底图、不触发 overlay，与原行为一致', async () => {
+    vi.useFakeTimers();
+    const { useStageEngine } = await import('./useStageEngine');
+    const props = makeProps({ place: 'lounge', time: 'night' });
+    useStageEngine({
+      stageEl: ref(host.root as unknown as HTMLElement),
+      bgEl: ref(host.img as unknown as HTMLImageElement),
+      props,
+    });
+
+    await h.hooks.mounted();
+    h.engines[0].setScene.mockClear();
+
+    props.place = 'desk';
+    await nextTick();
+    expect(windowTransitionState.activeId).toBeNull();
+    expect(h.engines[0].setScene).toHaveBeenCalledTimes(1);
+    expect(h.engines[0].setScene).toHaveBeenCalledWith('desk', 'night', host.img);
   });
 });

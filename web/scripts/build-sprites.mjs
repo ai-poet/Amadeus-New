@@ -17,6 +17,7 @@ export const MIN_CLIP_FRAMES = 8;
 export const MAX_CLIP_BYTES = Math.floor(0.8 * 1024 * 1024);
 
 const VALID_CLIP_KINDS = new Set(['frames', 'morph']);
+const VALID_WINDOW_TRANSITION_KINDS = new Set(['video', 'frames']);
 const GAZE_DIRECTIONS = ['left', 'center', 'right', 'up', 'down'];
 
 /**
@@ -215,14 +216,75 @@ function checkGaze(skinDir, manifestPackWidth, gaze, errors) {
   return count;
 }
 
+function checkWindowTransitions(skinDir, windowTransitions, errors) {
+  if (windowTransitions === undefined || windowTransitions === null) return 0;
+  if (typeof windowTransitions !== 'object' || Array.isArray(windowTransitions)) {
+    errors.push('windowTransitions 必须是对象');
+    return 0;
+  }
+
+  let count = 0;
+  for (const [id, entry] of Object.entries(windowTransitions)) {
+    count += 1;
+    const prefix = `windowTransitions.${id}`;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      errors.push(`${prefix}: 条目必须是对象`);
+      continue;
+    }
+
+    if (typeof entry.kind !== 'string' || !VALID_WINDOW_TRANSITION_KINDS.has(entry.kind)) {
+      errors.push(`${prefix}: kind 无效（${String(entry.kind)}），应为 "video" 或 "frames"`);
+    }
+
+    if (
+      typeof entry.durationMs !== 'number' ||
+      !Number.isFinite(entry.durationMs) ||
+      entry.durationMs <= 0
+    ) {
+      errors.push(`${prefix}: durationMs 必须是正数（当前: ${String(entry.durationMs)}）`);
+    }
+
+    if (entry.swapAtMs !== undefined) {
+      if (
+        typeof entry.swapAtMs !== 'number' ||
+        !Number.isFinite(entry.swapAtMs) ||
+        entry.swapAtMs < 0 ||
+        (typeof entry.durationMs === 'number' &&
+          Number.isFinite(entry.durationMs) &&
+          entry.durationMs > 0 &&
+          entry.swapAtMs > entry.durationMs)
+      ) {
+        errors.push(
+          `${prefix}: swapAtMs 必须在 [0, durationMs] 范围内（当前: ${String(entry.swapAtMs)}）`,
+        );
+      }
+    }
+
+    const fullPath = resolveSafeRelative(skinDir, entry.src);
+    if (!fullPath) {
+      errors.push(`${prefix}.src: 非法相对路径 "${String(entry.src)}"`);
+      continue;
+    }
+    if (!existsSync(fullPath)) {
+      errors.push(`${prefix}.src: 文件不存在 (${entry.src})`);
+      continue;
+    }
+    const st = statSync(fullPath);
+    if (!st.isFile() || st.size === 0) {
+      errors.push(`${prefix}.src: 文件为空或不是普通文件 (${entry.src})`);
+    }
+  }
+  return count;
+}
+
 /**
- * 校验单个皮肤 manifest.json 及其引用的立绘、背景、clips（含兼容 transitions）与 gaze 文件。
+ * 校验单个皮肤 manifest.json 及其引用的立绘、背景、clips（含兼容 transitions）、gaze 与 windowTransitions 文件。
  */
 export function checkManifestFile(manifestPath) {
   const resolvedManifest = path.resolve(manifestPath);
   const skinDir = path.dirname(resolvedManifest);
   const errors = [];
-  const stats = { expressions: 0, backgrounds: 0, clips: 0, gaze: 0 };
+  const stats = { expressions: 0, backgrounds: 0, clips: 0, gaze: 0, windowTransitions: 0 };
 
   if (!existsSync(resolvedManifest)) {
     return {
@@ -310,6 +372,9 @@ export function checkManifestFile(manifestPath) {
   // 4. 校验 gaze 引用（缺省直接通过）
   stats.gaze = checkGaze(skinDir, manifestPackWidth, manifest.gaze, errors);
 
+  // 5. 校验 windowTransitions 引用（缺省直接通过）
+  stats.windowTransitions = checkWindowTransitions(skinDir, manifest.windowTransitions, errors);
+
   return {
     ok: errors.length === 0,
     manifestPath: resolvedManifest,
@@ -359,10 +424,11 @@ function main() {
       [
         '用法: node web/scripts/build-sprites.mjs --check [--root <spritesDir>] [--manifest <path>]',
         '',
-        '校验 manifest.json 中引用的立绘、背景、clips（含兼容 transitions）与 gaze 素材：',
+        '校验 manifest.json 中引用的立绘、背景、clips（含兼容 transitions）、gaze 与 windowTransitions 素材：',
         `  - clips 帧文件全部存在、帧数 >= ${MIN_CLIP_FRAMES}、单条总体积 <= 0.8MB、帧宽与 packWidth 一致`,
         '  - gaze.left/center/right/up/down 引用文件存在',
-        '  - 无 clips / gaze 时直接通过',
+        '  - windowTransitions.<id>.src 引用文件存在且 kind/durationMs 合法',
+        '  - 无 clips / gaze / windowTransitions 时直接通过',
       ].join('\n'),
     );
     process.exit(opts.help ? 0 : 1);
@@ -385,7 +451,7 @@ function main() {
     const label = path.relative(process.cwd(), res.manifestPath) || res.manifestPath;
     if (res.ok) {
       console.log(
-        `[OK] ${label} (expressions=${res.stats.expressions}, backgrounds=${res.stats.backgrounds}, clips=${res.stats.clips}, gaze=${res.stats.gaze})`,
+        `[OK] ${label} (expressions=${res.stats.expressions}, backgrounds=${res.stats.backgrounds}, clips=${res.stats.clips}, gaze=${res.stats.gaze}, windowTransitions=${res.stats.windowTransitions})`,
       );
     } else {
       hasFailure = true;

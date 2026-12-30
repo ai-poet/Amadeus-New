@@ -38,6 +38,7 @@ describe('舞台场景入口与画布同步', () => {
     expect(canvas).toContain('<img ref="bgEl"');
     expect(engine).toContain('setScene(props.place, props.time, bgEl.value)');
     expect(engine).toMatch(/updateBackground\(\);\s*await eng.mount/);
-    expect(engine).toContain('watch([() => props.place, () => props.time], updateBackground)');
+    expect(engine).toContain('[() => props.place, () => props.time]');
+    expect(engine).toContain("playWindowTransition('scene_switch'");
   });
 });

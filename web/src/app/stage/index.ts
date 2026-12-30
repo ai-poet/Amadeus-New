@@ -29,6 +29,8 @@ export {
   normalizeClipsMap,
   normalizeGazeConfig,
   normalizeSpriteManifest,
+  normalizeWindowTransitionEntry,
+  normalizeWindowTransitions,
   spritesBase,
   SPRITES_BASE,
   CHRISTMAS_SPRITES_BASE,
@@ -61,4 +63,6 @@ export {
   type SceneTime,
   type SkinId,
   type SpriteManifest,
+  type WindowTransitionEntry,
+  type WindowTransitionKind,
 } from './types';

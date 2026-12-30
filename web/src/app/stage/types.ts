@@ -58,6 +58,25 @@ export interface GazeConfig {
   packWidth?: number;
 }
 
+export type WindowTransitionKind = 'video' | 'frames';
+
+/** 主窗口全屏转场配置（批次 D：如 scene_switch / focus_enter） */
+export interface WindowTransitionEntry {
+  kind: WindowTransitionKind;
+  /** 相对素材包根路径的资源路径（如 "transition/scene_switch.webm"） */
+  src: string;
+  width?: number;
+  height?: number;
+  fps?: number;
+  /** 转场完整时长（ms），必须为正数 */
+  durationMs: number;
+  frames?: number;
+  /** 是否带 alpha 透明通道（VP9+alpha WebM） */
+  alpha?: boolean;
+  /** 建议切底图/切状态的时刻（ms）；缺省按 durationMs * 0.55 */
+  swapAtMs?: number;
+}
+
 /** scripts/build-sprites.mjs 产出的运行时清单 */
 export interface SpriteManifest {
   version: number;
@@ -75,6 +94,8 @@ export interface SpriteManifest {
   transitions?: Record<string, ClipEntry>;
   /** 视线切换整图配置（无素材时缺省） */
   gaze?: GazeConfig;
+  /** 主窗口全屏转场配置（无素材时缺省） */
+  windowTransitions?: Record<string, WindowTransitionEntry>;
   /** 布局校准，由打包器实测写入。旧素材包没有，loadSpriteManifest 会补兜底 */
   content: StageContent;
   /** 实际加载到的素材包根路径（由 loadSpriteManifest 填充；圣诞包 404 回落时为 default 路径） */

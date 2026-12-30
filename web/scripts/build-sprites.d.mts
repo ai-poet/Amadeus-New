@@ -16,6 +16,7 @@ export interface SpriteCheckResult {
     backgrounds: number;
     clips: number;
     gaze: number;
+    windowTransitions: number;
   };
 }
 

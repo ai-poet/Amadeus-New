@@ -1989,5 +1989,28 @@
   "up": "gaze/up.webp",
   "down": "gaze/down.webp",
   "packWidth": 768
+ },
+ "windowTransitions": {
+  "scene_switch": {
+   "kind": "video",
+   "src": "transition/scene_switch.webm",
+   "width": 1280,
+   "height": 720,
+   "fps": 24,
+   "durationMs": 1000,
+   "frames": 24,
+   "alpha": true,
+   "swapAtMs": 550
+  },
+  "focus_enter": {
+   "kind": "video",
+   "src": "transition/focus_enter.webm",
+   "width": 1280,
+   "height": 720,
+   "fps": 24,
+   "durationMs": 833,
+   "frames": 20,
+   "alpha": true
+  }
  }
 }
