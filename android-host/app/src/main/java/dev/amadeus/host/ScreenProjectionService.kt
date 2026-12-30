@@ -1,0 +1,567 @@
+package dev.amadeus.host
+
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.Image
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.util.Base64
+import android.util.DisplayMetrics
+import android.view.WindowManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import java.io.ByteArrayOutputStream
+import java.time.Instant
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Android 14/15 compliant FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION service for
+ * on-demand single-frame screen capture (L1「看看这条」).
+ *
+ * Strict lifecycle ordering:
+ *   1. User grants MediaProjection consent via ScreenCapturePermissionActivity.
+ *   2. Service calls ServiceCompat.startForeground(..., FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+ *      BEFORE invoking MediaProjectionManager.getMediaProjection().
+ *   3. MediaProjection.Callback is registered BEFORE createVirtualDisplay() (Android 14+).
+ *   4. In single-shot mode (default), VirtualDisplay + ImageReader + MediaProjection + this
+ *      service are stopped and destroyed immediately after delivering the single frame so
+ *      the status bar cast/recording indicator vanishes right away.
+ *   5. In optional short-session mode, the session auto-expires after sessionTtlSec or stops
+ *      immediately via the notification "立即停止" action / bridge stopSession call.
+ */
+class ScreenProjectionService : Service() {
+
+    companion object {
+        private const val CHANNEL_ID = "amadeus_screen_projection"
+        private const val NOTIFICATION_ID = 41009
+
+        const val ACTION_START_AND_CAPTURE = "dev.amadeus.host.ACTION_SCREEN_START_CAPTURE"
+        const val ACTION_CAPTURE_REUSE = "dev.amadeus.host.ACTION_SCREEN_CAPTURE_REUSE"
+        const val ACTION_STOP = "dev.amadeus.host.ACTION_SCREEN_STOP"
+
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
+        const val EXTRA_MAX_WIDTH = "max_width"
+        const val EXTRA_JPEG_QUALITY = "jpeg_quality"
+        const val EXTRA_KEEP_SESSION = "keep_session"
+        const val EXTRA_SESSION_TTL_SEC = "session_ttl_sec"
+
+        private const val MAX_JPEG_BYTES = 190 * 1024
+        private const val CAPTURE_SETTLE_DELAY_MS = 220L
+        private const val CAPTURE_FRAME_TIMEOUT_MS = 3500L
+
+        @Volatile
+        private var instance: ScreenProjectionService? = null
+
+        fun isSessionActive(): Boolean = instance?.hasActiveProjection() == true
+
+        fun sessionExpiresAtMs(): Long = instance?.sessionExpiresAtMs ?: 0L
+
+        fun requestStop(context: Context) {
+            val inst = instance
+            if (inst != null) {
+                inst.teardownAndStop("stopped")
+                return
+            }
+            val intent = Intent(context, ScreenProjectionService::class.java).apply {
+                action = ACTION_STOP
+            }
+            runCatching { context.stopService(intent) }
+        }
+    }
+
+    private var workerThread: HandlerThread? = null
+    private var workerHandler: Handler? = null
+
+    private var mediaProjection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private var captureWidth: Int = 0
+    private var captureHeight: Int = 0
+    private var captureDpi: Int = DisplayMetrics.DENSITY_DEFAULT
+
+    private val captureInFlight = AtomicBoolean(false)
+    private var ttlRunnable: Runnable? = null
+
+    @Volatile
+    private var sessionExpiresAtMs: Long = 0L
+
+    private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onStop() {
+            teardownAndStop("system_stopped")
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+        val ht = HandlerThread("amadeus-screen-capture")
+        ht.start()
+        workerThread = ht
+        workerHandler = Handler(ht.looper)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureChannel()
+        when (intent?.action) {
+            ACTION_STOP -> {
+                teardownAndStop("user_stopped")
+                return START_NOT_STICKY
+            }
+            ACTION_CAPTURE_REUSE -> {
+                val maxWidth = intent.getIntExtra(EXTRA_MAX_WIDTH, 1280).coerceIn(160, 7680)
+                val quality = intent.getIntExtra(EXTRA_JPEG_QUALITY, 70).coerceIn(1, 100)
+                val keepSession = intent.getBooleanExtra(EXTRA_KEEP_SESSION, false)
+                val ttlSec = intent.getIntExtra(EXTRA_SESSION_TTL_SEC, 0).coerceIn(0, 600)
+                if (!hasActiveProjection()) {
+                    ScreenCaptureManager.deliverCaptureError(
+                        code = "interrupted",
+                        message = "投屏会话已失效，请重新授权后再试",
+                    )
+                    teardownAndStop("expired")
+                    return START_NOT_STICKY
+                }
+                scheduleCapture(maxWidth, quality, keepSession, ttlSec, settleDelayMs = 60L, forceRedraw = true)
+            }
+            ACTION_START_AND_CAPTURE -> {
+                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+                val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA)
+                }
+                val maxWidth = intent.getIntExtra(EXTRA_MAX_WIDTH, 1280).coerceIn(160, 7680)
+                val quality = intent.getIntExtra(EXTRA_JPEG_QUALITY, 70).coerceIn(1, 100)
+                val keepSession = intent.getBooleanExtra(EXTRA_KEEP_SESSION, false)
+                val ttlSec = intent.getIntExtra(EXTRA_SESSION_TTL_SEC, 0).coerceIn(0, 600)
+
+                if (resultCode != Activity.RESULT_OK || resultData == null) {
+                    ScreenCaptureManager.deliverCaptureError("cancelled", "已取消屏幕共享授权")
+                    teardownAndStop("cancelled")
+                    return START_NOT_STICKY
+                }
+
+                // 1) Promote to FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION BEFORE getMediaProjection().
+                try {
+                    promoteForeground(keepSession && ttlSec > 0)
+                } catch (e: Exception) {
+                    ScreenCaptureManager.deliverCaptureError(
+                        code = "denied",
+                        message = "无法启动屏幕查看前台服务：${e.message}",
+                    )
+                    teardownAndStop("fgs_failed")
+                    return START_NOT_STICKY
+                }
+
+                // 2) Obtain MediaProjection and register callback BEFORE createVirtualDisplay().
+                val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                val mp = runCatching { mpm?.getMediaProjection(resultCode, resultData) }.getOrNull()
+                if (mp == null) {
+                    ScreenCaptureManager.deliverCaptureError(
+                        code = "denied",
+                        message = "获取屏幕捕获会话失败，请重新授权",
+                    )
+                    teardownAndStop("projection_null")
+                    return START_NOT_STICKY
+                }
+
+                releaseProjectionOnly()
+                mediaProjection = mp
+                mp.registerCallback(projectionCallback, workerHandler)
+
+                if (!setupVirtualDisplay(maxWidth)) {
+                    ScreenCaptureManager.deliverCaptureError(
+                        code = "internal",
+                        message = "创建虚拟显示画面失败",
+                    )
+                    teardownAndStop("vd_failed")
+                    return START_NOT_STICKY
+                }
+
+                // Brief settle delay lets the system consent dialog animate away before grabbing frame 1.
+                scheduleCapture(maxWidth, quality, keepSession, ttlSec, settleDelayMs = CAPTURE_SETTLE_DELAY_MS, forceRedraw = false)
+            }
+            else -> {
+                teardownAndStop("unknown_action")
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        releaseProjectionOnly()
+        workerThread?.quitSafely()
+        workerThread = null
+        workerHandler = null
+        if (instance === this) {
+            instance = null
+        }
+        super.onDestroy()
+    }
+
+    private fun hasActiveProjection(): Boolean =
+        mediaProjection != null && virtualDisplay != null && imageReader != null
+
+    private fun promoteForeground(isShortSession: Boolean) {
+        val text = if (isShortSession) {
+            "短时看屏会话进行中 · 点通知按钮可随时停止"
+        } else {
+            "正在按需截取单帧画面（完成后立即停止）"
+        }
+        val notif = buildNotification(text)
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notif, fgsType)
+    }
+
+    private fun buildNotification(content: String): Notification {
+        val openPi = PendingIntent.getActivity(
+            this,
+            1,
+            Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stopPi = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, ScreenProjectionService::class.java).apply {
+                action = ACTION_STOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setContentTitle("Amadeus · 看看这条")
+            .setContentText(content)
+            .setOngoing(true)
+            .setSilent(true)
+            .setContentIntent(openPi)
+            .addAction(0, "立即停止", stopPi)
+            .build()
+    }
+
+    private fun ensureChannel() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val ch = NotificationChannel(
+            CHANNEL_ID,
+            "Amadeus 屏幕查看",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "仅在用户点击「看看这条」时短暂开启，用完即自动销毁"
+        }
+        nm.createNotificationChannel(ch)
+    }
+
+    private fun setupVirtualDisplay(maxWidth: Int): Boolean {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return false
+        val rawW: Int
+        val rawH: Int
+        val dpi: Int
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = wm.maximumWindowMetrics.bounds
+            rawW = bounds.width()
+            rawH = bounds.height()
+            dpi = resources.displayMetrics.densityDpi
+        } else {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            rawW = dm.widthPixels
+            rawH = dm.heightPixels
+            dpi = dm.densityDpi
+        }
+        if (rawW <= 0 || rawH <= 0) return false
+
+        val scale = if (rawW > maxWidth) maxWidth.toFloat() / rawW.toFloat() else 1f
+        val targetW = maxOf(160, (rawW * scale).toInt() and 1.inv())
+        val targetH = maxOf(160, (rawH * scale).toInt() and 1.inv())
+        captureWidth = targetW
+        captureHeight = targetH
+        captureDpi = dpi.coerceAtLeast(DisplayMetrics.DENSITY_LOW)
+
+        val reader = ImageReader.newInstance(targetW, targetH, PixelFormat.RGBA_8888, 2)
+        val vd = runCatching {
+            mediaProjection?.createVirtualDisplay(
+                "amadeus-screen-once",
+                targetW,
+                targetH,
+                captureDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface,
+                null,
+                workerHandler,
+            )
+        }.getOrNull() ?: run {
+            reader.close()
+            return false
+        }
+        imageReader = reader
+        virtualDisplay = vd
+        return true
+    }
+
+    private fun scheduleCapture(
+        maxWidth: Int,
+        jpegQuality: Int,
+        keepSession: Boolean,
+        ttlSec: Int,
+        settleDelayMs: Long,
+        forceRedraw: Boolean,
+    ) {
+        val h = workerHandler ?: run {
+            ScreenCaptureManager.deliverCaptureError("internal", "截屏工作线程未就绪")
+            teardownAndStop("no_handler")
+            return
+        }
+        if (!captureInFlight.compareAndSet(false, true)) {
+            ScreenCaptureManager.deliverCaptureError("internal", "上一次截屏尚未完成，请稍候")
+            return
+        }
+
+        h.postDelayed({
+            val reader = imageReader
+            val vd = virtualDisplay
+            if (reader == null || vd == null) {
+                captureInFlight.set(false)
+                ScreenCaptureManager.deliverCaptureError("interrupted", "投屏会话已结束")
+                teardownAndStop("missing_reader")
+                return@postDelayed
+            }
+
+            // Drain any stale frame queued from earlier playback.
+            while (true) {
+                val stale = runCatching { reader.acquireLatestImage() }.getOrNull() ?: break
+                stale.close()
+            }
+
+            if (forceRedraw) {
+                // Re-attaching the same surface nudges SurfaceFlinger to composite a fresh frame
+                // even when the underlying video/page is paused.
+                runCatching {
+                    vd.surface = null
+                    vd.surface = reader.surface
+                }
+            }
+
+            val settled = AtomicBoolean(false)
+            val timeoutTask = Runnable {
+                if (settled.compareAndSet(false, true)) {
+                    reader.setOnImageAvailableListener(null, null)
+                    captureInFlight.set(false)
+                    ScreenCaptureManager.deliverCaptureError("timeout", "等待屏幕画面超时，请重试")
+                    if (!keepSession || ttlSec <= 0) {
+                        teardownAndStop("timeout")
+                    }
+                }
+            }
+            h.postDelayed(timeoutTask, CAPTURE_FRAME_TIMEOUT_MS)
+
+            reader.setOnImageAvailableListener({ r ->
+                val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
+                if (!settled.compareAndSet(false, true)) {
+                    img.close()
+                    return@setOnImageAvailableListener
+                }
+                h.removeCallbacks(timeoutTask)
+                r.setOnImageAvailableListener(null, null)
+                try {
+                    processImageAndRespond(img, maxWidth, jpegQuality, keepSession, ttlSec)
+                } finally {
+                    img.close()
+                    captureInFlight.set(false)
+                }
+            }, h)
+        }, settleDelayMs)
+    }
+
+    private fun processImageAndRespond(
+        img: Image,
+        maxWidth: Int,
+        jpegQuality: Int,
+        keepSession: Boolean,
+        ttlSec: Int,
+    ) {
+        val bitmap = imageToBitmap(img)
+        if (bitmap == null) {
+            ScreenCaptureManager.deliverCaptureError("internal", "屏幕帧解码失败")
+            if (!keepSession || ttlSec <= 0) teardownAndStop("decode_failed")
+            return
+        }
+
+        try {
+            val w = bitmap.width
+            val h = bitmap.height
+            val pixels = IntArray(w * h)
+            bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+            if (ScreenCaptureBlacklist.isLikelyBlackScreen(pixels, w, h)) {
+                ScreenCaptureManager.deliverCaptureError(
+                    code = "black_screen",
+                    message = "当前画面受版权或隐私保护（黑屏），我看不到内容哦",
+                )
+                if (!keepSession || ttlSec <= 0) teardownAndStop("black_screen")
+                return
+            }
+
+            val encoded = encodeBitmapUnderLimit(bitmap, maxWidth, jpegQuality, MAX_JPEG_BYTES)
+            if (encoded == null) {
+                ScreenCaptureManager.deliverCaptureError("internal", "截屏压缩失败")
+                if (!keepSession || ttlSec <= 0) teardownAndStop("encode_failed")
+                return
+            }
+
+            val activeAfter = keepSession && ttlSec > 0
+            if (activeAfter) {
+                armSessionTtl(ttlSec)
+            } else {
+                sessionExpiresAtMs = 0L
+            }
+
+            val b64 = Base64.encodeToString(encoded.bytes, Base64.NO_WRAP)
+            ScreenCaptureManager.deliverCaptureSuccess(
+                imageBase64 = b64,
+                width = encoded.width,
+                height = encoded.height,
+                bytes = encoded.bytes.size,
+                capturedAt = Instant.now().toString(),
+                sessionActive = activeAfter,
+                sessionExpiresAtMs = sessionExpiresAtMs,
+            )
+
+            // Default single-shot mode: release everything immediately so the status bar
+            // recording indicator disappears right away.
+            if (!activeAfter) {
+                teardownAndStop("single_shot_done")
+            }
+        } finally {
+            if (!bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+        }
+    }
+
+    private fun imageToBitmap(image: Image): Bitmap? {
+        val plane = image.planes.firstOrNull() ?: return null
+        val buffer = plane.buffer ?: return null
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+        val w = image.width
+        val h = image.height
+        if (w <= 0 || h <= 0 || pixelStride <= 0) return null
+        val rowPadding = maxOf(0, rowStride - pixelStride * w)
+        val paddedW = w + rowPadding / pixelStride
+        val padded = Bitmap.createBitmap(paddedW, h, Bitmap.Config.ARGB_8888)
+        buffer.rewind()
+        padded.copyPixelsFromBuffer(buffer)
+        if (paddedW <= w) {
+            return padded
+        }
+        val cropped = Bitmap.createBitmap(padded, 0, 0, w, h)
+        padded.recycle()
+        return cropped
+    }
+
+    private data class EncodedJpeg(val bytes: ByteArray, val width: Int, val height: Int)
+
+    private fun encodeBitmapUnderLimit(
+        src: Bitmap,
+        maxWidth: Int,
+        initialQuality: Int,
+        maxBytes: Int,
+    ): EncodedJpeg? {
+        val qualities = buildList {
+            val start = initialQuality.coerceIn(15, 95)
+            add(start)
+            for (q in intArrayOf(75, 65, 55, 45, 35, 25, 15)) {
+                if (q < start) add(q)
+            }
+        }
+        var scale = if (src.width > maxWidth) maxWidth.toFloat() / src.width.toFloat() else 1f
+        for (attempt in 0 until 8) {
+            val dw = maxOf(64, (src.width * scale).toInt())
+            val dh = maxOf(64, (src.height * scale).toInt())
+            val target = if (dw == src.width && dh == src.height) {
+                src
+            } else {
+                Bitmap.createScaledBitmap(src, dw, dh, true)
+            }
+            try {
+                for (q in qualities) {
+                    val out = ByteArrayOutputStream()
+                    if (target.compress(Bitmap.CompressFormat.JPEG, q, out) && out.size() <= maxBytes) {
+                        return EncodedJpeg(out.toByteArray(), dw, dh)
+                    }
+                }
+            } finally {
+                if (target !== src && !target.isRecycled) {
+                    target.recycle()
+                }
+            }
+            if (dw <= 128 && dh <= 128) break
+            scale *= 0.75f
+        }
+        return null
+    }
+
+    private fun armSessionTtl(ttlSec: Int) {
+        val h = workerHandler ?: return
+        ttlRunnable?.let { h.removeCallbacks(it) }
+        val expiresAt = System.currentTimeMillis() + ttlSec * 1000L
+        sessionExpiresAtMs = expiresAt
+        val r = Runnable {
+            teardownAndStop("ttl_expired")
+        }
+        ttlRunnable = r
+        h.postDelayed(r, ttlSec * 1000L)
+    }
+
+    private fun releaseProjectionOnly() {
+        val h = workerHandler
+        ttlRunnable?.let { h?.removeCallbacks(it) }
+        ttlRunnable = null
+        sessionExpiresAtMs = 0L
+
+        runCatching { imageReader?.setOnImageAvailableListener(null, null) }
+        runCatching { virtualDisplay?.release() }
+        virtualDisplay = null
+        runCatching { imageReader?.close() }
+        imageReader = null
+        val mp = mediaProjection
+        mediaProjection = null
+        if (mp != null) {
+            runCatching { mp.unregisterCallback(projectionCallback) }
+            runCatching { mp.stop() }
+        }
+    }
+
+    private fun teardownAndStop(reason: String) {
+        releaseProjectionOnly()
+        captureInFlight.set(false)
+        ScreenCaptureManager.onSessionEnded(reason)
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        stopSelf()
+    }
+}

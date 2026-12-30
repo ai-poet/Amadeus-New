@@ -47,6 +47,11 @@ class MainActivity : AppCompatActivity() {
         handleIncomingIntent(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        amadeusApp.onActivityResumed()
+    }
+
     @Deprecated("Forwarded to NsgoView per NSGo embedding contract")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)

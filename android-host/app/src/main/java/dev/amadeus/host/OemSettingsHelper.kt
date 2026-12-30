@@ -92,6 +92,28 @@ object OemSettingsHelper {
         return true
     }
 
+    /**
+     * Opens Android's Usage Access settings page (PACKAGE_USAGE_STATS) for L0
+     * short-video duration awareness. Tries package-targeted intent first (API 29+),
+     * then falls back to the general Usage Access list and app details.
+     */
+    fun openUsageAccessSettings(context: Context): Boolean {
+        val pkgIntent = Intent(
+            Settings.ACTION_USAGE_ACCESS_SETTINGS,
+            Uri.parse("package:${context.packageName}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (tryStart(context, pkgIntent)) {
+            return true
+        }
+        val listIntent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (tryStart(context, listIntent)) {
+            return true
+        }
+        openAppDetails(context)
+        return true
+    }
+
     private fun autostartIntents(context: Context, vendor: String): List<Intent> {
         val pkg = context.packageName
         return when (vendor) {

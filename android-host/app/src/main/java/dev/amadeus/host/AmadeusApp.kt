@@ -37,6 +37,7 @@ class AmadeusApp : Application() {
     private var primaryAttached = false
 
     private var activeActivity: WeakReference<MainActivity>? = null
+    private var usageWatcher: UsageStatsWatcher? = null
 
     @Volatile
     var overlayActive: Boolean = false
@@ -92,8 +93,26 @@ class AmadeusApp : Application() {
     /**
      * Attaches (or reattaches) the singleton primary NsgoView to [activity] on the UI thread.
      */
+    fun ensureUsageWatcher(): UsageStatsWatcher {
+        val existing = usageWatcher
+        if (existing != null) return existing
+        val created = UsageStatsWatcher(
+            appContext = applicationContext,
+            isOverlayActive = { overlayActive },
+            isSelfForeground = { currentActivity() != null },
+        )
+        usageWatcher = created
+        return created
+    }
+
+    fun onActivityResumed() {
+        usageWatcher?.reconcile()
+    }
+
     fun attachPrimaryView(activity: MainActivity): NsgoView {
         activeActivity = WeakReference(activity)
+        // Reconcile UsageStats watcher whenever returning to MainActivity (e.g. after granting permission).
+        usageWatcher?.reconcile()
 
         val existingEngine = engineInstance
         if (existingEngine != null) {
@@ -148,6 +167,23 @@ class AmadeusApp : Application() {
             )
         }
         registerBridgeHandlers(view)
+        val watcher = ensureUsageWatcher()
+        watcher.setListeners(
+            onUpdate = { payload ->
+                view.send("usageStats.update", payload)
+            },
+            onThreshold = { payload ->
+                view.send("usageStats.threshold", payload)
+            },
+        )
+        watcher.reconcile()
+        ScreenCaptureManager.init(
+            context = applicationContext,
+            foregroundPackageProvider = { watcher.currentForegroundPackage() },
+            onSessionEnded = { reason ->
+                view.send("screen.sessionEnded", mapOf("reason" to reason))
+            },
+        )
         AudioBackgroundService.setListeners(
             onPcm = { dataB64, samples ->
                 view.send("audioBg.pcmFrame", mapOf("data" to dataB64, "samples" to samples))
@@ -189,7 +225,7 @@ class AmadeusApp : Application() {
             ctxWrapper.baseContext = ContextThemeWrapper(applicationContext, R.style.Theme_AmadeusHost)
         }
 
-        val keepLive = overlayActive || AudioBackgroundService.isRunning()
+        val keepLive = overlayActive || AudioBackgroundService.isRunning() || ScreenProjectionService.isSessionActive()
         if (!keepLive && primaryAttached) {
             view.detachFromEngine()
             primaryAttached = false
@@ -226,8 +262,66 @@ class AmadeusApp : Application() {
         // Floating overlay keep-alive & permission helpers
         view.handle("overlay.state") { data, reply ->
             val m = data as? Map<*, *>
+            val prevActive = overlayActive
             overlayActive = (m?.get("active") as? Boolean) ?: false
+            if (prevActive && !overlayActive && ScreenProjectionService.isSessionActive()) {
+                ScreenCaptureManager.stopSession(applicationContext)
+            }
             reply.resolve(mapOf("ok" to true, "active" to overlayActive))
+        }
+
+        // L0 UsageStats short-video duration awareness (no screenshots, no content reading)
+        view.handle("usageStats.status") { _, reply ->
+            val watcher = ensureUsageWatcher()
+            reply.resolve(watcher.statusMap())
+        }
+
+        view.handle("usageStats.configure") { data, reply ->
+            val m = data as? Map<*, *>
+            val enabled = (m?.get("enabled") as? Boolean) ?: true
+            val thresholds = (m?.get("thresholds") as? List<*>)
+                ?.mapNotNull { (it as? Number)?.toInt() }
+            val packages = (m?.get("packages") as? List<*>)
+                ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            val watcher = ensureUsageWatcher()
+            reply.resolve(watcher.configure(enabled = enabled, thresholds = thresholds, packages = packages))
+        }
+
+        view.handle("usageStats.openSettings") { _, reply ->
+            val opened = OemSettingsHelper.openUsageAccessSettings(currentActivityOrApp())
+            reply.resolve(
+                mapOf(
+                    "opened" to opened,
+                    "granted" to UsageStatsWatcher.hasUsageStatsPermission(applicationContext),
+                ),
+            )
+        }
+
+        // L1 On-demand single-frame screen capture (MediaProjection, no AccessibilityService)
+        view.handle("screen.capture") { data, reply ->
+            val m = data as? Map<*, *>
+            val maxWidth = (m?.get("maxWidth") as? Number)?.toInt() ?: 1280
+            val jpegQuality = (m?.get("jpegQuality") as? Number)?.toInt() ?: 70
+            val keepSession = (m?.get("keepSession") as? Boolean) ?: false
+            val sessionTtlSec = (m?.get("sessionTtlSec") as? Number)?.toInt() ?: 0
+            ScreenCaptureManager.captureOnce(
+                ScreenCaptureManager.CaptureRequest(
+                    maxWidth = maxWidth.coerceIn(160, 7680),
+                    jpegQuality = jpegQuality.coerceIn(1, 100),
+                    keepSession = keepSession,
+                    sessionTtlSec = sessionTtlSec.coerceIn(0, 600),
+                ),
+            ) { result ->
+                reply.resolve(result)
+            }
+        }
+
+        view.handle("screen.status") { _, reply ->
+            reply.resolve(ScreenCaptureManager.statusMap())
+        }
+
+        view.handle("screen.stopSession") { _, reply ->
+            reply.resolve(ScreenCaptureManager.stopSession(applicationContext))
         }
 
         view.handle("overlay.permission") { _, reply ->
