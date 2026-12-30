@@ -33,6 +33,8 @@ export interface AppPrefs {
   selfTalk: boolean;
   /** S;G 彩蛋命中时播放本地红莉栖原声（静音/免打扰时段自动跳过） */
   easterEggAudio: boolean;
+  /** Android 实时通话切后台时自动进入系统画中画（PiP）小窗 */
+  callPip: boolean;
   /** 仅兼容旧版舞台引导的存档，当前界面不再使用 */
   listenHintSeen: boolean;
   /**
@@ -57,6 +59,7 @@ const DEFAULTS: AppPrefs = {
   selfReview: true,
   selfTalk: true,
   easterEggAudio: true,
+  callPip: true,
   listenHintSeen: false,
   historyContextTokens: 0,
 };

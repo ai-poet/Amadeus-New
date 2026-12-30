@@ -84,7 +84,10 @@ describe('E3 useAmFocusStore（番茄钟状态机、持久化与跨日重置）'
     expect(store.phase).toBe('focus');
     expect(store.status).toBe('focus');
     expect(store.isFocusing).toBe(true);
-    expect(nsgoCallMock).toHaveBeenLastCalledWith('stage.syncState', { focus: true });
+    expect(nsgoCallMock).toHaveBeenLastCalledWith(
+      'stage.syncState',
+      expect.objectContaining({ focus: true, focusPhase: 'focus' }),
+    );
     expect(events.at(-1)?.kind).toBe('focus-start');
 
     // 前进 10 秒，1s tick 更新倒计时
@@ -101,7 +104,10 @@ describe('E3 useAmFocusStore（番茄钟状态机、持久化与跨日重置）'
     expect(store.formattedRemaining).toBe('05:00');
     expect(store.todayFocusSeconds).toBe(DEFAULT_FOCUS_SECONDS);
     expect(store.sessions).toBe(1);
-    expect(nsgoCallMock).toHaveBeenLastCalledWith('stage.syncState', { focus: false });
+    expect(nsgoCallMock).toHaveBeenLastCalledWith(
+      'stage.syncState',
+      expect.objectContaining({ focus: false, focusMinutes: 25, focusSessions: 1, focusPhase: 'break' }),
+    );
 
     const breakEv = events.at(-1);
     expect(breakEv?.kind).toBe('focus-complete');
@@ -114,7 +120,10 @@ describe('E3 useAmFocusStore（番茄钟状态机、持久化与跨日重置）'
     expect(store.status).toBe('focus');
     expect(store.isFocusing).toBe(true);
     expect(store.remainingSeconds).toBe(DEFAULT_FOCUS_SECONDS);
-    expect(nsgoCallMock).toHaveBeenLastCalledWith('stage.syncState', { focus: true });
+    expect(nsgoCallMock).toHaveBeenLastCalledWith(
+      'stage.syncState',
+      expect.objectContaining({ focus: true, focusPhase: 'focus' }),
+    );
     expect(events.at(-1)?.kind).toBe('break-end');
 
     off();
@@ -134,7 +143,10 @@ describe('E3 useAmFocusStore（番茄钟状态机、持久化与跨日重置）'
     expect(store.remainingSeconds).toBe(15 * 60);
     expect(store.endsAt).toBeNull();
     expect(store.pausedRemainingMs).toBe(15 * 60 * 1000);
-    expect(nsgoCallMock).toHaveBeenLastCalledWith('stage.syncState', { focus: false });
+    expect(nsgoCallMock).toHaveBeenLastCalledWith(
+      'stage.syncState',
+      expect.objectContaining({ focus: false, focusMinutes: 0, focusSessions: 0, focusPhase: 'paused' }),
+    );
 
     // 暂停期间时间流逝 5 分钟，剩余时间不变
     vi.advanceTimersByTime(5 * 60 * 1000);
@@ -144,7 +156,10 @@ describe('E3 useAmFocusStore（番茄钟状态机、持久化与跨日重置）'
     store.resume();
     expect(store.status).toBe('focus');
     expect(store.isFocusing).toBe(true);
-    expect(nsgoCallMock).toHaveBeenLastCalledWith('stage.syncState', { focus: true });
+    expect(nsgoCallMock).toHaveBeenLastCalledWith(
+      'stage.syncState',
+      expect.objectContaining({ focus: true, focusPhase: 'focus' }),
+    );
 
     vi.advanceTimersByTime(15 * 60 * 1000);
     expect(store.phase).toBe('break');
@@ -180,7 +195,10 @@ describe('E3 useAmFocusStore（番茄钟状态机、持久化与跨日重置）'
     expect(stopEv?.elapsedSeconds).toBe(7 * 60); // 5m + 2m，不含暂停的 3m
     expect(store.todayFocusSeconds).toBe(DEFAULT_FOCUS_SECONDS + 7 * 60);
     expect(store.sessions).toBe(1);
-    expect(nsgoCallMock).toHaveBeenLastCalledWith('stage.syncState', { focus: false });
+    expect(nsgoCallMock).toHaveBeenLastCalledWith(
+      'stage.syncState',
+      expect.objectContaining({ focus: false, focusMinutes: 32, focusSessions: 1, focusPhase: 'idle' }),
+    );
   });
 
   it('localStorage focus.state.v1 持久化与刷新恢复（进行中、暂停、离屏跨越专注结束）', () => {
@@ -200,7 +218,10 @@ describe('E3 useAmFocusStore（番茄钟状态机、持久化与跨日重置）'
     expect(s2.phase).toBe('focus');
     expect(s2.paused).toBe(false);
     expect(s2.remainingSeconds).toBe(20 * 60);
-    expect(nsgoCallMock).toHaveBeenCalledWith('stage.syncState', { focus: true });
+    expect(nsgoCallMock).toHaveBeenCalledWith(
+      'stage.syncState',
+      expect.objectContaining({ focus: true, focusPhase: 'focus' }),
+    );
 
     // 暂停后刷新恢复：保持 paused 与精确剩余时间
     s2.pause();

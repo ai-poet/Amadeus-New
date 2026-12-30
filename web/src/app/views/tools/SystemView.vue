@@ -18,15 +18,27 @@ import {
   captureSystemScreen,
   controlDesktopPet,
   fetchSystemCapabilities,
+  getOverlayPermission,
+  getPipStatus,
+  getWidgetStatus,
+  isNsgoAndroid,
   isNsgoDesktop,
   isNsgoHost,
   nsgoCall,
   onNsgoEvent,
+  openOverlaySettings,
+  pinAppWidget,
+  refreshAppWidget,
+  setCallPipState,
   type NsgoHotKeyCap,
+  type NsgoOverlayPermissionResult,
   type NsgoPetStatus,
+  type NsgoPipStatus,
+  type NsgoWidgetStatus,
   type SystemCapabilitiesSnapshot,
   updateSystemCapabilities,
 } from '@/app/platform/nsgo';
+import { getPrefs, setPrefs } from '@/app/platform/prefs';
 import {
   getScreenCaptureGateState,
   lookAtScreenOnce,
@@ -46,6 +58,7 @@ const router = useRouter();
 const chat = useAmChatStore();
 const supported = isNsgoHost();
 const isDesktop = isNsgoDesktop();
+const isAndroid = isNsgoAndroid();
 const handTracking = useHandTracking();
 
 const loading = ref(false);
@@ -55,6 +68,11 @@ const screenCaptureError = ref('');
 const snapshot = ref<SystemCapabilitiesSnapshot | null>(null);
 const petStatus = ref<NsgoPetStatus | null>(null);
 const petSaving = ref(false);
+const overlayPerm = ref<NsgoOverlayPermissionResult | null>(null);
+const widgetStatus = ref<NsgoWidgetStatus | null>(null);
+const widgetBusy = ref(false);
+const pipStatus = ref<NsgoPipStatus | null>(null);
+const callPipEnabled = ref(getPrefs().callPip);
 const hotkeySaving = ref('');
 const editingHotKeyId = ref('');
 const editingHotKeyCombo = ref('');
@@ -234,11 +252,138 @@ function hotkeyStateTone(state: string): 'success' | 'danger' | 'gold' | 'neutra
 }
 
 async function refreshPetStatus() {
-  if (!isDesktop) return;
+  if (!supported) return;
   try {
     petStatus.value = await controlDesktopPet({ action: 'status' });
   } catch {
     petStatus.value = null;
+  }
+}
+
+async function refreshMobileCompanionStatus() {
+  if (!supported || isDesktop) return;
+  const [ovPerm, wid, pip] = await Promise.all([
+    getOverlayPermission().catch(() => null),
+    getWidgetStatus().catch(() => null),
+    getPipStatus().catch(() => null),
+  ]);
+  overlayPerm.value = ovPerm;
+  widgetStatus.value = wid;
+  pipStatus.value = pip;
+}
+
+const MOBILE_OVERLAY_STYLE_PRESETS = [
+  { label: '无框立绘', value: 'frameless' },
+  { label: '红手机框', value: 'phone' },
+] as const;
+
+const mobileOverlayPermGranted = computed(() => {
+  const st = overlayPerm.value?.status || petStatus.value?.permission;
+  return st === 'granted';
+});
+
+const mobileOverlaySupported = computed(() => {
+  if (isDesktop) return false;
+  if (petStatus.value) return Boolean(petStatus.value.supported);
+  return isAndroid;
+});
+
+async function openMobileOverlayPermission() {
+  if (!supported) return;
+  try {
+    await openOverlaySettings(false);
+    toast('请在系统设置中允许 Amadeus「显示在其他应用上层」，完成后返回即可开启悬浮窗', 'info', 4500);
+    await refreshMobileCompanionStatus();
+    await refreshPetStatus();
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '无法打开悬浮窗权限设置', 'error');
+  }
+}
+
+async function updateMobileOverlay(patch: {
+  action?: 'show' | 'hide' | 'toggle' | 'update';
+  style?: 'frameless' | 'phone';
+  muted?: boolean;
+  passive?: boolean;
+  skin?: string;
+}) {
+  if (isDesktop || petSaving.value) return;
+  if (patch.action === 'show' && !mobileOverlayPermGranted.value) {
+    toast('请先授予「悬浮窗 / 显示在其他应用上层」权限', 'info', 4000);
+    await openMobileOverlayPermission();
+    return;
+  }
+  petSaving.value = true;
+  try {
+    petStatus.value = await controlDesktopPet({
+      action: patch.action ?? 'update',
+      style: patch.style,
+      muted: patch.muted,
+      passive: patch.passive,
+      clickThroughLocked: patch.passive,
+      skin: patch.skin,
+    });
+    if (petStatus.value?.permission === 'denied') {
+      overlayPerm.value = { status: 'denied', supported: true };
+      toast(petStatus.value.reason || '请先授予悬浮窗权限', 'info', 4000);
+    } else if (petStatus.value && !petStatus.value.supported && petStatus.value.reason) {
+      toast(petStatus.value.reason, 'info', 4000);
+    } else if (patch.passive === true) {
+      toast('已开启触摸穿透，悬浮窗将不再拦截底层操作；可随时回到此处关闭', 'info', 4500);
+    }
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '更新悬浮窗设置失败', 'error');
+  } finally {
+    petSaving.value = false;
+  }
+}
+
+async function requestPinMobileWidget() {
+  if (widgetBusy.value) return;
+  widgetBusy.value = true;
+  try {
+    const res = await pinAppWidget('companion');
+    if (res.requested) {
+      toast('已向系统桌面发起添加小组件请求，请在系统弹窗中确认', 'success', 4000);
+    } else {
+      toast(
+        res.reason || '当前桌面不支持一键固定，请在手机桌面长按空白处 → 添加小组件 → 选择 Amadeus',
+        'info',
+        5000,
+      );
+    }
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '添加桌面小组件失败', 'error');
+  } finally {
+    widgetBusy.value = false;
+  }
+}
+
+async function triggerRefreshMobileWidget() {
+  if (widgetBusy.value) return;
+  widgetBusy.value = true;
+  try {
+    const res = await refreshAppWidget();
+    if (res.updated) {
+      toast('桌面小组件已刷新为最新形象与状态', 'success');
+      await refreshMobileCompanionStatus();
+    } else {
+      toast(res.reason || '当前环境尚未启用桌面小组件', 'info', 4000);
+    }
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '刷新桌面小组件失败', 'error');
+  } finally {
+    widgetBusy.value = false;
+  }
+}
+
+async function toggleCallPip(enabled: boolean) {
+  callPipEnabled.value = enabled;
+  setPrefs({ callPip: enabled });
+  try {
+    pipStatus.value = await setCallPipState({ enabled });
+  } catch {
+    // 宿主不支持 PiP 时仍保留偏好
   }
 }
 
@@ -485,6 +630,7 @@ async function load() {
       syncFunFields(snap);
     }
     await refreshPetStatus();
+    await refreshMobileCompanionStatus();
   } catch (e) {
     if (seq === loadSeq) toast(e instanceof Error ? e.message : '读取系统能力失败', 'error');
   } finally {
@@ -554,6 +700,7 @@ async function openPermSettings(name: string) {
 
 let unmounted = false;
 let offCaps: (() => void) | null = null;
+let offOverlayEnd: (() => void) | null = null;
 // The shell pushes system.capabilities as a content-free invalidation signal
 // (the snapshot itself is re-fetched over HTTP); coalesce bursts.
 let reloadTimer: ReturnType<typeof setTimeout> | null = null;
@@ -565,6 +712,12 @@ onMounted(() => {
       if (!unmounted) void load();
     }, 150);
   });
+  offOverlayEnd = onNsgoEvent<{ reason?: string; message?: string }>('pet.overlayEnded', (ev) => {
+    if (unmounted) return;
+    if (ev?.message) toast(ev.message, 'info', 4500);
+    void refreshPetStatus();
+    void refreshMobileCompanionStatus();
+  });
   void load();
 });
 
@@ -575,6 +728,7 @@ onUnmounted(() => {
     reloadTimer = null;
   }
   offCaps?.();
+  offOverlayEnd?.();
 });
 </script>
 
@@ -1118,14 +1272,159 @@ onUnmounted(() => {
           </AmListRow>
         </AmCard>
 
+        <AmCard v-if="!isDesktop" class="card" data-testid="mobile-overlay-card">
+          <div class="meta-row">
+            <h2 class="section__title" style="margin: 0">悬浮窗形象</h2>
+            <AmBadge
+              :tone="
+                !mobileOverlaySupported
+                  ? 'neutral'
+                  : !mobileOverlayPermGranted
+                    ? 'amber'
+                    : petStatus?.visible
+                      ? 'success'
+                      : 'neutral'
+              "
+            >
+              {{
+                !mobileOverlaySupported
+                  ? '仅 Android'
+                  : !mobileOverlayPermGranted
+                    ? '未授权'
+                    : petStatus?.visible
+                      ? '显示中'
+                      : '已隐藏'
+              }}
+            </AmBadge>
+          </div>
+          <p v-if="!mobileOverlaySupported" class="meta-sub">
+            系统悬浮窗仅支持 Android（iOS 禁止应用在其他 App 上方绘制浮窗，请使用下方桌面小组件）。
+          </p>
+          <template v-else>
+            <div v-if="!mobileOverlayPermGranted" class="pet-restricted" role="status" data-testid="mobile-overlay-perm-guide">
+              <span class="pet-restricted__lead">需要悬浮窗权限：</span>
+              请先开启「显示在其他应用上层 / 悬浮窗」，开启后她即可浮在其他应用上方伴你聊天与专注。
+              <div class="screen-capture-acts" style="margin-top: 8px">
+                <AmButton size="sm" variant="outline" data-testid="mobile-overlay-perm-btn" @click="openMobileOverlayPermission">
+                  开启悬浮窗权限
+                </AmButton>
+              </div>
+            </div>
+            <AmListRow
+              bare
+              title="显示悬浮窗形象"
+              desc="退到桌面或刷其他应用时保持 15fps 呼吸/眨眼/动作，拖动自动贴边，长按或点「⋯」开快捷菜单"
+            >
+              <AmSwitch
+                :model-value="Boolean(petStatus?.visible)"
+                label="显示悬浮窗形象"
+                :disabled="petSaving"
+                @update:model-value="(v) => updateMobileOverlay({ action: v ? 'show' : 'hide' })"
+              />
+            </AmListRow>
+            <AmListRow bare title="悬浮窗样式" desc="默认无框半身立绘 + 微胶囊（不占屏），可选经典红手机迷你框">
+              <div class="pet-seg" role="group" aria-label="悬浮窗样式">
+                <button
+                  v-for="preset in MOBILE_OVERLAY_STYLE_PRESETS"
+                  :key="preset.value"
+                  type="button"
+                  class="pet-seg__btn"
+                  :class="{ 'pet-seg__btn--active': (petStatus?.style || 'frameless') === preset.value }"
+                  :disabled="petSaving"
+                  @click="updateMobileOverlay({ style: preset.value })"
+                >
+                  {{ preset.label }}
+                </button>
+              </div>
+            </AmListRow>
+            <AmListRow bare title="悬浮窗服装" desc="与主舞台换装同步">
+              <div class="pet-seg" role="group" aria-label="悬浮窗服装">
+                <button
+                  v-for="skin in PET_SKIN_PRESETS"
+                  :key="skin.value"
+                  type="button"
+                  class="pet-seg__btn"
+                  :class="{ 'pet-seg__btn--active': (petStatus?.skin || 'default') === skin.value }"
+                  :disabled="petSaving"
+                  @click="updateMobileOverlay({ skin: skin.value })"
+                >
+                  {{ skin.label }}
+                </button>
+              </div>
+            </AmListRow>
+            <AmListRow bare title="静音悬浮窗冒泡" desc="关闭定时台词与点击冒泡，仅保留立绘动作与提醒">
+              <AmSwitch
+                :model-value="Boolean(petStatus?.muted)"
+                label="静音悬浮窗冒泡"
+                :disabled="petSaving"
+                @update:model-value="(v) => updateMobileOverlay({ muted: v })"
+              />
+            </AmListRow>
+            <AmListRow bare title="触摸穿透（Passive）" desc="开启后悬浮窗不拦截点击，直接操作下方应用；可随时回到此处关闭">
+              <AmSwitch
+                :model-value="Boolean(petStatus?.passive ?? petStatus?.clickThroughLocked)"
+                label="悬浮窗触摸穿透"
+                :disabled="petSaving"
+                @update:model-value="(v) => updateMobileOverlay({ passive: v })"
+              />
+            </AmListRow>
+          </template>
+        </AmCard>
+
+        <AmCard v-if="!isDesktop" class="card" data-testid="mobile-widget-card">
+          <div class="meta-row">
+            <h2 class="section__title" style="margin: 0">桌面小组件</h2>
+            <AmBadge :tone="widgetStatus?.available ? 'success' : 'neutral'">
+              {{ widgetStatus?.available ? '已就绪 · 2×2 / 4×2' : '待添加' }}
+            </AmBadge>
+          </div>
+          <p class="meta-sub" style="margin-bottom: 8px">
+            在手机桌面常驻「红手机外框 + 当前表情立绘 + 时段台词与今日专注进度」，无需悬浮窗权限，应用关闭后仍保留最后状态，点击直达对话舞台。
+          </p>
+          <div class="screen-capture-acts">
+            <AmButton
+              size="sm"
+              variant="outline"
+              data-testid="mobile-widget-pin-btn"
+              :disabled="widgetBusy"
+              @click="requestPinMobileWidget"
+            >
+              添加桌面小组件
+            </AmButton>
+            <AmButton
+              size="sm"
+              variant="ghost"
+              data-testid="mobile-widget-refresh-btn"
+              :disabled="widgetBusy"
+              @click="triggerRefreshMobileWidget"
+            >
+              立即刷新
+            </AmButton>
+          </div>
+          <p v-if="widgetStatus?.lastUpdatedAt" class="meta-sub num" style="margin-top: 8px; margin-bottom: 0">
+            最近同步：{{ widgetStatus.lastUpdatedAt }}
+          </p>
+        </AmCard>
+
         <AmCard v-if="!isDesktop" class="card" data-testid="mobile-companion-card">
           <h2 class="section__title">移动端互动与陪伴</h2>
           <p class="meta-sub" style="margin-bottom: 8px">
-            当前已就绪：主舞台轻点立绘（点头部摸摸头、点脸颊/肩部三连戳与触觉反馈）、书桌↔休息角快切、她主动来电、定时提醒与 S;G 彩蛋原声图鉴。
+            已就绪：主舞台轻点立绘（点头部摸摸头、点脸颊/肩部三连戳与触觉反馈）、书桌↔休息角快切、她主动来电、悬浮窗形象、桌面小组件与 S;G 彩蛋原声图鉴。
           </p>
-          <p class="meta-sub" style="margin-bottom: 8px">
-            桌面透明桌宠、摄像头隔空摸立绘与看屏陪玩仅在桌面端提供；手机悬浮窗与桌面小组件将在后续版本接入。
-          </p>
+          <AmListRow
+            bare
+            title="通话切后台画中画（PiP）"
+            :desc="pipStatus?.supported === false
+              ? '当前设备不支持系统画中画'
+              : '实时通话中回到桌面时自动缩成系统画中画小窗，点击小窗即可回到通话页'"
+          >
+            <AmSwitch
+              :model-value="callPipEnabled"
+              label="通话切后台画中画开关"
+              :disabled="pipStatus?.supported === false"
+              @update:model-value="toggleCallPip"
+            />
+          </AmListRow>
           <AmListRow
             bare
             chevron
@@ -1137,7 +1436,7 @@ onUnmounted(() => {
             bare
             chevron
             title="权限与保活引导"
-            desc="检查锁屏来电、精确闹钟与后台保活开关"
+            desc="检查悬浮窗、锁屏来电、精确闹钟与后台保活开关"
             @click="router.push({ name: 'permissions' })"
           />
         </AmCard>

@@ -217,20 +217,32 @@ function clearTickTimer(): void {
   }
 }
 
-let lastSyncedFocus: boolean | null = null;
+let lastSyncedFocusKey = '';
 
-function pushFocusDnd(focusActive: boolean): void {
-  if (lastSyncedFocus === focusActive) return;
-  lastSyncedFocus = focusActive;
+function pushFocusDnd(
+  focusActive: boolean,
+  stats?: { todayFocusSeconds?: number; sessions?: number; phase?: FocusStatus },
+): void {
+  const focusMinutes = Math.floor(Math.max(0, stats?.todayFocusSeconds ?? 0) / 60);
+  const focusSessions = Math.max(0, Math.floor(stats?.sessions ?? 0));
+  const focusPhase = stats?.phase ?? (focusActive ? 'focus' : 'idle');
+  const key = `${focusActive ? 1 : 0}:${focusMinutes}:${focusSessions}:${focusPhase}`;
+  if (lastSyncedFocusKey === key) return;
+  lastSyncedFocusKey = key;
   if (isNsgoHost()) {
-    syncStageState({ focus: focusActive });
+    syncStageState({
+      focus: focusActive,
+      focusMinutes,
+      focusSessions,
+      focusPhase,
+    });
   }
 }
 
 /** 测试辅助：重置模块级去重状态与定时器。 */
 export function resetFocusRuntimeForTests(): void {
   clearTickTimer();
-  lastSyncedFocus = null;
+  lastSyncedFocusKey = '';
   for (const k of Object.keys(lastQuotes)) {
     delete lastQuotes[k];
   }
@@ -298,6 +310,14 @@ export const useAmFocusStore = defineStore('am-focus', {
   },
 
   actions: {
+    syncStageFocus(): void {
+      pushFocusDnd(this.isFocusing, {
+        todayFocusSeconds: this.todayFocusSeconds,
+        sessions: this.sessions,
+        phase: this.status,
+      });
+    },
+
     persistState(): void {
       const payload: PersistedFocusState = {
         phase: this.phase,
@@ -375,7 +395,7 @@ export const useAmFocusStore = defineStore('am-focus', {
         this.resetToIdleFields();
         this.hydrated = true;
         this.persistState();
-        pushFocusDnd(false);
+        this.syncStageFocus();
         return;
       }
 
@@ -404,7 +424,7 @@ export const useAmFocusStore = defineStore('am-focus', {
         this.hydrated = true;
         clearTickTimer();
         this.persistState();
-        pushFocusDnd(false);
+        this.syncStageFocus();
         return;
       }
 
@@ -413,7 +433,7 @@ export const useAmFocusStore = defineStore('am-focus', {
         this.resetToIdleFields();
         this.hydrated = true;
         this.persistState();
-        pushFocusDnd(false);
+        this.syncStageFocus();
         return;
       }
 
@@ -434,7 +454,7 @@ export const useAmFocusStore = defineStore('am-focus', {
         this.hydrated = true;
         this.ensureTicker();
         this.persistState();
-        pushFocusDnd(this.isFocusing);
+        this.syncStageFocus();
         return;
       }
 
@@ -460,7 +480,7 @@ export const useAmFocusStore = defineStore('am-focus', {
           this.hydrated = true;
           this.ensureTicker();
           this.persistState();
-          pushFocusDnd(false);
+          this.syncStageFocus();
           return;
         }
       }
@@ -519,7 +539,7 @@ export const useAmFocusStore = defineStore('am-focus', {
 
       this.persistState();
       this.ensureTicker();
-      pushFocusDnd(true);
+      this.syncStageFocus();
 
       const ev: FocusTransitionEvent = {
         seq: ++transitionSeq,
@@ -559,7 +579,7 @@ export const useAmFocusStore = defineStore('am-focus', {
 
       clearTickTimer();
       this.persistState();
-      pushFocusDnd(false);
+      this.syncStageFocus();
     },
 
     resume(now = Date.now()): void {
@@ -577,7 +597,7 @@ export const useAmFocusStore = defineStore('am-focus', {
 
       this.persistState();
       this.ensureTicker();
-      pushFocusDnd(this.phase === 'focus');
+      this.syncStageFocus();
     },
 
     skipBreak(now = Date.now()): FocusTransitionEvent | null {
@@ -600,7 +620,7 @@ export const useAmFocusStore = defineStore('am-focus', {
 
       this.persistState();
       this.ensureTicker();
-      pushFocusDnd(true);
+      this.syncStageFocus();
 
       const ev: FocusTransitionEvent = {
         seq: ++transitionSeq,
@@ -638,7 +658,7 @@ export const useAmFocusStore = defineStore('am-focus', {
 
       this.persistState();
       this.ensureTicker();
-      pushFocusDnd(false);
+      this.syncStageFocus();
 
       const quote = pickFocusQuote(FOCUS_BREAK_QUOTES, 'break');
       const ev: FocusTransitionEvent = {
@@ -660,7 +680,7 @@ export const useAmFocusStore = defineStore('am-focus', {
     stop(now = Date.now()): FocusTransitionEvent | null {
       this.ensureDayRollover(now);
       if (this.phase === 'idle') {
-        pushFocusDnd(false);
+        this.syncStageFocus();
         return null;
       }
 
@@ -683,7 +703,7 @@ export const useAmFocusStore = defineStore('am-focus', {
 
       this.resetToIdleFields();
       this.persistState();
-      pushFocusDnd(false);
+      this.syncStageFocus();
 
       const summaryText = formatFocusSummaryQuote(this.todayFocusSeconds, this.sessions);
       const ev: FocusTransitionEvent = {

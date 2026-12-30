@@ -33,9 +33,11 @@ describe('权限引导页', () => {
 
   it('保留系统权限探测、逐项申请与能力授权开关', () => {
     expect(Array.from(script.matchAll(/\bkey: '([^']+)'/g), (match) => match[1])).toEqual([
-      'mic', 'notify', 'camera', 'fullscreen', 'exact-alarm', 'battery', 'autostart', 'popup',
+      'mic', 'notify', 'camera', 'fullscreen', 'exact-alarm', 'battery', 'autostart', 'overlay', 'popup',
     ]);
     expect(script).toContain('onMounted(probe)');
+    expect(script).toContain('getOverlayPermission');
+    expect(script).toContain('openOverlaySettings');
     expect(template).toContain('v-for="it in items"');
     expect(template).toContain(':disabled="busy === it.key" @click="request(it)"');
     expect(template).toContain("it.viaSettings ? '去开启' : '授权'");

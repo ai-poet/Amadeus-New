@@ -20,6 +20,9 @@ export interface NsgoCaps {
   filePicker?: string;
   fileDrop?: boolean;
   desktopPet?: boolean;
+  mobileOverlay?: boolean;
+  appWidgets?: boolean;
+  callPip?: boolean;
   screenCapture?: boolean;
   inputControl?: boolean;
   reminders?: boolean;
@@ -41,6 +44,9 @@ export interface NsgoStageSyncPayload {
   recording?: boolean;
   inCall?: boolean;
   focus?: boolean;
+  focusMinutes?: number;
+  focusSessions?: number;
+  focusPhase?: 'idle' | 'focus' | 'break' | 'paused' | string;
   mouthLevel?: number;
   subtitle?: string;
   connection?: string;
@@ -56,6 +62,16 @@ export interface NsgoPetStatus {
   alwaysOnTop: boolean;
   allWorkspaces: boolean;
   clickThroughLocked: boolean;
+  /** Android 悬浮窗：触摸穿透（Passive） */
+  passive?: boolean;
+  /** 'desktop' | 'overlay' */
+  mode?: 'desktop' | 'overlay' | string;
+  /** Android 悬浮窗样式：默认 'frameless'（无框立绘+微胶囊），可选 'phone'（迷你红手机框） */
+  style?: 'frameless' | 'phone' | string;
+  /** Android 悬浮窗气泡静音 */
+  muted?: boolean;
+  /** Android 悬浮窗权限状态：'granted' | 'denied' | 'unavailable' */
+  permission?: 'granted' | 'denied' | 'unavailable' | string;
   skin: string;
   scale: number;
   /** 透明小窗是否展开在对话态（右侧按钮切换 / 右键「打开对话」）。 */
@@ -68,12 +84,51 @@ export interface NsgoPetControlRequest {
   alwaysOnTop?: boolean;
   allWorkspaces?: boolean;
   clickThroughLocked?: boolean;
+  passive?: boolean;
+  style?: 'frameless' | 'phone';
+  muted?: boolean;
   skin?: string;
   scale?: number;
   chatOpen?: boolean;
   text?: string;
   emotion?: string;
   durationMs?: number;
+}
+
+export interface NsgoOverlayPermissionResult {
+  status: 'granted' | 'denied' | 'unavailable' | string;
+  supported: boolean;
+  opened?: boolean;
+}
+
+export interface NsgoWidgetStatus {
+  available: boolean;
+  canPin: boolean;
+  kind: string;
+  lastUpdatedAt?: string;
+  reason?: string;
+}
+
+export interface NsgoWidgetRefreshResult {
+  ok: boolean;
+  updated: boolean;
+  kind?: string;
+  reason?: string;
+}
+
+export interface NsgoWidgetPinResult {
+  supported: boolean;
+  requested: boolean;
+  kind?: string;
+  reason?: string;
+}
+
+export interface NsgoPipStatus {
+  ok?: boolean;
+  supported: boolean;
+  enabled: boolean;
+  inCall: boolean;
+  active: boolean;
 }
 
 export interface NsgoPetHandRequest {
@@ -265,8 +320,14 @@ export interface SystemCapabilitiesSnapshot {
       alwaysOnTop: boolean;
       allWorkspaces: boolean;
       clickThroughLocked: boolean;
+      mode?: 'desktop' | 'overlay' | string;
+      style?: 'frameless' | 'phone' | string;
+      muted?: boolean;
+      permission?: string;
       reason?: string;
     };
+    widget?: NsgoWidgetStatus;
+    pip?: NsgoPipStatus;
     hotkeys?: NsgoHotKeyCap[];
     fun?: NsgoFunCap;
   };
@@ -314,6 +375,10 @@ export function nsgoPlatform(): string {
 export function isNsgoMobile(): boolean {
   const p = nsgoPlatform();
   return p === 'ios' || p === 'android';
+}
+
+export function isNsgoAndroid(): boolean {
+  return nsgoPlatform() === 'android';
 }
 
 export function isNsgoDesktop(): boolean {
@@ -663,4 +728,80 @@ export async function sendDesktopPetHand(req: NsgoPetHandRequest): Promise<NsgoP
     return { accepted: false, reason: '仅桌面端支持透明桌宠' };
   }
   return nsgoCall<NsgoPetHandResult>('pet.hand', req as unknown as Record<string, unknown>);
+}
+
+/** Queries Android SYSTEM_ALERT_WINDOW floating overlay permission state. */
+export async function getOverlayPermission(): Promise<NsgoOverlayPermissionResult> {
+  if (!isNsgoHost()) {
+    return { status: 'unavailable', supported: false };
+  }
+  return nsgoCall<NsgoOverlayPermissionResult>('overlay.permission', {});
+}
+
+/** Requests Android floating overlay permission (opens OEM / system overlay settings). */
+export async function requestOverlayPermission(): Promise<NsgoOverlayPermissionResult> {
+  if (!isNsgoHost()) {
+    return { status: 'unavailable', supported: false };
+  }
+  return nsgoCall<NsgoOverlayPermissionResult>('overlay.requestPermission', {});
+}
+
+/** Opens the Android floating overlay permission settings page (prefers OEM float-window page). */
+export async function openOverlaySettings(preferSystem = false): Promise<{ opened: boolean }> {
+  if (!isNsgoHost()) {
+    return { opened: false };
+  }
+  return nsgoCall<{ opened: boolean }>('overlay.openSettings', { preferSystem });
+}
+
+/** Queries Home Screen App Widget availability & launcher pin support. */
+export async function getWidgetStatus(): Promise<NsgoWidgetStatus> {
+  if (!isNsgoHost()) {
+    return { available: false, canPin: false, kind: 'companion' };
+  }
+  return nsgoCall<NsgoWidgetStatus>('widget.status', {});
+}
+
+/** Forces an immediate App Widget timeline refresh from current stage/focus state. */
+export async function refreshAppWidget(): Promise<NsgoWidgetRefreshResult> {
+  if (!isNsgoHost()) {
+    return { ok: false, updated: false, kind: 'companion', reason: '非原生客户端环境' };
+  }
+  return nsgoCall<NsgoWidgetRefreshResult>('widget.refresh', {});
+}
+
+/** Requests Android launcher to pin the Amadeus Home Screen App Widget. */
+export async function pinAppWidget(kind = 'companion'): Promise<NsgoWidgetPinResult> {
+  if (!isNsgoHost()) {
+    return { supported: false, requested: false, kind, reason: '非原生客户端环境' };
+  }
+  return nsgoCall<NsgoWidgetPinResult>('widget.pin', { kind });
+}
+
+/** Queries Android realtime-call Picture-in-Picture capability and state. */
+export async function getPipStatus(): Promise<NsgoPipStatus> {
+  if (!isNsgoHost()) {
+    return { ok: false, supported: false, enabled: false, inCall: false, active: false };
+  }
+  return nsgoCall<NsgoPipStatus>('pip.status', {});
+}
+
+/** Notifies Android MainActivity of realtime call state & PiP auto-enter preference. */
+export async function setCallPipState(req: {
+  inCall?: boolean;
+  enabled?: boolean;
+  enter?: boolean;
+}): Promise<NsgoPipStatus> {
+  if (!isNsgoHost()) {
+    return { ok: false, supported: false, enabled: false, inCall: false, active: false };
+  }
+  return nsgoCall<NsgoPipStatus>('pip.setState', req as Record<string, unknown>);
+}
+
+/** Subscribes to Android Picture-in-Picture mode changes emitted by MainActivity. */
+export function onPipModeChanged(handler: (active: boolean) => void): () => void {
+  if (!isNsgoHost()) return () => {};
+  return onNsgoEvent<{ active?: boolean }>('pip.modeChanged', (ev) => {
+    handler(Boolean(ev?.active));
+  });
 }

@@ -158,7 +158,10 @@ describe('E3 StageView 专注胶囊与桌宠联动', () => {
     nsgoCallMock.mockClear();
     vi.advanceTimersByTime(DEFAULT_FOCUS_SECONDS * 1000);
     expect(toasts.some((t) => t.kind === 'success' && t.text.includes('25 分钟'))).toBe(true);
-    expect(nsgoCallMock).toHaveBeenCalledWith('stage.syncState', { focus: false });
+    expect(nsgoCallMock).toHaveBeenCalledWith(
+      'stage.syncState',
+      expect.objectContaining({ focus: false, focusMinutes: 25, focusSessions: 1, focusPhase: 'break' }),
+    );
     expect(nsgoCallMock).toHaveBeenCalledWith(
       'pet.control',
       expect.objectContaining({

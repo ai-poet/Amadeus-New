@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { BatteryCharging, Bell, Camera, Clock, MessageSquare, Mic, RotateCw } from 'lucide-vue-next';
+import { BatteryCharging, Bell, Camera, Clock, Layers, MessageSquare, Mic, RotateCw } from 'lucide-vue-next';
 import { onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { AmBadge, AmButton, AmCard, AmSectionTitle, AmStatusBar, AmSwitch } from '@/app/components/am';
@@ -7,7 +7,14 @@ import { getOemProfile } from '@/app/platform/audioBackground';
 import { toast } from '@/app/platform/feedback';
 import { getMediaDevices, MEDIA_UNAVAILABLE, microphonePermission, openMicrophone } from '@/app/platform/media';
 import { isIOS } from '@/app/platform/native';
-import { hasNsgoAndroidHost, isNsgoDesktop, isNsgoHost, nsgoCall } from '@/app/platform/nsgo';
+import {
+  getOverlayPermission,
+  hasNsgoAndroidHost,
+  isNsgoDesktop,
+  isNsgoHost,
+  nsgoCall,
+  openOverlaySettings,
+} from '@/app/platform/nsgo';
 import { markPermissionsSeen } from '@/app/platform/onboarding';
 import { PERMISSION_CATALOG, useAmPermissionStore } from '@/app/stores/permissions';
 
@@ -96,6 +103,14 @@ const items = ref<Item[]>([
     // 这一项拿不到状态：厂商没有公开查询接口，只能提供跳转。
     // 具体文案在 onMounted 按厂商替换（见 OEM_AUTOSTART_DESC）
     desc: '部分手机需要单独允许自启动。系统查不到它的状态，请自行确认。',
+    viaSettings: true,
+    state: 'unknown',
+  },
+  {
+    key: 'overlay',
+    icon: Layers,
+    label: '悬浮窗（显示在其他应用上层）',
+    desc: '开启后她可以以迷你立绘浮在桌面或其他应用上方陪你。',
     viaSettings: true,
     state: 'unknown',
   },
@@ -191,6 +206,9 @@ async function probe() {
       const { AudioBackground } = await import('@/app/platform/audioBackground');
       const r = await AudioBackground.isBatteryOptimizationExempt().catch(() => null);
       if (r) it.state = r.exempt ? 'granted' : 'denied';
+    } else if (it.key === 'overlay') {
+      const r = await getOverlayPermission().catch(() => null);
+      if (r) it.state = mapNsgoPermState(r.status);
     }
     // autostart 没有查询接口，保持 unknown —— 装作知道比诚实地不知道更糟
   }
@@ -272,6 +290,10 @@ async function request(it: Item) {
     } else if (it.key === 'popup') {
       const { AudioBackground } = await import('@/app/platform/audioBackground');
       await AudioBackground.openBackgroundPopupSettings().catch(() => {});
+    } else if (it.key === 'overlay') {
+      await openOverlaySettings(false).catch(() => {});
+      const r = await getOverlayPermission().catch(() => null);
+      if (r) it.state = mapNsgoPermState(r.status);
     }
   } finally {
     busy.value = '';
@@ -317,6 +339,12 @@ const done = () => {
               <div class="row__desc">{{ it.desc }}</div>
             </div>
             <AmBadge v-if="it.state === 'granted'" tone="success">已授权</AmBadge>
+            <div v-else-if="it.state === 'denied' && it.viaSettings" class="row__acts">
+              <AmBadge tone="danger">未开启</AmBadge>
+              <button class="row__go" :disabled="busy === it.key" @click="request(it)">
+                去开启
+              </button>
+            </div>
             <AmBadge v-else-if="it.state === 'denied'" tone="danger">已拒绝</AmBadge>
             <button v-else class="row__go" :disabled="busy === it.key" @click="request(it)">
               {{ it.viaSettings ? '去开启' : '授权' }}
@@ -420,4 +448,5 @@ const done = () => {
   letter-spacing: 0.12em;
 }
 .row__go:disabled { opacity: 0.5; }
+.row__acts { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 </style>

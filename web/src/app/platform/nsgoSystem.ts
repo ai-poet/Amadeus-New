@@ -208,6 +208,8 @@ export function permissionNameLabel(name: string): string {
       return '辅助功能';
     case 'inputMonitoring':
       return '输入监控';
+    case 'overlay':
+      return '悬浮窗显示';
     default:
       return name;
   }

@@ -1,10 +1,18 @@
 <script setup lang="ts">
-import { Camera, CameraOff, Mic, MicOff, PhoneOff, SwitchCamera, X } from 'lucide-vue-next';
+import { Camera, CameraOff, Mic, MicOff, PhoneOff, PictureInPicture2, SwitchCamera, X } from 'lucide-vue-next';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { pointInside } from '@/app/platform/inputFocus';
 import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
-import { isNsgoHost, nsgoCall, syncStageState } from '@/app/platform/nsgo';
+import {
+  getPipStatus,
+  hasNsgoAndroidHost,
+  isNsgoHost,
+  nsgoCall,
+  onPipModeChanged,
+  setCallPipState,
+  syncStageState,
+} from '@/app/platform/nsgo';
 import { createStageSyncBridge } from '@/app/platform/nsgoDesktopBridge';
 import { useAmDeviceStore } from '@/app/stores/device';
 import { AmStatusBar } from '@/app/components/am';
@@ -211,8 +219,11 @@ let raf = 0;
 
 const scene = useStageScene();
 const display = ref({ ...stageBus.display });
+const inPip = ref(false);
+const pipSupported = ref(hasNsgoAndroidHost());
 let offDisplay: (() => void) | null = null;
 let offPrefs: (() => void) | null = null;
+let offPip: (() => void) | null = null;
 
 // D7 + Phase 4: 通话屏引擎就绪、clip 同步桌宠与倾听/思考体态控制器
 let stageEngine: StageEngine | null = null;
@@ -261,13 +272,40 @@ function tick() {
 function setCallKeepAwake(on: boolean) {
   if (isNsgoHost()) void nsgoCall('keepAwake', { on }).catch(() => {});
   if (isNsgoHost()) syncStageState({ inCall: on });
+  if (isNsgoHost()) {
+    void setCallPipState({
+      inCall: on,
+      enabled: on ? getPrefs().callPip : false,
+    }).catch(() => {});
+  }
+}
+
+function enterCallPip() {
+  if (!isNsgoHost() || !pipSupported.value) return;
+  void setCallPipState({ inCall: true, enabled: true, enter: true }).catch(() => {});
 }
 
 onMounted(() => {
   setCallKeepAwake(true);
+  if (isNsgoHost()) {
+    void getPipStatus()
+      .then((st) => {
+        pipSupported.value = Boolean(st?.supported);
+        inPip.value = Boolean(st?.active);
+      })
+      .catch(() => {});
+    offPip = onPipModeChanged((active) => {
+      inPip.value = active;
+    });
+  }
   raf = requestAnimationFrame(tick);
   offDisplay = stageBus.onDisplayChange((p) => { display.value = { ...p }; });
-  offPrefs = onPrefsChange((p) => { showSubtitles.value = p.showSubtitles; });
+  offPrefs = onPrefsChange((p) => {
+    showSubtitles.value = p.showSubtitles;
+    if (isNsgoHost()) {
+      void setCallPipState({ inCall: true, enabled: p.callPip }).catch(() => {});
+    }
+  });
   // 接通即开麦：等待 WS hello 握手完成后启动 realtime 持续拾音与服务端 VAD 判轮
   void chat.startRealtimeCall().catch(() => {});
 });
@@ -284,6 +322,8 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(raf);
   offDisplay?.();
   offPrefs?.();
+  offPip?.();
+  offPip = null;
   offEngineClip?.();
   offEngineClip = null;
   voicePresence.dispose();
@@ -362,7 +402,7 @@ function hangup() {
 <template>
   <!-- 控制区常驻：能把它全藏起来的是原来的沉浸模式，那套形态已移除。
        通话中挂断钮必须始终在手边，不该被一次误触收走 -->
-  <div ref="callEl" class="tg" @click.capture="onCallCaptureClick">
+  <div ref="callEl" class="tg" :class="{ 'tg--pip': inPip }" @click.capture="onCallCaptureClick">
     <div class="tg__scene">
       <StageCanvas
         :level="chat.speaking ? chat.level : 0"
@@ -385,6 +425,17 @@ function hangup() {
       <div class="tg__hud-row">
         <span class="tg__hud-l">实时通话 · Opus 16K</span>
         <span class="tg__hud-r num">{{ connectionText }}</span>
+        <button
+          v-if="pipSupported && !inPip"
+          type="button"
+          class="tg__vision"
+          data-testid="call-pip-btn"
+          title="画中画小窗"
+          aria-label="进入画中画小窗"
+          @click="enterCallPip"
+        >
+          <PictureInPicture2 :size="13" aria-hidden="true" /> 小窗
+        </button>
         <button
           type="button"
           class="tg__vision"
@@ -664,4 +715,26 @@ function hangup() {
 .tg__btn--on { border-color: var(--gold); color: var(--gold); }
 .tg__btn--dim { border-color: var(--gold-dim); color: var(--gold-dim); }
 .tg__btn--danger { border-color: var(--crimson); color: var(--crimson); background: rgba(220, 20, 60, .05); }
+
+/* Android 画中画（PiP）小窗紧凑态：隐藏顶部栏与底部大按钮，聚焦立绘与简短通话状态 */
+.tg--pip .tg__hud,
+.tg--pip .tg__actions,
+.tg--pip .tg__wave,
+.tg--pip .tg__error,
+.tg--pip .tg__video-error {
+  display: none;
+}
+.tg--pip .tg__status {
+  margin: 0 0 8px;
+  font-size: 9px;
+}
+.tg--pip .tg__say {
+  margin: 0;
+  padding: 6px 10px 8px;
+  max-height: 40%;
+}
+.tg--pip .tg__say .stage__say {
+  font-size: 11px;
+  line-height: 1.45;
+}
 </style>
