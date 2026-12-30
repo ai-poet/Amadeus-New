@@ -4,14 +4,26 @@ import { useRouter } from 'vue-router';
 import { authApi } from '@/app/api';
 import { AmButton, AmCard, AmDialog, AmInput, AmListRow, AmPageHeader, AmSectionTitle, AmStatusBar, AmSwitch } from '@/app/components/am';
 import { useEasterEggGallery } from '@/app/composables/useEasterEggGallery';
-import { downloadAndInstall } from '@/app/platform/appUpdate';
+import {
+  downloadAndInstall,
+  getNativeUpdateStatus,
+  onNativeUpdateProgress,
+  onNativeUpdateStatus,
+  setNativeAutoUpdate,
+  type NativeUpdateStatus,
+} from '@/app/platform/appUpdate';
 import { syncStandbyService } from '@/app/platform/audioBackground';
 import { toast } from '@/app/platform/feedback';
 import { getBaseUrl } from '@/app/platform/http';
-import { appProfile, isAndroid } from '@/app/platform/native';
-import { hasNsgoAndroidHost, isNsgoDesktop, isNsgoHost } from '@/app/platform/nsgo';
+import { appProfile } from '@/app/platform/native';
 import { activeBackendState } from '@/app/platform/nsgoProviders';
-import { checkNativeVersion, isNewerThanInstalled, storedBundleVersion, type NativeVersion } from '@/app/platform/ota';
+import {
+  checkForAppUpdate,
+  nativeVersionFromStatus,
+  storedBundleVersion,
+  type NativeVersion,
+} from '@/app/platform/ota';
+import { usePlatformCapabilities } from '@/app/platform/platformCapabilities';
 import { getPrefs, nextSwitchValue, setPrefs, type AppPrefs } from '@/app/platform/prefs';
 import { setStorage } from '@/app/platform/storage';
 import { playSfx, RINGTONES, stopSfx } from '@/app/services/audio/sfx';
@@ -38,10 +50,58 @@ const skin = useAmSkinStore();
 const eggGallery = useEasterEggGallery();
 
 const prefs = ref<AppPrefs>(getPrefs());
-const inNsgo = isNsgoHost();
-const isDesktop = isNsgoDesktop();
-const showAndroidKeepAlive = !isNsgoHost() || hasNsgoAndroidHost();
-const showApkUpdate = !isNsgoHost() || isAndroid();
+const caps = usePlatformCapabilities();
+
+const systemEntryTitle = computed(() =>
+  caps.value.isDesktop
+    ? '系统能力与桌宠'
+    : caps.value.isAndroid
+      ? '系统能力与伴随'
+      : '系统能力与来电',
+);
+const systemEntryDesc = computed(() =>
+  caps.value.isDesktop
+    ? '桌宠定时冒泡、全局快捷键、看屏与内置 MCP'
+    : caps.value.isAndroid
+      ? '悬浮窗、刷视频提醒、她主动来电、小组件与内置 MCP'
+      : '她主动来电、桌面小组件、提醒口吻与内置 MCP',
+);
+const permissionEntryTitle = computed(() =>
+  caps.value.isDesktop
+    ? '权限与能力授权'
+    : caps.value.mobileBackgroundKeepAlive
+      ? '权限与保活'
+      : '权限与通知',
+);
+const permissionEntryDesc = computed(() =>
+  caps.value.isDesktop
+    ? '麦克风、摄像头、通知权限及能力授权'
+    : caps.value.mobileBackgroundKeepAlive
+      ? '来电、闹钟、悬浮窗与锁屏收听所需的系统开关'
+      : '麦克风、摄像头、通知与能力授权',
+);
+const versionRowDesc = computed(() => {
+  const st = nativeUpdateStatus.value;
+  if (st?.phase === 'downloading') return '正在后台下载并校验更新包…';
+  if (st?.phase === 'installing') return '正在启动系统安装程序…';
+  if (st?.phase === 'ready' && st.available?.version) {
+    return `新版本 v${st.available.version} 已下载完成，点击立即安装`;
+  }
+  if (st?.managed === 'development') return '开发构建（不自动检查线上发布）';
+  if (st?.managed === 'store') {
+    return st.store ? `由 ${st.store} 托管更新` : '由应用商店托管更新';
+  }
+  switch (caps.value.updateMechanism) {
+    case 'native-self':
+      return '点击检查新版本（支持签名校验、自动下载与重启安装）';
+    case 'android-apk':
+      return '点击检查新版本（支持签名校验与 APK 安装）';
+    case 'ios-store':
+      return '点击检查 App Store 新版本';
+    default:
+      return '网页版无需手动安装客户端更新';
+  }
+});
 
 function save(patch: Partial<AppPrefs>) {
   prefs.value = setPrefs(patch);
@@ -106,7 +166,7 @@ function cancelRingtone() {
   pickingRingtone.value = false;
 }
 
-// ---------------------------------------------------------------- 版本信息与 APK 更新
+// ---------------------------------------------------------------- 版本信息与原生自动更新
 
 const appVersion = ref('2.0.0');
 // 键名统一走 platform/ota：这里曾手写 'webBundleVersion' 而 ota 写的是
@@ -114,51 +174,173 @@ const appVersion = ref('2.0.0');
 const bundleVersion = ref(storedBundleVersion() || '—');
 const cacheSize = ref('—');
 
+const nativeUpdateStatus = ref<NativeUpdateStatus | null>(null);
+const savingAutoUpdate = ref(false);
 const checkingUpdate = ref(false);
 const pendingUpdate = ref<NativeVersion | null>(null);
 const updating = ref(false);
-/** 下载进度文案，显示在「应用版本」行的 value 位置 */
+/** 实时更新状态/进度文案，显示在「应用版本」行的 value 位置 */
 const updateStatus = ref('');
+
+const canConfigureAutoChecks = computed(() => {
+  const st = nativeUpdateStatus.value;
+  return Boolean(caps.value.inNsgo && st && (st.managed === 'self' || st.managed === 'page'));
+});
+
+const canConfigureAutoDownloads = computed(() => {
+  const st = nativeUpdateStatus.value;
+  return Boolean(caps.value.inNsgo && st && st.managed === 'self');
+});
+
+const versionRowValue = computed(() => {
+  if (updateStatus.value) return updateStatus.value;
+  const st = nativeUpdateStatus.value;
+  if (st?.phase === 'downloading') return `下载中 ${st.percent}%`;
+  if (st?.phase === 'installing') return '正在安装…';
+  if (st?.phase === 'ready' && st.available?.version) return `安装 v${st.available.version}`;
+  return appVersion.value;
+});
+
+const pendingUpdateTitle = computed(() => {
+  const ver = pendingUpdate.value;
+  if (!ver) return '';
+  if (ver.ready) return `新版本 ${ver.versionName} 已就绪`;
+  return `发现新版本 ${ver.versionName}`;
+});
+
+const pendingUpdateConfirmText = computed(() => {
+  const ver = pendingUpdate.value;
+  if (!ver) return '立即更新';
+  if (ver.restart) return '立即重启更新';
+  if (ver.ready) return caps.value.isDesktop ? '立即安装并重启' : '立即安装';
+  if (ver.canInstall === false) return caps.value.isIOS ? '前往 App Store' : '打开下载页';
+  return ver.fileSize ? `下载并安装（${ver.fileSize}）` : '下载并安装';
+});
+
+const canInstallOnQuit = computed(() => {
+  const ver = pendingUpdate.value;
+  return Boolean(
+    ver &&
+    ver.source === 'nsgo' &&
+    ver.canInstall &&
+    !ver.restart &&
+    caps.value.isDesktop,
+  );
+});
+
+async function refreshNativeUpdateStatus() {
+  if (!caps.value.inNsgo) return;
+  try {
+    nativeUpdateStatus.value = await getNativeUpdateStatus();
+  } catch {
+    // 忽略读取状态失败，避免打断设置页打开
+  }
+}
+
+async function toggleAutoChecks(on: boolean) {
+  if (savingAutoUpdate.value) return;
+  savingAutoUpdate.value = true;
+  try {
+    const next = await setNativeAutoUpdate({ automaticChecks: on });
+    if (next) nativeUpdateStatus.value = next;
+    toast(on ? '已开启启动与每日自动检查更新' : '已关闭自动检查更新', 'info');
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '保存更新偏好失败', 'error');
+  } finally {
+    savingAutoUpdate.value = false;
+  }
+}
+
+async function toggleAutoDownloads(on: boolean) {
+  if (savingAutoUpdate.value) return;
+  savingAutoUpdate.value = true;
+  try {
+    const next = await setNativeAutoUpdate({ automaticDownloads: on });
+    if (next) nativeUpdateStatus.value = next;
+    toast(
+      on
+        ? caps.value.isDesktop
+          ? '已开启后台自动下载（退出时自动安装）'
+          : '已开启后台自动下载（完成后提示安装）'
+        : '已关闭后台自动下载',
+      'info',
+    );
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '保存更新偏好失败', 'error');
+  } finally {
+    savingAutoUpdate.value = false;
+  }
+}
 
 async function checkUpdate() {
   if (checkingUpdate.value || updating.value) return;
+  const readyVer = nativeVersionFromStatus(nativeUpdateStatus.value);
+  if (readyVer) {
+    pendingUpdate.value = readyVer;
+    return;
+  }
   checkingUpdate.value = true;
   updateStatus.value = '检查中…';
   try {
-    const latest = await checkNativeVersion();
-    // 与冷启动检查共用同一套比较（platform/ota.isNewerThanInstalled）
-    if (!latest || !(await isNewerThanInstalled(latest))) {
-      toast('已是最新版本', 'success');
+    const outcome = await checkForAppUpdate({ background: false });
+    if (outcome.status) nativeUpdateStatus.value = outcome.status;
+    if ((outcome.kind === 'available' || outcome.kind === 'ready') && outcome.update) {
+      pendingUpdate.value = outcome.update;
       return;
     }
-    pendingUpdate.value = latest;
+    if (outcome.kind === 'up-to-date') {
+      toast(outcome.message, 'success');
+      return;
+    }
+    if (outcome.kind === 'error') {
+      toast(outcome.message, 'error', 4000);
+      return;
+    }
+    toast(outcome.message, 'info', 4000);
   } finally {
     checkingUpdate.value = false;
     updateStatus.value = '';
   }
 }
 
-async function runUpdate() {
+async function runUpdate(opts?: { onQuit?: boolean }) {
   const ver = pendingUpdate.value;
   if (!ver) return;
   pendingUpdate.value = null;
   updating.value = true;
   try {
-    const done = await downloadAndInstall(ver, (stage, p) => {
-      if (stage === 'downloading' && p) updateStatus.value = `下载中 ${p.percent}%`;
-      else if (stage === 'installing') updateStatus.value = '调起安装器…';
-    });
+    const done = await downloadAndInstall(
+      ver,
+      (stage, p) => {
+        if (stage === 'downloading' && p) updateStatus.value = `下载中 ${p.percent}%`;
+        else if (stage === 'installing') updateStatus.value = caps.value.isDesktop ? '准备重启安装…' : '调起安装器…';
+        else if (stage === 'onQuit') updateStatus.value = '退出时自动安装';
+        else if (stage === 'restart') updateStatus.value = '正在重启…';
+      },
+      opts,
+    );
     if (!done) {
-      // 停在授权引导：用户从系统设置回来后需要重新点一次
-      toast('请允许安装权限后，再点一次「应用版本」', 'info', 4000);
+      // 停在授权引导：Android 用户从系统设置回来后需要重新点一次
+      toast('请先在系统设置中允许安装应用更新，返回后再点一次「应用版本」', 'info', 4500);
+    } else if (opts?.onQuit) {
+      toast('新版本已下载完成，退出应用时会自动完成安装', 'success', 4500);
+    } else if (ver.canInstall === false) {
+      toast(caps.value.isIOS ? '已打开 App Store 更新页' : '已打开版本下载页', 'info');
+    } else if (caps.value.isDesktop) {
+      toast('更新包已校验通过，正在重启并应用新版本…', 'success', 4000);
+    } else {
+      toast('已调起系统安装器，请按提示完成更新', 'info', 4000);
     }
   } catch (e) {
-    toast(e instanceof Error ? e.message : '更新失败', 'error');
+    toast(e instanceof Error ? e.message : '更新失败', 'error', 4500);
   } finally {
     updating.value = false;
     updateStatus.value = '';
+    void refreshNativeUpdateStatus();
   }
 }
+
+const updateCleanups: Array<() => void> = [];
 
 async function refreshSpriteCount() {
   // 立绘包体积：manifest 里的表情数 × 每表情分件数，粗算即可
@@ -174,6 +356,19 @@ onMounted(async () => {
   // 版本号走 platform 层（Web 降级也在那里处理），view 不直接依赖宿主细节
   const { version, build } = await appProfile();
   if (version) appVersion.value = build && build !== '0' ? `${version} (${build})` : version;
+  if (caps.value.inNsgo) {
+    updateCleanups.push(
+      onNativeUpdateStatus((st) => {
+        nativeUpdateStatus.value = st;
+      }),
+      onNativeUpdateProgress((p) => {
+        if (updating.value || nativeUpdateStatus.value?.phase === 'downloading') {
+          updateStatus.value = `下载中 ${p.percent}%`;
+        }
+      }),
+    );
+    void refreshNativeUpdateStatus();
+  }
   await skin.waitInFlight();
   await refreshSpriteCount();
 });
@@ -184,7 +379,10 @@ watch([() => skin.effectiveSkin, () => skin.skinVersion], () => {
 
 // 试听铃声是循环播放的：用系统返回键离开这一屏也必须停，
 // 不然铃声会无限循环放下去
-onUnmounted(() => stopSfx());
+onUnmounted(() => {
+  stopSfx();
+  updateCleanups.forEach((fn) => fn());
+});
 
 // ---------------------------------------------------------------- 修改密码
 
@@ -266,10 +464,11 @@ function logout() {
 
       <div class="settings-grid">
         <div class="settings-col">
-          <section v-if="inNsgo" class="settings-sec">
+          <section v-if="caps.nativeSystemHost" class="settings-sec" data-testid="settings-nsgo-section">
             <AmSectionTitle>连接与系统</AmSectionTitle>
             <AmCard class="group">
               <AmListRow
+                v-if="caps.localProviders"
                 title="连接与模型（Provider）"
                 desc="切换赛灵云端、通义千问 / OpenAI 实时语音或 DeepSeek / Ollama"
                 :value="activeBackendState.profileName"
@@ -277,23 +476,31 @@ function logout() {
                 @click="router.push({ name: 'providers' })"
               />
               <AmListRow
-                :title="isDesktop ? '系统能力与桌宠' : '系统能力与来电'"
-                :desc="isDesktop
-                  ? '桌宠定时冒泡、全局快捷键、提醒口吻与内置 MCP'
-                  : '她主动来电、提醒口吻、系统权限与内置 MCP'"
+                :title="systemEntryTitle"
+                :desc="systemEntryDesc"
                 chevron
                 @click="router.push({ name: 'system' })"
               />
-              <AmListRow v-if="showAndroidKeepAlive" title="后台保活" desc="锁屏后继续听（录音走前台服务）">
+              <AmListRow
+                v-if="caps.mobileBackgroundKeepAlive"
+                title="后台保活"
+                desc="锁屏后继续听（录音走前台服务）"
+                data-testid="settings-keepalive-row"
+              >
                 <AmSwitch :model-value="prefs.keepAlive" label="后台保活" @update:model-value="(v) => save({ keepAlive: v })" />
               </AmListRow>
-              <AmListRow v-if="showAndroidKeepAlive" title="常驻通知" desc="状态栏显示 Amadeus 图标">
+              <AmListRow
+                v-if="caps.mobileBackgroundKeepAlive"
+                title="常驻通知"
+                desc="状态栏显示 Amadeus 图标"
+                data-testid="settings-persistent-row"
+              >
                 <AmSwitch :model-value="prefs.persistentNotification" label="常驻通知" @update:model-value="togglePersistent" />
               </AmListRow>
               <!-- 首启引导只出现一次，这里是回访入口——来电/闹钟不响先来这排查 -->
               <AmListRow
-                :title="isDesktop ? '权限与能力授权' : '权限与保活'"
-                :desc="isDesktop ? '麦克风、摄像头、通知权限及能力授权' : '来电、闹钟、锁屏收听所需的系统开关'"
+                :title="permissionEntryTitle"
+                :desc="permissionEntryDesc"
                 chevron
                 @click="router.push({ name: 'permissions' })"
               />
@@ -335,11 +542,12 @@ function logout() {
               <AmListRow title="12 小时制" desc="闹钟时间以上午/下午显示" @click="updateHour12()">
                 <AmSwitch :model-value="prefs.hour12" label="12 小时制" @click.stop @update:model-value="updateHour12" />
               </AmListRow>
-              <AmListRow title="震动反馈" desc="按键触觉与来电震动">
+              <AmListRow v-if="caps.mobileHaptics" title="震动反馈" desc="按键触觉与来电震动" data-testid="settings-haptics-row">
                 <AmSwitch :model-value="prefs.vibration" label="震动反馈" @update:model-value="(v) => save({ vibration: v })" />
               </AmListRow>
               <AmListRow title="闹钟铃声" :value="ringtoneLabel" chevron @click="openRingtones" />
               <AmListRow
+                v-if="caps.easterEggGallery"
                 title="S;G 彩蛋图鉴"
                 desc="收集隐藏原声与名台词（不改变正常对话）"
                 :value="`${eggGallery.unlockedCount.value}/${eggGallery.totalCount.value}`"
@@ -349,16 +557,10 @@ function logout() {
             </AmCard>
           </section>
 
-          <section v-if="!inNsgo" class="settings-sec">
+          <section v-if="!caps.nativeSystemHost" class="settings-sec" data-testid="settings-web-system-section">
             <AmSectionTitle>系统</AmSectionTitle>
             <AmCard class="group">
-              <AmListRow v-if="showAndroidKeepAlive" title="后台保活" desc="锁屏后继续听（录音走前台服务）">
-                <AmSwitch :model-value="prefs.keepAlive" label="后台保活" @update:model-value="(v) => save({ keepAlive: v })" />
-              </AmListRow>
-              <AmListRow v-if="showAndroidKeepAlive" title="常驻通知" desc="状态栏显示 Amadeus 图标">
-                <AmSwitch :model-value="prefs.persistentNotification" label="常驻通知" @update:model-value="togglePersistent" />
-              </AmListRow>
-              <AmListRow title="权限与保活" desc="来电、闹钟、锁屏收听所需的系统开关" chevron @click="router.push({ name: 'permissions' })" />
+              <AmListRow :title="permissionEntryTitle" :desc="permissionEntryDesc" chevron @click="router.push({ name: 'permissions' })" />
               <AmListRow title="立绘素材" :desc="cacheSize" />
             </AmCard>
           </section>
@@ -369,11 +571,38 @@ function logout() {
               <AmListRow title="修改密码" desc="需要验证当前密码，改密后本机保持登录" chevron @click="openPassword" />
               <AmListRow
                 title="应用版本"
-                :desc="showApkUpdate ? '点击检查 APK 更新' : '点击检查新版本'"
-                :value="updateStatus || appVersion"
+                :desc="versionRowDesc"
+                :value="versionRowValue"
                 chevron
+                data-testid="settings-app-version-row"
                 @click="checkUpdate"
               />
+              <AmListRow
+                v-if="canConfigureAutoChecks"
+                title="自动检查更新"
+                desc="启动与每日自动检查新版本"
+                data-testid="settings-auto-update-checks-row"
+              >
+                <AmSwitch
+                  :model-value="Boolean(nativeUpdateStatus?.automaticChecks)"
+                  :disabled="savingAutoUpdate"
+                  label="自动检查更新"
+                  @update:model-value="toggleAutoChecks"
+                />
+              </AmListRow>
+              <AmListRow
+                v-if="canConfigureAutoDownloads"
+                title="后台自动下载更新"
+                :desc="caps.isDesktop ? '发现新版本后自动下载，退出时安装' : '发现新版本后自动下载安装包'"
+                data-testid="settings-auto-update-downloads-row"
+              >
+                <AmSwitch
+                  :model-value="Boolean(nativeUpdateStatus?.automaticDownloads)"
+                  :disabled="savingAutoUpdate"
+                  label="后台自动下载更新"
+                  @update:model-value="toggleAutoDownloads"
+                />
+              </AmListRow>
               <AmListRow title="热更新版本" :value="bundleVersion" />
               <AmListRow title="服务器" :value="getBaseUrl().replace(/^https?:\/\//, '')" />
             </AmCard>
@@ -426,12 +655,19 @@ function logout() {
 
     <AmDialog
       :open="Boolean(pendingUpdate)"
-      :title="`发现新版本 ${pendingUpdate?.versionName ?? ''}`"
+      :title="pendingUpdateTitle"
       :message="pendingUpdate?.changelog || pendingUpdate?.description || '包含功能改进与问题修复。'"
-      :confirm-text="pendingUpdate?.fileSize ? `下载（${pendingUpdate.fileSize}）` : '下载并安装'"
-      @confirm="runUpdate"
+      :confirm-text="pendingUpdateConfirmText"
+      cancel-text="稍后再说"
+      @confirm="runUpdate()"
       @cancel="pendingUpdate = null"
-    />
+    >
+      <div v-if="canInstallOnQuit" class="update-extra">
+        <AmButton variant="dim" block @click="runUpdate({ onQuit: true })">
+          下载并在退出时自动安装
+        </AmButton>
+      </div>
+    </AmDialog>
 
     <AmDialog
       :open="pickingRingtone"
@@ -489,6 +725,7 @@ function logout() {
 }
 
 .dnd { display: flex; align-items: flex-end; justify-content: center; gap: 12px; margin-top: 14px; }
+.update-extra { margin-top: 12px; }
 .pwd { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; text-align: left; }
 .pwd__error { margin: 0; font-size: 12px; line-height: 1.5; color: var(--crimson); }
 .dnd__field { display: flex; flex-direction: column; gap: 6px; font-size: 11px; color: var(--text-2); }

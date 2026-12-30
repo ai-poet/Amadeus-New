@@ -20,6 +20,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/mobile"
+	"github.com/nsgo-dev/nsgo/updater"
 
 	"github.com/ai-poet/amadeus-system-new/core/appserver"
 	"github.com/ai-poet/amadeus-system-new/core/config"
@@ -169,6 +170,18 @@ type scopeOps struct {
 	cacheDir               func() string
 	screenCaptureSupported func() bool
 	captureScreen          func(req host.ScreenCaptureRequest, done func(host.ScreenCaptureResult, error)) (cancel func())
+
+	// Native NSGo updater hooks.
+	updaterStatus           func() updater.State
+	updaterFind             func(background bool, done func(updater.Update))
+	updaterLoadNotes        func(n updater.Notes, done func(string, error))
+	updaterDownload         func(u updater.Update, done func(error))
+	updaterInstall          func(done func(error))
+	updaterInstallOnQuit    func()
+	updaterSetAutoChecks    func(on bool)
+	updaterSetAutoDownloads func(on bool)
+	updaterSetChannel       func(channel string)
+	requestRestart          func()
 }
 
 // pickSilence is the per-hostscope memory of a Linux pick that never answered.
@@ -372,6 +385,37 @@ func opsFromScopeFor(cx *core.Scope, scopeHost *ScopeHost, trayVisible func() bo
 		captureScreen: func(req host.ScreenCaptureRequest, done func(host.ScreenCaptureResult, error)) (cancel func()) {
 			return startPlatformScreenCapture(scopeHost, cx, req, done)
 		},
+
+		updaterStatus: func() updater.State {
+			return updater.Status(cx)
+		},
+		updaterFind: func(background bool, done func(updater.Update)) {
+			updater.Find(cx, background, done)
+		},
+		updaterLoadNotes: func(n updater.Notes, done func(string, error)) {
+			updater.LoadNotes(cx, n, done)
+		},
+		updaterDownload: func(u updater.Update, done func(error)) {
+			updater.Download(cx, u, done)
+		},
+		updaterInstall: func(done func(error)) {
+			updater.Install(cx, done)
+		},
+		updaterInstallOnQuit: func() {
+			updater.InstallOnQuit(cx)
+		},
+		updaterSetAutoChecks: func(on bool) {
+			updater.SetAutomaticChecks(cx, on)
+		},
+		updaterSetAutoDownloads: func(on bool) {
+			updater.SetAutomaticDownloads(cx, on)
+		},
+		updaterSetChannel: func(channel string) {
+			updater.SetChannel(cx, channel)
+		},
+		requestRestart: func() {
+			cx.RequestRestart()
+		},
 	}
 }
 
@@ -394,6 +438,7 @@ type ScopeHost struct {
 	videoWatchCtrl   *mobileVideoWatchController
 	mobileScreenCtrl *mobileScreenCommentaryController
 	dropQueuedEvent  func(event string)
+	lastFoundUpdate  *updater.Update
 
 	pipCached          bool
 	pipCache           host.PipStatusResult
@@ -409,7 +454,8 @@ var (
 	_ host.Backend             = (*ScopeHost)(nil)
 	_ host.DeviceBackend       = (*ScopeHost)(nil)
 	_ host.MediaPickerBackend  = (*ScopeHost)(nil)
-	_ host.AppUpdateBackend    = (*ScopeHost)(nil)
+	_ host.AppUpdateBackend     = (*ScopeHost)(nil)
+	_ host.NativeUpdaterBackend = (*ScopeHost)(nil)
 	_ host.AndroidHostBackend  = (*ScopeHost)(nil)
 	_ host.StageSyncBackend    = (*ScopeHost)(nil)
 	_ host.PetControlBackend   = (*ScopeHost)(nil)

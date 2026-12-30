@@ -756,6 +756,8 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			}
 		})
 
+		attachUpdaterObserver(cx, emitEvent)
+
 		// Forward embedded android-host events (incoming call + lock-screen AudioRecord PCM) into the WebView.
 		var pendingCallsMu sync.Mutex
 		var pendingExternalCallBodies []string

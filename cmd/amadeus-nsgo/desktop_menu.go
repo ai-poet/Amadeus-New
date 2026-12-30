@@ -12,6 +12,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/nsgo-dev/nsgo/updater"
 
 	"github.com/ai-poet/amadeus-system-new/core/host"
 )
@@ -222,6 +223,7 @@ func (m *desktopMenuManager) installMenu() {
 			Label: "Amadeus",
 			Items: []desktop.MenuItem{
 				{Label: "关于 Amadeus", Role: desktop.MenuAbout},
+				{Label: "检查更新…", OnSelect: func() { updater.Check(m.cx) }},
 				{Separator: true},
 				{Label: "偏好设置…", Shortcut: "mod+,", OnSelect: func() { openRoute("/settings") }},
 				{Label: "连接与模型（Provider）…", Shortcut: "mod+shift+m", OnSelect: func() { openRoute("/providers") }},

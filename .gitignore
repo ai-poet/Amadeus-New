@@ -41,3 +41,14 @@ android-host/build/
 android-host/app/build/
 android-host/app/libs/*.aar
 android-host/local.properties
+
+# Release signing & update private keys (never commit secrets)
+*-updates.key
+*.secret.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.p8
+*.mobileprovision
+*.provisionprofile

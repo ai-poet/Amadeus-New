@@ -5,25 +5,32 @@ import { AmBootLogo, AmDesktopRail, AmDialog, AmToast } from '@/app/components/a
 import EasterEggGalleryModal from '@/app/components/am/EasterEggGalleryModal.vue';
 import WindowTransitionOverlay from '@/app/components/WindowTransitionOverlay.vue';
 import { activeToolConfirm, settleToolConfirm } from '@/app/services/mcp/toolConfirm';
+import { downloadAndInstall, onNativeUpdateStatus } from '@/app/platform/appUpdate';
 import { syncStandbyService } from '@/app/platform/audioBackground';
 import { consumePendingCall, onIncomingCall, type IncomingCall } from '@/app/platform/fullScreenCall';
 import { deviceProfile, onAppStateChange } from '@/app/platform/native';
 import { hideSplash } from '@/app/platform/navigation';
-import { markNativeVersionNotified, runStartupUpdateCheck } from '@/app/platform/ota';
+import {
+  markNativeVersionNotified,
+  nativeUpdateNotificationKey,
+  nativeVersionFromStatus,
+  runStartupUpdateCheck,
+  wasNativeVersionNotified,
+  type NativeVersion,
+} from '@/app/platform/ota';
 import { getPrefs } from '@/app/platform/prefs';
 import { stageBus } from '@/app/stage/bus';
 import { toast } from '@/app/platform/feedback';
 import { navigateToPath, onNativeNavigate } from '@/app/platform/nsgoNavigate';
 import {
   consumePendingLookFrame,
-  isNsgoAndroid,
-  isNsgoHost,
   onMobileLookFrame,
   onNsgoEvent,
   onVideoWatchThreshold,
   setCallPipState,
   signalBridgeReady,
 } from '@/app/platform/nsgo';
+import { usePlatformCapabilities } from '@/app/platform/platformCapabilities';
 import { createMobileLookFrameDeduper, runMobileLookFrameInChat } from '@/app/platform/mobileVideoWatch';
 import {
   attachNsgoFileDropBridge,
@@ -61,6 +68,77 @@ const auth = useAmAuthStore();
 const chat = useAmChatStore();
 const device = useAmDeviceStore();
 const skin = useAmSkinStore();
+const caps = usePlatformCapabilities();
+
+const startupUpdate = ref<NativeVersion | null>(null);
+const startupUpdating = ref(false);
+const startupUpdateProgress = ref('');
+
+const startupUpdateTitle = computed(() => {
+  const ver = startupUpdate.value;
+  if (!ver) return '';
+  return ver.ready ? `新版本 ${ver.versionName} 已下载完成` : `发现新版本 ${ver.versionName}`;
+});
+
+const startupUpdateConfirmText = computed(() => {
+  const ver = startupUpdate.value;
+  if (!ver) return '立即更新';
+  if (startupUpdating.value) return startupUpdateProgress.value || '更新中…';
+  if (ver.restart) return '立即重启更新';
+  if (ver.ready) return caps.value.isDesktop ? '立即安装并重启' : '立即安装';
+  if (ver.canInstall === false) return caps.value.isIOS ? '前往 App Store' : '打开下载页';
+  return ver.fileSize ? `立即更新（${ver.fileSize}）` : '立即更新';
+});
+
+function offerStartupUpdate(ver: NativeVersion | null) {
+  if (!ver) return;
+  const key = nativeUpdateNotificationKey(ver);
+  if (key && wasNativeVersionNotified(key)) return;
+  if (startupUpdate.value || startupUpdating.value) return;
+  startupUpdate.value = ver;
+}
+
+function dismissStartupUpdate() {
+  if (startupUpdating.value) return;
+  const ver = startupUpdate.value;
+  if (ver) {
+    const key = nativeUpdateNotificationKey(ver);
+    if (key) markNativeVersionNotified(key);
+  }
+  startupUpdate.value = null;
+}
+
+async function confirmStartupUpdate() {
+  const ver = startupUpdate.value;
+  if (!ver || startupUpdating.value) return;
+  const key = nativeUpdateNotificationKey(ver);
+  if (key) markNativeVersionNotified(key);
+  startupUpdating.value = true;
+  startupUpdateProgress.value = ver.canInstall === false ? '正在打开…' : '准备下载…';
+  try {
+    const done = await downloadAndInstall(ver, (stage, p) => {
+      if (stage === 'downloading' && p) startupUpdateProgress.value = `下载中 ${p.percent}%`;
+      else if (stage === 'installing') startupUpdateProgress.value = caps.value.isDesktop ? '准备重启…' : '调起安装器…';
+      else if (stage === 'restart') startupUpdateProgress.value = '正在重启…';
+    });
+    startupUpdate.value = null;
+    if (!done) {
+      toast('请允许安装应用更新后，前往「我的 - 设置 - 应用版本」继续更新', 'info', 4500);
+    } else if (ver.canInstall === false) {
+      toast(caps.value.isIOS ? '已打开 App Store 更新页' : '已打开下载页', 'info');
+    } else if (caps.value.isDesktop) {
+      toast('更新已准备就绪，正在重启以完成安装…', 'success', 4000);
+    } else {
+      toast('已调起系统安装器，请按提示完成更新', 'info', 4000);
+    }
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '更新失败，可稍后在设置中重试', 'error', 4500);
+    startupUpdate.value = null;
+  } finally {
+    startupUpdating.value = false;
+    startupUpdateProgress.value = '';
+  }
+}
 
 const isWideViewport = ref(typeof window !== 'undefined' ? window.innerWidth >= 860 : false);
 const HIDE_RAIL_ROUTES = new Set(['login', 'register', 'retrieve-password', 'call', 'voice', 'vision', 'lock', 'pet-chat']);
@@ -126,14 +204,14 @@ onMounted(() => {
   }
 
   // Desktop keyboard shortcuts (Mod+, -> settings, Mod+Shift+M -> providers)
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && caps.value.desktopRailShortcuts) {
     const onKeydown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
       if (e.key === ',' && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         void router.push({ name: 'settings' });
-      } else if (e.shiftKey && e.key.toLowerCase() === 'm' && isNsgoHost()) {
+      } else if (e.shiftKey && e.key.toLowerCase() === 'm' && caps.value.localProviders) {
         e.preventDefault();
         void router.push({ name: 'providers' });
       }
@@ -153,7 +231,7 @@ onMounted(() => {
     }),
   );
 
-  if (isNsgoHost()) {
+  if (caps.value.inNsgo) {
     let lastFailedToastAt = 0;
     cleanups.push(
       onNsgoEvent('reminder.deliveryFailed', () => {
@@ -199,10 +277,14 @@ onMounted(() => {
     );
 
     // File drag-and-drop bridge for desktop
-    cleanups.push(attachNsgoFileDropBridge());
+    if (caps.value.desktopFileDrop) {
+      cleanups.push(attachNsgoFileDropBridge());
+    }
 
     // Keep desktop pet background synced with stageBus.scene across all routes
-    cleanups.push(attachNsgoSceneSyncBridge());
+    if (caps.value.desktopPetWindow) {
+      cleanups.push(attachNsgoSceneSyncBridge());
+    }
 
     // Zero-restart Provider hot-switch sync (for changes triggered externally or replayed on startup)
     cleanups.push(
@@ -316,16 +398,24 @@ onMounted(() => {
     cleanups.push(onMobileLookFrame((frame) => processMobileLookFrame(frame)));
 
     // 启动同步一次用户 callPip 偏好到 Android 宿主，保持 Kotlin pipEnabled 与本地偏好一致（C6）。
-    if (isNsgoAndroid()) {
+    if (caps.value.mobilePip) {
       void setCallPipState({ enabled: getPrefs().callPip }).catch(() => {});
     }
+
+    // 监听 NSGo 原生后台自动下载完成（例如 CheckDaily + automatic_downloads）
+    cleanups.push(
+      onNativeUpdateStatus((st) => {
+        const readyVer = nativeVersionFromStatus(st);
+        if (readyVer) offerStartupUpdate(readyVer);
+      }),
+    );
 
     // All listeners are registered: signal Go shell to replay buffered startup events.
     void signalBridgeReady();
 
     cleanups.push(
       onAppStateChange((active) => {
-        if (!active) return;
+        if (!active || !caps.value.mobileScreenCaptureL1) return;
         void consumePendingLookFrame()
           .then((pending) => {
             if (!pending?.pending || !pending.imageBase64) return;
@@ -336,9 +426,10 @@ onMounted(() => {
     );
   }
 
-  // E2 摄像头摸立绘：主 WebView 统一协调单路摄像头（舞台路由驱动 StageView，
-  // 非舞台路由或隐藏且桌宠可见时通过 pet.hand 转发给桌面挂件）。
-  cleanups.push(attachHandTrackingCoordinator(String(route.name ?? '')));
+  // E2 摄像头摸立绘：仅桌面端挂载主 WebView 单路摄像头协调器
+  if (caps.value.cameraHandTracking) {
+    cleanups.push(attachHandTrackingCoordinator(String(route.name ?? '')));
+  }
 
   // E3 专注陪伴模式：全局恢复倒计时/统计，并在跨路由期间继续同步不打扰与桌宠气泡。
   cleanups.push(attachFocusCompanionCoordinator());
@@ -378,8 +469,7 @@ onMounted(() => {
         toast('已下载新版本，下次启动生效', 'info');
       }
       if (nativeUpdate) {
-        toast(`有新版本 ${nativeUpdate.versionName}，可在「我的 - 设置」里更新`, 'info', 4000);
-        markNativeVersionNotified(nativeUpdate.versionCode);
+        offerStartupUpdate(nativeUpdate);
       }
     } catch (e) {
       console.warn('[app] 更新检查失败', e);
@@ -407,7 +497,7 @@ onUnmounted(() => {
 
   <!-- 桌面文件拖入暗金遮罩提示 -->
   <Transition name="drop-veil">
-    <div v-if="fileDragActive" class="drop-overlay" aria-live="polite">
+    <div v-if="caps.desktopFileDrop && fileDragActive" class="drop-overlay" aria-live="polite">
       <div class="drop-overlay__card">
         <div class="drop-overlay__title">松开鼠标发送文件</div>
         <div class="drop-overlay__sub">支持拖入图片识图，或在歌单页拖入音频导入</div>
@@ -419,6 +509,17 @@ onUnmounted(() => {
   <EasterEggGalleryModal />
   <AmBootLogo v-if="showBoot" @done="onBootLogoDone" />
   <AmToast />
+  <AmDialog
+    :open="Boolean(startupUpdate)"
+    :title="startupUpdateTitle"
+    :message="startupUpdate?.changelog || startupUpdate?.description || '包含功能改进与问题修复。'"
+    :confirm-text="startupUpdateConfirmText"
+    cancel-text="稍后再说"
+    :loading="startupUpdating"
+    data-testid="startup-update-dialog"
+    @confirm="confirmStartupUpdate"
+    @cancel="dismissStartupUpdate"
+  />
   <AmDialog
     :open="!!activeToolConfirm"
     :title="activeToolConfirm?.title ?? ''"

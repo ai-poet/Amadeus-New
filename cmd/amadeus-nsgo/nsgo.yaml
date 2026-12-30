@@ -1,6 +1,7 @@
 name: Amadeus
 id: io.cyberspirit.amadeus
 version: 2.0.0
+build_number: 200
 
 icon:
   png: assets/Icon.png
@@ -17,6 +18,17 @@ widgets:
     name: Amadeus
     description: 牧濑红莉栖桌面陪伴小组件：红手机形象、时段台词与今日专注状态
     families: [small, medium]
+
+release:
+  github: ai-poet/Amadeus-New
+
+updates:
+  key: 6hdIiVZrIXdN3zecpXqECG3wRLbRrL/JA+jk2Ub7QuI=
+  channel: direct
+  automatic: true
+  automatic_downloads: false
+  interval: 24h
+  legacy_appcasts: false
 
 dev:
   target: native

@@ -153,6 +153,107 @@ type AppUpdateBackend interface {
 	DownloadAndInstallAPK(downloadURL, md5Hex string, onProgress func(AppUpdateProgress)) error
 }
 
+// AppUpdateRelease describes one release entry reported by NSGo's native updater.
+type AppUpdateRelease struct {
+	Version   string `json:"version"`
+	Build     string `json:"build,omitempty"`
+	Channel   string `json:"channel,omitempty"`
+	Published string `json:"published,omitempty"`
+	Page      string `json:"page,omitempty"`
+	Notes     string `json:"notes,omitempty"`
+	Language  string `json:"language,omitempty"`
+	NotesSize int64  `json:"notesSize,omitempty"`
+}
+
+// AppUpdateOrigin describes where an installed desktop copy came from.
+type AppUpdateOrigin struct {
+	Kind     string `json:"kind"` // "unknown" | "appimage" | "binary" | "package" | "portable" | "bundle"
+	Manager  string `json:"manager,omitempty"`
+	Package  string `json:"package,omitempty"`
+	Direct   bool   `json:"direct,omitempty"`
+	Writable bool   `json:"writable,omitempty"`
+}
+
+// AppUpdateStatus mirrors NSGo's updater.Status snapshot for frontend display.
+type AppUpdateStatus struct {
+	Supported          bool               `json:"supported"`
+	Managed            string             `json:"managed"` // "unavailable" | "self" | "page" | "development" | "channel" | "store"
+	Store              string             `json:"store,omitempty"`
+	Channels           bool               `json:"channels"`
+	Channel            string             `json:"channel,omitempty"`
+	AutomaticChecks    bool               `json:"automaticChecks"`
+	AutomaticDownloads bool               `json:"automaticDownloads"`
+	Phase              string             `json:"phase"` // "idle" | "downloading" | "installing" | "ready"
+	Loaded             int64              `json:"loaded"`
+	Total              int64              `json:"total"`
+	Percent            int                `json:"percent"`
+	LastCheck          string             `json:"lastCheck,omitempty"`
+	CurrentVersion     string             `json:"currentVersion,omitempty"`
+	CurrentBuild       string             `json:"currentBuild,omitempty"`
+	Available          *AppUpdateRelease  `json:"available,omitempty"`
+	Releases           []AppUpdateRelease `json:"releases,omitempty"`
+	Origin             *AppUpdateOrigin   `json:"origin,omitempty"`
+}
+
+// AppUpdateCheckRequest configures an appUpdate.check call.
+type AppUpdateCheckRequest struct {
+	Background bool `json:"background,omitempty"`
+}
+
+// AppUpdateCheckResult reports the outcome of NSGo updater.Find + release notes loading.
+type AppUpdateCheckResult struct {
+	Found      bool               `json:"found"`
+	App        string             `json:"app,omitempty"`
+	Current    string             `json:"current,omitempty"`
+	Version    string             `json:"version,omitempty"`
+	Build      string             `json:"build,omitempty"`
+	Channel    string             `json:"channel,omitempty"`
+	Published  string             `json:"published,omitempty"`
+	Page       string             `json:"page,omitempty"`
+	Notes      string             `json:"notes,omitempty"`
+	Size       int64              `json:"size,omitempty"`
+	CanInstall bool               `json:"canInstall"`
+	Restart    bool               `json:"restart,omitempty"`
+	Shown      bool               `json:"shown,omitempty"`
+	Managed    string             `json:"managed"`
+	Store      string             `json:"store,omitempty"`
+	Releases   []AppUpdateRelease `json:"releases,omitempty"`
+	Status     AppUpdateStatus    `json:"status"`
+}
+
+// AppUpdateInstallRequest configures an appUpdate.install call.
+type AppUpdateInstallRequest struct {
+	OnQuit  bool   `json:"onQuit,omitempty"`
+	Version string `json:"version,omitempty"`
+}
+
+// AppUpdateInstallResult reports how appUpdate.install proceeded.
+type AppUpdateInstallResult struct {
+	OK              bool            `json:"ok"`
+	Mode            string          `json:"mode"` // "install" | "onQuit" | "restart" | "page" | "permission" | "noop"
+	Opened          bool            `json:"opened,omitempty"`
+	Page            string          `json:"page,omitempty"`
+	NeedsPermission bool            `json:"needsPermission,omitempty"`
+	Message         string          `json:"message,omitempty"`
+	Status          AppUpdateStatus `json:"status"`
+}
+
+// AppUpdateAutoRequest toggles automatic update checks and/or downloads.
+type AppUpdateAutoRequest struct {
+	AutomaticChecks    *bool `json:"automaticChecks,omitempty"`
+	AutomaticDownloads *bool `json:"automaticDownloads,omitempty"`
+}
+
+// NativeUpdaterBackend is an optional Backend extension powered by NSGo's native
+// github.com/nsgo-dev/nsgo/updater package across macOS, Windows, Linux, Android and iOS.
+type NativeUpdaterBackend interface {
+	AppUpdateStatus() (AppUpdateStatus, error)
+	AppUpdateCheck(req AppUpdateCheckRequest) (AppUpdateCheckResult, error)
+	AppUpdateInstall(req AppUpdateInstallRequest, onProgress func(AppUpdateProgress)) (AppUpdateInstallResult, error)
+	AppUpdateSetAuto(req AppUpdateAutoRequest) (AppUpdateStatus, error)
+	AppUpdateSetChannel(channel string) (AppUpdateStatus, error)
+}
+
 // AlarmRecord mirrors Android AlarmScheduler entries synced from the frontend.
 type AlarmRecord struct {
 	ID         string `json:"id"`
@@ -689,7 +790,7 @@ func (b *Bridge) HandleMessage(origin, data string) ([]byte, bool) {
 
 func isStickyEvent(event string) bool {
 	switch event {
-	case "backend.changed", "app.stateChange", "network.change":
+	case "backend.changed", "app.stateChange", "network.change", "appUpdate.status":
 		return true
 	default:
 		return false
@@ -768,7 +869,7 @@ func (b *Bridge) MarkReady() int {
 	b.pageReady = true
 	b.pruneExpiredQueuedLocked(now)
 	var toSend [][]byte
-	for _, name := range []string{"backend.changed", "app.stateChange", "network.change"} {
+	for _, name := range []string{"backend.changed", "app.stateChange", "network.change", "appUpdate.status"} {
 		if raw, ok := b.stickyEvents[name]; ok {
 			toSend = append(toSend, raw)
 		}
@@ -1181,6 +1282,88 @@ func (b *Bridge) dispatch(req Request) Response {
 			return errResp("failed", err.Error())
 		}
 		return Response{OK: true, Result: map[string]any{"ok": true}}
+
+	case "appUpdate.status":
+		upd, ok := b.host.(NativeUpdaterBackend)
+		if !ok {
+			return errResp("unsupported", "appUpdate.status unsupported")
+		}
+		st, err := upd.AppUpdateStatus()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: st}
+
+	case "appUpdate.check":
+		upd, ok := b.host.(NativeUpdaterBackend)
+		if !ok {
+			return errResp("unsupported", "appUpdate.check unsupported")
+		}
+		var args AppUpdateCheckRequest
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		res, err := upd.AppUpdateCheck(args)
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: res}
+
+	case "appUpdate.install":
+		upd, ok := b.host.(NativeUpdaterBackend)
+		if !ok {
+			return errResp("unsupported", "appUpdate.install unsupported")
+		}
+		var args AppUpdateInstallRequest
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		res, err := upd.AppUpdateInstall(args, func(p AppUpdateProgress) {
+			b.EmitEvent("appUpdate.progress", p)
+		})
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: res}
+
+	case "appUpdate.setAuto":
+		upd, ok := b.host.(NativeUpdaterBackend)
+		if !ok {
+			return errResp("unsupported", "appUpdate.setAuto unsupported")
+		}
+		var args AppUpdateAutoRequest
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		if args.AutomaticChecks == nil && args.AutomaticDownloads == nil {
+			return errResp("invalid_args", "automaticChecks or automaticDownloads is required")
+		}
+		st, err := upd.AppUpdateSetAuto(args)
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: st}
+
+	case "appUpdate.setChannel":
+		upd, ok := b.host.(NativeUpdaterBackend)
+		if !ok {
+			return errResp("unsupported", "appUpdate.setChannel unsupported")
+		}
+		var args struct {
+			Channel string `json:"channel"`
+		}
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		ch := strings.TrimSpace(args.Channel)
+		if ch != "" && !validUpdateChannel(ch) {
+			return errResp("invalid_args", "channel must start with letter/digit and use only letters, digits, '.', '-', '_'")
+		}
+		st, err := upd.AppUpdateSetChannel(ch)
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: st}
 
 	case "stage.syncState":
 		syncer, ok := b.host.(StageSyncBackend)
@@ -1599,6 +1782,22 @@ func allowedDownloadURL(raw string) bool {
 	default:
 		return false
 	}
+}
+
+func validUpdateChannel(name string) bool {
+	if len(name) == 0 || len(name) > 32 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':
+		case i > 0 && (c == '.' || c == '-' || c == '_'):
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func unmarshalArgs(raw json.RawMessage, dst any) error {

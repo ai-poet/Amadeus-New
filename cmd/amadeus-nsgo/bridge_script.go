@@ -101,6 +101,7 @@ func NativeBridgeScript(opts BridgeScriptOptions) string {
 			"backButton":    platform == "android",
 			"keyboard":      isMobile,
 			"apkUpdate":     platform == "android",
+			"nativeUpdater": true,
 			"androidHost":   opts.AndroidHost,
 		},
 	}
@@ -158,7 +159,7 @@ meta.call=function(op,args){
       return;
     }
     var id="nsgo-"+(++seq);
-    var timeoutMs=(op==="file.pickImages"||op==="file.pickFiles"||op==="camera.takePhoto"||op==="appUpdate.downloadAndInstall"||op==="overlay.requestPermission")?300000:((op==="permission.request"||op==="notification.request")?150000:(op==="screen.lookOnce"?105000:20000));
+    var timeoutMs=(op==="file.pickImages"||op==="file.pickFiles"||op==="camera.takePhoto"||op==="appUpdate.downloadAndInstall"||op==="appUpdate.install"||op==="overlay.requestPermission")?300000:((op==="permission.request"||op==="notification.request")?150000:(op==="screen.lookOnce"?105000:(op==="appUpdate.check"?45000:20000)));
     var timer=setTimeout(function(){
       if(pending[id]){delete pending[id];reject(new Error("bridge timeout: "+op));}
     },timeoutMs);

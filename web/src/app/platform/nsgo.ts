@@ -33,6 +33,7 @@ export interface NsgoCaps {
   backButton?: boolean;
   keyboard?: boolean;
   apkUpdate?: boolean;
+  nativeUpdater?: boolean;
   androidHost?: boolean;
 }
 
