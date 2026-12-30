@@ -97,6 +97,7 @@ describe('闭眼临时开关与纯策略函数', () => {
     expect(manifest.motionMap.stretch).toEqual({
       expression: 'eyes_closed',
       pose: 'pose-relaxed-folded-arms',
+      clip: 'stretch',
     });
   });
 

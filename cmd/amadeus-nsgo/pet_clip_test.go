@@ -507,3 +507,203 @@ func TestPetTriggerGesturePokePlaysPokeReactClipAndSilentWhenMissing(t *testing.
 		t.Fatalf("poke emotion without clip = %q, want %q", emo, petGesturePokeExpression)
 	}
 }
+
+func TestPetPokeStreakClipsAndFallback(t *testing.T) {
+	if got := petGestureClipForStreak(petGesturePoke, 1); got != petGesturePokeClip {
+		t.Fatalf("streak 1 = %q, want %q", got, petGesturePokeClip)
+	}
+	if got := petGestureClipForStreak(petGesturePoke, 2); got != petGesturePokeRepeatClip {
+		t.Fatalf("streak 2 = %q, want %q", got, petGesturePokeRepeatClip)
+	}
+	if got := petGestureClipForStreak(petGesturePoke, 3); got != petGesturePokeAngryClip {
+		t.Fatalf("streak 3 = %q, want %q", got, petGesturePokeAngryClip)
+	}
+
+	buildManifestWith := func(extraClips []string) fstest.MapFS {
+		mfs, _ := buildFakePetClipFS()
+		var manifest map[string]any
+		if err := json.Unmarshal(mfs["sprites/manifest.json"].Data, &manifest); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		clips := manifest["clips"].(map[string]any)
+		for _, id := range extraClips {
+			paths := make([]string, 8)
+			for i := 0; i < 8; i++ {
+				rel := fmt.Sprintf("clips/%s/f%02d.webp", id, i)
+				paths[i] = rel
+				mfs["sprites/"+rel] = &fstest.MapFile{Data: makeFakePetClipWebP(byte('a' + i))}
+			}
+			clips[id] = map[string]any{
+				"kind":      "frames",
+				"frames":    paths,
+				"fps":       12,
+				"loop":      false,
+				"packWidth": 512,
+				"suppress":  []string{"mouth", "blink", "breath"},
+			}
+		}
+		raw, err := json.Marshal(manifest)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		mfs["sprites/manifest.json"] = &fstest.MapFile{Data: raw}
+		return mfs
+	}
+
+	// Case 1: manifest has poke_react, arms_crossed, angry_react -> 1/2/3 streak plays all three, >20s resets.
+	mfsFull := buildManifestWith([]string{"poke_react", "arms_crossed", "angry_react"})
+	curNow := time.Date(2026, 12, 30, 14, 0, 0, 0, time.Local)
+	var hub *StageStateHub
+	var ctrl *desktopPetController
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		hub = newStageStateHub(cx)
+		ctrl = newDesktopPetController(cx, mfsFull, hub, func() {}, func(string) {}, func(string, any) {})
+		ctrl.gestureNow = func() time.Time { return curNow }
+		return ctrl.renderPetContent(cx)
+	}, petTestEnv(), nsgotest.Size(petTestWindowWidth, petTestWindowHeight))
+
+	app.Post(func() { ctrl.triggerGestureOnEngine(petGesturePoke) })
+	app.Advance(10 * time.Millisecond)
+	if got := hub.Snapshot().Clip; got != "poke_react" {
+		t.Fatalf("poke 1 clip = %q, want poke_react", got)
+	}
+
+	curNow = curNow.Add(5 * time.Second)
+	app.Post(func() { ctrl.triggerGestureOnEngine(petGesturePoke) })
+	app.Advance(10 * time.Millisecond)
+	if got := hub.Snapshot().Clip; got != "arms_crossed" {
+		t.Fatalf("poke 2 clip = %q, want arms_crossed", got)
+	}
+
+	curNow = curNow.Add(5 * time.Second)
+	app.Post(func() { ctrl.triggerGestureOnEngine(petGesturePoke) })
+	app.Advance(10 * time.Millisecond)
+	if got := hub.Snapshot().Clip; got != "angry_react" {
+		t.Fatalf("poke 3 clip = %q, want angry_react", got)
+	}
+
+	// Past 20s window resets back to poke_react.
+	curNow = curNow.Add(25 * time.Second)
+	app.Post(func() { ctrl.triggerGestureOnEngine(petGesturePoke) })
+	app.Advance(10 * time.Millisecond)
+	if got := hub.Snapshot().Clip; got != "poke_react" {
+		t.Fatalf("poke after window clip = %q, want poke_react", got)
+	}
+
+	// Case 2: angry_react missing from manifest -> 3rd poke gracefully falls back to arms_crossed.
+	mfsNoAngry := buildManifestWith([]string{"poke_react", "arms_crossed"})
+	curNow2 := time.Date(2026, 12, 30, 15, 0, 0, 0, time.Local)
+	var hub2 *StageStateHub
+	var ctrl2 *desktopPetController
+	app2 := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		hub2 = newStageStateHub(cx)
+		ctrl2 = newDesktopPetController(cx, mfsNoAngry, hub2, func() {}, func(string) {}, func(string, any) {})
+		ctrl2.gestureNow = func() time.Time { return curNow2 }
+		return ctrl2.renderPetContent(cx)
+	}, petTestEnv(), nsgotest.Size(petTestWindowWidth, petTestWindowHeight))
+
+	app2.Post(func() { ctrl2.triggerGestureOnEngine(petGesturePoke) })
+	app2.Advance(10 * time.Millisecond)
+	curNow2 = curNow2.Add(4 * time.Second)
+	app2.Post(func() { ctrl2.triggerGestureOnEngine(petGesturePoke) })
+	app2.Advance(10 * time.Millisecond)
+	curNow2 = curNow2.Add(4 * time.Second)
+	app2.Post(func() { ctrl2.triggerGestureOnEngine(petGesturePoke) })
+	app2.Advance(10 * time.Millisecond)
+	if got := hub2.Snapshot().Clip; got != "arms_crossed" {
+		t.Fatalf("poke 3 without angry_react clip = %q, want arms_crossed fallback", got)
+	}
+}
+
+func TestPetBubbleSlotClipSync(t *testing.T) {
+	if got := petBubbleClipForSlot(petSlotMorning); got != "wave_hello" {
+		t.Fatalf("morning clip = %q, want wave_hello", got)
+	}
+	if got := petBubbleClipForSlot(petSlotNoon); got != "stretch" {
+		t.Fatalf("noon clip = %q, want stretch", got)
+	}
+	if got := petBubbleClipForSlot(petSlotLate); got != "yawn_tired" {
+		t.Fatalf("late clip = %q, want yawn_tired", got)
+	}
+	if got := petBubbleClipForSlot(petSlotDay); got != "idle_glance" {
+		t.Fatalf("day clip = %q, want idle_glance", got)
+	}
+
+	mfs, _ := buildFakePetClipFS()
+	var manifest map[string]any
+	if err := json.Unmarshal(mfs["sprites/manifest.json"].Data, &manifest); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	clips := manifest["clips"].(map[string]any)
+	for _, id := range []string{"wave_hello", "stretch", "yawn_tired"} {
+		paths := make([]string, 8)
+		for i := 0; i < 8; i++ {
+			rel := fmt.Sprintf("clips/%s/f%02d.webp", id, i)
+			paths[i] = rel
+			mfs["sprites/"+rel] = &fstest.MapFile{Data: makeFakePetClipWebP(byte('0' + i))}
+		}
+		clips[id] = map[string]any{
+			"kind":      "frames",
+			"frames":    paths,
+			"fps":       12,
+			"loop":      false,
+			"packWidth": 512,
+			"suppress":  []string{"mouth", "blink", "breath"},
+		}
+	}
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	mfs["sprites/manifest.json"] = &fstest.MapFile{Data: raw}
+
+	var hub *StageStateHub
+	var ctrl *desktopPetController
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		hub = newStageStateHub(cx)
+		ctrl = newDesktopPetController(cx, mfs, hub, func() {}, func(string) {}, func(string, any) {})
+		return ctrl.renderPetContent(cx)
+	}, petTestEnv(), nsgotest.Size(petTestWindowWidth, petTestWindowHeight))
+
+	// Morning bubble pushes wave_hello clip to hub.
+	app.Post(func() {
+		ctrl.showLocalBubbleWithSlotOnEngine(petSlotMorning, "早安", "happy", 4*time.Second)
+	})
+	app.Advance(10 * time.Millisecond)
+	if got := hub.Snapshot().Clip; got != "wave_hello" {
+		t.Fatalf("morning bubble clip = %q, want wave_hello", got)
+	}
+
+	// Clear clip, then day bubble (idle_glance missing) silently falls back to no clip.
+	hub.ClearClip()
+	app.Post(func() {
+		ctrl.showLocalBubbleWithSlotOnEngine(petSlotDay, "盯了这么久屏幕", "happy", 4*time.Second)
+	})
+	app.Advance(10 * time.Millisecond)
+	if got := hub.Snapshot().Clip; got != "" {
+		t.Fatalf("day bubble with missing idle_glance should leave clip empty, got %q", got)
+	}
+
+	// Busy state (speaking) skips pushing clip even for late slot.
+	speaking := true
+	hub.ApplyPatch(host.StageStatePayload{Speaking: &speaking})
+	app.Post(func() {
+		ctrl.showLocalBubbleWithSlotOnEngine(petSlotLate, "深夜了", "shy", 4*time.Second)
+	})
+	app.Advance(10 * time.Millisecond)
+	if got := hub.Snapshot().Clip; got != "" {
+		t.Fatalf("busy speaking state should skip bubble clip, got %q", got)
+	}
+
+	// Christmas skin skips pushing clip.
+	speaking = false
+	hub.ApplyPatch(host.StageStatePayload{Speaking: &speaking})
+	app.Post(func() {
+		ctrl.skinOverrideSig.Set("christmas")
+		ctrl.showLocalBubbleWithSlotOnEngine(petSlotNoon, "午安", "normal", 4*time.Second)
+	})
+	app.Advance(10 * time.Millisecond)
+	if got := hub.Snapshot().Clip; got != "" {
+		t.Fatalf("christmas skin should skip bubble clip, got %q", got)
+	}
+}

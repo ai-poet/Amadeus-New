@@ -19,6 +19,7 @@ export {
   GAZE_IDLE_RETURN_MS,
   GAZE_POINTER_PRIORITY_MS,
   GAZE_THROTTLE_MS,
+  type AmbientGazeOptions,
   type ClassifyGazeOptions,
   type GazeController,
   type GazeControllerOptions,
@@ -26,6 +27,7 @@ export {
 export {
   loadSpriteManifest,
   normalizeBgLoop,
+  normalizeBgLoops,
   normalizeClipEntry,
   normalizeClipsMap,
   normalizeGazeConfig,

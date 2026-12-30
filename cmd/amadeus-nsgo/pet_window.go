@@ -96,6 +96,11 @@ type desktopPetController struct {
 	// gestureLastText remembers the last line shown per gesture so the next
 	// same gesture does not repeat it (engine goroutine only).
 	gestureLastText map[string]string
+	// pokeStreak / lastPokeAt / gestureNow track 20s consecutive pokes on the
+	// engine goroutine (1 -> poke_react, 2 -> arms_crossed, >=3 -> angry_react).
+	pokeStreak int
+	lastPokeAt time.Time
+	gestureNow func() time.Time
 	// handCooldown / handNow / lastHandAt gate E2 camera hand-to-pet gestures
 	// on the engine goroutine so rapid bridge events cannot bypass cooldown.
 	handCooldown     time.Duration
@@ -630,6 +635,41 @@ func (c *desktopPetController) showLocalBubbleWithEmotion(text, emotion string, 
 	})
 }
 
+func (c *desktopPetController) showLocalBubbleWithSlotOnEngine(slot petBubbleSlot, text, emotion string, d time.Duration) {
+	if c == nil {
+		return
+	}
+	c.showLocalBubbleWithEmotionOnEngine(text, emotion, d)
+	if c.hub == nil || c.sprites == nil {
+		return
+	}
+	snap := c.hub.Snapshot()
+	if snap.IsBusyForProactive() || snap.Focus || snap.Clip != "" {
+		return
+	}
+	skin := c.activeSkinOnEngine()
+	if skin != "default" {
+		return
+	}
+	if clipID := petBubbleClipForSlot(slot); clipID != "" {
+		if !c.sprites.ClipFrame(skin, clipID, 0).Done {
+			c.hub.ApplyPatch(host.StageStatePayload{Clip: clipID})
+		}
+	}
+}
+
+func (c *desktopPetController) showLocalBubbleWithSlot(slot petBubbleSlot, text, emotion string, d time.Duration) {
+	if c == nil || c.cx == nil || c.cx.Disposed() {
+		return
+	}
+	c.cx.Post(func() {
+		if c.cx.Disposed() {
+			return
+		}
+		c.showLocalBubbleWithSlotOnEngine(slot, text, emotion, d)
+	})
+}
+
 func (c *desktopPetController) Show() error {
 	if c == nil || c.cx == nil || c.cx.Disposed() {
 		return errors.New("desktop pet unavailable")
@@ -778,6 +818,16 @@ func (c *desktopPetController) activeSkinOnEngine() string {
 	return skin
 }
 
+func (c *desktopPetController) gestureTimeNow() time.Time {
+	if c != nil && c.gestureNow != nil {
+		return c.gestureNow()
+	}
+	if c != nil && c.handNow != nil {
+		return c.handNow()
+	}
+	return time.Now()
+}
+
 // triggerGestureOnEngine is TriggerGesture on the engine goroutine; returns
 // the picked line ("" for an unknown gesture).
 func (c *desktopPetController) triggerGestureOnEngine(gesture string) string {
@@ -796,18 +846,29 @@ func (c *desktopPetController) triggerGestureOnEngine(gesture string) string {
 		c.gestureLastText = make(map[string]string)
 	}
 	c.gestureLastText[gesture] = text
-	now := time.Now()
+	now := c.gestureTimeNow()
+	streak := 1
+	if gesture == petGesturePoke {
+		if !c.lastPokeAt.IsZero() && now.Sub(c.lastPokeAt) < petPokeStreakWindow {
+			c.pokeStreak++
+		} else {
+			c.pokeStreak = 1
+		}
+		c.lastPokeAt = now
+		streak = c.pokeStreak
+	}
 	c.localBubbleSig.Set(text)
 	c.localEmotionSig.Set(expr)
 	c.localBubbleAt.Set(now)
 	c.bubbleExpireSig.Set(now.Add(petGestureBubbleDuration))
 	if c.hub != nil {
 		startedClip := false
-		if clipID := petGestureClip(gesture); clipID != "" {
-			skin := c.activeSkinOnEngine()
+		skin := c.activeSkinOnEngine()
+		for _, clipID := range petGestureClipCandidates(gesture, streak) {
 			if c.sprites != nil && !c.sprites.ClipFrame(skin, clipID, 0).Done {
 				c.hub.ApplyPatch(host.StageStatePayload{Clip: clipID})
 				startedClip = true
+				break
 			}
 		}
 		if !startedClip && c.hub.Snapshot().Clip != "" {

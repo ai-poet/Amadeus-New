@@ -40,6 +40,7 @@ import {
   setHandTrackingRoute,
 } from '@/app/composables/useHandTracking';
 import { attachFocusCompanionCoordinator } from '@/app/views/chat/stageFocus';
+import { markBootLogoActive, markFreshLoginEntry } from '@/app/views/chat/stageClipTriggers';
 import type { SkinId } from '@/app/stage';
 
 const route = useRoute();
@@ -60,9 +61,13 @@ watch([() => auth.isLoggedIn && auth.userId, () => device.activeAgentId], ([user
   if (userId && agentId) void migrateLegacyChat(userId, agentId);
 }, { immediate: true });
 
-watch(() => auth.isLoggedIn, (loggedIn) => {
-  if (loggedIn) void skin.load();
-  else skin.resetToDefault();
+watch(() => auth.isLoggedIn, (loggedIn, prevLoggedIn) => {
+  if (loggedIn) {
+    if (prevLoggedIn === false) markFreshLoginEntry();
+    void skin.load();
+  } else {
+    skin.resetToDefault();
+  }
 });
 
 watch(
@@ -79,6 +84,12 @@ const isPetChatBoot =
   (window.location.search.includes('pet=1') || window.location.hash.includes('/pet-chat'));
 const showBoot = ref(!isPetChatBoot && !sessionStorage.getItem(BOOT_KEY));
 if (showBoot.value) sessionStorage.setItem(BOOT_KEY, '1');
+markBootLogoActive(showBoot.value);
+
+function onBootLogoDone() {
+  showBoot.value = false;
+  markBootLogoActive(false);
+}
 
 function goToCall(call: IncomingCall) {
   void router.push({
@@ -328,7 +339,7 @@ onUnmounted(() => {
   </Transition>
 
   <WindowTransitionOverlay />
-  <AmBootLogo v-if="showBoot" @done="showBoot = false" />
+  <AmBootLogo v-if="showBoot" @done="onBootLogoDone" />
   <AmToast />
   <AmDialog
     :open="!!activeToolConfirm"

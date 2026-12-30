@@ -21,6 +21,7 @@ import type { ClipEntry, SpriteManifest } from './types';
 import {
   checkManifestFile,
   MAX_CLIP_BYTES,
+  MAX_WINDOW_TRANSITION_BYTES,
   MIN_CLIP_FRAMES,
   readWebpDimensions,
 } from '../../../scripts/build-sprites.mjs';
@@ -707,6 +708,108 @@ describe('StageEngine 帧片段播放器（playClip / stopClip / isPlayingClip�
 
     await engine.destroy();
   });
+
+  it('D2/D3/D5：非 loop interruptOnSpeech 说话即退；clip 后推迟 idlePoseTimer；angry_react/poke_react 落定 annoyed 不被 applyEmotion(angry) 洗回 blush', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 30, 14, 0, 0, 0));
+
+    const manifest = structuredClone(baseManifest);
+    manifest.clips = {
+      happy_react: makeFakeClip({
+        frames: Array.from({ length: 8 }, (_, i) => `clips/happy_react/f${String(i).padStart(2, '0')}.webp`),
+        fps: 12,
+        enterFadeMs: 0,
+        exitFadeMs: 0,
+        cooldownMs: 5000,
+        interruptOnSpeech: true,
+        to: { expression: 'happy' },
+      }),
+      sad_react: makeFakeClip({
+        frames: Array.from({ length: 8 }, (_, i) => `clips/sad_react/f${String(i).padStart(2, '0')}.webp`),
+        fps: 12,
+        enterFadeMs: 0,
+        exitFadeMs: 0,
+        cooldownMs: 0,
+        interruptOnSpeech: true,
+        to: { expression: 'sad' },
+      }),
+      angry_react: makeFakeClip({
+        frames: Array.from({ length: 8 }, (_, i) => `clips/angry_react/f${String(i).padStart(2, '0')}.webp`),
+        fps: 12,
+        enterFadeMs: 0,
+        exitFadeMs: 0,
+        cooldownMs: 0,
+        interruptOnSpeech: true,
+        to: { expression: 'annoyed' },
+      }),
+    };
+
+    const engine = new StageEngine({ manifest, baseUrl: '/sprites' });
+    await engine.setExpression('normal');
+
+    // hasClip & isClipOnCooldown 辅助查询
+    expect(engine.hasClip('happy_react')).toBe(true);
+    expect(engine.hasClip('nonexistent')).toBe(false);
+    expect(engine.isClipOnCooldown('happy_react')).toBe(false);
+
+    // D2: laughing / funny 映射到 happy_react，且开口 driveMouth 立即打断恢复实时口型
+    expect(await engine.tryPlayEmotionClip('laughing')).toBe(true);
+    expect(engine.currentClip).toBe('happy_react');
+    expect(engine.isClipOnCooldown('happy_react')).toBe(true);
+    engine.driveMouth(0.5);
+    expect(engine.isPlayingClip()).toBe(false);
+    expect(engine['mouthState']).toBe('open');
+    engine.closeMouth();
+
+    // sad / crying 映射到 sad_react
+    vi.advanceTimersByTime(EMOTION_CLIP_MIN_INTERVAL_MS + 500);
+    await engine.setExpression('normal');
+    expect(await engine.tryPlayEmotionClip('crying')).toBe(true);
+    expect(engine.currentClip).toBe('sad_react');
+    engine.driveMouth(0.4);
+    expect(engine.isPlayingClip()).toBe(false);
+    engine.closeMouth();
+
+    // D5: angry_react 落定 annoyed，随后 applyEmotion('angry') 在保护窗内不洗回 blush
+    vi.advanceTimersByTime(EMOTION_CLIP_MIN_INTERVAL_MS + 500);
+    await engine.setExpression('normal');
+    expect(await engine.tryPlayEmotionClip('angry')).toBe(true);
+    expect(engine.currentClip).toBe('angry_react');
+    // 播放中 applyEmotion('angry') 不打断
+    await engine.applyEmotion('angry');
+    expect(engine.currentClip).toBe('angry_react');
+    // 播完落定 annoyed
+    engine['onTick'](700);
+    await flushMicrotasks();
+    expect(engine.isPlayingClip()).toBe(false);
+    expect(engine.currentExpression).toBe('annoyed');
+    // 落定保护窗内再次 applyEmotion('angry') 保持 annoyed，不洗回 blush
+    await engine.applyEmotion('angry');
+    expect(engine.currentExpression).toBe('annoyed');
+    // 切换到其它情绪（如 happy）照常切换
+    await engine.applyEmotion('happy');
+    expect(engine.currentExpression).toBe('happy');
+
+    // D3: clip 播完后把挂起的 idlePoseTimer 推迟到 50s 冷静期，1.5s 内不闪切 pose；resetIdleTimer 同样推迟
+    await engine.setExpression('normal');
+    engine['scheduleIdlePose'](1000, 'rotate');
+    expect(await engine.playClip('sad_react', { ignoreCooldown: true })).toBe(true);
+    engine['onTick'](700);
+    await flushMicrotasks();
+    expect(engine.isPlayingClip()).toBe(false);
+    expect(engine.currentPose).toBeNull();
+    vi.advanceTimersByTime(5_000);
+    await flushMicrotasks();
+    expect(engine.currentPose).toBeNull();
+
+    // resetIdleTimer 继续推迟挂起的 idlePoseTimer
+    engine.resetIdleTimer();
+    vi.advanceTimersByTime(45_000);
+    await flushMicrotasks();
+    expect(engine.currentPose).toBeNull();
+
+    await engine.destroy();
+  });
 });
 
 describe('gaze 视线切换（节流 ~80ms、120ms 迟滞、死区、E2 指尖源与 StageEngine 联动）', () => {
@@ -1185,5 +1288,42 @@ describe('build-sprites.mjs --check 校验脚本（真实临时假 WebP 夹具�
     const r5 = checkManifestFile(valid5Gaze.manifestPath);
     expect(r5.ok, r5.errors.join('\n')).toBe(true);
     expect(r5.stats.gaze).toBe(5);
+
+    // 6. 校验 clips.*.interruptOnSpeech、motionMap.*.clip 引用及 windowTransitions 1.0MB 上限
+    const badMeta = createTempSkin((dir, m) => {
+      const clipDir = path.join(dir, 'clips', 'ok_clip');
+      mkdirSync(clipDir, { recursive: true });
+      const frames: string[] = [];
+      for (let i = 0; i < MIN_CLIP_FRAMES; i++) {
+        const name = `f${String(i).padStart(2, '0')}.webp`;
+        writeFileSync(path.join(clipDir, name), makeFakeWebp(512, 512, 512));
+        frames.push(`clips/ok_clip/${name}`);
+      }
+      m.clips = {
+        ok_clip: {
+          kind: 'frames',
+          frames,
+          fps: 12,
+          packWidth: 512,
+          interruptOnSpeech: 'yes',
+        },
+      };
+      m.motionMap = {
+        wave: { expression: 'normal', pose: null, clip: 'missing_clip_id' },
+      };
+      mkdirSync(path.join(dir, 'transition'), { recursive: true });
+      writeFileSync(
+        path.join(dir, 'transition', 'huge.webm'),
+        Buffer.alloc(MAX_WINDOW_TRANSITION_BYTES + 16, 1),
+      );
+      m.windowTransitions = {
+        huge: { kind: 'video', src: 'transition/huge.webm', durationMs: 1000, alpha: true },
+      };
+    });
+    const r6 = checkManifestFile(badMeta.manifestPath);
+    expect(r6.ok).toBe(false);
+    expect(r6.errors.some((e) => e.includes('interruptOnSpeech 必须是 boolean'))).toBe(true);
+    expect(r6.errors.some((e) => e.includes('motionMap.wave.clip: 引用了不存在的片段'))).toBe(true);
+    expect(r6.errors.some((e) => e.includes('超过上限 1.0MB'))).toBe(true);
   });
 });

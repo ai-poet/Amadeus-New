@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { shouldShowBgLoop } from '@/app/composables/useStageEngine';
 import {
   normalizeBgLoop,
+  normalizeBgLoops,
   normalizeSpriteManifest,
   type BgLoopEntry,
   type SpriteManifest,
@@ -221,6 +222,32 @@ describe('C4 bgLoop manifest 归一与 build-sprites 校验', () => {
     expect(invalidRes.errors.some((e) => e.includes('bgLoop: fps 必须是正数'))).toBe(true);
     expect(invalidRes.errors.some((e) => e.includes('bgLoop: frames 必须是正整数'))).toBe(true);
     expect(invalidRes.errors.some((e) => e.includes('bgLoop.src: 非法相对路径'))).toBe(true);
+
+    // 5. 多场景 bgLoops 归一与 build-sprites 校验
+    expect(
+      normalizeBgLoops(
+        { 'lounge-night': { kind: 'video', src: 'transition/lounge_night.webm' } },
+        BG_LOOP_ENTRY,
+      ),
+    ).toEqual({
+      'desk-night': BG_LOOP_ENTRY,
+      'lounge-night': {
+        kind: 'video',
+        src: 'transition/lounge_night.webm',
+        scene: 'lounge-night',
+      },
+    });
+
+    const multiLoops = makeTempSkin((dir, m) => {
+      mkdirSync(path.join(dir, 'transition'), { recursive: true });
+      writeFileSync(path.join(dir, 'transition', 'lounge_night.webm'), Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
+      m.bgLoops = {
+        'lounge-night': { kind: 'video', src: 'transition/lounge_night.webm', scene: 'lounge-night' },
+      };
+    });
+    const multiOk = checkManifestFile(multiLoops.manifestPath);
+    expect(multiOk.ok, multiOk.errors.join('\n')).toBe(true);
+    expect(multiOk.stats.bgLoop).toBe(1);
   });
 });
 

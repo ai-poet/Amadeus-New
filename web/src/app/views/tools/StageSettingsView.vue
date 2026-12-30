@@ -47,10 +47,16 @@ const autoTime = computed(() => scene.value.mode === 'auto');
 const autoBlink = ref(stageBus.display.autoBlink);
 const breathing = ref(stageBus.display.breathing);
 const lipSync = ref(stageBus.display.lipSync);
+const idleAmbient = ref(stageBus.display.idleAmbient);
 const error = ref('');
 
 function saveDisplay() {
-  stageBus.setDisplay({ autoBlink: autoBlink.value, breathing: breathing.value, lipSync: lipSync.value });
+  stageBus.setDisplay({
+    autoBlink: autoBlink.value,
+    breathing: breathing.value,
+    lipSync: lipSync.value,
+    idleAmbient: idleAmbient.value,
+  });
 }
 
 function onAutoBlinkChange(v: boolean) {
@@ -167,6 +173,9 @@ function pick(name: string) {
         </AmListRow>
         <AmListRow title="口型同步" desc="TTS 音量包络驱动三态">
           <AmSwitch v-model="lipSync" label="口型同步" @update:model-value="saveDisplay" />
+        </AmListRow>
+        <AmListRow title="闲时小动作" desc="没互动时她会偶尔看窗外、轻晃或微动眼神">
+          <AmSwitch v-model="idleAmbient" label="闲时小动作" @update:model-value="saveDisplay" />
         </AmListRow>
       </AmCard>
     </div>

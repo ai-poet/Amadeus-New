@@ -1,7 +1,10 @@
+import { ref } from 'vue';
 import type { Emotion } from '@/app/services/websocket/types';
 import { isSingingEmotion, prefersReducedMotion, type PlayClipOptions } from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
 
+/** 冷启动 / 新登录进入舞台入场片段（manifest.clips.enter） */
+export const ENTER_CLIP_ID = 'enter';
 /** 本次会话首次进入舞台打招呼片段（manifest.clips.wave_hello） */
 export const WAVE_HELLO_CLIP_ID = 'wave_hello';
 /** 深夜空闲打哈欠片段（manifest.clips.yawn_tired） */
@@ -23,6 +26,7 @@ export const TURN_SIDE_MIN_INACTIVE_MS = 1000;
 export interface StageClipTriggerEngine {
   playClip?: (id: string, opts?: PlayClipOptions) => unknown;
   isPlayingClip?: () => boolean;
+  hasClip?: (id: string) => boolean;
 }
 
 export interface StageClipTriggersOptions {
@@ -36,6 +40,12 @@ export interface StageClipTriggersOptions {
   isFocusing?: () => boolean;
   isVisible?: () => boolean;
   isReducedMotion?: () => boolean;
+  /** 开机 AmBootLogo 是否仍在显示（true 时推迟 enter / wave_hello 直到退场） */
+  isBootLogoVisible?: () => boolean;
+  /** 本次进场是否优先播 enter 片段（冷启动结束 / 登录后首进为 true，否则回落 wave_hello） */
+  preferEnterClip?: () => boolean;
+  /** 是否启动独立的深夜 yawn_tired 定时轮询；由 stageIdleAmbient 统一调度时传 false 避免双定时器 */
+  enableYawnTimer?: boolean;
   now?: () => number;
   yawnIdleMs?: number;
   yawnCooldownMs?: number;
@@ -45,9 +55,11 @@ export interface StageClipTriggersOptions {
 }
 
 export interface StageClipTriggersController {
+  /** 冷启动 AmBootLogo 退场或刚登录首次进入舞台时优先播 enter，缺失或非冷启首登回落 wave_hello */
+  tryEntryIntro(): boolean;
   /** 本次会话首次进入舞台（已登录或已连接）播一次 wave_hello */
   tryWaveHello(): boolean;
-  /** 引擎就绪时尝试播 wave_hello，或消费挂起的 turn_side */
+  /** 引擎就绪时尝试播入场（enter / wave_hello），或消费挂起的 turn_side */
   onEngineReady(): void;
   /** 记录一次舞台交互以刷新深夜空闲计时 */
   recordActivity(): void;
@@ -57,17 +69,43 @@ export interface StageClipTriggersController {
   triggerTurnSide(opts?: { queueIfNotReady?: boolean }): boolean;
   /** 主窗短时后台返回（未触发 wake_up）时播 turn_side */
   onShortWindowReactivate(elapsedMs: number): boolean;
-  /** 启动深夜空闲检查定时器 */
+  /** 启动深夜空闲检查定时器（enableYawnTimer=true 时） */
   attach(): () => void;
   /** 清理定时器 */
   dispose(): void;
 }
 
-/** 会话级标记：整个 App 会话内 wave_hello 最多触发一次（切页回舞台不重复挥手） */
+/** 会话级标记：整个 App 会话内入场/打招呼（enter 或 wave_hello）最多触发一次（切页回舞台不重复） */
 let waveHelloPlayedInSession = false;
+
+/** 全局响应态：开机 AmBootLogo 是否仍在屏幕上（AppShell 驱动，避免 enter 在黑屏 logo 下白播） */
+export const bootLogoVisible = ref(false);
+/** 冷启动（播过 bootLogo）或刚从登录页登录成功进入舞台时置 true，优先播一次 enter 片段 */
+let enterIntroPreferred = false;
+
+export function markBootLogoActive(active: boolean): void {
+  bootLogoVisible.value = active;
+  if (active) {
+    enterIntroPreferred = true;
+  }
+}
+
+export function markFreshLoginEntry(): void {
+  enterIntroPreferred = true;
+}
+
+export function isBootLogoActive(): boolean {
+  return bootLogoVisible.value;
+}
+
+export function shouldPreferEnterClip(): boolean {
+  return enterIntroPreferred;
+}
 
 export function resetStageWaveHelloSessionForTests(): void {
   waveHelloPlayedInSession = false;
+  bootLogoVisible.value = false;
+  enterIntroPreferred = false;
 }
 
 /**
@@ -105,6 +143,9 @@ export function createStageClipTriggersController(
   const isFocusing = opts.isFocusing ?? (() => false);
   const isVisible = opts.isVisible ?? defaultIsVisible;
   const isReducedMotion = opts.isReducedMotion ?? prefersReducedMotion;
+  const isBootLogoVisible = opts.isBootLogoVisible ?? isBootLogoActive;
+  const preferEnterClip = opts.preferEnterClip ?? shouldPreferEnterClip;
+  const enableYawnTimer = opts.enableYawnTimer ?? true;
   const now = opts.now ?? (() => Date.now());
 
   const yawnIdleMs = Math.max(0, opts.yawnIdleMs ?? YAWN_TIRED_IDLE_MS);
@@ -146,6 +187,7 @@ export function createStageClipTriggersController(
 
   function tryWaveHello(): boolean {
     if (waveHelloPlayedInSession) return false;
+    if (isBootLogoVisible()) return false;
     if (!isLoggedIn() && !isConnected()) return false;
     if (isStageBusyForAmbientClip()) return false;
     const engine = getEngine();
@@ -153,6 +195,7 @@ export function createStageClipTriggersController(
     if (engine.isPlayingClip?.()) return false;
 
     waveHelloPlayedInSession = true;
+    enterIntroPreferred = false;
     pendingTurnSide = false;
     try {
       void Promise.resolve(engine.playClip(WAVE_HELLO_CLIP_ID)).catch(() => {});
@@ -160,6 +203,45 @@ export function createStageClipTriggersController(
     } catch {
       return false;
     }
+  }
+
+  function tryEntryIntro(): boolean {
+    if (waveHelloPlayedInSession) return false;
+    if (isBootLogoVisible()) return false;
+    if (!isLoggedIn() && !isConnected()) return false;
+    if (isStageBusyForAmbientClip()) return false;
+    const engine = getEngine();
+    if (!engine || typeof engine.playClip !== 'function') return false;
+    if (engine.isPlayingClip?.()) return false;
+
+    const wantEnter = preferEnterClip();
+    const canEnter =
+      wantEnter &&
+      (typeof engine.hasClip !== 'function' || engine.hasClip(ENTER_CLIP_ID));
+
+    if (canEnter) {
+      waveHelloPlayedInSession = true;
+      enterIntroPreferred = false;
+      pendingTurnSide = false;
+      try {
+        void Promise.resolve(engine.playClip(ENTER_CLIP_ID))
+          .then((played) => {
+            if (played === false && !disposed && !engine.isPlayingClip?.() && !isStageBusyForAmbientClip()) {
+              void Promise.resolve(engine.playClip?.(WAVE_HELLO_CLIP_ID)).catch(() => {});
+            }
+          })
+          .catch(() => {
+            if (!disposed && !engine.isPlayingClip?.() && !isStageBusyForAmbientClip()) {
+              void Promise.resolve(engine.playClip?.(WAVE_HELLO_CLIP_ID)).catch(() => {});
+            }
+          });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    return tryWaveHello();
   }
 
   function recordActivity(): void {
@@ -207,7 +289,7 @@ export function createStageClipTriggersController(
   }
 
   function onEngineReady(): void {
-    if (tryWaveHello()) return;
+    if (tryEntryIntro()) return;
     if (pendingTurnSide) {
       pendingTurnSide = false;
       triggerTurnSide();
@@ -220,6 +302,9 @@ export function createStageClipTriggersController(
       yawnTimer = null;
     }
     lastActivityAt = now();
+    if (!enableYawnTimer) {
+      return () => {};
+    }
     yawnTimer = setInterval(() => {
       checkYawnTired();
     }, yawnCheckIntervalMs);
@@ -241,6 +326,7 @@ export function createStageClipTriggersController(
   }
 
   return {
+    tryEntryIntro,
     tryWaveHello,
     onEngineReady,
     recordActivity,

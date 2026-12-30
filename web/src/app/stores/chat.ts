@@ -293,9 +293,12 @@ let lonerLines = 0;
  * 概率与冷却是阀门：每句都比划反而像故障。
  */
 // 概率与冷却调低过一次：0.25 / 9s 在连续说话时几乎每隔几句就比划一下，
-// 加上句级 emotion 带来的表情切换，看着是一直在动而不是在说话
+// 加上句级 emotion 带来的表情切换，看着是一直在动而不是在说话；
+// 当立绘尚处于无姿态 rig 状态时提高概率并缩短冷却，自然摆出代表 layered pose（100% 口型同步）
 const GESTURE_CHANCE = 0.16;
-const GESTURE_COOLDOWN_MS = 15_000;
+const GESTURE_UNPOSED_CHANCE = 0.45;
+const GESTURE_COOLDOWN_MS = 12_000;
+const GESTURE_UNPOSED_COOLDOWN_MS = 6_000;
 const GESTURE_POOL: Partial<Record<Emotion, MotionAction[]>> = {
   happy: ['giggle', 'cheer'],
   laughing: ['giggle', 'cheer'],
@@ -314,12 +317,6 @@ const GESTURE_POOL: Partial<Record<Emotion, MotionAction[]>> = {
   relaxed: ['stretch', 'sayhi'],
 };
 let lastGestureAt = 0;
-
-/** 闲着的时候偶尔伸个懒腰：90-180s 一次的低频微动作 */
-const MICRO_MIN_MS = 90_000;
-const MICRO_SPAN_MS = 90_000;
-const MICRO_POOL: MotionAction[] = ['stretch', 'shake', 'wink'];
-let microTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** 空闲搭话阈值：设置页承诺的「超过 2 小时无互动」 */
 const IDLE_MS = 2 * 60 * 60 * 1000;
@@ -912,7 +909,6 @@ export const useAmChatStore = defineStore('am-chat', {
         context: pendingSessionContext,
       };
       this.stopIdleTimer();
-      this.stopMicroTimer();
       this.stopLoner();
       if (this.realtimeCall || this.recording) {
         await this.stopRealtimeCall({ abort: false });
@@ -995,7 +991,6 @@ export const useAmChatStore = defineStore('am-chat', {
             this.error = '';
             this.authBlocked = false;
             this.resetIdleTimer();
-            this.resetMicroTimer();
             // 拨号音的使命到「接通」为止
             stopSfx();
           }
@@ -1652,7 +1647,7 @@ export const useAmChatStore = defineStore('am-chat', {
           at: this.nextTimestamp(),
           ...(this.sessionId ? { sessionId: this.sessionId } : {}),
         });
-        this.emotion = line.emotion;
+        this.setEmotion(line.emotion);
         this.resetIdleTimer();
         return;
       }
@@ -1844,37 +1839,22 @@ export const useAmChatStore = defineStore('am-chat', {
       lonerTimer = null;
     },
 
-    // ---------------------------------------------------------------- 手势与微动作
+    // ---------------------------------------------------------------- 手势
 
-    /** 随句手势：按当前情绪从池里挑一个轻量动作，概率+冷却双阀门 */
+    /** 随句手势：按当前情绪从池里挑一个轻量 layered pose 动作，无姿态时更积极摆姿（100% 口型同步） */
     maybeGesture() {
       if (this.loner || isSingingEmotion(this.emotion)) return;
       const pool = GESTURE_POOL[this.emotion];
       if (!pool?.length) return;
       const now = Date.now();
-      if (now - lastGestureAt < GESTURE_COOLDOWN_MS) return;
-      if (Math.random() > GESTURE_CHANCE) return;
+      const unposed = stageBus.engine?.currentPose === null;
+      const cooldown = unposed ? GESTURE_UNPOSED_COOLDOWN_MS : GESTURE_COOLDOWN_MS;
+      const chance = unposed ? GESTURE_UNPOSED_CHANCE : GESTURE_CHANCE;
+      if (now - lastGestureAt < cooldown) return;
+      if (Math.random() > chance) return;
       const action = pool[Math.floor(Math.random() * pool.length)];
       lastGestureAt = now;
       void stageBus.engine?.playMotion(action);
-    },
-
-    /** 闲置微动作循环：connected 时启动，触发时刻再查条件（改设置即时生效） */
-    resetMicroTimer() {
-      if (microTimer) clearTimeout(microTimer);
-      microTimer = setTimeout(() => {
-        microTimer = null;
-        if (this.isConnected && !this.speaking && !this.recording && !isInDndPeriod(getPrefs())) {
-          const action = MICRO_POOL[Math.floor(Math.random() * MICRO_POOL.length)];
-          void stageBus.engine?.playMotion(action);
-        }
-        this.resetMicroTimer();
-      }, MICRO_MIN_MS + Math.random() * MICRO_SPAN_MS);
-    },
-
-    stopMicroTimer() {
-      if (microTimer) clearTimeout(microTimer);
-      microTimer = null;
     },
 
     /** failed 终态下用户手动重连 */
@@ -2211,7 +2191,6 @@ export const useAmChatStore = defineStore('am-chat', {
       removeStorage(LAST_SESSION_KEY);
       pendingSessionContext = '';
       this.stopIdleTimer();
-      this.stopMicroTimer();
       this.stopLoner();
       stopSfx();
       this.teardownListeners();

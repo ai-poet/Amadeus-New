@@ -38,7 +38,7 @@ afterEach(() => {
 });
 
 describe('StageEngine 唱歌立绘保护与恢复', () => {
-  it('唱歌态调用 playMotion(sayhi) 保持 singing 立绘与无姿势，非 singing 时 playMotion 正常切换', async () => {
+  it('唱歌态调用 playMotion(sayhi) 保持 singing 立绘与无姿势，非 singing 时闭嘴优先播 wave_hello 片段、开口回落 pose', async () => {
     const engine = new StageEngine({ manifest, baseUrl: '/sprites' });
     await engine.setExpression('singing');
     expect(engine.currentExpression).toBe('singing');
@@ -49,9 +49,18 @@ describe('StageEngine 唱歌立绘保护与恢复', () => {
     expect(engine.currentExpression).toBe('singing');
     expect(engine.currentPose).toBeNull();
 
+    // 非唱歌且闭嘴时，motionMap.sayhi 挂载了 wave_hello 片段，优先播片段
     await engine.setExpression('normal');
-    const applied = await engine.playMotion('sayhi');
-    expect(applied).toContain('sayhi');
+    const appliedClip = await engine.playMotion('sayhi');
+    expect(appliedClip).toContain('wave_hello');
+    expect(engine.isPlayingClip()).toBe(true);
+    expect(engine.currentClip).toBe('wave_hello');
+
+    // 开口说话时 driveMouth 立即打断片段，再调 playMotion(sayhi) 自动回落到 layered pose 保持口型同步
+    engine.driveMouth(0.6);
+    expect(engine.isPlayingClip()).toBe(false);
+    const appliedPose = await engine.playMotion('sayhi');
+    expect(appliedPose).toContain('sayhi');
     expect(engine.currentExpression).toBe('sided_pleasant');
     expect(engine.currentPose).toBe('pose-wave');
 
@@ -64,9 +73,9 @@ describe('StageEngine 唱歌立绘保护与恢复', () => {
 
     await engine.setExpression('singing');
     await engine.setExpression('sided_pleasant');
-    await engine.playMotion('sayhi');
-    expect(engine.currentExpression).toBe('sided_pleasant');
-    expect(engine.currentPose).toBe('pose-wave');
+    await engine.playMotion('cheer');
+    expect(engine.currentExpression).toBe('happy');
+    expect(engine.currentPose).toBe('pose-welcome');
 
     await engine.applyEmotion('sing');
     expect(engine.currentExpression).toBe('singing');

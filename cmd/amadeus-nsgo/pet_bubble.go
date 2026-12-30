@@ -71,6 +71,24 @@ func petBubbleEmotionForSlot(slot petBubbleSlot) string {
 	}
 }
 
+// petBubbleClipForSlot maps a time-of-day pet bubble slot to an optional
+// pre-rendered AI clip id (played on default skin when available in manifest;
+// missing clips silently fall back to the static expression).
+func petBubbleClipForSlot(slot petBubbleSlot) string {
+	switch slot {
+	case petSlotMorning:
+		return "wave_hello"
+	case petSlotNoon:
+		return "stretch"
+	case petSlotLate:
+		return "yawn_tired"
+	case petSlotDay:
+		return "idle_glance"
+	default:
+		return ""
+	}
+}
+
 // petBubbleSlotAt maps a local timestamp to its time-of-day slot:
 //   - morning: 07:00–09:00
 //   - noon:    12:00–13:00
@@ -231,6 +249,7 @@ type petBubbleOptions struct {
 	Busy         func() bool
 	Focus        func() bool
 	Show         func(text, emotion string, dur time.Duration)
+	ShowWithSlot func(slot petBubbleSlot, text, emotion string, dur time.Duration)
 	Now          func() time.Time
 	After        func(d time.Duration, fn func()) (stop func())
 	IntN         func(n int) int
@@ -242,16 +261,17 @@ type petBubbleOptions struct {
 // timer and persists per-slot lastFired / daily counts so restarts do not
 // duplicate greetings.
 type petBubbleScheduler struct {
-	statePath    string
-	configFn     func() config.PetBubblesConfig
-	busyFn       func() bool
-	focusFn      func() bool
-	showFn       func(text, emotion string, dur time.Duration)
-	nowFn        func() time.Time
-	afterFn      func(d time.Duration, fn func()) (stop func())
-	intN         func(n int) int
-	initialDelay time.Duration
-	onLog        func(format string, args ...any)
+	statePath      string
+	configFn       func() config.PetBubblesConfig
+	busyFn         func() bool
+	focusFn        func() bool
+	showFn         func(text, emotion string, dur time.Duration)
+	showWithSlotFn func(slot petBubbleSlot, text, emotion string, dur time.Duration)
+	nowFn          func() time.Time
+	afterFn        func(d time.Duration, fn func()) (stop func())
+	intN           func(n int) int
+	initialDelay   time.Duration
+	onLog          func(format string, args ...any)
 
 	mu       sync.Mutex
 	state    petBubbleState
@@ -279,12 +299,13 @@ func newPetBubbleScheduler(opts petBubbleOptions) *petBubbleScheduler {
 		intN = rand.IntN
 	}
 	return &petBubbleScheduler{
-		statePath:    strings.TrimSpace(opts.StatePath),
-		configFn:     opts.Config,
-		busyFn:       opts.Busy,
-		focusFn:      opts.Focus,
-		showFn:       opts.Show,
-		nowFn:        nowFn,
+		statePath:      strings.TrimSpace(opts.StatePath),
+		configFn:       opts.Config,
+		busyFn:         opts.Busy,
+		focusFn:        opts.Focus,
+		showFn:         opts.Show,
+		showWithSlotFn: opts.ShowWithSlot,
+		nowFn:          nowFn,
 		afterFn:      afterFn,
 		intN:         intN,
 		initialDelay: opts.InitialDelay,
@@ -707,6 +728,7 @@ func (s *petBubbleScheduler) onTimer(gen uint64) {
 	// Check busy/focus status outside s.mu to keep lock ordering clean.
 	busy := s.isBusy()
 
+	var emitSlot petBubbleSlot
 	var emitText, emitEmotion string
 
 	s.mu.Lock()
@@ -746,6 +768,7 @@ func (s *petBubbleScheduler) onTimer(gen uint64) {
 			}
 			s.armAtLocked(now, s.clampCandidateLocked(afterWin, cfg))
 		} else {
+			emitSlot = slot
 			emitText = pickPetBubbleQuote(slot, s.state.LastText[string(slot)], s.intN)
 			emitEmotion = petBubbleEmotionForSlot(slot)
 			if emitText != "" {
@@ -759,9 +782,14 @@ func (s *petBubbleScheduler) onTimer(gen uint64) {
 		}
 	}
 	showFn := s.showFn
+	showWithSlotFn := s.showWithSlotFn
 	s.mu.Unlock()
 
-	if emitText != "" && showFn != nil {
-		showFn(emitText, emitEmotion, petBubbleShowDuration)
+	if emitText != "" {
+		if showWithSlotFn != nil {
+			showWithSlotFn(emitSlot, emitText, emitEmotion, petBubbleShowDuration)
+		} else if showFn != nil {
+			showFn(emitText, emitEmotion, petBubbleShowDuration)
+		}
 	}
 }

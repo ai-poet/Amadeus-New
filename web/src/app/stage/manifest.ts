@@ -115,6 +115,10 @@ export function normalizeClipEntry(raw: unknown): ClipEntry | null {
     entry.suppress = filtered;
   }
 
+  if (typeof obj.interruptOnSpeech === 'boolean') {
+    entry.interruptOnSpeech = obj.interruptOnSpeech;
+  }
+
   const enterFadeMs = finiteNumber(obj.enterFadeMs);
   if (enterFadeMs !== undefined && enterFadeMs >= 0) entry.enterFadeMs = enterFadeMs;
 
@@ -287,6 +291,34 @@ export function normalizeBgLoop(raw: unknown): BgLoopEntry | undefined {
 }
 
 /**
+ * 归一多场景 bgLoops 映射，并向下兼容合并单条 bgLoop（同名场景时 bgLoops 优先）。
+ */
+export function normalizeBgLoops(
+  rawBgLoops?: unknown,
+  rawBgLoop?: unknown,
+): Record<string, BgLoopEntry> | undefined {
+  const out: Record<string, BgLoopEntry> = {};
+
+  const single = normalizeBgLoop(rawBgLoop);
+  if (single) {
+    const key = (single.scene ?? 'desk-night').trim() || 'desk-night';
+    out[key] = { ...single, scene: key };
+  }
+
+  if (rawBgLoops && typeof rawBgLoops === 'object' && !Array.isArray(rawBgLoops)) {
+    for (const [rawKey, val] of Object.entries(rawBgLoops as Record<string, unknown>)) {
+      const entry = normalizeBgLoop(val);
+      if (!entry) continue;
+      const key = rawKey.trim() || (entry.scene ?? '').trim();
+      if (!key) continue;
+      out[key] = { ...entry, scene: entry.scene ?? key };
+    }
+  }
+
+  return Object.keys(out).length ? out : undefined;
+}
+
+/**
  * 旧素材包（没有 content 字段）的兜底。
  *
  * 值取自 2026-08 那次实测。**宁可用一份过时的常量也不能抛异常** ——
@@ -339,6 +371,7 @@ export function normalizeSpriteManifest(raw: unknown, baseUrl?: string): SpriteM
     gaze?: unknown;
     windowTransitions?: unknown;
     bgLoop?: unknown;
+    bgLoops?: unknown;
   };
 
   const normalizedEmotionMap: Record<string, string[]> = {};
@@ -352,6 +385,7 @@ export function normalizeSpriteManifest(raw: unknown, baseUrl?: string): SpriteM
   const gaze = normalizeGazeConfig(input.gaze);
   const windowTransitions = normalizeWindowTransitions(input.windowTransitions);
   const bgLoop = normalizeBgLoop(input.bgLoop);
+  const bgLoops = normalizeBgLoops(input.bgLoops, input.bgLoop);
 
   return {
     version: input.version ?? 2,
@@ -367,6 +401,7 @@ export function normalizeSpriteManifest(raw: unknown, baseUrl?: string): SpriteM
     ...(gaze ? { gaze } : {}),
     ...(windowTransitions ? { windowTransitions } : {}),
     ...(bgLoop ? { bgLoop } : {}),
+    ...(bgLoops ? { bgLoops } : {}),
     content: input.content ?? LEGACY_CONTENT,
     ...(baseUrl ? { baseUrl } : {}),
   };

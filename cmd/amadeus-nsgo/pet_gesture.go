@@ -25,8 +25,13 @@ const (
 	petGesturePokeExpression = "angry"
 
 	// Pre-rendered AI clips played by the desktop pet on gestures (default skin).
-	petGesturePetClip  = "pet_react"
-	petGesturePokeClip = "poke_react"
+	petGesturePetClip        = "pet_react"
+	petGesturePokeClip       = "poke_react"
+	petGesturePokeRepeatClip = "arms_crossed"
+	petGesturePokeAngryClip  = "angry_react"
+
+	// petPokeStreakWindow matches the main stage's 20s consecutive poke window.
+	petPokeStreakWindow = 20 * time.Second
 )
 
 // Built-in Kurisu-voiced gesture lines (3-5 per gesture, not user-editable).
@@ -66,16 +71,48 @@ func petGestureExpression(gesture string) string {
 	}
 }
 
-// petGestureClip returns the pre-rendered clip id to play on the desktop pet
-// for a gesture, or "" when the gesture only swaps static expressions.
+// petGestureClip returns the primary pre-rendered clip id to play on the
+// desktop pet for a single gesture invocation, or "" for unknown gestures.
 func petGestureClip(gesture string) string {
+	return petGestureClipForStreak(gesture, 1)
+}
+
+// petGestureClipForStreak resolves the primary clip for gesture given a 20s
+// consecutive poke count (1 -> poke_react, 2 -> arms_crossed, >=3 -> angry_react).
+func petGestureClipForStreak(gesture string, pokeStreak int) string {
 	switch gesture {
 	case petGesturePet:
 		return petGesturePetClip
 	case petGesturePoke:
+		if pokeStreak >= 3 {
+			return petGesturePokeAngryClip
+		}
+		if pokeStreak == 2 {
+			return petGesturePokeRepeatClip
+		}
 		return petGesturePokeClip
 	default:
 		return ""
+	}
+}
+
+// petGestureClipCandidates returns prioritized clip candidates for a gesture
+// and poke streak so missing future clips (e.g. angry_react) fall back cleanly
+// to existing clips before static expressions.
+func petGestureClipCandidates(gesture string, pokeStreak int) []string {
+	switch gesture {
+	case petGesturePet:
+		return []string{petGesturePetClip}
+	case petGesturePoke:
+		if pokeStreak >= 3 {
+			return []string{petGesturePokeAngryClip, petGesturePokeRepeatClip, petGesturePokeClip}
+		}
+		if pokeStreak == 2 {
+			return []string{petGesturePokeRepeatClip, petGesturePokeClip}
+		}
+		return []string{petGesturePokeClip}
+	default:
+		return nil
 	}
 }
 

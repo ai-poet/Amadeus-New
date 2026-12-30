@@ -1,5 +1,6 @@
+import { playWindowTransition, type WindowTransitionEndReason } from '@/app/composables/useWindowTransition';
 import { getStorage, setStorage } from '@/app/platform/storage';
-import type { ScenePlace, SceneTime, StageEngine } from './index';
+import type { GazeDirection, ScenePlace, SceneTime, StageEngine } from './index';
 
 /**
  * 立绘引擎的全局接入点，同时是「当前场景」的唯一真相源。
@@ -30,9 +31,16 @@ export interface StageDisplayPrefs {
   breathing: boolean;
   /** TTS 包络驱动口型。关掉后 driveMouth 一律喂 0（闭嘴） */
   lipSync: boolean;
+  /** 闲时小动作（微视线漫游 + 闲时片段），默认开启 */
+  idleAmbient: boolean;
 }
 
-const DISPLAY_DEFAULTS: StageDisplayPrefs = { autoBlink: true, breathing: true, lipSync: true };
+const DISPLAY_DEFAULTS: StageDisplayPrefs = {
+  autoBlink: true,
+  breathing: true,
+  lipSync: true,
+  idleAmbient: true,
+};
 
 /** 天亮与天黑的整点。只有昼夜两档，见 SceneTime */
 const DAY_START_HOUR = 6;
@@ -128,6 +136,8 @@ class StageBus {
           playClip: (id: string) => Promise<boolean>;
           stopClip: () => void;
           isPlayingClip: () => boolean;
+          gaze: (dir: GazeDirection | null) => Promise<boolean>;
+          playTransition: (id: string) => Promise<WindowTransitionEndReason>;
         };
       }).__amadeusDebug = {
         emotionMap: () => engine.getEmotionMap(),
@@ -138,6 +148,8 @@ class StageBus {
         playClip: (id: string) => engine.playClip(id, { ignoreCooldown: true }),
         stopClip: () => engine.stopClip(),
         isPlayingClip: () => engine.isPlayingClip(),
+        gaze: (dir: GazeDirection | null) => engine.setGaze(dir),
+        playTransition: (id: string) => playWindowTransition(id),
       };
     }
   }

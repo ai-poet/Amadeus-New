@@ -51,18 +51,32 @@ export interface GazeControllerOptions {
   idleReturnMs?: number;
   /** 实际方向变化回调 */
   onChange: (direction: GazeDirection) => void;
+  /** 自主微视线归位 null（恢复分层静态立绘）回调，可选 */
+  onAmbientClear?: () => void;
   /** 自定义时钟（测试用） */
   now?: () => number;
 }
 
+export interface AmbientGazeOptions {
+  /** 要求指针至少静默多久才允许自主微视线接管（ms），默认 pointerPriorityMs */
+  minPointerIdleMs?: number;
+  /** 强制设置（例如对话开始强制回中），默认 false */
+  force?: boolean;
+}
+
 export interface GazeController {
   readonly direction: GazeDirection;
+  readonly ambientActive: boolean;
   /** 传入归一化坐标 [0, 1]（normY 可选；未传或未启用 up/down 时保持 3 向行为） */
   onPointerMove(normX: number, normY?: number): void;
   /** 指针离开舞台，经迟滞后回中 */
   onPointerLeave(): void;
   /** E2 摄像头手部追踪指尖坐标（指针最近未移动时生效） */
   onHandCursor(normX: number, visible: boolean, normY?: number): void;
+  /** 自主微视线漫游/对话联动：仅当指针与手部追踪静默时生效；传 null 归中并让回静态立绘 */
+  setAmbientGaze(dir: GazeDirection | null, opts?: AmbientGazeOptions): boolean;
+  /** 距上次真实指针移动的毫秒数（从未移动时为 Infinity） */
+  lastPointerAgeMs(): number;
   /** 动态更新是否允许 up/down（切皮肤或重载 manifest 时调用） */
   setAllowedVertical(allowUp: boolean, allowDown: boolean): void;
   /** 立即归位 center 并清理挂起定时器 */
@@ -161,6 +175,7 @@ export function createGazeController(opts: GazeControllerOptions): GazeControlle
   let trailingSample: { x: number; y?: number } | null = null;
   let lastPointerAt = -Infinity;
   let handActive = false;
+  let ambientActive = false;
   let disposed = false;
 
   function clearHysteresis(): void {
@@ -267,14 +282,25 @@ export function createGazeController(opts: GazeControllerOptions): GazeControlle
       return current;
     },
 
+    get ambientActive(): boolean {
+      return ambientActive;
+    },
+
+    lastPointerAgeMs(): number {
+      if (lastPointerAt === -Infinity) return Infinity;
+      return Math.max(0, nowFn() - lastPointerAt);
+    },
+
     onPointerMove(normX: number, normY?: number): void {
       if (disposed || !Number.isFinite(normX)) return;
+      ambientActive = false;
       lastPointerAt = nowFn();
       feedThrottled(normX, normY);
     },
 
     onPointerLeave(): void {
       if (disposed) return;
+      ambientActive = false;
       clearThrottle();
       clearIdle();
       scheduleTarget('center');
@@ -294,14 +320,51 @@ export function createGazeController(opts: GazeControllerOptions): GazeControlle
         return;
       }
       if (!Number.isFinite(normX)) return;
+      ambientActive = false;
       handActive = true;
       feedThrottled(normX, normY);
+    },
+
+    setAmbientGaze(dir: GazeDirection | null, ambientOpts?: AmbientGazeOptions): boolean {
+      if (disposed) return false;
+      if (dir === null) {
+        const wasAmbient = ambientActive;
+        ambientActive = false;
+        if (!wasAmbient && !ambientOpts?.force) return false;
+        clearThrottle();
+        clearHysteresis();
+        clearIdle();
+        if (opts.onAmbientClear) {
+          current = 'center';
+          opts.onAmbientClear();
+        } else {
+          commit('center');
+        }
+        return true;
+      }
+      if ((dir === 'up' && !allowUp) || (dir === 'down' && !allowDown)) {
+        return false;
+      }
+      if (!ambientOpts?.force) {
+        const minIdle = Math.max(0, ambientOpts?.minPointerIdleMs ?? pointerPriorityMs);
+        if (handActive) return false;
+        if (lastPointerAt !== -Infinity && nowFn() - lastPointerAt < minIdle) {
+          return false;
+        }
+      }
+      clearThrottle();
+      clearHysteresis();
+      clearIdle();
+      ambientActive = true;
+      commit(dir);
+      return true;
     },
 
     setAllowedVertical(nextUp: boolean, nextDown: boolean): void {
       allowUp = Boolean(nextUp);
       allowDown = Boolean(nextDown);
       if ((current === 'up' && !allowUp) || (current === 'down' && !allowDown)) {
+        ambientActive = false;
         clearHysteresis();
         commit('center');
       } else if ((pending === 'up' && !allowUp) || (pending === 'down' && !allowDown)) {
@@ -314,6 +377,7 @@ export function createGazeController(opts: GazeControllerOptions): GazeControlle
       clearHysteresis();
       clearIdle();
       handActive = false;
+      ambientActive = false;
       lastSampleAt = -Infinity;
       if (current !== 'center') {
         current = 'center';
@@ -323,6 +387,7 @@ export function createGazeController(opts: GazeControllerOptions): GazeControlle
 
     dispose(): void {
       disposed = true;
+      ambientActive = false;
       clearThrottle();
       clearHysteresis();
       clearIdle();

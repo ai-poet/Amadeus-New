@@ -163,8 +163,8 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 			Focus: func() bool {
 				return hub != nil && hub.Snapshot().Focus
 			},
-			Show: func(text, emotion string, dur time.Duration) {
-				petCtrl.showLocalBubbleWithEmotion(text, emotion, dur)
+			ShowWithSlot: func(slot petBubbleSlot, text, emotion string, dur time.Duration) {
+				petCtrl.showLocalBubbleWithSlot(slot, text, emotion, dur)
 			},
 			InitialDelay: 3 * time.Second,
 			OnLog:        log.Printf,

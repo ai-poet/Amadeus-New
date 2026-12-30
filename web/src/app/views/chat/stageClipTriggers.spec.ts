@@ -2,7 +2,10 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createStageClipTriggersController,
+  ENTER_CLIP_ID,
   isLateNightYawnTime,
+  markBootLogoActive,
+  markFreshLoginEntry,
   resetStageWaveHelloSessionForTests,
   TURN_SIDE_CLIP_ID,
   TURN_SIDE_COOLDOWN_MS,
@@ -193,11 +196,54 @@ describe('舞台批次 A/B 场景触发器（wave_hello / yawn_tired / turn_side
     ctrl.dispose();
   });
 
-  it('StageView 接线 stageClipTriggers、5 向 gaze 纵轴与 focus syncIdleState', () => {
+  it('enter 片段接线：AmBootLogo 显示期间不早播，退场或新登录后首播 enter（不叠播 wave_hello），缺失回落 wave_hello', async () => {
+    const playClip = vi.fn(async () => true);
+
+    // 1. 冷启动 AmBootLogo 仍在显示：延迟播放
+    markBootLogoActive(true);
+    const ctrl1 = createStageClipTriggersController({
+      getEngine: () => ({ playClip, isPlayingClip: () => false, hasClip: (id) => id === ENTER_CLIP_ID || id === WAVE_HELLO_CLIP_ID }),
+      isLoggedIn: () => true,
+      isConnected: () => true,
+      isReducedMotion: () => false,
+      enableYawnTimer: false,
+    });
+
+    expect(ctrl1.tryEntryIntro()).toBe(false);
+    expect(playClip).not.toHaveBeenCalled();
+
+    // AmBootLogo 退场后：首播 enter，后续再调 tryWaveHello 绝不重叠
+    markBootLogoActive(false);
+    expect(ctrl1.tryEntryIntro()).toBe(true);
+    expect(playClip).toHaveBeenCalledTimes(1);
+    expect(playClip).toHaveBeenCalledWith(ENTER_CLIP_ID);
+    expect(ctrl1.tryWaveHello()).toBe(false);
+    expect(playClip).toHaveBeenCalledTimes(1);
+    ctrl1.dispose();
+
+    // 2. 新登录后首次进入舞台，但 manifest 缺少 enter（如圣诞皮肤）→ 回落 wave_hello
+    resetStageWaveHelloSessionForTests();
+    markFreshLoginEntry();
+    const playClip2 = vi.fn(async () => true);
+    const ctrl2 = createStageClipTriggersController({
+      getEngine: () => ({ playClip: playClip2, isPlayingClip: () => false, hasClip: (id) => id === WAVE_HELLO_CLIP_ID }),
+      isLoggedIn: () => true,
+      isConnected: () => true,
+      isReducedMotion: () => false,
+      enableYawnTimer: false,
+    });
+    expect(ctrl2.tryEntryIntro()).toBe(true);
+    expect(playClip2).toHaveBeenCalledTimes(1);
+    expect(playClip2).toHaveBeenCalledWith(WAVE_HELLO_CLIP_ID);
+    ctrl2.dispose();
+  });
+
+  it('StageView 接线 stageClipTriggers、enter 入场、5 向 gaze 纵轴与 focus syncIdleState', () => {
     expect(stageSfc).toContain('createStageClipTriggersController');
     expect(stageSfc).toContain('clipTriggers.attach()');
     expect(stageSfc).toContain('clipTriggers.dispose()');
     expect(stageSfc).toContain('clipTriggers.onEngineReady()');
+    expect(stageSfc).toContain('clipTriggers.tryEntryIntro()');
     expect(stageSfc).toContain('clipTriggers.tryWaveHello()');
     expect(stageSfc).toContain('clipTriggers.triggerTurnSide');
     expect(stageSfc).toContain('clipTriggers.onShortWindowReactivate');

@@ -39,6 +39,8 @@ export interface ClipEntry {
   to?: ClipEndpoint;
   /** 播放期间屏蔽的实时层；缺省默认 ["mouth", "blink", "breath"]，背景循环显式传 [] */
   suppress?: ClipSuppressLayer[];
+  /** 开口说话（音量电平 >= small）时立即取消片段并让位给实时口型同步 */
+  interruptOnSpeech?: boolean;
   enterFadeMs?: number;
   exitFadeMs?: number;
   cooldownMs?: number;
@@ -118,6 +120,8 @@ export interface SpriteManifest {
   windowTransitions?: Record<string, WindowTransitionEntry>;
   /** 主窗背景循环配置（无素材时缺省） */
   bgLoop?: BgLoopEntry;
+  /** 多场景背景循环配置（按 `${place}-${time}` 索引，向上兼容单条 bgLoop） */
+  bgLoops?: Record<string, BgLoopEntry>;
   /** 布局校准，由打包器实测写入。旧素材包没有，loadSpriteManifest 会补兜底 */
   content: StageContent;
   /** 实际加载到的素材包根路径（由 loadSpriteManifest 填充；圣诞包 404 回落时为 default 路径） */

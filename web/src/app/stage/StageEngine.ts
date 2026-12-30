@@ -291,10 +291,16 @@ export type ClipEndReason = 'finished' | 'stopped' | 'cancelled' | 'error';
  */
 export const EMOTION_TRANSITION_CLIPS: Readonly<Record<string, string>> = Object.freeze({
   happy: 'happy_react',
+  laughing: 'happy_react',
+  funny: 'happy_react',
   surprised: 'surprised_react',
   blush: 'shy_react',
   embarrassed: 'shy_react',
   loving: 'shy_react',
+  sad: 'sad_react',
+  crying: 'sad_react',
+  angry: 'angry_react',
+  silly: 'angry_react',
 });
 
 /** 任意片段结束后允许自动触发情绪过渡片段的最小间隔（ms），避免片段背靠背连播 */
@@ -311,6 +317,12 @@ export interface PlayClipOptions {
   loop?: boolean;
   /** 覆盖 manifest 中 clip.pingpong */
   pingpong?: boolean;
+  /** 覆盖 manifest 中 clip.interruptOnSpeech（开口说话时立即取消并让位给实时口型） */
+  interruptOnSpeech?: boolean;
+  /** manifest 未声明 enterFadeMs 时的默认淡入时长（ms） */
+  enterFadeMs?: number;
+  /** manifest 未声明 exitFadeMs 时的默认淡出时长（ms） */
+  exitFadeMs?: number;
   /** 播放结束、手动停止或被打断时的回调 */
   onComplete?: (reason: ClipEndReason) => void;
 }
@@ -338,6 +350,7 @@ interface ActiveClipState {
   exitFadeMs: number;
   fps: number;
   loop: boolean;
+  interruptOnSpeech: boolean;
   suppress: Set<ClipSuppressLayer>;
   hidesBaseLayers: boolean;
   loadedFrames: Map<number, { url: string; texture: Texture }>;
@@ -377,13 +390,18 @@ export class StageEngine {
   private gazeConfig: GazeConfig | null;
   private windowTransitionsMap: Record<string, WindowTransitionEntry>;
   private activeClip: ActiveClipState | null = null;
-  private pendingClip: { seq: number; toExpression: string | null; emotion: string | null } | null = null;
+  private pendingClip: { seq: number; clipId: string; toExpression: string | null; emotion: string | null } | null = null;
   private clipCooldownUntil = new Map<string, number>();
   private clipSeq = 0;
   private clipListeners = new Set<(clipId: string | null, reason: 'start' | ClipEndReason) => void>();
   private emotionClipsEnabled = true;
   private lastClipEndedAt = -Infinity;
-  private lastClipSettled: { clipId: string; toExpression: string | null; endedAt: number } | null = null;
+  private lastClipSettled: {
+    clipId: string;
+    toExpression: string | null;
+    forEmotion: string | null;
+    endedAt: number;
+  } | null = null;
   private gazeDirection: GazeDirection | null = null;
   private gazeVersion = 0;
 
@@ -512,6 +530,19 @@ export class StageEngine {
   getClipEntry(id: string): ClipEntry | null {
     const key = id.trim();
     return key ? (this.clipsMap[key] ?? null) : null;
+  }
+
+  hasClip(id: string): boolean {
+    const key = id.trim();
+    const entry = key ? this.clipsMap[key] : undefined;
+    return Boolean(entry && entry.frames.length > 0);
+  }
+
+  isClipOnCooldown(id: string, nowMs = Date.now()): boolean {
+    const key = id.trim();
+    if (!key) return false;
+    const readyAt = this.clipCooldownUntil.get(key) ?? 0;
+    return nowMs < readyAt;
   }
 
   hasGaze(): boolean {
@@ -830,8 +861,10 @@ export class StageEngine {
     if (!candidates.length) return;
 
     // 正在播放（或首帧加载中）的预制片段终点表情本身就是该情绪，
-    // 或该片段正是为本次情绪过渡启动时，不应被紧随其后的同目标 chat.setEmotion 立即打断
-    // （例如摸摸头同时触发 pet_react 与 happy，或 chat.setEmotion('surprised') 触发 surprised_react）。
+    // 或该片段正是为本次情绪过渡启动（或属于同情绪族 clip，如 angry_react → annoyed 对应 angry），
+    // 不应被紧随其后的同目标 chat.setEmotion 立即打断。
+    const emotionKey = String(emotion ?? '').trim().toLowerCase();
+    const emotionClipId = EMOTION_TRANSITION_CLIPS[emotionKey];
     const activeToExpr = this.activeClip?.entry.to?.expression
       ? resolveExpressionName(this.activeClip.entry.to.expression)
       : null;
@@ -839,10 +872,29 @@ export class StageEngine {
     if (
       this.activeClip?.forEmotion === emotion ||
       this.pendingClip?.emotion === emotion ||
+      (emotionClipId && (this.activeClip?.id === emotionClipId || this.pendingClip?.clipId === emotionClipId)) ||
+      (emotionKey === 'angry' && (this.activeClip?.id === 'poke_react' || this.pendingClip?.clipId === 'poke_react')) ||
       (activeToExpr && candidates.includes(activeToExpr)) ||
       (pendingToExpr && candidates.includes(pendingToExpr))
     ) {
       return;
+    }
+
+    // D5: 刚结束的片段落定了同情绪族表情（如 angry_react / poke_react 落定 annoyed，
+    // 而 emotionMap.angry 仍保持 ["blush"] 兼容旧映射）时，保护窗内保留该落定表情不被洗回 blush。
+    if (
+      this.lastClipSettled &&
+      this.lastClipSettled.toExpression &&
+      this.expression === this.lastClipSettled.toExpression &&
+      Date.now() - this.lastClipSettled.endedAt < EMOTION_CLIP_SETTLE_GUARD_MS
+    ) {
+      const sameEmotionFamily =
+        this.lastClipSettled.forEmotion === emotion ||
+        (emotionClipId && this.lastClipSettled.clipId === emotionClipId) ||
+        (emotionKey === 'angry' && this.lastClipSettled.clipId === 'poke_react');
+      if (sameEmotionFamily) {
+        return;
+      }
     }
 
     let target: string;
@@ -1007,7 +1059,10 @@ export class StageEngine {
 
     const clipId = spec.clip ?? spec.transition;
     if (clipId && this.clipsMap[clipId] && this.mouthState === 'closed') {
-      const started = await this.playClip(clipId);
+      const clipEntry = this.clipsMap[clipId];
+      const started = await this.playClip(clipId, {
+        interruptOnSpeech: clipEntry.interruptOnSpeech ?? true,
+      });
       if (started) return `已执行 ${action}：播放片段 ${clipId}`;
     }
 
@@ -1159,10 +1214,10 @@ export class StageEngine {
 
   /** TTS 音量包络驱动。0~1 */
   driveMouth(level: number): void {
-    // 长时间循环的角色片段（如 E3 专注 idle_loop）在开口说话时自动让位，恢复实时口型同步
+    // D2: loop 片段或显式声明 interruptOnSpeech 的片段在开口说话时立即让位，恢复实时口型同步，杜绝哑剧
     if (
       this.activeClip &&
-      this.activeClip.loop &&
+      (this.activeClip.loop || this.activeClip.interruptOnSpeech) &&
       this.activeClip.suppress.has('mouth') &&
       level >= this.thresholds.small
     ) {
@@ -1540,9 +1595,12 @@ export class StageEngine {
     }
   }
 
-  /** 外部交互（说话/录音/手动动作）时重置闲置计时，别在她忙的时候触发 */
+  /** D3: 外部交互（说话/录音/手动动作）时推迟闲置自动姿态轮换，别在她忙或刚互动完就换姿势 */
   resetIdleTimer(): void {
-    // 不再随机重排，只是标记当前忙碌
+    if (this.destroyed) return;
+    if (this.idlePoseTimer) {
+      this.scheduleIdlePose(POSE_ROTATE_MS, 'rotate');
+    }
   }
 
   // ---------------------------------------------------------------- 帧片段播放（AI 预制动画）与视线切换
@@ -1670,7 +1728,7 @@ export class StageEngine {
       }
     }
 
-    return this.playClipInternal(clipId, undefined, key);
+    return this.playClipInternal(clipId, { interruptOnSpeech: true }, key);
   }
 
   private async playClipInternal(
@@ -1685,6 +1743,12 @@ export class StageEngine {
     if (this.isSinging()) return false;
 
     const loop = opts?.loop ?? Boolean(entry.loop);
+    const interruptOnSpeech =
+      opts?.interruptOnSpeech !== undefined
+        ? Boolean(opts.interruptOnSpeech)
+        : entry.interruptOnSpeech !== undefined
+          ? Boolean(entry.interruptOnSpeech)
+          : loop;
     if (!opts?.ignoreReducedMotion && !loop && prefersReducedMotion()) {
       return false;
     }
@@ -1714,6 +1778,7 @@ export class StageEngine {
     const firstUrl = this.clipAssetUrl(entry.frames[firstFrameIdx]);
     this.pendingClip = {
       seq,
+      clipId: key,
       toExpression: entry.to?.expression ? resolveExpressionName(entry.to.expression) : null,
       emotion: forEmotion,
     };
@@ -1739,8 +1804,8 @@ export class StageEngine {
     const suppressList = entry.suppress !== undefined ? entry.suppress : DEFAULT_CLIP_SUPPRESS;
     const suppress = new Set<ClipSuppressLayer>(suppressList);
     const hidesBaseLayers = suppress.size > 0;
-    const enterFadeMs = Math.max(0, entry.enterFadeMs ?? 0);
-    const exitFadeMs = Math.max(0, entry.exitFadeMs ?? DEFAULT_CLIP_EXIT_FADE_MS);
+    const enterFadeMs = Math.max(0, entry.enterFadeMs ?? opts?.enterFadeMs ?? 0);
+    const exitFadeMs = Math.max(0, entry.exitFadeMs ?? opts?.exitFadeMs ?? DEFAULT_CLIP_EXIT_FADE_MS);
 
     if (suppress.has('blink') && this.blinkTimer) {
       clearTimeout(this.blinkTimer);
@@ -1778,6 +1843,7 @@ export class StageEngine {
       exitFadeMs,
       fps: entry.fps > 0 ? entry.fps : 12,
       loop,
+      interruptOnSpeech,
       suppress,
       hidesBaseLayers,
       loadedFrames: new Map([[firstFrameIdx, { url: firstUrl, texture: firstTexture }]]),
@@ -2033,8 +2099,13 @@ export class StageEngine {
       this.lastClipSettled = {
         clipId: c.id,
         toExpression: c.entry.to?.expression ? resolveExpressionName(c.entry.to.expression) : this.expression,
+        forEmotion: c.forEmotion,
         endedAt,
       };
+      // D3: 片段正常结束后推迟挂起的姿态轮换至冷静期，避免 1.2s 内立刻闪切回旧 pose
+      if (this.idlePoseTimer) {
+        this.scheduleIdlePose(POSE_ROTATE_MS, 'rotate');
+      }
     }
 
     this.setBaseLayersVisible(true);

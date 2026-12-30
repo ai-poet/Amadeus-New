@@ -122,6 +122,31 @@ describe('舞台场景', () => {
     expect(second.value).toEqual({ place: 'lounge', time: 'noon', mode: 'auto' });
     call.stop();
   });
+
+  it('stageBus.display.idleAmbient 默认 true，支持持久化并在老存储缺字段时自动回落 true', () => {
+    expect(stageBus.display.idleAmbient).toBe(true);
+
+    const changes: boolean[] = [];
+    const off = stageBus.onDisplayChange((p) => changes.push(p.idleAmbient));
+    stageBus.setDisplay({ idleAmbient: false });
+    expect(stageBus.display.idleAmbient).toBe(false);
+    expect(changes).toEqual([false]);
+    off();
+
+    // 重新 hydrate 恢复 false
+    stageBus.hydrate();
+    expect(stageBus.display.idleAmbient).toBe(false);
+
+    // 老版本存储无 idleAmbient 字段时回落 true
+    storage.set('stage.display', JSON.stringify({ autoBlink: true, breathing: false, lipSync: true }));
+    stageBus.hydrate();
+    expect(stageBus.display).toEqual({
+      autoBlink: true,
+      breathing: false,
+      lipSync: true,
+      idleAmbient: true,
+    });
+  });
 });
 
 it('StageEngine 在立绘挂载前就能按清单将同一背景 img 切换到四种场景', () => {

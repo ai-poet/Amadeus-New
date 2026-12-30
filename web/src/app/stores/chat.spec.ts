@@ -282,8 +282,8 @@ it.each(['abort', 'close', 'disconnect'])('%s 清掉播放兜底，不留下旧�
     expect(vi.getTimerCount()).toBe(timers);
   } else if (event === 'close') {
     sockets[0].onclose?.({ code: 4401 });
-    // 连接已终止，只剩闲置搭话和微动作
-    expect(vi.getTimerCount()).toBe(2);
+    // 连接已终止，只剩闲置搭话定时器（D1: 原 resetMicroTimer 已收编至 stageIdleAmbient）
+    expect(vi.getTimerCount()).toBe(1);
   } else {
     await chat.disconnect();
     expect(vi.getTimerCount()).toBe(0);
