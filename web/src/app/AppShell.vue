@@ -103,6 +103,11 @@ function onBootLogoDone() {
 }
 
 function goToCall(call: IncomingCall) {
+  if (call.answered) {
+    // H5: 原生锁屏页已点「接听 CONNECT」，直达通话页避免二次响铃。
+    void router.replace({ name: 'voice', query: { from: 'call' } });
+    return;
+  }
   void router.push({
     name: 'call',
     query: { message: call.message, source: call.source, alarmId: call.alarmId },

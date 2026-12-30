@@ -15,6 +15,7 @@ import {
 } from '@/app/components/am';
 import { toast } from '@/app/platform/feedback';
 import { onAppStateChange } from '@/app/platform/native';
+import { NativeAlarm, type AlarmCapabilities } from '@/app/platform/nativeAlarm';
 import {
   captureSystemScreen,
   controlDesktopPet,
@@ -108,6 +109,7 @@ const mobileScreenLooking = ref(false);
 const mobileScreenBusy = ref(false);
 const sensitiveBlacklist = ref<NsgoSensitiveBlacklist | null>(null);
 const blacklistOpen = ref(false);
+const alarmCaps = ref<AlarmCapabilities | null>(null);
 const hotkeySaving = ref('');
 const editingHotKeyId = ref('');
 const editingHotKeyCombo = ref('');
@@ -301,13 +303,14 @@ async function refreshPetStatus() {
 
 async function refreshMobileCompanionStatus() {
   if (!supported || isDesktop) return;
-  const [ovPerm, wid, pip, vw, mScreen, bl] = await Promise.all([
+  const [ovPerm, wid, pip, vw, mScreen, bl, aCaps] = await Promise.all([
     getOverlayPermission().catch(() => null),
     getWidgetStatus().catch(() => null),
     getPipStatus().catch(() => null),
     getVideoWatchStatus().catch(() => null),
     getMobileScreenStatus().catch(() => null),
     sensitiveBlacklist.value ? Promise.resolve(sensitiveBlacklist.value) : getSensitiveBlacklist().catch(() => null),
+    isAndroid ? NativeAlarm.getCapabilities().catch(() => null) : Promise.resolve(null),
   ]);
   overlayPerm.value = ovPerm;
   widgetStatus.value = wid;
@@ -318,6 +321,17 @@ async function refreshMobileCompanionStatus() {
   }
   mobileScreenStatus.value = mScreen;
   if (bl) sensitiveBlacklist.value = bl;
+  alarmCaps.value = aCaps;
+}
+
+async function openAndroidExactAlarmSettings() {
+  if (!supported || !isAndroid) return;
+  try {
+    await NativeAlarm.openExactAlarmSettings();
+    toast('请在系统「闹钟和提醒」中允许 Amadeus，返回后自动刷新状态', 'info', 4200);
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '无法打开精确闹钟设置', 'error');
+  }
 }
 
 const videoWatchSupported = computed(() => {
@@ -506,7 +520,7 @@ const pendingAutoShowOverlay = ref(false);
 async function openMobileOverlayPermission() {
   if (!supported) return;
   try {
-    await openOverlaySettings(false);
+    await openOverlaySettings(true);
     toast('请在系统设置中允许 Amadeus「显示在其他应用上层」，完成后返回即可开启悬浮窗', 'info', 4500);
     await refreshMobileCompanionStatus();
     await refreshPetStatus();
@@ -1117,7 +1131,7 @@ onUnmounted(() => {
               @disabled-click="explainPetRestricted"
             />
           </AmListRow>
-          <AmListRow bare title="桌宠大小" desc="实时缩放透明桌宠立绘与窗口尺寸">
+          <AmListRow bare stack title="桌宠大小" desc="实时缩放透明桌宠立绘与窗口尺寸">
             <div class="pet-seg" role="group" aria-label="桌宠缩放大小">
               <button
                 v-for="preset in PET_SCALE_PRESETS"
@@ -1132,7 +1146,7 @@ onUnmounted(() => {
               </button>
             </div>
           </AmListRow>
-          <AmListRow bare title="桌宠服装" desc="右键桌宠也可随时一键换装">
+          <AmListRow bare stack title="桌宠服装" desc="右键桌宠也可随时一键换装">
             <div class="pet-seg" role="group" aria-label="桌宠服装">
               <button
                 v-for="skin in PET_SKIN_PRESETS"
@@ -1285,6 +1299,21 @@ onUnmounted(() => {
             今日已打来 {{ snapshot.capabilities.fun.callMe.firedToday ?? 0 }} / {{ snapshot.capabilities.fun.callMe.maxPerDay }} 次 · 连续两次来电至少间隔 {{ snapshot.capabilities.fun.callMe.minGapHours }} 小时 ·
             {{ isDesktop ? '免打扰时段沿用桌宠冒泡的「免打扰时段」' : `免打扰时段 ${bubbleQuietHours}（00:00–02:00 不打扰）` }}
           </p>
+          <div
+            v-if="isAndroid && snapshot.capabilities.fun.callMe.enabled && alarmCaps && !alarmCaps.exactAlarm"
+            class="pet-restricted"
+            role="status"
+            style="margin-top: 10px; margin-bottom: 0"
+            data-testid="call-me-exact-alarm-hint"
+          >
+            <span class="pet-restricted__lead">未开启「精确闹钟」：</span>
+            当前离线兜底已降级为系统非精确闹钟，在息屏省电（Doze）模式下可能延迟数分钟送达；开启后可在杀进程/息屏时准时兜底唤醒。
+            <div class="screen-capture-acts" style="margin-top: 8px">
+              <AmButton size="sm" variant="outline" data-testid="call-me-exact-alarm-btn" @click="openAndroidExactAlarmSettings">
+                开启精确闹钟
+              </AmButton>
+            </div>
+          </div>
         </AmCard>
 
         <AmCard v-if="isDesktop && snapshot.capabilities.hotkeys?.length" class="card">
@@ -1611,7 +1640,7 @@ onUnmounted(() => {
                 @update:model-value="(v) => updateMobileOverlay({ action: v ? 'show' : 'hide' })"
               />
             </AmListRow>
-            <AmListRow bare title="悬浮窗样式" desc="默认无框半身立绘 + 微胶囊（不占屏），可选经典红手机迷你框">
+            <AmListRow bare stack title="悬浮窗样式" desc="默认无框半身立绘 + 微胶囊（不占屏），可选经典红手机迷你框">
               <div class="pet-seg" role="group" aria-label="悬浮窗样式">
                 <button
                   v-for="preset in MOBILE_OVERLAY_STYLE_PRESETS"
@@ -1626,7 +1655,7 @@ onUnmounted(() => {
                 </button>
               </div>
             </AmListRow>
-            <AmListRow bare title="悬浮窗服装" desc="与主舞台换装同步">
+            <AmListRow bare stack title="悬浮窗服装" desc="与主舞台换装同步">
               <div class="pet-seg" role="group" aria-label="悬浮窗服装">
                 <button
                   v-for="skin in PET_SKIN_PRESETS"
@@ -1762,7 +1791,7 @@ onUnmounted(() => {
             <p class="meta-sub" style="margin-top: 2px" data-testid="mobile-video-watch-privacy">
               隐私说明：{{ VIDEO_WATCH_PRIVACY_NOTE }}。
             </p>
-            <AmListRow bare title="连续刷屏提醒阈值（分钟）" desc="跨短视频 App 离开超过 3 分钟自动重置本轮计数">
+            <AmListRow bare stack title="连续刷屏提醒阈值（分钟）" desc="跨短视频 App 离开超过 3 分钟自动重置本轮计数">
               <div class="pet-seg" role="group" aria-label="刷视频提醒阈值预设">
                 <button
                   v-for="preset in VIDEO_WATCH_THRESHOLD_PRESETS"
@@ -1881,6 +1910,7 @@ onUnmounted(() => {
             </p>
             <AmListRow
               bare
+              stack
               title="投屏会话释放策略"
               desc="Android 14+ 每次新建投屏需系统确认；默认抓完 1 帧立即销毁服务，状态栏录屏图标随即消失"
             >
@@ -2024,9 +2054,10 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.card { margin-bottom: 0; }
+.sys-grid > * { min-width: 0; }
+.card { margin-bottom: 0; min-width: 0; }
 .section__title { margin: 0 0 10px; font-size: 14.5px; font-weight: 600; line-height: 1.3; color: var(--text-hi); }
-.meta-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.meta-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .meta__label { font-size: 13.5px; font-weight: 500; color: var(--text); }
 .meta-sub { font-size: 11.5px; line-height: 1.5; color: var(--text-2); margin: 0 0 10px; word-break: break-word; }
 /* 桌宠受限原因：显眼一行（琥珀色告警），不再挤在徽章下被裁掉 */
@@ -2045,21 +2076,40 @@ onUnmounted(() => {
 .pet-restricted__lead { font-weight: 600; }
 .pet-seg {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 3px;
   padding: 2px;
+  max-width: 100%;
+  box-sizing: border-box;
   border: 1px solid var(--line);
   border-radius: var(--r-pill);
   background: var(--surface);
 }
 .pet-seg__btn {
-  min-height: 26px;
-  padding: 0 10px;
+  min-height: 28px;
+  padding: 2px 10px;
   border-radius: var(--r-pill);
   font-size: 11.5px;
   color: var(--text-2);
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color var(--t-fast) ease-out, color var(--t-fast) ease-out;
+}
+@media (max-width: 560px) {
+  .pet-seg {
+    display: flex;
+    width: 100%;
+    padding: 3px;
+    border-radius: var(--r-badge);
+  }
+  .pet-seg__btn {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 4px 8px;
+    text-align: center;
+    border-radius: calc(var(--r-badge) - 2px);
+  }
 }
 @media (hover: hover) {
   .pet-seg__btn:not(:disabled):hover {
@@ -2077,6 +2127,7 @@ onUnmounted(() => {
 }
 .perm-item {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -2084,7 +2135,7 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--line);
 }
 .perm-item:last-child { border-bottom: none; padding-bottom: 2px; }
-.perm-item__info { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
+.perm-item__info { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; flex: 1 1 140px; min-width: 0; }
 .perm-item__name { font-size: 13.5px; font-weight: 500; color: var(--text); }
 .perm-item__status { font-size: 11.5px; color: var(--text-2); }
 .perm-item__acts { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
@@ -2180,6 +2231,7 @@ onUnmounted(() => {
 }
 .watch-stats__row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -2188,6 +2240,9 @@ onUnmounted(() => {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text-hi);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
 }
 .watch-chips {
   display: flex;

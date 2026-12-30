@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ChevronRight } from 'lucide-vue-next';
 
-defineProps<{ title: string; desc?: string; value?: string; chevron?: boolean; bare?: boolean }>();
+defineProps<{ title: string; desc?: string; value?: string; chevron?: boolean; bare?: boolean; stack?: boolean }>();
 // click 透传到根元素，才能通过 $attrs.onClick 识别不带箭头的可点行。
 </script>
 
@@ -9,7 +9,7 @@ defineProps<{ title: string; desc?: string; value?: string; chevron?: boolean; b
   <component
     :is="!$slots.default && ($attrs.onClick || chevron) ? 'button' : 'div'"
     class="row"
-    :class="{ 'row--bare': bare, 'row--clickable': $attrs.onClick || chevron }"
+    :class="{ 'row--bare': bare, 'row--clickable': $attrs.onClick || chevron, 'row--stack': stack }"
   >
     <span class="row__main">
       <span class="row__title">{{ title }}</span>
@@ -27,6 +27,8 @@ defineProps<{ title: string; desc?: string; value?: string; chevron?: boolean; b
 <style scoped>
 .row {
   width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -51,11 +53,38 @@ defineProps<{ title: string; desc?: string; value?: string; chevron?: boolean; b
   .row--clickable { transition: background-color var(--t-fast) ease-out; }
 }
 .row--bare { padding: 12px 0; }
-.row__main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.row__main { display: flex; flex-direction: column; gap: 4px; flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
 .row__title { font-size: 13.5px; font-weight: 500; line-height: 1.4; color: var(--text); }
 .row__desc { font-size: 12px; line-height: 1.5; color: var(--text-2); text-wrap: pretty; }
-.row__tail { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
-.row__value { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 11.5px; color: var(--text-2); }
+.row__tail { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; max-width: 100%; min-width: 0; }
+.row__value { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 11.5px; color: var(--text-2); min-width: 0; overflow-wrap: anywhere; }
 /* 尺寸由 :size 决定，这里只管颜色；stroke 跟随 currentColor */
 .row__chev { color: var(--text-3); stroke-width: 1.5; flex: 0 0 auto; }
+
+/* 含分段控件等较宽操作区的行：中窄屏保底标题列宽度自动换行，手机窄屏（<=560px）上下堆叠铺满，防挤压成 0px 或横向溢出 */
+.row--stack {
+  flex-wrap: wrap;
+  row-gap: 10px;
+}
+.row--stack .row__main {
+  flex: 1 1 160px;
+  min-width: min(160px, 100%);
+}
+@media (max-width: 560px) {
+  .row--stack {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .row--stack .row__main {
+    flex: none;
+    width: 100%;
+    min-width: 0;
+  }
+  .row--stack .row__tail {
+    width: 100%;
+    flex: none;
+    justify-content: flex-start;
+  }
+}
 </style>

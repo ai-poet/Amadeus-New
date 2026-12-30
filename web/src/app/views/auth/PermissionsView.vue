@@ -86,7 +86,7 @@ const items = ref<Item[]>([
     key: 'exact-alarm',
     icon: Clock,
     label: '精确闹钟',
-    desc: '让 07:00 真的是 07:00，而不是系统觉得合适的时候。',
+    desc: '让 07:00 闹钟与「她主动来电」离线兜底准时响起；未开启时在省电（Doze）模式下会降级为非精确唤醒，可能延迟数分钟。',
     viaSettings: true,
     state: 'unknown',
   },
@@ -348,7 +348,7 @@ async function request(it: Item) {
       const { AudioBackground } = await import('@/app/platform/audioBackground');
       await AudioBackground.openBackgroundPopupSettings().catch(() => {});
     } else if (it.key === 'overlay') {
-      await openOverlaySettings(false).catch(() => {});
+      await openOverlaySettings(true).catch(() => {});
       const r = await getOverlayPermission().catch(() => null);
       if (r) it.state = mapNsgoPermState(r.status);
     } else if (it.key === 'usage-stats') {

@@ -71,4 +71,9 @@ describe('2-1 她主动来电：source=amadeus 走拨号音', () => {
     expect(stageView).toContain('answerStageCall');
     expect(stageView).toContain('接听');
   });
+
+  it('H5：原生锁屏页已接听的来电（answered:true）直达 voice 通话路由，不落回 /call 二次响铃', () => {
+    expect(appShell).toContain('if (call.answered)');
+    expect(appShell).toMatch(/router\.replace\(\{\s*name:\s*'voice',\s*query:\s*\{\s*from:\s*'call'\s*\}\s*\}\)/);
+  });
 });

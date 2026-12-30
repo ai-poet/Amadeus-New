@@ -13,7 +13,6 @@ import {
 
 export const FOCUS_SIT_DOWN_CLIP = 'sit_down';
 export const FOCUS_WRITE_LOOP_CLIP = 'focus_write_loop';
-export const FOCUS_IDLE_LOOP_CLIP = 'idle_loop';
 export const FOCUS_STRETCH_CLIP = 'stretch';
 export const FOCUS_STAND_UP_CLIP = 'stand_up';
 export const FOCUS_ENTER_TRANSITION = 'focus_enter';
@@ -44,7 +43,7 @@ export interface StageFocusVisualOptions {
 
 export interface StageFocusVisualHandler {
   handle(ev: FocusTransitionEvent): void;
-  /** 专注态或忙碌态变化时同步 idle_loop 循环（专注空闲播 idle_loop，说话/暂停时停播） */
+  /** 专注态或忙碌态变化时同步 focus_write_loop 循环（专注空闲播 focus_write_loop，说话/暂停时停播） */
   syncIdleState(state: { focusing: boolean; busy: boolean }): void;
   dispose(): void;
 }
@@ -53,9 +52,9 @@ const FOCUS_SUBTITLE_FADE_TAIL_MS = 450;
 
 /**
  * 舞台页的专注状态反馈控制器：
- * - 专注开始 / 休息结束：播 sit_down，结束后（或 sit_down 不可用时）进入 idle_loop（loop: true）；
+ * - 专注开始 / 休息结束：播 sit_down，结束后（或 sit_down 不可用时）进入 focus_write_loop（loop: true）；
  *   显示简短红莉栖字幕提示（~4.5s 自动淡出），无 clip 时休息结束回落 salute 动作
- * - 专注进行中且空闲：维持 idle_loop 循环；说话/录音/暂停时停播让位给实时分层
+ * - 专注进行中且空闲：维持 focus_write_loop 循环；说话/录音/暂停时停播让位给实时分层
  * - 专注完成进入休息：stopClip 后优先播 stretch 片段（不可用回落 stretch 动作 + happy 表情）
  *   + 红莉栖休息台词（~6s）+ 轻柔提示语音（nice.ogg）
  * - 主动结束：stopClip 后播 stand_up 片段；专注 ≥60s 显示今日累计专注摘要字幕
@@ -156,7 +155,7 @@ export function createStageFocusVisualHandler(
   }
 
   function isFocusLoopClip(clipId: string | null | undefined): boolean {
-    return clipId === FOCUS_WRITE_LOOP_CLIP || clipId === FOCUS_IDLE_LOOP_CLIP;
+    return clipId === FOCUS_WRITE_LOOP_CLIP;
   }
 
   function stopActiveClip(onlyIdleLoop = false) {
@@ -184,28 +183,10 @@ export function createStageFocusVisualHandler(
     if (engine.isPlayingClip?.()) return;
 
     const loopOpts: PlayClipOptions = { loop: true, interruptOnSpeech: true };
-    const playFallbackIdle = () => {
-      if (disposed || !focusing || busy || expectedSeq !== focusSeq) return;
-      if (engine.isPlayingClip?.()) return;
-      try {
-        void Promise.resolve(engine.playClip?.(FOCUS_IDLE_LOOP_CLIP, loopOpts))
-          .then((played) => {
-            if (played === false && expectedSeq === focusSeq) {
-              onUnavailable?.();
-            }
-          })
-          .catch(() => {
-            if (expectedSeq === focusSeq) onUnavailable?.();
-          });
-      } catch {
-        onUnavailable?.();
-      }
-    };
-
-    const preferWriteLoop =
+    const hasWriteLoop =
       typeof engine.hasClip === 'function' ? engine.hasClip(FOCUS_WRITE_LOOP_CLIP) : true;
-    if (!preferWriteLoop) {
-      playFallbackIdle();
+    if (!hasWriteLoop) {
+      onUnavailable?.();
       return;
     }
 
@@ -213,14 +194,14 @@ export function createStageFocusVisualHandler(
       void Promise.resolve(engine.playClip(FOCUS_WRITE_LOOP_CLIP, loopOpts))
         .then((played) => {
           if (played === false && expectedSeq === focusSeq) {
-            playFallbackIdle();
+            onUnavailable?.();
           }
         })
         .catch(() => {
-          if (expectedSeq === focusSeq) playFallbackIdle();
+          if (expectedSeq === focusSeq) onUnavailable?.();
         });
     } catch {
-      playFallbackIdle();
+      onUnavailable?.();
     }
   }
 

@@ -1961,7 +1961,7 @@ export class StageEngine {
 
     if (c.phase === 'playing') {
       c.elapsedMs += dt;
-      // 长时间循环播放（如专注陪读 idle_loop）按单周期取模，防止累计毫秒浮点漂移
+      // 长时间循环播放（如专注陪读 focus_write_loop）按单周期取模，防止累计毫秒浮点漂移
       if (c.loop && c.sequence.length > 0 && c.fps > 0) {
         const cycleMs = (c.sequence.length * 1000) / c.fps;
         if (cycleMs > 0 && c.elapsedMs >= cycleMs) {

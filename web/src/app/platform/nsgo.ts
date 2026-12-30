@@ -865,7 +865,7 @@ export async function requestOverlayPermission(): Promise<NsgoOverlayPermissionR
 }
 
 /** Opens the Android floating overlay permission settings page (prefers OEM float-window page). */
-export async function openOverlaySettings(preferSystem = false): Promise<{ opened: boolean }> {
+export async function openOverlaySettings(preferSystem = true): Promise<{ opened: boolean }> {
   if (!isNsgoHost()) {
     return { opened: false };
   }

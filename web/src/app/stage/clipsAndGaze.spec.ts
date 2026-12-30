@@ -676,11 +676,11 @@ describe('StageEngine 帧片段播放器（playClip / stopClip / isPlayingClip�
     await engine.destroy();
   });
 
-  it('长时间循环播放 idle_loop（45 分钟模拟）稳定循环且开口说话时 driveMouth 自动打断恢复口型', async () => {
+  it('长时间循环播放 focus_write_loop（45 分钟模拟）稳定循环且开口说话时 driveMouth 自动打断恢复口型', async () => {
     const manifest = structuredClone(baseManifest);
     manifest.clips = {
-      idle_loop: makeFakeClip({
-        frames: ['clips/idle/f00.webp', 'clips/idle/f01.webp', 'clips/idle/f02.webp', 'clips/idle/f03.webp'],
+      focus_write_loop: makeFakeClip({
+        frames: ['clips/focus_write_loop/f00.webp', 'clips/focus_write_loop/f01.webp', 'clips/focus_write_loop/f02.webp', 'clips/focus_write_loop/f03.webp'],
         fps: 12,
         loop: true,
         pingpong: true,
@@ -695,7 +695,7 @@ describe('StageEngine 帧片段播放器（playClip / stopClip / isPlayingClip�
     await engine.setExpression('normal');
 
     const onComplete = vi.fn();
-    expect(await engine.playClip('idle_loop', { loop: true, onComplete })).toBe(true);
+    expect(await engine.playClip('focus_write_loop', { loop: true, onComplete })).toBe(true);
     expect(engine.isPlayingClip()).toBe(true);
 
     // 模拟长时间专注陪读（45 分钟 = 2,700,000ms），分批推进仍然正常循环不越界
@@ -704,10 +704,10 @@ describe('StageEngine 帧片段播放器（playClip / stopClip / isPlayingClip�
     }
     await flushMicrotasks();
     expect(engine.isPlayingClip()).toBe(true);
-    expect(engine.currentClip).toBe('idle_loop');
+    expect(engine.currentClip).toBe('focus_write_loop');
     expect(engine['activeClip']!.elapsedMs).toBeLessThan(1000);
 
-    // 说话开始：driveMouth 自动打断 idle_loop 并恢复口型同步
+    // 说话开始：driveMouth 自动打断 focus_write_loop 并恢复口型同步
     engine.driveMouth(0.6);
     expect(engine.isPlayingClip()).toBe(false);
     expect(engine['mouthState']).toBe('open');

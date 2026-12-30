@@ -150,4 +150,37 @@ describe('SystemView 全局快捷键与趣味设置', () => {
     expect(template).toContain('data-testid="screen-capture-error"');
     expect(template).toContain('screenCaptureError');
   });
+
+  it('W1 手机端窄屏布局：AmListRow 与 SystemView .pet-seg 支持窄屏堆叠与自动换行，防标题列挤成 0px 或横向溢出', () => {
+    const rowSfc = readFileSync(new URL('../../components/am/AmListRow.vue', import.meta.url), 'utf8');
+    const rowStyle = rowSfc.split('<style scoped>')[1] ?? '';
+    const sysStyle = sfc.split('<style scoped>')[1] ?? '';
+
+    // AmListRow 支持 stack prop、标题列保底宽度与 <=560px 竖向堆叠
+    expect(rowSfc).toContain('stack?: boolean');
+    expect(rowSfc).toContain("'row--stack': stack");
+    expect(rowStyle).toContain('.row--stack');
+    expect(rowStyle).toContain('flex-wrap: wrap');
+    expect(rowStyle).toContain('min-width: min(160px, 100%)');
+    expect(rowStyle).toMatch(/@media\s*\(max-width:\s*560px\)[\s\S]*?\.row--stack[\s\S]*?flex-direction:\s*column/);
+
+    // SystemView 所有含 .pet-seg 的设置行均启用 stack，并防止 CSS Grid 子项撑破卡片
+    expect(template).toContain('<AmListRow bare stack title="连续刷屏提醒阈值（分钟）"');
+    expect(template).toMatch(/<AmListRow[\s\S]*?stack[\s\S]*?title="投屏会话释放策略"/);
+    expect(template).toContain('<AmListRow bare stack title="悬浮窗样式"');
+    expect(template).toContain('<AmListRow bare stack title="悬浮窗服装"');
+    expect(template).toContain('<AmListRow bare stack title="桌宠大小"');
+    expect(template).toContain('<AmListRow bare stack title="桌宠服装"');
+
+    expect(sysStyle).toContain('.sys-grid > * { min-width: 0; }');
+    expect(sysStyle).toMatch(/\.pet-seg\s*\{[\s\S]*?flex-wrap:\s*wrap;[\s\S]*?max-width:\s*100%;/);
+    expect(sysStyle).toMatch(/@media\s*\(max-width:\s*560px\)[\s\S]*?\.pet-seg\s*\{[\s\S]*?width:\s*100%;/);
+    expect(sysStyle).toMatch(/@media\s*\(max-width:\s*560px\)[\s\S]*?\.pet-seg__btn\s*\{[\s\S]*?flex:\s*1 1 auto;/);
+
+    // M11：她主动来电在 Android 未授精确闹钟时展示非精确 Doze 延迟提示与直达设置入口
+    expect(template).toContain('data-testid="call-me-exact-alarm-hint"');
+    expect(template).toContain('data-testid="call-me-exact-alarm-btn"');
+    expect(script).toContain('openAndroidExactAlarmSettings');
+    expect(script).toContain('NativeAlarm.getCapabilities()');
+  });
 });

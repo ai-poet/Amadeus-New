@@ -18,7 +18,6 @@ import {
 import {
   attachFocusCompanionCoordinator,
   createStageFocusVisualHandler,
-  FOCUS_IDLE_LOOP_CLIP,
   FOCUS_WRITE_LOOP_CLIP,
 } from './stageFocus';
 
@@ -211,7 +210,7 @@ describe('E3 StageView 专注胶囊与桌宠联动', () => {
     expect(appShellSfc).toContain('attachFocusCompanionCoordinator');
   });
 
-  it('E3 专注 AI 片段链路：开始→sit_down→idle_loop(loop:true)→忙碌打断/空闲恢复→休息 stretch→结束 stopClip+stand_up', async () => {
+  it('E3 专注 AI 片段链路：开始→sit_down→focus_write_loop(loop:true)→忙碌打断/空闲恢复→休息 stretch→结束 stopClip+stand_up', async () => {
     let activeClip: string | null = null;
     let sitDownComplete: ((reason: 'finished' | 'stopped' | 'cancelled' | 'error') => void) | undefined;
 
@@ -265,7 +264,7 @@ describe('E3 StageView 专注胶囊与桌宠联动', () => {
     await Promise.resolve();
     expect(playClip).toHaveBeenCalledWith('sit_down', expect.objectContaining({ onComplete: expect.any(Function) }));
 
-    // sit_down 尚未播完时 syncIdleState 不会抢播 idle_loop
+    // sit_down 尚未播完时 syncIdleState 不会抢播 focus_write_loop
     visual.syncIdleState({ focusing: true, busy: false });
     expect(playClip).toHaveBeenCalledTimes(1);
 
@@ -331,7 +330,7 @@ describe('E3 StageView 专注胶囊与桌宠联动', () => {
     visual.dispose();
   });
 
-  it('D6 + Phase 2/3：focus_write_loop 缺失回退 idle_loop；break→stop 不误播 stand_up/focus_exit；离开专注播 focus_exit', async () => {
+  it('D6 + Phase 2/3：focus_write_loop 缺失不请求已删素材；break→stop 不误播 stand_up/focus_exit；离开专注播 focus_exit', async () => {
     registerWindowTransitions({
       focus_exit: {
         kind: 'video',
@@ -383,13 +382,10 @@ describe('E3 StageView 专注胶囊与桌宠联动', () => {
       breakMinutes: 5,
     };
 
-    // 1. manifest 缺 focus_write_loop（hasClip 返回 false）→ 直接回退 idle_loop
+    // 1. manifest 缺 focus_write_loop（hasClip 返回 false）→ 静默跳过，绝不回退请求已删的 idle_loop
     visual.syncIdleState({ focusing: true, busy: false });
     await Promise.resolve();
-    expect(playClip).toHaveBeenCalledWith(FOCUS_IDLE_LOOP_CLIP, {
-      loop: true,
-      interruptOnSpeech: true,
-    });
+    expect(playClip).not.toHaveBeenCalled();
 
     // 2. focus → break（focus-complete，wasFocusing=true）→ 播 focus_exit + stretch
     playClip.mockClear();

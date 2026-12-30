@@ -8,6 +8,8 @@ export interface IncomingCall {
   message: string;
   source: string;
   alarmId: string;
+  /** 原生锁屏来电页已点「接听 CONNECT」（H5：直达通话页，不再落回 /call 二次响铃） */
+  answered?: boolean;
 }
 
 interface PendingCallResult extends Partial<IncomingCall> {
@@ -19,6 +21,7 @@ function normalize(raw: Partial<IncomingCall>): IncomingCall {
     message: raw.message ?? '',
     source: raw.source ?? '',
     alarmId: raw.alarmId ?? '',
+    ...(raw.answered ? { answered: true } : {}),
   };
 }
 
