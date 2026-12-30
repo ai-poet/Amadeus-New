@@ -387,10 +387,11 @@ func bootEmbeddedRuntime(
 	log.Printf("amadeus-nsgo: serving UI at %s (platform=%s, backend=%s, profile=%s)", srv.URL, host.CurrentPlatform(), activeMode, activeEv.ProfileName)
 	warnIfExposed(resolvedListen)
 
-	// Wait briefly (up to 150ms) for android-host ping probe so __AMADEUS_NATIVE__.capabilities.androidHost is accurate on first load.
+	// Wait for android-host ping probe (up to 1500ms; returns immediately on reply or non-embedded builds)
+	// so __AMADEUS_NATIVE__.capabilities.androidHost is accurate on first load even on slower devices.
 	androidHost := false
 	if nativeBridge != nil {
-		androidHost = nativeBridge.WaitEmbeddedHost(150 * time.Millisecond)
+		androidHost = nativeBridge.WaitEmbeddedHost(1500 * time.Millisecond)
 		if runtime.GOOS == "android" && androidHost {
 			cachedPlatformScreenCap.Store(true)
 		}
@@ -530,16 +531,23 @@ type notificationPressAction struct {
 	// CallMe is true when the pressed notification is her proactive incoming
 	// call (amadeus:callme): the stage shows a call card instead of a reminder.
 	CallMe bool
+	// VideoWatch is true when the pressed notification is an L0 short-video
+	// duration alert (amadeus:videowatch:*).
+	VideoWatch bool
 }
 
 // resolveNotificationPress maps a clicked OS notification ID to its target
 // in-app route and reminder copy. Known reminders open the stage ("/") and
 // surface the reminder message via stage_hub; unknown/deleted reminders fall
 // back to "/reminders". Her proactive call (amadeus:callme) opens the stage
-// ("/") with a call card.
+// ("/") with a call card. L0 short-video alerts (amadeus:videowatch:*) open
+// the stage ("/chat") with the latest alert copy.
 func resolveNotificationPress(id string, lookup func(remID string) (title, body string, ok bool)) notificationPressAction {
 	if id == petCallNotificationID {
 		return notificationPressAction{Handled: true, Path: "/", CallMe: true}
+	}
+	if strings.HasPrefix(id, "amadeus:videowatch:") {
+		return notificationPressAction{Handled: true, Path: "/chat", VideoWatch: true}
 	}
 	if !strings.HasPrefix(id, "amadeus:reminder:") {
 		return notificationPressAction{}
@@ -646,6 +654,20 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 					"body":  body,
 					"text":  text,
 				})
+			} else if act.VideoWatch {
+				alertText := ""
+				if rt := ownedRT.Load(); rt != nil && rt.scopeHost != nil {
+					alertText = strings.TrimSpace(rt.scopeHost.LastVideoWatchAlert())
+				}
+				if alertText != "" {
+					text := stageHub.SetReminderBubble("刷视频提醒", alertText)
+					emitEvent("reminder.stageNotice", map[string]any{
+						"id":    id,
+						"title": "刷视频提醒",
+						"body":  alertText,
+						"text":  text,
+					})
+				}
 			} else if act.Path == "/" {
 				text := stageHub.SetReminderBubble(act.ReminderTitle, act.ReminderBody)
 				emitEvent("reminder.stageNotice", map[string]any{
@@ -658,10 +680,26 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			navigateTo(act.Path)
 		})
 
-		// Push native lifecycle, network, and soft-keyboard changes to the page.
+		// Push native lifecycle, network, and soft-keyboard changes to the page,
+		// and mirror foreground state atomically so background goroutines (such as
+		// petCallScheduler) never read cx.Env() or MainWindow().Visible() off-engine.
+		var appInFront atomic.Bool
+		computeInFront := func() bool {
+			active := cx.Env().Lifecycle() == core.LifecycleActive
+			if !active {
+				return false
+			}
+			if isMobileOS() {
+				return true
+			}
+			w := cx.MainWindow()
+			return w != nil && w.Visible()
+		}
 		lastActive := cx.Env().Lifecycle() == core.LifecycleActive
+		appInFront.Store(computeInFront())
 		cx.Effect(func() {
 			active := cx.Env().Lifecycle() == core.LifecycleActive
+			appInFront.Store(computeInFront())
 			if active != lastActive {
 				lastActive = active
 				emitEvent("app.stateChange", map[string]any{"active": active})
@@ -694,10 +732,21 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 		})
 
 		// Forward embedded android-host events (incoming call + lock-screen AudioRecord PCM) into the WebView.
+		var pendingCallsMu sync.Mutex
+		var pendingExternalCallBodies []string
 		nativeBridge.OnIncomingCall(func(call platform.IncomingCall) {
 			if strings.EqualFold(call.Source, proactiveCallSource) || call.AlarmID == petCallNotificationID {
+				recorded := false
 				if rt := ownedRT.Load(); rt != nil && rt.petCalls != nil {
 					rt.petCalls.RecordExternalDelivery(call.Message)
+					recorded = true
+				}
+				if !recorded {
+					// Cold-start offline call arrived before bootEmbeddedRuntime finished:
+					// buffer so attachProactiveCallService records it BEFORE Start() schedules.
+					pendingCallsMu.Lock()
+					pendingExternalCallBodies = append(pendingExternalCallBodies, call.Message)
+					pendingCallsMu.Unlock()
 				}
 			}
 			emitEvent("amadeusIncomingCall", call)
@@ -733,7 +782,22 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			})
 		})
 		nativeBridge.OnPipModeChanged(func(active bool) {
+			if rt := ownedRT.Load(); rt != nil && rt.scopeHost != nil {
+				rt.scopeHost.UpdateCachedPipActive(active)
+			}
 			emitEvent("pip.modeChanged", map[string]any{"active": active})
+		})
+		nativeBridge.OnEmbeddedHostReady(func() {
+			if runtime.GOOS == "android" {
+				cachedPlatformScreenCap.Store(true)
+			}
+			emitEvent("host.ready", map[string]any{
+				"androidHost":   true,
+				"callPip":       runtime.GOOS == "android",
+				"videoWatch":    runtime.GOOS == "android",
+				"screenCapture": runtime.GOOS == "android",
+			})
+			emitEvent("system.capabilities", map[string]any{"changed": true})
 		})
 
 		mountWebView := func(pageURL, initJS string, scopeHost *ScopeHost, sysHost *shellSystemHost, reminders reminderStarter) core.Node {
@@ -882,7 +946,11 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			}
 			ownedRT.Store(rt)
 			cx.Post(func() {
-				attachProactiveCallService(cx, rt, stageHub, nativeBridge, emitEvent)
+				pendingCallsMu.Lock()
+				pendingCalls := append([]string(nil), pendingExternalCallBodies...)
+				pendingExternalCallBodies = nil
+				pendingCallsMu.Unlock()
+				attachProactiveCallService(cx, rt, stageHub, nativeBridge, emitEvent, appInFront.Load, pendingCalls)
 				attachDesktopServices(cx, rt, stageHub, showWindow, navigateTo, emitEvent)
 				readySig.Set(&readyPayload{rt: rt})
 			})

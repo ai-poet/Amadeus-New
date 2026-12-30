@@ -78,6 +78,12 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 			}
 			return rt.scopeHost.CanPinAndroidWidget(kind)
 		},
+		CachedCanPinFn: func(kind string) bool {
+			if rt.scopeHost == nil {
+				return false
+			}
+			return rt.scopeHost.CachedCanPinAndroidWidget(kind)
+		},
 		PinFn: func(kind string) (host.WidgetPinResult, error) {
 			if rt.scopeHost == nil {
 				return host.WidgetPinResult{Supported: false, Kind: kind, Reason: "宿主桥未就绪"}, nil
@@ -170,6 +176,9 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 
 	videoWatchCtrl := newMobileVideoWatchController(mobileVideoWatchOptions{
 		Supported: hasAndroidHost,
+		SupportedFn: func() bool {
+			return nb != nil && nb.HasEmbeddedHost()
+		},
 		Config: func() config.VideoWatchConfig {
 			if rt.sysHost != nil {
 				return rt.sysHost.currentCaps().Fun.VideoWatch
@@ -234,7 +243,8 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 			}
 			return runDirectGoVisionCommentary(ctx, provider, dataURL, prompt, wantTTS)
 		},
-		IsOverlayMuted: overlayCtrl.IsMuted,
+		IsOverlayMuted:        overlayCtrl.IsMuted,
+		HideOverlayForCapture: overlayCtrl.TemporarilyHideForCapture,
 		ShowOverlayBubble: func(text, emotion, clipID string, dur time.Duration, force bool, tapRoute string) {
 			overlayCtrl.ShowAlertBubble(text, emotion, clipID, dur, force, tapRoute)
 		},
@@ -272,6 +282,7 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 	if rt.sysHost != nil {
 		rt.sysHost.videoWatchFn = videoWatchCtrl.CapabilitySnapshot
 		rt.sysHost.addOnFunChanged(videoWatchCtrl.SyncConfig)
+		rt.sysHost.addOnFunChanged(mobileScreenCtrl.OnCapabilitiesChanged)
 	}
 	if nb != nil {
 		nb.OnUsageStatsUpdate(videoWatchCtrl.HandleUsageUpdate)
@@ -279,7 +290,10 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 			videoWatchCtrl.HandleUsageThreshold(ev)
 		})
 		nb.OnScreenSessionEnded(mobileScreenCtrl.HandleSessionEnded)
-		// Sync initial VideoWatch config so UsageStatsWatcher starts (or destroys itself if disabled).
+		// Sync initial VideoWatch config (and re-sync if android-host ping completes late).
 		videoWatchCtrl.SyncConfig()
+		nb.OnEmbeddedHostReady(func() {
+			videoWatchCtrl.SyncConfig()
+		})
 	}
 }

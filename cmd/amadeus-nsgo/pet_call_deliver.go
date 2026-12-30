@@ -53,6 +53,8 @@ func attachProactiveCallService(
 	hub *StageStateHub,
 	nativeHost proactiveCallHost,
 	emitEvent func(string, any),
+	inFront func() bool,
+	pendingExternalBodies []string,
 ) *petCallScheduler {
 	if cx == nil || rt == nil || rt.sysHost == nil {
 		return nil
@@ -73,7 +75,7 @@ func attachProactiveCallService(
 		},
 		AgentName: rt.agentNameFn,
 		Fire: func(n petCallNotice) error {
-			return deliverPetCallWithHost(cx, hub, nativeHost, emitEvent, n)
+			return deliverPetCallWithHostAndFront(cx, hub, nativeHost, emitEvent, n, inFront)
 		},
 		OnSchedule: func(nextAt time.Time, n petCallNotice) {
 			if nativeHost == nil || !nativeHost.HasEmbeddedHost() {
@@ -95,7 +97,14 @@ func attachProactiveCallService(
 	rt.petCalls = callSched
 	rt.sysHost.petCallState = callSched.Snapshot
 	rt.sysHost.addOnFunChanged(callSched.ReloadConfig)
-	go callSched.Start()
+	go func() {
+		// Replay any cold-start offline incoming calls BEFORE Start() schedules the next slot,
+		// so today's delivery is already counted and never double-scheduled.
+		for _, body := range pendingExternalBodies {
+			callSched.RecordExternalDelivery(body)
+		}
+		callSched.Start()
+	}()
 	return callSched
 }
 
@@ -135,6 +144,17 @@ func deliverPetCallWithHost(
 	emitEvent func(string, any),
 	n petCallNotice,
 ) error {
+	return deliverPetCallWithHostAndFront(cx, hub, nativeHost, emitEvent, n, nil)
+}
+
+func deliverPetCallWithHostAndFront(
+	cx *core.Scope,
+	hub *StageStateHub,
+	nativeHost proactiveCallHost,
+	emitEvent func(string, any),
+	n petCallNotice,
+	inFrontFn func() bool,
+) error {
 	if cx == nil || cx.Disposed() {
 		return nil
 	}
@@ -153,7 +173,13 @@ func deliverPetCallWithHost(
 		return nil
 	}
 
-	if petCallInAppFront(cx) {
+	isFront := false
+	if inFrontFn != nil {
+		isFront = inFrontFn()
+	} else {
+		isFront = petCallInAppFront(cx)
+	}
+	if isFront {
 		petCallDeliverMu.Lock()
 		petCallLastDeliver = time.Now()
 		petCallDeliverMu.Unlock()

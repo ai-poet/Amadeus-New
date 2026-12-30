@@ -178,26 +178,34 @@ type mobilePetOverlayController struct {
 	onStopProjection func()
 	nowFn            func() time.Time
 
-	styleSig            *core.Signal[string]
-	mutedSig            *core.Signal[bool]
-	passiveSig          *core.Signal[bool]
-	skinOverrideSig     *core.Signal[string]
-	menuOpenSig         *core.Signal[bool]
-	lookBusySig         *core.Signal[bool]
-	projectionActiveSig *core.Signal[bool]
-	bubbleTapRouteSig   *core.Signal[string]
-	localBubbleSig      *core.Signal[string]
-	localEmotionSig     *core.Signal[string]
-	localBubbleAt       *core.Signal[time.Time]
-	bubbleExpireSig     *core.Signal[time.Time]
+	styleSig             *core.Signal[string]
+	mutedSig             *core.Signal[bool]
+	passiveSig           *core.Signal[bool]
+	skinOverrideSig      *core.Signal[string]
+	menuOpenSig          *core.Signal[bool]
+	lookBusySig          *core.Signal[bool]
+	projectionActiveSig  *core.Signal[bool]
+	bubbleTapRouteSig    *core.Signal[string]
+	localBubbleSig       *core.Signal[string]
+	localBubbleForcedSig *core.Signal[bool]
+	localEmotionSig      *core.Signal[string]
+	localBubbleAt        *core.Signal[time.Time]
+	bubbleExpireSig      *core.Signal[time.Time]
 
-	mu            sync.RWMutex
-	prefs         mobileOverlayPrefs
-	win           *mobile.Overlay
-	permCache     core.OverlayPermission
-	permKnown     bool
-	lastEndReason string
-	lastTapIdx    int
+	// isAndroidOS is captured once on the engine goroutine at construction so
+	// Status()/IsVisible() never read cx.Env() off-engine (C4).
+	isAndroidOS bool
+
+	mu               sync.RWMutex
+	prefs            mobileOverlayPrefs
+	win              *mobile.Overlay
+	visibleMirror    bool
+	hiddenForCapture bool
+	permCache        core.OverlayPermission
+	permKnown        bool
+	lastEndReason    string
+	lastTapIdx       int
+	unsubHub         func()
 }
 
 func newMobilePetOverlayController(opts mobileOverlayControllerOptions) *mobilePetOverlayController {
@@ -214,39 +222,82 @@ func newMobilePetOverlayController(opts mobileOverlayControllerOptions) *mobileP
 		nowFn = time.Now
 	}
 	prefs := loadMobileOverlayPrefs(cx)
+	initialSkinOverride := prefs.Skin
+	if opts.Hub != nil {
+		// Follow StageStateHub skin so main-stage skin changes sync automatically;
+		// seed hub if user previously picked christmas in overlay prefs.
+		initialSkinOverride = ""
+		if prefs.Skin == "christmas" && opts.Hub.Snapshot().Skin != "christmas" {
+			opts.Hub.SetSkin("christmas")
+		}
+	}
 	c := &mobilePetOverlayController{
-		cx:                  cx,
-		sprites:             sprites,
-		hub:                 opts.Hub,
-		showMain:            opts.ShowMain,
-		navigateTo:          opts.NavigateTo,
-		emitEvent:           opts.EmitEvent,
-		onActiveChange:      opts.OnActiveChange,
-		onCapsChanged:       opts.OnCapsChanged,
-		onLookOnce:          opts.OnLookOnce,
-		onStopProjection:    opts.OnStopProjection,
-		nowFn:               nowFn,
-		prefs:               prefs,
-		permCache:           core.OverlayUnavailable,
-		styleSig:            core.NewSignal(cx, prefs.Style),
-		mutedSig:            core.NewSignal(cx, prefs.Muted),
-		passiveSig:          core.NewSignal(cx, prefs.Passive),
-		skinOverrideSig:     core.NewSignal(cx, prefs.Skin),
-		menuOpenSig:         core.NewSignal(cx, false),
-		lookBusySig:         core.NewSignal(cx, false),
-		projectionActiveSig: core.NewSignal(cx, false),
-		bubbleTapRouteSig:   core.NewSignal(cx, "/chat"),
-		localBubbleSig:      core.NewSignal(cx, ""),
-		localEmotionSig:     core.NewSignal(cx, ""),
-		localBubbleAt:       core.NewSignal(cx, time.Time{}),
-		bubbleExpireSig:     core.NewSignal(cx, time.Time{}),
+		cx:                   cx,
+		sprites:              sprites,
+		hub:                  opts.Hub,
+		showMain:             opts.ShowMain,
+		navigateTo:           opts.NavigateTo,
+		emitEvent:            opts.EmitEvent,
+		onActiveChange:       opts.OnActiveChange,
+		onCapsChanged:        opts.OnCapsChanged,
+		onLookOnce:           opts.OnLookOnce,
+		onStopProjection:     opts.OnStopProjection,
+		nowFn:                nowFn,
+		isAndroidOS:          cx.Env().OS() == core.OSAndroid,
+		prefs:                prefs,
+		permCache:            core.OverlayUnavailable,
+		styleSig:             core.NewSignal(cx, prefs.Style),
+		mutedSig:             core.NewSignal(cx, prefs.Muted),
+		passiveSig:           core.NewSignal(cx, prefs.Passive),
+		skinOverrideSig:      core.NewSignal(cx, initialSkinOverride),
+		menuOpenSig:          core.NewSignal(cx, false),
+		lookBusySig:          core.NewSignal(cx, false),
+		projectionActiveSig:  core.NewSignal(cx, false),
+		bubbleTapRouteSig:    core.NewSignal(cx, "/chat"),
+		localBubbleSig:       core.NewSignal(cx, ""),
+		localBubbleForcedSig: core.NewSignal(cx, false),
+		localEmotionSig:      core.NewSignal(cx, ""),
+		localBubbleAt:        core.NewSignal(cx, time.Time{}),
+		bubbleExpireSig:      core.NewSignal(cx, time.Time{}),
+	}
+
+	if opts.Hub != nil {
+		c.unsubHub = opts.Hub.AddListener(func(snap StageSnapshot) {
+			nextSkin := snap.Skin
+			if nextSkin != "christmas" {
+				nextSkin = "default"
+			}
+			c.mu.Lock()
+			if c.prefs.Skin != nextSkin {
+				c.prefs.Skin = nextSkin
+				c.mu.Unlock()
+				if !cx.Disposed() {
+					cx.Post(func() {
+						if !cx.Disposed() {
+							c.mu.Lock()
+							c.savePrefsLocked()
+							c.mu.Unlock()
+						}
+					})
+				}
+				return
+			}
+			c.mu.Unlock()
+		})
 	}
 
 	cx.Cleanup(func() {
 		c.mu.Lock()
 		w := c.win
 		c.win = nil
+		c.visibleMirror = false
+		c.hiddenForCapture = false
+		unsub := c.unsubHub
+		c.unsubHub = nil
 		c.mu.Unlock()
+		if unsub != nil {
+			unsub()
+		}
 		if w != nil && !w.Closed() {
 			w.Close()
 		}
@@ -351,7 +402,7 @@ func (c *mobilePetOverlayController) isAndroidSupportedOnEngine() bool {
 	if c == nil || c.cx == nil || c.cx.Disposed() {
 		return false
 	}
-	return c.cx.Env().OS() == core.OSAndroid
+	return c.isAndroidOS
 }
 
 func (c *mobilePetOverlayController) openOverlayOnEngine() bool {
@@ -367,6 +418,10 @@ func (c *mobilePetOverlayController) openOverlayOnEngine() bool {
 	w, h := mobileOverlayBaseSize(prefs.Style)
 	if existing != nil && !existing.Closed() {
 		existing.Show()
+		c.mu.Lock()
+		c.visibleMirror = existing.Visible()
+		c.hiddenForCapture = false
+		c.mu.Unlock()
 		c.applyOverlaySizeOnEngine(existing, false)
 		return true
 	}
@@ -397,19 +452,25 @@ func (c *mobilePetOverlayController) openOverlayOnEngine() bool {
 
 	if opened == nil {
 		c.mu.Lock()
+		c.visibleMirror = false
 		c.lastEndReason = "当前环境无法打开系统悬浮窗"
 		c.mu.Unlock()
 		return false
 	}
 
+	isOpen := !opened.Closed()
+	isVis := isOpen && opened.Visible()
 	c.mu.Lock()
-	if !opened.Closed() {
+	if isOpen {
 		c.win = opened
+		c.visibleMirror = isVis
+		c.hiddenForCapture = false
 		c.lastEndReason = ""
 		c.permCache = core.OverlayGranted
 		c.permKnown = true
+	} else {
+		c.visibleMirror = false
 	}
-	isOpen := c.win != nil && !c.win.Closed()
 	c.mu.Unlock()
 
 	if isOpen && c.onActiveChange != nil {
@@ -418,7 +479,7 @@ func (c *mobilePetOverlayController) openOverlayOnEngine() bool {
 	return isOpen
 }
 
-func (c *mobilePetOverlayController) closeOverlayOnEngine(clearEnabled bool) {
+func (c *mobilePetOverlayController) closeOverlayOnEngine(clearEnabled bool, notifyInactive bool) {
 	c.mu.Lock()
 	if clearEnabled {
 		c.prefs.Enabled = false
@@ -426,14 +487,80 @@ func (c *mobilePetOverlayController) closeOverlayOnEngine(clearEnabled bool) {
 	}
 	w := c.win
 	c.win = nil
+	c.visibleMirror = false
+	c.hiddenForCapture = false
 	c.mu.Unlock()
 
 	c.menuOpenSig.Set(false)
 	if w != nil && !w.Closed() {
 		w.Close()
 	}
-	if c.onActiveChange != nil {
+	if notifyInactive && c.onActiveChange != nil {
 		c.onActiveChange(false)
+	}
+}
+
+// TemporarilyHideForCapture hides the floating overlay during L1 frame capture
+// (without closing OverlayService or mutating prefs.Enabled) so Kurisu's bright
+// overlay never defeats FLAG_SECURE black-screen checks or photobombs the frame.
+// Returns an idempotent restore function.
+func (c *mobilePetOverlayController) TemporarilyHideForCapture() func() {
+	if c == nil || c.cx == nil || c.cx.Disposed() {
+		return func() {}
+	}
+	done := make(chan bool, 1)
+	c.cx.Post(func() {
+		if c.cx.Disposed() {
+			done <- false
+			return
+		}
+		c.mu.Lock()
+		w := c.win
+		wasVis := w != nil && !w.Closed() && w.Visible()
+		if wasVis {
+			c.hiddenForCapture = true
+		}
+		c.mu.Unlock()
+		if wasVis {
+			w.Hide()
+			c.mu.Lock()
+			c.visibleMirror = false
+			c.mu.Unlock()
+		}
+		done <- wasVis
+	})
+	hid := false
+	select {
+	case hid = <-done:
+	case <-time.After(400 * time.Millisecond):
+	}
+	if hid {
+		// Brief settle so SurfaceFlinger composites without the overlay surface.
+		time.Sleep(80 * time.Millisecond)
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			if !hid || c.cx == nil || c.cx.Disposed() {
+				return
+			}
+			c.cx.Post(func() {
+				if c.cx.Disposed() {
+					return
+				}
+				c.mu.Lock()
+				w := c.win
+				shouldShow := c.hiddenForCapture && w != nil && !w.Closed()
+				c.hiddenForCapture = false
+				c.mu.Unlock()
+				if shouldShow {
+					w.Show()
+					c.mu.Lock()
+					c.visibleMirror = w.Visible()
+					c.mu.Unlock()
+				}
+			})
+		})
 	}
 }
 
@@ -444,6 +571,8 @@ func (c *mobilePetOverlayController) handleOverlayEndedOnEngine(source *mobile.O
 	c.mu.Lock()
 	if source == nil || c.win == source {
 		c.win = nil
+		c.visibleMirror = false
+		c.hiddenForCapture = false
 	}
 	switch reason {
 	case core.OverlayEndDenied, core.OverlayEndRevoked:
@@ -530,14 +659,13 @@ func (c *mobilePetOverlayController) Status() host.PetStatus {
 	}
 	c.mu.RLock()
 	prefs := c.prefs
-	win := c.win
+	visible := c.visibleMirror
 	perm := c.permCache
 	permKnown := c.permKnown
 	lastReason := c.lastEndReason
 	c.mu.RUnlock()
 
-	visible := win != nil && !win.Closed() && win.Visible()
-	supported := c.cx != nil && !c.cx.Disposed() && c.cx.Env().OS() == core.OSAndroid
+	supported := c.cx != nil && !c.cx.Disposed() && c.isAndroidOS
 	permStr := "unknown"
 	if permKnown {
 		permStr = mapOverlayPermissionString(perm)
@@ -601,9 +729,9 @@ func (c *mobilePetOverlayController) IsVisible() bool {
 		return false
 	}
 	c.mu.RLock()
-	w := c.win
+	vis := c.visibleMirror
 	c.mu.RUnlock()
-	return w != nil && !w.Closed() && w.Visible()
+	return vis
 }
 
 func (c *mobilePetOverlayController) IsMuted() bool {
@@ -691,6 +819,7 @@ func (c *mobilePetOverlayController) showLocalBubbleOnEngine(text, emotion strin
 	}
 	now := c.nowFn()
 	c.localBubbleSig.Set(text)
+	c.localBubbleForcedSig.Set(force)
 	c.localEmotionSig.Set(strings.TrimSpace(emotion))
 	c.localBubbleAt.Set(now)
 	c.bubbleExpireSig.Set(now.Add(d))
@@ -759,6 +888,7 @@ func (c *mobilePetOverlayController) SetMutedOnEngine(muted bool) {
 	c.mutedSig.Set(muted)
 	if muted {
 		c.localBubbleSig.Set("")
+		c.localBubbleForcedSig.Set(false)
 		c.localEmotionSig.Set("")
 		c.bubbleExpireSig.Set(time.Time{})
 	}
@@ -775,7 +905,9 @@ func (c *mobilePetOverlayController) SetPassiveOnEngine(passive bool) {
 	c.menuOpenSig.Set(false)
 	if changed && wasOpen {
 		// Passive controls Android FLAG_NOT_TOUCHABLE & max obscuring opacity at window creation.
-		c.closeOverlayOnEngine(false)
+		// Pass notifyInactive=false so reopening to apply Passive does NOT emit overlay.state(false)
+		// and kill an active L1 ScreenProjectionService session (C12).
+		c.closeOverlayOnEngine(false, false)
 		c.openOverlayOnEngine()
 	}
 }
@@ -788,9 +920,12 @@ func (c *mobilePetOverlayController) SetSkinOnEngine(skin string) {
 	c.prefs.Skin = skin
 	c.savePrefsLocked()
 	c.mu.Unlock()
-	c.skinOverrideSig.Set(skin)
 	if c.hub != nil {
+		// Keep skinOverrideSig empty so future main-stage skin changes continue syncing.
+		c.skinOverrideSig.Set("")
 		c.hub.SetSkin(skin)
+	} else {
+		c.skinOverrideSig.Set(skin)
 	}
 	if c.emitEvent != nil {
 		c.emitEvent("pet.quickAction", map[string]any{"action": "setSkin", "skin": skin})
@@ -823,7 +958,12 @@ func (c *mobilePetOverlayController) Control(req host.PetControlRequest) (host.P
 			}
 			done <- c.Status()
 		})
-		return <-done, nil
+		select {
+		case st := <-done:
+			return st, nil
+		case <-time.After(uiCallTimeout):
+			return c.Status(), errors.New("overlay bubble timed out")
+		}
 	}
 
 	type reply struct {
@@ -871,7 +1011,7 @@ func (c *mobilePetOverlayController) Control(req host.PetControlRequest) (host.P
 
 		case host.PetControlActionHide:
 			applyPrefs()
-			c.closeOverlayOnEngine(true)
+			c.closeOverlayOnEngine(true, true)
 			if c.onCapsChanged != nil {
 				c.onCapsChanged()
 			}
@@ -892,7 +1032,7 @@ func (c *mobilePetOverlayController) Control(req host.PetControlRequest) (host.P
 			c.mu.RUnlock()
 			if visible {
 				applyPrefs()
-				c.closeOverlayOnEngine(true)
+				c.closeOverlayOnEngine(true, true)
 				if c.onCapsChanged != nil {
 					c.onCapsChanged()
 				}
@@ -950,6 +1090,12 @@ func (c *mobilePetOverlayController) Control(req host.PetControlRequest) (host.P
 
 func (c *mobilePetOverlayController) openMainRouteOnEngine(path string) {
 	c.menuOpenSig.Set(false)
+	c.mu.RLock()
+	win := c.win
+	c.mu.RUnlock()
+	if win != nil && !win.Closed() {
+		c.applyOverlaySizeOnEngine(win, false)
+	}
 	target := strings.TrimSpace(path)
 	if target == "" {
 		target = "/chat"
@@ -1034,6 +1180,23 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 	blinking := core.NewSignal(overlayScope, false)
 	clipActiveSig := core.NewSignal(overlayScope, false)
 	clipRevSig := core.NewSignal(overlayScope, uint64(0))
+	bubbleTickSig := core.NewSignal(overlayScope, uint64(0))
+	mouthFallbackSig := core.NewSignal[float32](overlayScope, 0)
+
+	// Keep visibleMirror in sync with overlay window visibility changes on engine goroutine.
+	overlayScope.Effect(func() {
+		c.mu.RLock()
+		w := c.win
+		c.mu.RUnlock()
+		if w != nil && !w.Closed() {
+			vis := w.Visible()
+			c.mu.Lock()
+			if c.win == w {
+				c.visibleMirror = vis
+			}
+			c.mu.Unlock()
+		}
+	})
 
 	var (
 		clipPlaying        bool
@@ -1129,10 +1292,12 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		})
 	}
 
-	// ~15fps animation loop: clip frames + breathing + blinking + bubble expiry.
+	// ~15fps animation loop: clip frames + breathing + blinking + bubble expiry + fallback lip-sync.
 	var phase float64
 	nextBlinkAt := c.nowFn().Add(time.Duration(2600+rand.IntN(3200)) * time.Millisecond)
 	var blinkEndAt time.Time
+	var hadActiveReminder bool
+	var hadActiveSubtitle bool
 
 	var animStop func() bool
 	var scheduleTick func()
@@ -1192,8 +1357,28 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 
 				if until := c.bubbleExpireSig.GetUntracked(); !until.IsZero() && now.After(until) {
 					c.localBubbleSig.Set("")
+					c.localBubbleForcedSig.Set(false)
 					c.localEmotionSig.Set("")
 					c.bubbleExpireSig.Set(time.Time{})
+				}
+
+				// Expire stage reminder (12s) and non-speaking subtitle (5s) bubbles reactively,
+				// and drive fallback lip-sync signal when speaking without MouthLevel updates.
+				if c.hub != nil {
+					snap := c.hub.Snapshot()
+					remActive := strings.TrimSpace(snap.ReminderText) != "" && now.Sub(snap.ReminderAt) < 12*time.Second
+					subActive := strings.TrimSpace(snap.Subtitle) != "" && (snap.Speaking || now.Sub(snap.SubtitleAt) < mobileOverlayBubbleExpiry)
+					if (hadActiveReminder && !remActive) || (hadActiveSubtitle && !subActive) {
+						bubbleTickSig.Set(bubbleTickSig.GetUntracked() + 1)
+					}
+					hadActiveReminder = remActive
+					hadActiveSubtitle = subActive
+
+					if snap.Speaking && snap.MouthLevel < 0.16 {
+						mouthFallbackSig.Set(float32(0.18 + 0.25*math.Abs(math.Sin(phase*2.2))))
+					} else if mouthFallbackSig.GetUntracked() != 0 {
+						mouthFallbackSig.Set(0)
+					}
 				}
 
 				scheduleTick()
@@ -1235,13 +1420,17 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		if snap.Speaking {
 			lvl = snap.MouthLevel
 			if lvl < 0.16 {
-				lvl = float32(0.18 + 0.25*math.Abs(math.Sin(phase*2.2)))
+				lvl = mouthFallbackSig.Get()
+				if lvl < 0.16 {
+					lvl = float32(0.18 + 0.25*math.Abs(math.Sin(phase*2.2)))
+				}
 			}
 		}
 		return c.sprites.ResolveFrame(skin, expr, blinking.Get(), lvl)
 	}, nil)
 
 	bubbleText := core.NewMemo(overlayScope, func() string {
+		_ = bubbleTickSig.Get()
 		now := c.nowFn()
 		var snap StageSnapshot
 		if c.hub != nil && c.hub.Signal() != nil {
@@ -1250,13 +1439,20 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		if strings.TrimSpace(snap.ReminderText) != "" && now.Sub(snap.ReminderAt) < 12*time.Second {
 			return "⏰ " + strings.TrimSpace(snap.ReminderText)
 		}
-		if c.mutedSig.Get() {
-			return ""
-		}
 		local := strings.TrimSpace(c.localBubbleSig.Get())
+		localForced := c.localBubbleForcedSig.Get()
 		localAt := c.localBubbleAt.Get()
 		if until := c.bubbleExpireSig.Get(); !until.IsZero() && now.After(until) {
 			local = ""
+			localForced = false
+		}
+		// User-initiated forced bubbles (such as L1「看看这条」commentary/status) must
+		// remain visible even when overlay ambient bubbles/voice are muted (C9).
+		if local != "" && localForced {
+			return local
+		}
+		if c.mutedSig.Get() {
+			return ""
 		}
 		sub := strings.TrimSpace(snap.Subtitle)
 		subActive := sub != "" && (snap.Speaking || now.Sub(snap.SubtitleAt) < mobileOverlayBubbleExpiry)
@@ -1478,7 +1674,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 			},
 			Style: core.Style{
 				Width:        core.Pct(100),
-				Padding:      core.Symmetric(6, 10),
+				Padding:      core.Symmetric(4, 8),
 				CornerRadius: 8,
 				Background:   core.RGBA(0x211B2D, 0.92),
 				BorderWidth:  1,
@@ -1512,8 +1708,8 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 					Direction:      core.Column,
 					JustifyContent: core.JustifyCenter,
 					AlignItems:     core.AlignCenter,
-					Gap:            5,
-					Padding:        core.All(8),
+					Gap:            4,
+					Padding:        core.All(6),
 					Background:     core.RGBA(0x110E18, 0.96),
 					BorderWidth:    1,
 					BorderColor:    core.RGBA(0xFFD700, 0.60),
@@ -1565,7 +1761,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 						c.SetPassiveOnEngine(true)
 					}),
 					menuBtn("mobile-pet-menu-hide", func() string { return "隐身关闭" }, true, func() {
-						c.closeOverlayOnEngine(true)
+						c.closeOverlayOnEngine(true, true)
 						if c.onCapsChanged != nil {
 							c.onCapsChanged()
 						}

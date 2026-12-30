@@ -190,6 +190,7 @@ func buildWidgetPhonePortrait(sprites *petSpriteLibrary, skin, expr, scenePlace,
 				Height:       scrH,
 				CornerRadius: scrR,
 				AlignItems:   widget.AlignCenter,
+				Justify:      widget.AlignEnd,
 			},
 			Children: screenLayers,
 		},
@@ -421,10 +422,12 @@ func buildCompanionWidgetTimeline(sprites *petSpriteLibrary, snap StageSnapshot,
 		buildCompanionWidgetEntry(sprites, snap, now),
 	}
 
-	// Future boundaries (07:00 morning, 12:00 noon, 13:00 day, 23:00 late) within 24h.
+	// Future boundaries covering every slot transition & midnight focus reset within 24h:
+	//   00:00 (midnight focus reset), 02:00 (late->day), 07:00 (day->morning),
+	//   09:00 (morning->day), 12:00 (day->noon), 13:00 (noon->day), 23:00 (day->late).
 	loc := now.Location()
 	y, m, d := now.Date()
-	boundaryHours := []int{7, 12, 13, 23}
+	boundaryHours := []int{0, 2, 7, 9, 12, 13, 23}
 	var upcoming []time.Time
 	for dayOff := 0; dayOff <= 1; dayOff++ {
 		for _, h := range boundaryHours {
@@ -434,7 +437,28 @@ func buildCompanionWidgetTimeline(sprites *petSpriteLibrary, snap StageSnapshot,
 			}
 		}
 	}
+	// Schedule explicit expiry entries for active transient reminder (30m) and subtitle (20m)
+	// so stale lines revert cleanly to the ambient slot quote even while the app is closed.
+	if strings.TrimSpace(snap.ReminderText) != "" && !snap.ReminderAt.IsZero() {
+		if exp := snap.ReminderAt.Add(30 * time.Minute); exp.After(now.Add(time.Minute)) && exp.Sub(now) <= 24*time.Hour {
+			upcoming = append(upcoming, exp)
+		}
+	}
+	if strings.TrimSpace(snap.Subtitle) != "" && !snap.SubtitleAt.IsZero() {
+		if exp := snap.SubtitleAt.Add(20 * time.Minute); exp.After(now.Add(time.Minute)) && exp.Sub(now) <= 24*time.Hour {
+			upcoming = append(upcoming, exp)
+		}
+	}
 	sort.Slice(upcoming, func(i, j int) bool { return upcoming[i].Before(upcoming[j]) })
+
+	// Deduplicate entries closer than 1 minute apart.
+	deduped := make([]time.Time, 0, len(upcoming))
+	for _, ts := range upcoming {
+		if len(deduped) > 0 && ts.Sub(deduped[len(deduped)-1]) < time.Minute {
+			continue
+		}
+		deduped = append(deduped, ts)
+	}
 
 	// Future ambient entries keep skin & today's focus counts while clearing transient
 	// subtitles/focus-active flags so stale dialogue doesn't stick for hours.
@@ -444,8 +468,8 @@ func buildCompanionWidgetTimeline(sprites *petSpriteLibrary, snap StageSnapshot,
 		FocusMinutes:  snap.FocusMinutes,
 		FocusSessions: snap.FocusSessions,
 	}
-	for _, ts := range upcoming {
-		if ts.Day() != now.Day() {
+	for _, ts := range deduped {
+		if ts.Year() != now.Year() || ts.YearDay() != now.YearDay() {
 			ambient.FocusMinutes = 0
 			ambient.FocusSessions = 0
 		}
@@ -483,27 +507,29 @@ func digestForWidget(snap StageSnapshot) widgetDigest {
 }
 
 type mobileWidgetControllerOptions struct {
-	Scope       *core.Scope
-	WebFS       fs.FS
-	Sprites     *petSpriteLibrary
-	Hub         *StageStateHub
-	CanPinFn    func(kind string) bool
-	PinFn       func(kind string) (host.WidgetPinResult, error)
-	Now         func() time.Time
-	AvailableFn func() bool
-	UpdateFn    func(kind string, entries ...widget.Entry) error
+	Scope          *core.Scope
+	WebFS          fs.FS
+	Sprites        *petSpriteLibrary
+	Hub            *StageStateHub
+	CanPinFn       func(kind string) bool
+	CachedCanPinFn func(kind string) bool
+	PinFn          func(kind string) (host.WidgetPinResult, error)
+	Now            func() time.Time
+	AvailableFn    func() bool
+	UpdateFn       func(kind string, entries ...widget.Entry) error
 }
 
 // mobileWidgetController publishes StageStateHub snapshots into NSGo's
 // cross-platform App Widget timeline (widget.Update).
 type mobileWidgetController struct {
-	sprites     *petSpriteLibrary
-	hub         *StageStateHub
-	canPinFn    func(kind string) bool
-	pinFn       func(kind string) (host.WidgetPinResult, error)
-	nowFn       func() time.Time
-	availableFn func() bool
-	updateFn    func(kind string, entries ...widget.Entry) error
+	sprites        *petSpriteLibrary
+	hub            *StageStateHub
+	canPinFn       func(kind string) bool
+	cachedCanPinFn func(kind string) bool
+	pinFn          func(kind string) (host.WidgetPinResult, error)
+	nowFn          func() time.Time
+	availableFn    func() bool
+	updateFn       func(kind string, entries ...widget.Entry) error
 
 	mu            sync.Mutex
 	closed        bool
@@ -534,13 +560,14 @@ func newMobileWidgetController(opts mobileWidgetControllerOptions) *mobileWidget
 	}
 
 	c := &mobileWidgetController{
-		sprites:     sprites,
-		hub:         opts.Hub,
-		canPinFn:    opts.CanPinFn,
-		pinFn:       opts.PinFn,
-		nowFn:       nowFn,
-		availableFn: availFn,
-		updateFn:    updateFn,
+		sprites:        sprites,
+		hub:            opts.Hub,
+		canPinFn:       opts.CanPinFn,
+		cachedCanPinFn: opts.CachedCanPinFn,
+		pinFn:          opts.PinFn,
+		nowFn:          nowFn,
+		availableFn:    availFn,
+		updateFn:       updateFn,
 	}
 
 	if opts.Hub != nil {
@@ -679,14 +706,30 @@ func (c *mobileWidgetController) Status() host.WidgetStatusResult {
 }
 
 func (c *mobileWidgetController) CapabilitySnapshot() *host.WidgetCap {
-	st := c.Status()
-	return &host.WidgetCap{
-		Available:     st.Available,
-		CanPin:        st.CanPin,
-		Kind:          st.Kind,
-		LastUpdatedAt: st.LastUpdatedAt,
-		Reason:        st.Reason,
+	if c == nil {
+		return &host.WidgetCap{Available: false, CanPin: false, Kind: amadeusWidgetKind}
 	}
+	avail := c.availableFn()
+	canPin := false
+	if c.cachedCanPinFn != nil {
+		canPin = c.cachedCanPinFn(amadeusWidgetKind)
+	} else if c.canPinFn != nil {
+		canPin = c.canPinFn(amadeusWidgetKind)
+	}
+	c.mu.Lock()
+	updated := c.lastUpdatedAt
+	lastErr := c.lastError
+	c.mu.Unlock()
+	capSnap := &host.WidgetCap{
+		Available: avail,
+		CanPin:    canPin,
+		Kind:      amadeusWidgetKind,
+		Reason:    lastErr,
+	}
+	if !updated.IsZero() {
+		capSnap.LastUpdatedAt = updated.Format(time.RFC3339)
+	}
+	return capSnap
 }
 
 func (c *mobileWidgetController) Pin(kind string) (host.WidgetPinResult, error) {

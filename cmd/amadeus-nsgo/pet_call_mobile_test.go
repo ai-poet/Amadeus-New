@@ -292,7 +292,7 @@ func TestAttachProactiveCallServiceWiresAndroidScheduleAndLiveReload(t *testing.
 		agentNameFn:      func() string { return "牧濑红莉栖" },
 	}
 	host := &fakeProactiveCallHost{embedded: true, triggerOK: true}
-	sched := attachProactiveCallService(scope, rt, hub, host, func(string, any) {})
+	sched := attachProactiveCallService(scope, rt, hub, host, func(string, any) {}, func() bool { return false }, nil)
 	if sched == nil {
 		t.Fatal("attachProactiveCallService returned nil")
 	}
@@ -331,5 +331,54 @@ func TestAttachProactiveCallServiceWiresAndroidScheduleAndLiveReload(t *testing.
 	host.mu.Unlock()
 	if cancels == 0 {
 		t.Fatal("expected CancelProactiveCall after disabling fun.callMe via notifyFunChanged")
+	}
+}
+
+func TestAttachProactiveCallServiceReplaysColdStartExternalDeliveryBeforeStart(t *testing.T) {
+	var scope *core.Scope
+	var hub *StageStateHub
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		scope = cx
+		hub = newStageStateHub(cx)
+		return core.View{Children: []core.Node{core.Text{Content: "root"}}}
+	}, nsgotest.Environment(core.Environment{OS: core.OSAndroid}), nsgotest.Size(390, 844))
+
+	sc := config.DefaultSystemCapabilities()
+	sc.Fun.CallMe.Enabled = true
+	sc.Fun.CallMe.MaxPerDay = 1
+	var holder atomic.Pointer[capabilitiesState]
+	holder.Store(newCapabilitiesState(sc, 0))
+
+	sysHost := &shellSystemHost{
+		capsHolder: &holder,
+		platform:   "android",
+	}
+	rt := &bootedRuntime{
+		sysHost:          sysHost,
+		petCallStatePath: filepath.Join(t.TempDir(), "pet-calls.json"),
+		agentNameFn:      func() string { return "牧濑红莉栖" },
+	}
+	host := &fakeProactiveCallHost{embedded: true, triggerOK: true}
+	sched := attachProactiveCallService(
+		scope,
+		rt,
+		hub,
+		host,
+		func(string, any) {},
+		func() bool { return false },
+		[]string{"喂？离线主动来电已接听"},
+	)
+	t.Cleanup(sched.Close)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if sched.Snapshot().FiredToday >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	st := sched.Snapshot()
+	if st.FiredToday != 1 {
+		t.Fatalf("C11: cold-start pending external delivery not recorded, FiredToday=%d", st.FiredToday)
 	}
 }

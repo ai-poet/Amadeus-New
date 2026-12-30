@@ -527,3 +527,283 @@ func TestMobileOverlayRendersLookButtonAndStopProjectionMenu(t *testing.T) {
 		t.Fatalf("bubble tap navTarget = %q, want /system", navTarget)
 	}
 }
+
+func makeBlackWithBrightSystemBarsJPEGBytes(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	topBar := (h * 6) / 100
+	botBar := h - (h*5)/100
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if y < topBar || y >= botBar {
+				// Bright white status bar / navigation bar pixels that used to defeat naive check.
+				img.SetRGBA(x, y, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+			} else {
+				img.SetRGBA(x, y, color.RGBA{R: 0, G: 0, B: 0, A: 255})
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatalf("jpeg.Encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func makeDarkModeUIJPEGBytes(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			// Realistic dark-mode UI background (#161823) + light text rows.
+			if y%40 < 6 && x > 40 && x < w-40 {
+				img.SetRGBA(x, y, color.RGBA{R: 210, G: 210, B: 220, A: 255})
+			} else {
+				img.SetRGBA(x, y, color.RGBA{R: 22, G: 24, B: 35, A: 255})
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatalf("jpeg.Encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestL1FailClosedEmptyPackageCroppedBlackScreenAndOverlayHideRestore(t *testing.T) {
+	colorPNG := makeColorPNGBytes(t, 400, 800, false)
+	var scErr *host.ScreenCaptureError
+
+	// 1. C7: Empty foregroundPackage MUST be rejected fail-closed.
+	emptyPkgJSON, _ := json.Marshal(androidHostScreenReply{
+		OK:                true,
+		ImageBase64:       base64.StdEncoding.EncodeToString(colorPNG),
+		MIME:              "image/png",
+		ForegroundPackage: "",
+	})
+	_, err := decodeAndVerifyMobileCapture(emptyPkgJSON, host.ScreenCaptureRequest{})
+	if !errors.As(err, &scErr) || scErr.Code != host.ScreenCaptureErrBlockedSensitive {
+		t.Fatalf("C7: empty foregroundPackage err = %v, want blocked_sensitive", err)
+	}
+
+	// 2. C7: usage_permission_required error code maps cleanly.
+	permJSON, _ := json.Marshal(androidHostScreenReply{
+		OK:      false,
+		Code:    host.ScreenCaptureErrUsagePermissionRequired,
+		Message: "请先授予使用情况访问权限",
+	})
+	_, err = decodeAndVerifyMobileCapture(permJSON, host.ScreenCaptureRequest{})
+	if !errors.As(err, &scErr) || scErr.Code != host.ScreenCaptureErrUsagePermissionRequired {
+		t.Fatalf("C7: usage_permission_required err = %v", err)
+	}
+
+	// 3. C7: FLAG_SECURE black screen with bright top status bar & bottom nav bar is STILL detected.
+	barsBlack := makeBlackWithBrightSystemBarsJPEGBytes(t, 360, 780)
+	barsJSON, _ := json.Marshal(androidHostScreenReply{
+		OK:                true,
+		ImageBase64:       base64.StdEncoding.EncodeToString(barsBlack),
+		ForegroundPackage: "com.ss.android.ugc.aweme",
+	})
+	_, err = decodeAndVerifyMobileCapture(barsJSON, host.ScreenCaptureRequest{})
+	if !errors.As(err, &scErr) || scErr.Code != host.ScreenCaptureErrBlackScreen {
+		t.Fatalf("C7: black screen with bright status/nav bars err = %v, want black_screen", err)
+	}
+
+	// 4. C7: Realistic dark-mode UI is NOT falsely flagged as black_screen.
+	darkUI := makeDarkModeUIJPEGBytes(t, 360, 780)
+	darkJSON, _ := json.Marshal(androidHostScreenReply{
+		OK:                true,
+		ImageBase64:       base64.StdEncoding.EncodeToString(darkUI),
+		ForegroundPackage: "com.ss.android.ugc.aweme",
+	})
+	res, err := decodeAndVerifyMobileCapture(darkJSON, host.ScreenCaptureRequest{})
+	if err != nil || !res.OK {
+		t.Fatalf("C7: dark-mode UI should be allowed, got res=%+v err=%v", res, err)
+	}
+
+	// 5. C7 + C8 + C9: Overlay temporarily hides before capture & restores after;
+	// BYOK direct-go error returns error directly (never falls through to pending_foreground);
+	// AckLook("accepted") clears pendingFrame immediately.
+	var events []string
+	localMode := true
+	directErr := errors.New("HTTP 400: model does not support image input")
+	ctrl := newMobileScreenCommentaryController(mobileScreenCommentaryOptions{
+		Supported: func() bool { return true },
+		Enabled:   func() bool { return true },
+		HideOverlayForCapture: func() func() {
+			events = append(events, "hide")
+			return func() { events = append(events, "restore") }
+		},
+		CaptureScreen: func(_ context.Context, _ host.ScreenCaptureRequest) (host.ScreenCaptureResult, error) {
+			events = append(events, "capture")
+			return host.ScreenCaptureResult{
+				OK:                true,
+				ImageBase64:       "RkFLRQ==",
+				MIME:              "image/jpeg",
+				ForegroundPackage: "com.ss.android.ugc.aweme",
+				ForegroundAppName: "抖音",
+			}, nil
+		},
+		IsLocalBackend: func() bool { return localMode },
+		DirectCommentary: func(_ context.Context, _, _ string, _ bool) (directCommentaryResult, error) {
+			return directCommentaryResult{}, directErr
+		},
+		AckWaitTimeout:   50 * time.Millisecond,
+		ReplyWaitTimeout: 100 * time.Millisecond,
+	})
+
+	byokRes := ctrl.TriggerLookOnce(host.MobileScreenLookRequest{Source: "overlay"})
+	if strings.Join(events, ",") != "hide,capture,restore" {
+		t.Fatalf("C7: overlay hide/capture/restore order = %v, want [hide capture restore]", events)
+	}
+	if byokRes.Status != "error" || byokRes.Mode != "direct-go" || !strings.Contains(byokRes.Message, "HTTP 400") {
+		t.Fatalf("C9: BYOK vision error must report direct-go error instead of pending_foreground, got %+v", byokRes)
+	}
+	if p := ctrl.ConsumePendingLook(); p.Pending {
+		t.Fatal("C9: failed BYOK direct-go must not leave pendingFrame for WebView")
+	}
+
+	// C8: AckLook("accepted") clears pendingFrame immediately so foreground consume cannot duplicate it.
+	localMode = false
+	acceptedCleared := make(chan bool, 1)
+	ctrl.emitEvent = func(ev string, data any) {
+		if ev == "screen.lookFrame" {
+			f := data.(host.PendingLookFrame)
+			go func() {
+				_ = ctrl.AckLook(host.MobileScreenLookAck{RequestID: f.RequestID, Status: "accepted"})
+				p := ctrl.ConsumePendingLook()
+				acceptedCleared <- !p.Pending
+				_ = ctrl.AckLook(host.MobileScreenLookAck{RequestID: f.RequestID, Status: "reply", Text: "完成！", Emotion: "happy"})
+			}()
+		}
+	}
+	cloudRes := ctrl.TriggerLookOnce(host.MobileScreenLookRequest{Source: "overlay"})
+	if cloudRes.Status != "ok" || !<-acceptedCleared {
+		t.Fatalf("C8: AckLook(accepted) must clear pendingFrame immediately, cloudRes=%+v", cloudRes)
+	}
+}
+
+func TestL1StopSessionOnTimeoutBlacklistCancelMasterSwitchAndMutedL0(t *testing.T) {
+	// 1. C12: startAndroidScreenCaptureWithCaller calls screen.stopSession on cancel/timeout
+	// and on Go defense-in-depth blacklist reject.
+	var mu sync.Mutex
+	stopCalls := 0
+	callHost := func(method string, _ any, _ time.Duration, done func([]byte, error)) {
+		if method == "screen.stopSession" {
+			mu.Lock()
+			stopCalls++
+			mu.Unlock()
+			done([]byte(`{"sessionActive":false}`), nil)
+			return
+		}
+		if method == "screen.capture" {
+			// Simulate Go defense-in-depth catching a sensitive package with sessionActive=true.
+			colorPNG := makeColorPNGBytes(t, 200, 200, false)
+			raw, _ := json.Marshal(androidHostScreenReply{
+				OK:                true,
+				ImageBase64:       base64.StdEncoding.EncodeToString(colorPNG),
+				ForegroundPackage: "com.tencent.mm",
+				SessionActive:     true,
+			})
+			done(raw, nil)
+		}
+	}
+	doneCh := make(chan error, 1)
+	_ = startAndroidScreenCaptureWithCaller(callHost, host.ScreenCaptureRequest{KeepSession: true}, func(_ host.ScreenCaptureResult, err error) {
+		doneCh <- err
+	})
+	if err := <-doneCh; err == nil {
+		t.Fatal("expected Go defense-in-depth sensitive reject")
+	}
+	mu.Lock()
+	gotStops := stopCalls
+	mu.Unlock()
+	if gotStops < 1 {
+		t.Fatalf("C12: Go blacklist reject must invoke screen.stopSession, got %d", gotStops)
+	}
+
+	// Timeout / cancel also invokes screen.stopSession.
+	stopCalls = 0
+	cancel := startAndroidScreenCaptureWithCaller(func(method string, _ any, _ time.Duration, done func([]byte, error)) {
+		if method == "screen.stopSession" {
+			mu.Lock()
+			stopCalls++
+			mu.Unlock()
+			done([]byte(`{"sessionActive":false}`), nil)
+		}
+		// Never answer screen.capture to simulate 45s timeout/cancellation.
+	}, host.ScreenCaptureRequest{}, func(host.ScreenCaptureResult, error) {})
+	cancel()
+	mu.Lock()
+	gotStops = stopCalls
+	mu.Unlock()
+	if gotStops < 1 {
+		t.Fatalf("C12: cancel/timeout must invoke screen.stopSession, got %d", gotStops)
+	}
+
+	// Master switch disabled (OnCapabilitiesChanged) stops active session.
+	stopCalls = 0
+	enabled := true
+	ctrl := newMobileScreenCommentaryController(mobileScreenCommentaryOptions{
+		Supported: func() bool { return true },
+		Enabled:   func() bool { return enabled },
+		CallHost: func(method string, _ any, _ time.Duration, done func([]byte, error)) {
+			if method == "screen.stopSession" {
+				mu.Lock()
+				stopCalls++
+				mu.Unlock()
+			}
+			done([]byte(`{"sessionActive":false}`), nil)
+		},
+	})
+	ctrl.setSessionState(true, "2026-12-30T12:00:00Z")
+	enabled = false
+	ctrl.OnCapabilitiesChanged()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := stopCalls
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	gotStops = stopCalls
+	mu.Unlock()
+	if gotStops < 1 {
+		t.Fatalf("C12: disabling master switch must invoke screen.stopSession, got %d", gotStops)
+	}
+
+	// 2. C13: L0 muted visible overlay must NOT fall back to an audible OS notification.
+	notifiedCount := 0
+	vwCtrl := newMobileVideoWatchController(mobileVideoWatchOptions{
+		Supported:        true,
+		Config:           func() config.VideoWatchConfig { return config.VideoWatchConfig{Enabled: true, Thresholds: []int{5}} },
+		IsOverlayVisible: func() bool { return true },
+		IsOverlayMuted:   func() bool { return true },
+		ShowOverlayAlert: func(string, string, string, time.Duration) {
+			t.Error("C13: muted overlay should not show ambient L0 alert bubble")
+		},
+		Notify: func(host.NotifyRequest) (bool, error) {
+			notifiedCount++
+			return true, nil
+		},
+	})
+	_, fired := vwCtrl.HandleUsageThreshold(platform.UsageStatsThresholdEvent{
+		UsageStatsSnapshot: platform.UsageStatsSnapshot{
+			Permission:        "granted",
+			CurrentPackage:    "com.ss.android.ugc.aweme",
+			IsVideoApp:        true,
+			ContinuousSeconds: 300,
+			DayKey:            "2026-12-30",
+		},
+		ThresholdMinutes:  5,
+		PackageName:       "com.ss.android.ugc.aweme",
+		ContinuousMinutes: 5,
+	})
+	if !fired || notifiedCount != 0 {
+		t.Fatalf("C13: muted visible overlay must not fire audible OS notification, fired=%v notified=%d", fired, notifiedCount)
+	}
+}

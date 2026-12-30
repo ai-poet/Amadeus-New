@@ -270,6 +270,7 @@ func videoWatchReactionFor(tier videoWatchTier, late bool) (emotion, clipID stri
 
 type mobileVideoWatchOptions struct {
 	Supported        bool
+	SupportedFn      func() bool
 	Config           func() config.VideoWatchConfig
 	CallHost         androidHostCaller
 	IsOverlayVisible func() bool
@@ -288,6 +289,7 @@ type mobileVideoWatchOptions struct {
 // summary), and live status/config sync.
 type mobileVideoWatchController struct {
 	supported        bool
+	supportedFn      func() bool
 	configFn         func() config.VideoWatchConfig
 	callHost         androidHostCaller
 	isOverlayVisible func() bool
@@ -304,6 +306,7 @@ type mobileVideoWatchController struct {
 	snap              platform.UsageStatsSnapshot
 	lastQuoteByBucket map[string]string
 	firedInStreak     map[int]bool
+	lastContinuousSec int64
 	lastStreakDay     string
 	lastAlertText     string
 	lastAlertApp      string
@@ -322,6 +325,7 @@ func newMobileVideoWatchController(opts mobileVideoWatchOptions) *mobileVideoWat
 	}
 	c := &mobileVideoWatchController{
 		supported:         opts.Supported,
+		supportedFn:       opts.SupportedFn,
 		configFn:          opts.Config,
 		callHost:          opts.CallHost,
 		isOverlayVisible:  opts.IsOverlayVisible,
@@ -336,12 +340,31 @@ func newMobileVideoWatchController(opts mobileVideoWatchOptions) *mobileVideoWat
 		lastQuoteByBucket: make(map[string]string),
 		firedInStreak:     make(map[int]bool),
 	}
-	if !c.supported {
+	if !c.isSupported() {
 		c.snap.Permission = "unavailable"
 	} else {
 		c.snap.Permission = "denied"
 	}
 	return c
+}
+
+func (c *mobileVideoWatchController) isSupported() bool {
+	if c == nil {
+		return false
+	}
+	if c.supportedFn != nil {
+		return c.supportedFn()
+	}
+	return c.supported
+}
+
+func (c *mobileVideoWatchController) LastAlertText() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lastAlertText
 }
 
 func (c *mobileVideoWatchController) currentConfig() config.VideoWatchConfig {
@@ -357,7 +380,7 @@ func (c *mobileVideoWatchController) currentConfig() config.VideoWatchConfig {
 // SyncConfig pushes the active VideoWatchConfig down to Kotlin UsageStatsWatcher.
 // Turning enabled=false immediately destroys the native polling thread.
 func (c *mobileVideoWatchController) SyncConfig() {
-	if c == nil || !c.supported || c.callHost == nil {
+	if c == nil || !c.isSupported() || c.callHost == nil {
 		return
 	}
 	cfg := c.currentConfig()
@@ -378,20 +401,22 @@ func (c *mobileVideoWatchController) SyncConfig() {
 }
 
 func (c *mobileVideoWatchController) applySnapshotLocked(snap platform.UsageStatsSnapshot) {
+	supported := c.isSupported()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if snap.Permission == "" {
 		if snap.PermissionGranted {
 			snap.Permission = "granted"
-		} else if c.supported {
+		} else if supported {
 			snap.Permission = "denied"
 		} else {
 			snap.Permission = "unavailable"
 		}
 	}
-	if snap.ContinuousSeconds == 0 && len(c.firedInStreak) > 0 {
+	if (snap.ContinuousSeconds == 0 || snap.ContinuousSeconds < c.lastContinuousSec) && len(c.firedInStreak) > 0 {
 		clear(c.firedInStreak)
 	}
+	c.lastContinuousSec = snap.ContinuousSeconds
 	if snap.DayKey != "" && snap.DayKey != c.lastStreakDay {
 		c.lastStreakDay = snap.DayKey
 		clear(c.firedInStreak)
@@ -471,9 +496,13 @@ func (c *mobileVideoWatchController) HandleUsageThreshold(ev platform.UsageStats
 	deliveredOverlay := false
 	overlayVis := c.isOverlayVisible != nil && c.isOverlayVisible()
 	overlayMuted := c.isOverlayMuted != nil && c.isOverlayMuted()
-	if overlayVis && !overlayMuted && c.showOverlayAlert != nil {
-		c.showOverlayAlert(choice.Text, choice.Emotion, choice.ClipID, videoWatchOverlayBubbleDur)
-		deliveredOverlay = true
+	if overlayVis {
+		// When the overlay is visible and muted, respect the mute preference instead
+		// of degrading into an audible OS notification.
+		if !overlayMuted && c.showOverlayAlert != nil {
+			c.showOverlayAlert(choice.Text, choice.Emotion, choice.ClipID, videoWatchOverlayBubbleDur)
+			deliveredOverlay = true
+		}
 	} else if c.notifyFn != nil {
 		title := "牧濑红莉栖 · 刷视频提醒"
 		if appName != "" {
@@ -506,6 +535,7 @@ func (c *mobileVideoWatchController) HandleUsageThreshold(ev platform.UsageStats
 }
 
 func (c *mobileVideoWatchController) buildStatusFromCache() host.VideoWatchStatusResult {
+	supported := c.isSupported()
 	cfg := c.currentConfig()
 	c.mu.Lock()
 	snap := c.snap
@@ -516,15 +546,15 @@ func (c *mobileVideoWatchController) buildStatusFromCache() host.VideoWatchStatu
 	c.mu.Unlock()
 
 	perm := snap.Permission
-	if perm == "" {
-		if c.supported {
+	if perm == "" || (supported && perm == "unavailable") {
+		if supported {
 			perm = "denied"
 		} else {
 			perm = "unavailable"
 		}
 	}
 	reason := ""
-	if !c.supported {
+	if !supported {
 		reason = "仅 Android 端支持屏幕使用时长感知（UsageStats）"
 	} else if perm != "granted" {
 		reason = "尚未授予「使用情况访问权限」，授权后仅识别前台短视频应用包名与时长"
@@ -544,7 +574,7 @@ func (c *mobileVideoWatchController) buildStatusFromCache() host.VideoWatchStatu
 	}
 
 	return host.VideoWatchStatusResult{
-		Supported:         c.supported,
+		Supported:         supported,
 		Enabled:           cfg.Enabled,
 		Permission:        perm,
 		Running:           snap.Running && cfg.Enabled && perm == "granted",
@@ -576,7 +606,7 @@ func (c *mobileVideoWatchController) Status() host.VideoWatchStatusResult {
 			Reason:         "仅 Android 端支持屏幕使用时长感知（UsageStats）",
 		}
 	}
-	if c.supported && c.callHost != nil {
+	if c.isSupported() && c.callHost != nil {
 		done := make(chan struct{}, 1)
 		c.callHost("usageStats.status", nil, 3*time.Second, func(raw []byte, err error) {
 			if err == nil && len(raw) > 0 {
@@ -596,7 +626,7 @@ func (c *mobileVideoWatchController) Status() host.VideoWatchStatusResult {
 }
 
 func (c *mobileVideoWatchController) OpenUsageSettings() (bool, error) {
-	if c == nil || !c.supported || c.callHost == nil {
+	if c == nil || !c.isSupported() || c.callHost == nil {
 		return false, nil
 	}
 	type res struct {

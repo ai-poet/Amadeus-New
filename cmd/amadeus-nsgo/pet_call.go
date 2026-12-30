@@ -440,6 +440,18 @@ func (s *petCallScheduler) RecordExternalDelivery(body string) {
 		s.mu.Unlock()
 		return
 	}
+	needLoad := !s.loaded
+	s.mu.Unlock()
+
+	if needLoad {
+		_ = s.Load()
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
 	cfg := s.currentConfig()
 	now := s.nowFn()
 	if s.state.LastFired != "" {

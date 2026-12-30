@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ai-poet/amadeus-system-new/core/host"
@@ -45,6 +46,11 @@ func mapAndroidCaptureError(code, msg string) *host.ScreenCaptureError {
 			m = sensitiveAppBlockedMessage
 		}
 		return &host.ScreenCaptureError{Code: host.ScreenCaptureErrBlockedSensitive, Message: m}
+	case host.ScreenCaptureErrUsagePermissionRequired:
+		if m == "" {
+			m = "请先授予「使用情况访问权限」，启用隐私黑名单保护后再使用「看看这条」"
+		}
+		return &host.ScreenCaptureError{Code: host.ScreenCaptureErrUsagePermissionRequired, Message: m}
 	case host.ScreenCaptureErrBlackScreen:
 		if m == "" {
 			m = "当前画面受版权或隐私保护（黑屏），我看不到内容哦"
@@ -84,28 +90,43 @@ func mapAndroidCaptureError(code, msg string) *host.ScreenCaptureError {
 }
 
 // decodeAndVerifyMobileCapture validates the Kotlin ScreenCaptureManager JSON reply,
-// enforces Go-side sensitive-app blacklist defense-in-depth, detects FLAG_SECURE black
-// screens, and guarantees the output JPEG fits within screenCaptureMaxBytes (190 KiB).
+// enforces fail-closed Go-side foreground package & sensitive-app blacklist checks,
+// detects FLAG_SECURE black screens, and guarantees the output JPEG fits within
+// screenCaptureMaxBytes (190 KiB).
 func decodeAndVerifyMobileCapture(raw []byte, req host.ScreenCaptureRequest) (host.ScreenCaptureResult, error) {
+	res, _, err := decodeAndVerifyMobileCaptureWithSession(raw, req)
+	return res, err
+}
+
+func decodeAndVerifyMobileCaptureWithSession(raw []byte, req host.ScreenCaptureRequest) (host.ScreenCaptureResult, bool, error) {
 	if len(raw) == 0 {
-		return host.ScreenCaptureResult{}, mapAndroidCaptureError(host.ScreenCaptureErrInternal, "Android 截屏宿主返回为空")
+		return host.ScreenCaptureResult{}, false, mapAndroidCaptureError(host.ScreenCaptureErrInternal, "Android 截屏宿主返回为空")
 	}
 	var resp androidHostScreenReply
 	if err := json.Unmarshal(raw, &resp); err != nil {
-		return host.ScreenCaptureResult{}, &host.ScreenCaptureError{
+		return host.ScreenCaptureResult{}, false, &host.ScreenCaptureError{
 			Code:    host.ScreenCaptureErrInternal,
 			Message: "解析 Android 截屏结果失败: " + err.Error(),
 			Cause:   err,
 		}
 	}
 	if !resp.OK {
-		return host.ScreenCaptureResult{}, mapAndroidCaptureError(resp.Code, resp.Message)
+		return host.ScreenCaptureResult{}, resp.SessionActive, mapAndroidCaptureError(resp.Code, resp.Message)
 	}
 
-	// Defense-in-depth: even if Kotlin allowed it, re-check foreground package in Go.
-	if blocked, entry := checkSensitivePackage(resp.ForegroundPackage); blocked {
+	// Defense-in-depth fail-closed privacy check: never accept a capture without a
+	// verified foreground package name (prevents bypassing the sensitive-app blacklist
+	// when UsageStats permission is missing or indeterminate).
+	fgPkg := strings.TrimSpace(resp.ForegroundPackage)
+	if fgPkg == "" {
+		return host.ScreenCaptureResult{}, resp.SessionActive, &host.ScreenCaptureError{
+			Code:    host.ScreenCaptureErrBlockedSensitive,
+			Message: "暂时无法确认当前前台应用，为保护隐私已拦截本次看屏（请确认已授予「使用情况访问权限」）",
+		}
+	}
+	if blocked, entry := checkSensitivePackage(fgPkg); blocked {
 		_ = entry
-		return host.ScreenCaptureResult{}, &host.ScreenCaptureError{
+		return host.ScreenCaptureResult{}, resp.SessionActive, &host.ScreenCaptureError{
 			Code:    host.ScreenCaptureErrBlockedSensitive,
 			Message: sensitiveAppBlockedMessage,
 		}
@@ -116,13 +137,13 @@ func decodeAndVerifyMobileCapture(raw []byte, req host.ScreenCaptureRequest) (ho
 		b64 = strings.TrimSpace(b64[idx+1:])
 	}
 	if b64 == "" {
-		return host.ScreenCaptureResult{}, mapAndroidCaptureError(host.ScreenCaptureErrInternal, "Android 截屏返回的图片数据为空")
+		return host.ScreenCaptureResult{}, resp.SessionActive, mapAndroidCaptureError(host.ScreenCaptureErrInternal, "Android 截屏返回的图片数据为空")
 	}
 	imgBytes, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {
 		imgBytes, err = base64.RawStdEncoding.DecodeString(b64)
 		if err != nil {
-			return host.ScreenCaptureResult{}, &host.ScreenCaptureError{
+			return host.ScreenCaptureResult{}, resp.SessionActive, &host.ScreenCaptureError{
 				Code:    host.ScreenCaptureErrInternal,
 				Message: "Android 截屏 base64 解码失败: " + err.Error(),
 				Cause:   err,
@@ -143,9 +164,9 @@ func decodeAndVerifyMobileCapture(raw []byte, req host.ScreenCaptureRequest) (ho
 	if err != nil {
 		var scErr *host.ScreenCaptureError
 		if errors.As(err, &scErr) {
-			return host.ScreenCaptureResult{}, scErr
+			return host.ScreenCaptureResult{}, resp.SessionActive, scErr
 		}
-		return host.ScreenCaptureResult{}, &host.ScreenCaptureError{
+		return host.ScreenCaptureResult{}, resp.SessionActive, &host.ScreenCaptureError{
 			Code:    host.ScreenCaptureErrInternal,
 			Message: "截屏压缩失败: " + err.Error(),
 			Cause:   err,
@@ -161,8 +182,8 @@ func decodeAndVerifyMobileCapture(raw []byte, req host.ScreenCaptureRequest) (ho
 		display = "android-main"
 	}
 	fgApp := strings.TrimSpace(resp.ForegroundAppName)
-	if fgApp == "" && strings.TrimSpace(resp.ForegroundPackage) != "" {
-		fgApp = videoAppDisplayName(resp.ForegroundPackage)
+	if fgApp == "" && fgPkg != "" {
+		fgApp = videoAppDisplayName(fgPkg)
 	}
 
 	return host.ScreenCaptureResult{
@@ -174,11 +195,11 @@ func decodeAndVerifyMobileCapture(raw []byte, req host.ScreenCaptureRequest) (ho
 		Bytes:             len(jpegBytes),
 		CapturedAt:        capturedAt,
 		Display:           display,
-		ForegroundPackage: strings.TrimSpace(resp.ForegroundPackage),
+		ForegroundPackage: fgPkg,
 		ForegroundAppName: fgApp,
 		SessionActive:     resp.SessionActive,
 		SessionExpiresAt:  strings.TrimSpace(resp.SessionExpiresAt),
-	}, nil
+	}, resp.SessionActive, nil
 }
 
 type androidHostCaller func(method string, payload any, timeout time.Duration, done func([]byte, error))
@@ -226,6 +247,11 @@ func startAndroidScreenCaptureWithCaller(
 		"sessionTtlSec": ttl,
 	}
 
+	stopHostSession := func() {
+		callHost("screen.stopSession", nil, 3*time.Second, func([]byte, error) {})
+	}
+
+	var completed atomic.Bool
 	var cancelled sync.Mutex
 	isCancelled := false
 	callHost("screen.capture", payload, androidScreenCaptureTimeout, func(raw []byte, err error) {
@@ -233,10 +259,13 @@ func startAndroidScreenCaptureWithCaller(
 		drop := isCancelled
 		cancelled.Unlock()
 		if drop {
+			stopHostSession()
 			return
 		}
 		if err != nil {
+			completed.Store(true)
 			if errors.Is(err, context.DeadlineExceeded) || strings.Contains(strings.ToLower(err.Error()), "timeout") {
+				stopHostSession()
 				finish(host.ScreenCaptureResult{}, mapAndroidCaptureError(host.ScreenCaptureErrTimeout, "等待屏幕共享授权或画面超时，请重试"))
 				return
 			}
@@ -244,14 +273,27 @@ func startAndroidScreenCaptureWithCaller(
 			return
 		}
 		go func() {
-			res, decErr := decodeAndVerifyMobileCapture(raw, req)
+			res, sessionActive, decErr := decodeAndVerifyMobileCaptureWithSession(raw, req)
+			completed.Store(true)
+			if decErr != nil {
+				var scErr *host.ScreenCaptureError
+				isPrivacyReject := errors.As(decErr, &scErr) &&
+					(scErr.Code == host.ScreenCaptureErrBlockedSensitive || scErr.Code == host.ScreenCaptureErrBlackScreen)
+				if sessionActive || isPrivacyReject {
+					stopHostSession()
+				}
+			}
 			finish(res, decErr)
 		}()
 	})
 
 	return func() {
 		cancelled.Lock()
+		wasCancelled := isCancelled
 		isCancelled = true
 		cancelled.Unlock()
+		if !wasCancelled && !completed.Load() {
+			stopHostSession()
+		}
 	}
 }

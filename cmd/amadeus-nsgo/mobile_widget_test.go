@@ -127,6 +127,43 @@ func TestBuildCompanionWidgetTimelineAndFallback(t *testing.T) {
 	if fallback.View == nil || fallback.Families[widget.Medium] == nil {
 		t.Fatal("fallback entry should still render without sprites")
 	}
+
+	// C13: Offline timeline covers 09:00, 00:00, 02:00 boundaries AND transient expiry.
+	snapWithTransient := StageSnapshot{
+		Skin:          "default",
+		Expression:    "happy",
+		ScenePlace:    "desk",
+		SceneTime:     "noon",
+		FocusMinutes:  25,
+		FocusSessions: 1,
+		Subtitle:      "刚说了一句临时台词",
+		SubtitleAt:    now,
+		ReminderText:  "喝水",
+		ReminderAt:    now,
+	}
+	full := buildCompanionWidgetTimeline(sprites, snapWithTransient, now)
+	hasHour := map[int]bool{}
+	hasSubExpiry := false
+	hasRemExpiry := false
+	for _, e := range full[1:] {
+		if e.Date.Minute() == 0 {
+			hasHour[e.Date.Hour()] = true
+		}
+		if e.Date.Equal(now.Add(20 * time.Minute)) {
+			hasSubExpiry = true
+		}
+		if e.Date.Equal(now.Add(30 * time.Minute)) {
+			hasRemExpiry = true
+		}
+	}
+	for _, wantH := range []int{9, 12, 13, 23, 0, 2, 7} {
+		if !hasHour[wantH] {
+			t.Fatalf("C13: widget offline timeline missing %02d:00 boundary (got hours=%v)", wantH, hasHour)
+		}
+	}
+	if !hasSubExpiry || !hasRemExpiry {
+		t.Fatalf("C13: widget offline timeline missing transient expiry entries (sub=%v rem=%v)", hasSubExpiry, hasRemExpiry)
+	}
 }
 
 func TestMobileWidgetControllerPublishesWithNsgoTest(t *testing.T) {

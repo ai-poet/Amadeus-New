@@ -230,6 +230,87 @@ func (p LocalConfigProvider) SaveSystemCapabilities(sc SystemCapabilities) error
 	})
 }
 
+// CapabilitiesSidecarPath returns the standalone capabilities.json path next
+// to config.json, used when no local config.json exists (e.g. fresh mobile
+// installs or cloud-only mode with providers.json).
+func (p LocalConfigProvider) CapabilitiesSidecarPath() (string, error) {
+	cfgPath, err := p.ResolvedPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(cfgPath), "capabilities.json"), nil
+}
+
+// LoadSystemCapabilitiesSidecar reads persisted capabilities from the sidecar
+// capabilities.json file when present. Returns (zero, false, nil) when the
+// sidecar does not exist.
+func (p LocalConfigProvider) LoadSystemCapabilitiesSidecar() (SystemCapabilities, bool, error) {
+	sidecarPath, err := p.CapabilitiesSidecarPath()
+	if err != nil {
+		return SystemCapabilities{}, false, err
+	}
+	raw, err := os.ReadFile(sidecarPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return SystemCapabilities{}, false, nil
+		}
+		return SystemCapabilities{}, false, fmt.Errorf("read capabilities sidecar: %w", err)
+	}
+	var sc SystemCapabilities
+	if err := json.Unmarshal(raw, &sc); err != nil {
+		return SystemCapabilities{}, true, fmt.Errorf("invalid capabilities sidecar JSON: %w", err)
+	}
+	return sc.Normalized(), true, nil
+}
+
+// SaveSystemCapabilitiesSidecar atomically writes normalized SystemCapabilities
+// to the sidecar capabilities.json file (creating the parent directory if needed).
+func (p LocalConfigProvider) SaveSystemCapabilitiesSidecar(sc SystemCapabilities) error {
+	sidecarPath, err := p.CapabilitiesSidecarPath()
+	if err != nil {
+		return err
+	}
+	normalized := sc.Normalized()
+	encoded, err := json.MarshalIndent(normalized, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+
+	configWriteMu.Lock()
+	defer configWriteMu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(sidecarPath), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(sidecarPath), ".amadeus-caps-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(encoded); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, sidecarPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
 // configWriteMu serialises read-modify-write cycles on config.json across all
 // providers in this process (SaveSkin and SaveSystemCapabilities can run
 // concurrently from different HTTP handlers). The atomic rename alone only

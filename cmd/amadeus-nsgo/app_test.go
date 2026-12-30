@@ -361,4 +361,122 @@ func TestResolveNotificationPressCallMeAndReminderUnchanged(t *testing.T) {
 	if !r.Handled || r.CallMe || r.Path != "/" || r.ReminderID != "rem-9" {
 		t.Fatalf("reminder press changed: %+v", r)
 	}
+	// C13: amadeus:videowatch:* notification press is handled and navigates to /chat.
+	vw := resolveNotificationPress("amadeus:videowatch:5", nil)
+	if !vw.Handled || !vw.VideoWatch || vw.Path != "/chat" {
+		t.Fatalf("resolveNotificationPress(amadeus:videowatch:5) = %+v", vw)
+	}
+}
+
+func TestCapabilitiesPersistWithoutConfigJSONAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	provider := config.LocalConfigProvider{Path: cfgPath}
+
+	// Cold start #1 without config.json (simulating fresh mobile install / cloud-only providers.json).
+	boot1 := prepareReminders(context.Background(), reminderBootOptions{
+		provider:           provider,
+		defaultPersistPath: filepath.Join(dir, "reminders.json"),
+	})
+	defer boot1.service.Close()
+
+	sh1 := &shellSystemHost{
+		provider:   provider,
+		capsHolder: boot1.capsHolder,
+		reminders:  boot1.service,
+		platform:   "android",
+		screenCapFn: func(string, string) screenCaptureCapability {
+			return screenCaptureCapability{Supported: true, Modes: []string{"pick"}}
+		},
+	}
+
+	snap1, err := sh1.UpdateCapabilities(map[string]any{
+		"reminders":     map[string]any{"sound": false},
+		"screenCapture": map[string]any{"enabled": true},
+		"fun": map[string]any{
+			"callMe":     map[string]any{"enabled": true, "wakingHours": "09:00-22:00"},
+			"videoWatch": map[string]any{"enabled": false, "thresholds": []any{10, 20}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("C2: UpdateCapabilities without config.json failed: %v", err)
+	}
+	if !snap1.Capabilities.ScreenCapture.Enabled || !snap1.Capabilities.Fun.CallMe.Enabled || snap1.Capabilities.Fun.VideoWatch.Enabled || snap1.Capabilities.Reminders.Sound {
+		t.Fatalf("C2: unexpected snapshot after update: %+v", snap1.Capabilities)
+	}
+	// config.json must still NOT exist (so cloud/providers.json mode is undisturbed),
+	// while capabilities.json sidecar exists.
+	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+		t.Fatalf("C2: config.json should not be created in sidecar mode, stat err=%v", err)
+	}
+	sidecarPath, err := provider.CapabilitiesSidecarPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(sidecarPath); err != nil {
+		t.Fatalf("C2: expected capabilities.json sidecar at %s: %v", sidecarPath, err)
+	}
+
+	// Simulate cold restart #2 against the same directory (still no config.json).
+	boot2 := prepareReminders(context.Background(), reminderBootOptions{
+		provider:           provider,
+		defaultPersistPath: filepath.Join(dir, "reminders.json"),
+	})
+	defer boot2.service.Close()
+
+	reloaded := boot2.capsHolder.Load().caps
+	if reloaded.Reminders.Sound {
+		t.Fatal("C2: reminders.sound=false lost after restart")
+	}
+	if !reloaded.ScreenCapture.Enabled {
+		t.Fatal("C2: screenCapture.enabled=true lost after restart")
+	}
+	if !reloaded.Fun.CallMe.Enabled || reloaded.Fun.CallMe.WakingHours != "09:00-22:00" {
+		t.Fatalf("C2: fun.callMe lost after restart: %+v", reloaded.Fun.CallMe)
+	}
+	if reloaded.Fun.VideoWatch.Enabled || len(reloaded.Fun.VideoWatch.Thresholds) != 2 || reloaded.Fun.VideoWatch.Thresholds[0] != 10 {
+		t.Fatalf("C2: fun.videoWatch lost after restart: %+v", reloaded.Fun.VideoWatch)
+	}
+}
+
+func TestRequestPermissionUsageStatsAndCapabilitiesPreservesMobilePermissions(t *testing.T) {
+	sh := newScopeHost(nil)
+	vw := newMobileVideoWatchController(mobileVideoWatchOptions{
+		Supported: true,
+		CallHost: func(method string, _ any, _ time.Duration, done func([]byte, error)) {
+			switch method {
+			case "usageStats.openSettings":
+				done([]byte(`{"opened":true}`), nil)
+			case "usageStats.status":
+				done([]byte(`{"supported":true,"enabled":true,"permission":"granted","permissionGranted":true,"running":true}`), nil)
+			}
+		},
+	})
+	sh.SetVideoWatchController(vw)
+
+	// C13: RequestPermission("usageStats") must not return "unknown permission".
+	st, err := sh.RequestPermission("usageStats")
+	if err != nil {
+		t.Fatalf("C13: RequestPermission(usageStats) failed: %v", err)
+	}
+	if st != "granted" {
+		t.Fatalf("C13: RequestPermission(usageStats) = %q, want granted", st)
+	}
+	sh.setCachedPerm("overlay", "granted")
+
+	// C13: buildCapabilitiesSnapshot preserves overlay & usageStats permissions.
+	snap := buildCapabilitiesSnapshot(
+		"android",
+		config.DefaultSystemCapabilities(),
+		0,
+		"",
+		true,
+		0,
+		"",
+		sh.CachedPermissions(),
+		false,
+	)
+	if snap.Permissions["overlay"] != "granted" || snap.Permissions["usageStats"] != "granted" {
+		t.Fatalf("C13: Capabilities().Permissions dropped mobile perms: %+v", snap.Permissions)
+	}
 }

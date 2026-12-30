@@ -297,12 +297,235 @@ func TestMobileOverlayUISyncsStageHubAndHandlesMenuInteractions(t *testing.T) {
 	app.Find("id:mobile-pet-phone")
 	app.Find("id:mobile-pet-phone-bezel")
 
-	// Tapping open-chat from menu brings main app to /chat.
+	// Tapping open-chat from menu brings main app to /chat and shrinks overlay back.
 	app.Post(func() { ctrl.toggleMenuOnEngine() })
 	app.Settle()
 	app.Find("id:mobile-pet-menu")
 	app.Press("id:mobile-pet-menu-chat")
 	if !shownMain || navTarget != "/chat" {
 		t.Fatalf("expected showMain+navigate(/chat), got shownMain=%v navTarget=%q", shownMain, navTarget)
+	}
+}
+
+func TestMobileOverlayConcurrentStatusNoRaceAndPassivePreservesActive(t *testing.T) {
+	webFS, err := web.Dist()
+	if err != nil {
+		t.Fatalf("web.Dist: %v", err)
+	}
+
+	var mu sync.Mutex
+	var activeEvents []bool
+	var ctrl *mobilePetOverlayController
+	var hub *StageStateHub
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		hub = newStageStateHub(cx)
+		ctrl = newMobilePetOverlayController(mobileOverlayControllerOptions{
+			Scope: cx,
+			WebFS: webFS,
+			Hub:   hub,
+			OnActiveChange: func(active bool) {
+				mu.Lock()
+				activeEvents = append(activeEvents, active)
+				mu.Unlock()
+			},
+		})
+		return core.View{Children: []core.Node{core.Text{Content: "root"}}}
+	}, nsgotest.Environment(core.Environment{OS: core.OSAndroid}), nsgotest.Size(390, 844))
+	app.OverlayPermission = core.OverlayGranted
+	app.Settle()
+
+	runControl := func(req host.PetControlRequest) host.PetStatus {
+		t.Helper()
+		ch := make(chan host.PetStatus, 1)
+		go func() {
+			s, _ := ctrl.Control(req)
+			ch <- s
+		}()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			app.Settle()
+			select {
+			case s := <-ch:
+				app.Settle()
+				return s
+			default:
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+		t.Fatalf("Control(%+v) timed out", req)
+		return host.PetStatus{}
+	}
+
+	// Open overlay, then verify Passive toggle does NOT emit active=false (C12).
+	st := runControl(host.PetControlRequest{Action: host.PetControlActionShow})
+	if !st.Visible {
+		t.Fatalf("expected visible overlay, got %+v", st)
+	}
+	mu.Lock()
+	activeEvents = nil
+	mu.Unlock()
+
+	passiveOn := true
+	st = runControl(host.PetControlRequest{Action: host.PetControlActionUpdate, Passive: &passiveOn})
+	if !st.Passive || !st.Visible {
+		t.Fatalf("expected visible passive overlay, got %+v", st)
+	}
+	mu.Lock()
+	for _, ev := range activeEvents {
+		if !ev {
+			mu.Unlock()
+			t.Fatalf("C12: toggling Passive must not emit active=false (would kill L1 projection): %v", activeEvents)
+		}
+	}
+	mu.Unlock()
+
+	// C13: Main-stage skin change syncs through hub into overlay Status().Skin.
+	hub.ApplyPatch(host.StageStatePayload{Skin: "christmas"})
+	app.Settle()
+	if got := ctrl.Status().Skin; got != "christmas" {
+		t.Fatalf("C13: main stage skin change did not sync to overlay, got %q", got)
+	}
+
+	// C4: Hammer Status(), IsVisible(), IsMuted(), CapabilitySnapshot() concurrently from
+	// background goroutines while the engine goroutine mutates overlay state & hides/shows.
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_ = ctrl.Status()
+					_ = ctrl.IsVisible()
+					_ = ctrl.IsMuted()
+					_ = ctrl.CapabilitySnapshot()
+				}
+			}
+		}()
+	}
+
+	// Toggle styles/mute/temporarily-hide on engine while background readers run.
+	for i := range 6 {
+		style := mobileOverlayStyleFrameless
+		if i%2 == 1 {
+			style = mobileOverlayStylePhone
+		}
+		_ = runControl(host.PetControlRequest{Action: host.PetControlActionUpdate, Style: &style})
+		app.Post(func() {
+			ctrl.SetMutedOnEngine(i%2 == 0)
+		})
+		app.Settle()
+	}
+
+	// C13: Open menu (expands to 156x252) -> openMainChatOnEngine shrinks back to base size.
+	app.Post(func() {
+		ctrl.toggleMenuOnEngine()
+	})
+	app.Settle()
+	if app.Overlay.Frame.Width != mobileOverlayMenuW || app.Overlay.Frame.Height != mobileOverlayMenuH {
+		t.Fatalf("expected expanded menu frame %vx%v, got %+v", mobileOverlayMenuW, mobileOverlayMenuH, app.Overlay.Frame)
+	}
+	app.Post(func() {
+		ctrl.openMainChatOnEngine()
+	})
+	app.Settle()
+	baseW, baseH := mobileOverlayBaseSize(ctrl.Status().Style)
+	if app.Overlay.Frame.Width != baseW || app.Overlay.Frame.Height != baseH {
+		t.Fatalf("C13: openMainChatOnEngine did not shrink overlay back to %vx%v, got %+v", baseW, baseH, app.Overlay.Frame)
+	}
+
+	close(stop)
+	wg.Wait()
+}
+
+func TestMobileOverlayMutedForcedBubbleAndAutoExpiryAndShySprite(t *testing.T) {
+	webFS, err := web.Dist()
+	if err != nil {
+		t.Fatalf("web.Dist: %v", err)
+	}
+
+	// C13: "shy" resolves to blush / xmas_blush instead of falling back to eyes_closed.
+	sprites := newPetSpriteLibrary(webFS)
+	if fr := sprites.ResolveFrame("default", "shy", false, 0); fr.ExpressionKey != "blush" {
+		t.Fatalf("C13: default shy resolved to %q, want blush", fr.ExpressionKey)
+	}
+	if fr := sprites.ResolveFrame("christmas", "shy", false, 0); fr.ExpressionKey != "xmas_blush" {
+		t.Fatalf("C13: christmas shy resolved to %q, want xmas_blush", fr.ExpressionKey)
+	}
+
+	var nowMu sync.Mutex
+	curNow := time.Date(2026, 12, 30, 14, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return curNow
+	}
+	advanceClock := func(d time.Duration) {
+		nowMu.Lock()
+		curNow = curNow.Add(d)
+		nowMu.Unlock()
+	}
+
+	var hub *StageStateHub
+	var ctrl *mobilePetOverlayController
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		hub = newStageStateHub(cx)
+		ctrl = newMobilePetOverlayController(mobileOverlayControllerOptions{
+			Scope: cx,
+			WebFS: webFS,
+			Hub:   hub,
+			Now:   getNow,
+		})
+		return ctrl.renderOverlayContent(cx)
+	}, nsgotest.Environment(core.Environment{OS: core.OSAndroid}), nsgotest.Size(156, 252))
+
+	// C9: Mute overlay, then show forced L1 bubble -> MUST be visible, then auto-expire.
+	app.Post(func() {
+		ctrl.SetMutedOnEngine(true)
+	})
+	app.Settle()
+
+	// Non-forced bubble stays suppressed while muted.
+	ctrl.ShowAlertBubble("静默测试", "happy", "", 4*time.Second, false, "/chat")
+	app.Settle()
+	if app.Query("id:mobile-pet-bubble") != nil {
+		t.Fatal("non-forced bubble should stay suppressed while muted")
+	}
+
+	// Forced L1 bubble shows even while muted.
+	ctrl.ShowAlertBubble("红莉栖强制点评！", "happy", "", 3*time.Second, true, "/chat")
+	app.Settle()
+	app.Find("id:mobile-pet-bubble")
+	app.Find("text:红莉栖强制点评！")
+
+	// After 4s expiry, forced bubble auto-clears.
+	advanceClock(4 * time.Second)
+	app.Advance(100 * time.Millisecond)
+	if app.Query("id:mobile-pet-bubble") != nil {
+		t.Fatal("C9: forced bubble should auto-expire after duration")
+	}
+
+	// C13: Reminder bubble auto-expires after 12s.
+	app.Post(func() {
+		ctrl.SetMutedOnEngine(false)
+		hub.mu.Lock()
+		hub.snap.ReminderText = "喝水提醒"
+		hub.snap.ReminderAt = getNow()
+		snap := hub.snap
+		hub.mu.Unlock()
+		hub.sig.Set(snap)
+	})
+	app.Advance(100 * time.Millisecond)
+	app.Find("text:⏰ 喝水提醒")
+
+	advanceClock(13 * time.Second)
+	app.Advance(100 * time.Millisecond)
+	if app.Query("id:mobile-pet-bubble") != nil {
+		t.Fatal("C13: reminder bubble should auto-expire after 12s")
 	}
 }

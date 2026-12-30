@@ -109,6 +109,8 @@ type directCommentaryResult struct {
 	SampleRate int
 }
 
+var errDirectGoUnavailable = errors.New("local provider unavailable")
+
 // runDirectGoVisionCommentary runs a standalone one-shot local BYOK session
 // (without MCP tools) so floating-overlay「看看这条」produces a real model
 // commentary + optional TTS audio even when MainActivity / WebView is backgrounded.
@@ -120,20 +122,22 @@ func runDirectGoVisionCommentary(
 	wantTTS bool,
 ) (directCommentaryResult, error) {
 	if provider == nil {
-		return directCommentaryResult{}, errors.New("local provider unavailable")
+		return directCommentaryResult{}, errDirectGoUnavailable
 	}
 	turnCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 
 	var (
-		mu         sync.Mutex
-		textParts  []string
-		fullText   string
-		emotion    string
-		pcmBuf     bytes.Buffer
-		sampleRate = 24000
-		sawTTS     bool
-		serverErr  string
+		mu              sync.Mutex
+		textParts       []string
+		fullText        string
+		emotion         string
+		pcmBuf          bytes.Buffer
+		sampleRate      = 24000
+		sawTTS          bool
+		gotTTSStop      bool
+		gotResponseDone bool
+		serverErr       string
 	)
 	doneCh := make(chan struct{}, 1)
 	signalDone := func() {
@@ -170,9 +174,13 @@ func runDirectGoVisionCommentary(
 					}
 				}
 			case transport.TTSStop:
-				signalDone()
+				gotTTSStop = true
+				if gotResponseDone {
+					signalDone()
+				}
 			case transport.ResponseDone:
-				if !sawTTS {
+				gotResponseDone = true
+				if !sawTTS || gotTTSStop {
 					signalDone()
 				}
 			case transport.ServerError:
@@ -250,8 +258,9 @@ type mobileScreenCommentaryOptions struct {
 	SupportsTTS        func() bool
 	DirectCommentary   func(ctx context.Context, dataURL, prompt string, wantTTS bool) (directCommentaryResult, error)
 	PlayWAV            func(wav []byte) bool
-	IsOverlayMuted     func() bool
-	ShowOverlayBubble  func(text, emotion, clipID string, dur time.Duration, force bool, tapRoute string)
+	IsOverlayMuted        func() bool
+	HideOverlayForCapture func() (restore func())
+	ShowOverlayBubble     func(text, emotion, clipID string, dur time.Duration, force bool, tapRoute string)
 	SetOverlayBusy     func(busy bool)
 	SetOverlayProj     func(active bool)
 	SyncStageSubtitle  func(text, emotion string)
@@ -282,8 +291,9 @@ type mobileScreenCommentaryController struct {
 	supportsTTSFn     func() bool
 	directFn          func(ctx context.Context, dataURL, prompt string, wantTTS bool) (directCommentaryResult, error)
 	playWAVFn         func(wav []byte) bool
-	isOverlayMutedFn  func() bool
-	showOverlayBubble func(text, emotion, clipID string, dur time.Duration, force bool, tapRoute string)
+	isOverlayMutedFn      func() bool
+	hideOverlayForCapture func() (restore func())
+	showOverlayBubble     func(text, emotion, clipID string, dur time.Duration, force bool, tapRoute string)
 	setOverlayBusy    func(busy bool)
 	setOverlayProj    func(active bool)
 	syncStageSub      func(text, emotion string)
@@ -332,8 +342,9 @@ func newMobileScreenCommentaryController(opts mobileScreenCommentaryOptions) *mo
 		supportsTTSFn:     opts.SupportsTTS,
 		directFn:          opts.DirectCommentary,
 		playWAVFn:         opts.PlayWAV,
-		isOverlayMutedFn:  opts.IsOverlayMuted,
-		showOverlayBubble: opts.ShowOverlayBubble,
+		isOverlayMutedFn:      opts.IsOverlayMuted,
+		hideOverlayForCapture: opts.HideOverlayForCapture,
+		showOverlayBubble:     opts.ShowOverlayBubble,
 		setOverlayBusy:    opts.SetOverlayBusy,
 		setOverlayProj:    opts.SetOverlayProj,
 		syncStageSub:      opts.SyncStageSubtitle,
@@ -349,7 +360,40 @@ func newMobileScreenCommentaryController(opts mobileScreenCommentaryOptions) *mo
 	if c.playWAVFn == nil && c.cx != nil {
 		c.playWAVFn = c.playWAVOnEngine
 	}
+	if opts.Scope != nil {
+		opts.Scope.Cleanup(func() {
+			c.mu.Lock()
+			prevPlayer := c.activePlayer
+			c.activePlayer = nil
+			wasActive := c.sessionActive
+			c.sessionActive = false
+			c.sessionExpiresAt = ""
+			c.mu.Unlock()
+			if prevPlayer != nil {
+				prevPlayer.Close()
+			}
+			if wasActive && c.callHost != nil {
+				c.callHost("screen.stopSession", nil, 2*time.Second, func([]byte, error) {})
+			}
+		})
+	}
 	return c
+}
+
+// OnCapabilitiesChanged reconciles active MediaProjection sessions when the user
+// disables the master screenCapture.enabled toggle.
+func (c *mobileScreenCommentaryController) OnCapabilitiesChanged() {
+	if c == nil || c.isEnabled() {
+		return
+	}
+	c.mu.Lock()
+	active := c.sessionActive
+	c.mu.Unlock()
+	if active {
+		go func() {
+			_ = c.StopSession()
+		}()
+	}
 }
 
 func (c *mobileScreenCommentaryController) playWAVOnEngine(wav []byte) bool {
@@ -547,7 +591,7 @@ func (c *mobileScreenCommentaryController) AckLook(ack host.MobileScreenLookAck)
 	}
 	c.mu.Lock()
 	ch := c.ackChans[ack.RequestID]
-	if ack.Status == "reply" || ack.Status == "error" {
+	if ack.Status == "accepted" || ack.Status == "reply" || ack.Status == "error" {
 		if c.pendingFrame != nil && c.pendingFrame.RequestID == ack.RequestID {
 			c.pendingFrame = nil
 			c.pendingExpiresAt = time.Time{}
@@ -688,12 +732,29 @@ func (c *mobileScreenCommentaryController) TriggerLookOnce(req host.MobileScreen
 		return res
 	}
 
+	// Temporarily hide the floating overlay during frame capture so neither Kurisu's
+	// sprite nor bubble defeats FLAG_SECURE black-screen detection or photobombs the frame.
+	var restoreOverlayOnce sync.Once
+	var restoreOverlayFn func()
+	if c.hideOverlayForCapture != nil {
+		restoreOverlayFn = c.hideOverlayForCapture()
+	}
+	restoreOverlay := func() {
+		restoreOverlayOnce.Do(func() {
+			if restoreOverlayFn != nil {
+				restoreOverlayFn()
+			}
+		})
+	}
+	defer restoreOverlay()
+
 	capRes, err := c.captureFn(capCtx, host.ScreenCaptureRequest{
 		MaxWidth:      scCfg.MaxWidth,
 		JPEGQuality:   scCfg.JPEGQuality,
 		KeepSession:   keepSession,
 		SessionTTLSec: ttlSec,
 	})
+	restoreOverlay()
 	if err != nil {
 		return c.handleCaptureError(err)
 	}
@@ -742,6 +803,32 @@ func (c *mobileScreenCommentaryController) TriggerLookOnce(req host.MobileScreen
 			c.recordResult(res)
 			return res
 		}
+		// Only fall back to WebView if direct-go provider itself is unconfigured/unavailable.
+		// Real local BYOK vision/model/network errors must be surfaced directly instead of
+		// falsely degrading into cloud "pending_foreground".
+		if dErr != nil && !errors.Is(dErr, errDirectGoUnavailable) {
+			if c.onLog != nil {
+				c.onLog("amadeus-nsgo: direct-go commentary error: %v", dErr)
+			}
+			errMsg := strings.TrimSpace(dErr.Error())
+			if errMsg == "" {
+				errMsg = "本地模型识图点评失败，请检查模型是否支持视觉或网络连接"
+			}
+			res := host.MobileLookLastResult{
+				Status:     "error",
+				Code:       host.ScreenCaptureErrInternal,
+				Message:    errMsg,
+				AppName:    capRes.ForegroundAppName,
+				Package:    capRes.ForegroundPackage,
+				CapturedAt: capRes.CapturedAt,
+				Mode:       "direct-go",
+			}
+			c.recordResult(res)
+			if c.showOverlayBubble != nil {
+				c.showOverlayBubble("看图出错了："+truncateRunes(errMsg, 32), "sad", "", 6*time.Second, true, "/chat")
+			}
+			return res
+		}
 		if dErr != nil && c.onLog != nil {
 			c.onLog("amadeus-nsgo: direct-go commentary fallback to webview: %v", dErr)
 		}
@@ -767,6 +854,10 @@ func (c *mobileScreenCommentaryController) handleCaptureError(err error) host.Mo
 	case host.ScreenCaptureErrBlockedSensitive:
 		status = "blocked_sensitive"
 		bubble = "这个页面不方便看哦，隐私要保护好。"
+		emo = "shy"
+	case host.ScreenCaptureErrUsagePermissionRequired:
+		status = "usage_permission_required"
+		bubble = "请先开启「使用情况访问权限」，保护敏感页面后才能看屏哦。"
 		emo = "shy"
 	case host.ScreenCaptureErrBlackScreen:
 		status = "black_screen"

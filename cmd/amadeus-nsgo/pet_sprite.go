@@ -288,6 +288,11 @@ func (l *petSpriteLibrary) ResolveFrame(skin, emotionOrExpr string, blinking boo
 	}
 
 	key := strings.ToLower(strings.TrimSpace(emotionOrExpr))
+	if key == "shy" {
+		// "shy" is a motion key (expression "blush"/"xmas_blush") rather than an
+		// emotionMap entry; map it to "embarrassed" so it never falls back to eyes_closed.
+		key = "embarrassed"
+	}
 	exprKey := ""
 
 	// Prefer friendly open-eyed neutral expression for idle desktop pet.

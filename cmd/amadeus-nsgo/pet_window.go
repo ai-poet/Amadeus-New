@@ -115,6 +115,7 @@ type desktopPetController struct {
 	mu        sync.RWMutex
 	prefs     petPrefs
 	win       *desktop.Window
+	winOpen   atomic.Bool
 	capsCache petCapCheck
 }
 
@@ -521,8 +522,10 @@ func (c *desktopPetController) openWindowOnEngine() {
 	c.mu.Lock()
 	c.win = win
 	c.mu.Unlock()
+	c.winOpen.Store(!win.Closed())
 
 	win.OnClose(c.cx, func() {
+		c.winOpen.Store(false)
 		c.mu.Lock()
 		if c.win == win {
 			c.win = nil
@@ -683,6 +686,7 @@ func (c *desktopPetController) Hide() error {
 		win := c.win
 		c.win = nil
 		c.mu.Unlock()
+		c.winOpen.Store(false)
 		c.quickInputSig.Set(false)
 		c.chatOpenSig.Set(false)
 		c.refreshChatVisibleOnEngine()
@@ -1015,11 +1019,10 @@ func (c *desktopPetController) Status() host.PetStatus {
 	}
 	c.mu.RLock()
 	prefs := c.prefs
-	win := c.win
 	cached := c.capsCache
 	c.mu.RUnlock()
 
-	visible := win != nil && !win.Closed()
+	visible := c.winOpen.Load()
 	return host.PetStatus{
 		Supported:          cached.supported,
 		Visible:            visible,
@@ -1029,7 +1032,7 @@ func (c *desktopPetController) Status() host.PetStatus {
 		ClickThroughLocked: prefs.ClickThroughLocked,
 		Skin:               prefs.Skin,
 		Scale:              prefs.Scale,
-		ChatOpen:           visible && c.chatExpanded(),
+		ChatOpen:           visible && c.chatVisible.Load(),
 		Reason:             cached.reason,
 	}
 }
@@ -1115,6 +1118,7 @@ func (c *desktopPetController) Control(req host.PetControlRequest) (host.PetStat
 			win = c.win
 			c.win = nil
 			c.mu.Unlock()
+			c.winOpen.Store(false)
 			c.quickInputSig.Set(false)
 			c.chatOpenSig.Set(false)
 			c.refreshChatVisibleOnEngine()
@@ -1128,6 +1132,7 @@ func (c *desktopPetController) Control(req host.PetControlRequest) (host.PetStat
 				c.savePrefsLocked()
 				c.win = nil
 				c.mu.Unlock()
+				c.winOpen.Store(false)
 				c.quickInputSig.Set(false)
 				c.chatOpenSig.Set(false)
 				c.refreshChatVisibleOnEngine()

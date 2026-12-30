@@ -11,10 +11,11 @@ const (
 	ScreenCaptureErrTimeout          = "timeout"
 	ScreenCaptureErrNotFound         = "not_found"
 	ScreenCaptureErrInterrupted      = "interrupted"
-	ScreenCaptureErrInvalid          = "invalid_args"
-	ScreenCaptureErrBlockedSensitive = "blocked_sensitive"
-	ScreenCaptureErrBlackScreen      = "black_screen"
-	ScreenCaptureErrInternal         = "internal"
+	ScreenCaptureErrInvalid                 = "invalid_args"
+	ScreenCaptureErrBlockedSensitive        = "blocked_sensitive"
+	ScreenCaptureErrUsagePermissionRequired = "usage_permission_required"
+	ScreenCaptureErrBlackScreen             = "black_screen"
+	ScreenCaptureErrInternal                = "internal"
 )
 
 // ScreenCaptureRequest configures a one-shot screen capture.

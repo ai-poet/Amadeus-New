@@ -378,6 +378,12 @@ type ScopeHost struct {
 	widgetCtrl       *mobileWidgetController
 	videoWatchCtrl   *mobileVideoWatchController
 	mobileScreenCtrl *mobileScreenCommentaryController
+
+	pipCached       bool
+	pipCache        host.PipStatusResult
+	canPinCheckedAt time.Time
+	canPinKind      string
+	canPinCached    bool
 }
 
 var (
@@ -779,6 +785,15 @@ func (h *ScopeHost) RequestPermission(name string) (string, error) {
 		}
 		h.setCachedPerm("overlay", res.Status)
 		return res.Status, nil
+	}
+	if name == "usageStats" {
+		_, _ = h.OpenUsageStatsSettings()
+		res, err := h.VideoWatchStatus()
+		if err != nil {
+			return "unknown", err
+		}
+		h.setCachedPerm("usageStats", res.Permission)
+		return res.Permission, nil
 	}
 	perm, ok := mapPermissionName(name)
 	if !ok {
@@ -1754,13 +1769,48 @@ func (h *ScopeHost) CanPinAndroidWidget(kind string) bool {
 	if !h.HasAndroidHost() {
 		return false
 	}
+	if strings.TrimSpace(kind) == "" {
+		kind = amadeusWidgetKind
+	}
+	h.mu.RLock()
+	if h.canPinKind == kind && !h.canPinCheckedAt.IsZero() && time.Since(h.canPinCheckedAt) < 60*time.Second {
+		val := h.canPinCached
+		h.mu.RUnlock()
+		return val
+	}
+	h.mu.RUnlock()
 	var out struct {
 		Supported bool `json:"supported"`
 	}
 	if err := h.callAndroidHost("widget.canPin", map[string]any{"kind": kind}, &out); err != nil {
 		return false
 	}
+	h.mu.Lock()
+	h.canPinKind = kind
+	h.canPinCheckedAt = time.Now()
+	h.canPinCached = out.Supported
+	h.mu.Unlock()
 	return out.Supported
+}
+
+// CachedCanPinAndroidWidget returns the cached widget-pin capability without
+// issuing a synchronous cross-process IPC; primes the cache asynchronously on miss.
+func (h *ScopeHost) CachedCanPinAndroidWidget(kind string) bool {
+	if !h.HasAndroidHost() {
+		return false
+	}
+	if strings.TrimSpace(kind) == "" {
+		kind = amadeusWidgetKind
+	}
+	h.mu.RLock()
+	fresh := h.canPinKind == kind && !h.canPinCheckedAt.IsZero()
+	val := h.canPinCached
+	stale := fresh && time.Since(h.canPinCheckedAt) >= 60*time.Second
+	h.mu.RUnlock()
+	if !fresh || stale {
+		go func(k string) { _ = h.CanPinAndroidWidget(k) }(kind)
+	}
+	return val
 }
 
 func (h *ScopeHost) PinAndroidWidget(kind string) (host.WidgetPinResult, error) {
@@ -1835,7 +1885,36 @@ func (h *ScopeHost) PipStatus() (host.PipStatusResult, error) {
 		return host.PipStatusResult{OK: false, Supported: false}, err
 	}
 	out.OK = true
+	h.mu.Lock()
+	h.pipCache = out
+	h.pipCached = true
+	h.mu.Unlock()
 	return out, nil
+}
+
+// CachedPipStatus returns the last known PiP status without synchronous IPC,
+// triggering a background refresh on first miss.
+func (h *ScopeHost) CachedPipStatus() (host.PipStatusResult, bool) {
+	if !h.HasAndroidHost() {
+		return host.PipStatusResult{}, false
+	}
+	h.mu.RLock()
+	ok := h.pipCached
+	st := h.pipCache
+	h.mu.RUnlock()
+	if !ok {
+		go func() { _, _ = h.PipStatus() }()
+		return host.PipStatusResult{OK: true, Supported: true, Enabled: true}, true
+	}
+	return st, true
+}
+
+func (h *ScopeHost) UpdateCachedPipActive(active bool) {
+	h.mu.Lock()
+	if h.pipCached {
+		h.pipCache.Active = active
+	}
+	h.mu.Unlock()
 }
 
 func (h *ScopeHost) SetPipState(req host.PipStateRequest) (host.PipStatusResult, error) {
@@ -1854,7 +1933,21 @@ func (h *ScopeHost) SetPipState(req host.PipStateRequest) (host.PipStatusResult,
 		return host.PipStatusResult{OK: false, Supported: false}, err
 	}
 	out.OK = true
+	h.mu.Lock()
+	h.pipCache = out
+	h.pipCached = true
+	h.mu.Unlock()
 	return out, nil
+}
+
+func (h *ScopeHost) LastVideoWatchAlert() string {
+	h.mu.RLock()
+	ctrl := h.videoWatchCtrl
+	h.mu.RUnlock()
+	if ctrl == nil {
+		return ""
+	}
+	return ctrl.LastAlertText()
 }
 
 // --- VideoWatchBackend (L0 UsageStats) ---
@@ -2099,12 +2192,17 @@ func buildCapabilitiesSnapshot(
 	if platformName == "" {
 		platformName = host.CurrentPlatform()
 	}
-	pCopy := make(map[string]string, len(allPermissionNames))
+	pCopy := make(map[string]string, len(allPermissionNames)+2)
 	for _, k := range allPermissionNames {
 		if v, ok := perms[k]; ok && v != "" {
 			pCopy[k] = v
 		} else {
 			pCopy[k] = "unknown"
+		}
+	}
+	for _, extra := range []string{"overlay", "usageStats"} {
+		if v, ok := perms[extra]; ok && v != "" {
+			pCopy[extra] = v
 		}
 	}
 	notifPerm := pCopy["notifications"]
@@ -2414,7 +2512,7 @@ func (s *shellSystemHost) Capabilities() host.CapabilitiesSnapshot {
 		snap.Capabilities.Widget = s.widgetStatusFn()
 	}
 	if s.scopeHost != nil && s.scopeHost.HasAndroidHost() {
-		if ps, err := s.scopeHost.PipStatus(); err == nil {
+		if ps, ok := s.scopeHost.CachedPipStatus(); ok {
 			snap.Capabilities.Pip = &host.PipCap{
 				Supported: ps.Supported,
 				Enabled:   ps.Enabled,
@@ -2444,6 +2542,45 @@ func (s *shellSystemHost) Capabilities() host.CapabilitiesSnapshot {
 	return snap
 }
 
+// screenCaptureCapOnly builds just the ScreenCaptureCap without triggering
+// cross-process IPCs (such as PipStatus/WidgetStatus) while holding s.mu.
+func (s *shellSystemHost) screenCaptureCapOnly(cur config.SystemCapabilities) host.ScreenCaptureCap {
+	platformName := s.platform
+	if platformName == "" {
+		platformName = host.CurrentPlatform()
+	}
+	screenPerm := "unknown"
+	if s.scopeHost != nil {
+		if p := s.scopeHost.CachedPermissions()["screenRecording"]; p != "" {
+			screenPerm = p
+		}
+	}
+	var scCap screenCaptureCapability
+	if s.screenCapFn != nil {
+		scCap = s.screenCapFn(platformName, screenPerm)
+	} else if s.scopeHost != nil {
+		scCap = s.scopeHost.ScreenCaptureCapability(platformName, screenPerm)
+	} else {
+		screenSupported := false
+		if strings.EqualFold(platformName, host.CurrentPlatform()) {
+			screenSupported = cachedPlatformScreenCap.Load()
+		}
+		scCap = resolveScreenCaptureCapability(platformName, screenPerm, screenSupported)
+	}
+	return host.ScreenCaptureCap{
+		Supported:           scCap.Supported,
+		Enabled:             cur.ScreenCapture.Enabled,
+		Permission:          screenPerm,
+		Modes:               scCap.Modes,
+		FPS:                 cur.ScreenCapture.FPS,
+		MaxWidth:            cur.ScreenCapture.MaxWidth,
+		JPEGQuality:         cur.ScreenCapture.JPEGQuality,
+		AutoIncludeInVision: cur.ScreenCapture.AutoIncludeInVision,
+		Mode:                cur.ScreenCapture.Mode,
+		Reason:              scCap.Reason,
+	}
+}
+
 func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.CapabilitiesSnapshot, error) {
 	s.mu.Lock()
 	if s.configInvalid {
@@ -2452,7 +2589,7 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 		return host.CapabilitiesSnapshot{}, fmt.Errorf("local config is invalid (%s): fix the file and restart the app before changing capabilities", problem)
 	}
 	cur := s.currentCaps()
-	if err := appserver.ValidateScreenCaptureEnable(patch, s.Capabilities().Capabilities.ScreenCapture); err != nil {
+	if err := appserver.ValidateScreenCaptureEnable(patch, s.screenCaptureCapOnly(cur)); err != nil {
 		s.mu.Unlock()
 		return host.CapabilitiesSnapshot{}, err
 	}
@@ -2461,13 +2598,19 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 		s.mu.Unlock()
 		return host.CapabilitiesSnapshot{}, err
 	}
-	// Persist only when local config file already exists (in cloud-only mode
-	// without a local config.json, keep capabilities live in memory).
+	// Persist into config.json when present; otherwise (fresh mobile install /
+	// cloud-only mode with only providers.json) persist into the sidecar
+	// capabilities.json so switches like callMe/videoWatch/screenCapture survive restarts.
 	if path, pErr := s.provider.ResolvedPath(); pErr == nil {
 		if _, statErr := os.Stat(path); statErr == nil {
 			if err := s.provider.SaveSystemCapabilities(next); err != nil {
 				s.mu.Unlock()
 				return host.CapabilitiesSnapshot{}, fmt.Errorf("save systemCapabilities: %w", err)
+			}
+		} else if os.IsNotExist(statErr) {
+			if err := s.provider.SaveSystemCapabilitiesSidecar(next); err != nil {
+				s.mu.Unlock()
+				return host.CapabilitiesSnapshot{}, fmt.Errorf("save capabilities sidecar: %w", err)
 			}
 		}
 	}

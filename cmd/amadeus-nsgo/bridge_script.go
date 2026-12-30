@@ -128,6 +128,13 @@ window.addEventListener("message",function(e){
       if(typeof d.supportsTts==="boolean")meta.info.supportsTts=d.supportsTts;
       if(typeof d.ttsMode==="string")meta.info.ttsMode=d.ttsMode;
     }
+    if(msg.event==="host.ready"&&msg.data&&typeof msg.data==="object"&&meta.capabilities){
+      var hc=msg.data;
+      if(typeof hc.androidHost==="boolean")meta.capabilities.androidHost=hc.androidHost;
+      if(typeof hc.callPip==="boolean")meta.capabilities.callPip=hc.callPip;
+      if(typeof hc.videoWatch==="boolean")meta.capabilities.videoWatch=hc.videoWatch;
+      if(typeof hc.screenCapture==="boolean")meta.capabilities.screenCapture=hc.screenCapture;
+    }
     return;
   }
   if(msg.id&&pending[msg.id]){
@@ -151,7 +158,7 @@ meta.call=function(op,args){
       return;
     }
     var id="nsgo-"+(++seq);
-    var timeoutMs=(op==="file.pickImages"||op==="file.pickFiles"||op==="camera.takePhoto"||op==="appUpdate.downloadAndInstall")?300000:(op==="screen.lookOnce"?75000:20000);
+    var timeoutMs=(op==="file.pickImages"||op==="file.pickFiles"||op==="camera.takePhoto"||op==="appUpdate.downloadAndInstall"||op==="overlay.requestPermission")?300000:(op==="screen.lookOnce"?75000:20000);
     var timer=setTimeout(function(){
       if(pending[id]){delete pending[id];reject(new Error("bridge timeout: "+op));}
     },timeoutMs);

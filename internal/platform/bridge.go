@@ -96,6 +96,8 @@ type NativeBridge struct {
 	mu                   sync.Mutex
 	cx                   *core.Scope
 	pendingCall          *IncomingCall
+	lastDeliveredCall    *IncomingCall
+	lastDeliveredCallAt  time.Time
 	pendingDeepLink      string
 	callHandlers         []func(IncomingCall)
 	linkHandlers         []func(string)
@@ -105,6 +107,7 @@ type NativeBridge struct {
 	usageUpdateHandlers  []func(UsageStatsSnapshot)
 	usageThreshHandlers  []func(UsageStatsThresholdEvent)
 	screenEndHandlers    []func(string)
+	hostReadyHandlers    []func()
 	keepAwakeRel         func()
 	hostPresent          bool
 	hostCheckedCh        chan struct{}
@@ -242,12 +245,18 @@ func NewNativeBridge(cx *core.Scope) *NativeBridge {
 
 	// Probe whether an embedded native host (android-host) is attached.
 	cx.CallHost("amadeus.ping", nil, func(_ any, err error) {
+		var readyCallbacks []func()
 		if err == nil {
 			b.mu.Lock()
 			b.hostPresent = true
+			readyCallbacks = append([]func(){}, b.hostReadyHandlers...)
+			b.hostReadyHandlers = nil
 			b.mu.Unlock()
 		}
 		close(b.hostCheckedCh)
+		for _, fn := range readyCallbacks {
+			fn()
+		}
 	})
 
 	return b
@@ -284,6 +293,22 @@ func (b *NativeBridge) WaitEmbeddedHost(timeout time.Duration) bool {
 		}
 	}
 	return b.HasEmbeddedHost()
+}
+
+// OnEmbeddedHostReady invokes fn immediately if android-host is already known
+// to be attached, or asynchronously when the initial amadeus.ping probe resolves.
+func (b *NativeBridge) OnEmbeddedHostReady(fn func()) {
+	if b == nil || fn == nil {
+		return
+	}
+	b.mu.Lock()
+	if b.hostPresent {
+		b.mu.Unlock()
+		fn()
+		return
+	}
+	b.hostReadyHandlers = append(b.hostReadyHandlers, fn)
+	b.mu.Unlock()
 }
 
 // ParseCallLink decodes amadeus://call?source=...&alarmId=...&message=...
@@ -415,10 +440,19 @@ func (b *NativeBridge) SetOverlayActive(active bool) {
 }
 
 func (b *NativeBridge) deliverIncomingCall(call IncomingCall) {
+	now := time.Now()
 	b.mu.Lock()
+	// Defense-in-depth deduplication against dual deep-link + host-event delivery
+	// of the same answered call within a 2-second window.
+	if b.lastDeliveredCall != nil && *b.lastDeliveredCall == call && now.Sub(b.lastDeliveredCallAt) < 2*time.Second {
+		b.mu.Unlock()
+		return
+	}
+	cp := call
+	b.lastDeliveredCall = &cp
+	b.lastDeliveredCallAt = now
 	handlers := append([]func(IncomingCall){}, b.callHandlers...)
 	if len(handlers) == 0 {
-		cp := call
 		b.pendingCall = &cp
 	}
 	b.mu.Unlock()

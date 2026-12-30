@@ -7,6 +7,7 @@ import (
 	"image/draw"
 	_ "image/jpeg"
 	_ "image/png"
+	"slices"
 	"strings"
 
 	"github.com/ai-poet/amadeus-system-new/core/host"
@@ -218,7 +219,11 @@ func sensitiveBlacklistSnapshot() host.SensitiveBlacklistResult {
 }
 
 // isLikelyBlackImage checks whether an image is nearly pure black (typical of
-// Android FLAG_SECURE / DRM protected surfaces) by sampling an evenly spaced 24x24 grid.
+// Android FLAG_SECURE / DRM protected surfaces) by cropping out top status bar
+// (~8%), bottom navigation bar (~7%), and side edges (~3%) for images >= 64px,
+// then sampling an evenly spaced 24x24 grid across the interior.
+// Returns true when >= 97% of interior samples are near-black (peak <= 10) and
+// the 98th-percentile channel peak is <= 16.
 func isLikelyBlackImage(img image.Image) bool {
 	if img == nil {
 		return true
@@ -228,18 +233,37 @@ func isLikelyBlackImage(img image.Image) bool {
 	if w <= 0 || h <= 0 {
 		return true
 	}
-	cols := min(24, w)
-	rows := min(24, h)
-	total := 0
+	xMin := b.Min.X
+	xMax := b.Max.X
+	yMin := b.Min.Y
+	yMax := b.Max.Y
+	if w >= 64 {
+		padX := (w * 3) / 100
+		xMin += padX
+		xMax -= padX
+	}
+	if h >= 64 {
+		yMin += (h * 8) / 100
+		yMax -= (h * 7) / 100
+	}
+	cropW := max(1, xMax-xMin)
+	cropH := max(1, yMax-yMin)
+
+	cols := min(24, cropW)
+	rows := min(24, cropH)
+	total := cols * rows
+	if total == 0 {
+		return true
+	}
+	peaks := make([]uint8, 0, total)
 	dark := 0
-	maxCh := uint8(0)
 	for ry := 0; ry < rows; ry++ {
-		y := b.Min.Y + int((float64(ry)+0.5)*float64(h)/float64(rows))
+		y := yMin + int((float64(ry)+0.5)*float64(cropH)/float64(rows))
 		if y >= b.Max.Y {
 			y = b.Max.Y - 1
 		}
 		for rx := 0; rx < cols; rx++ {
-			x := b.Min.X + int((float64(rx)+0.5)*float64(w)/float64(cols))
+			x := xMin + int((float64(rx)+0.5)*float64(cropW)/float64(cols))
 			if x >= b.Max.X {
 				x = b.Max.X - 1
 			}
@@ -248,19 +272,16 @@ func isLikelyBlackImage(img image.Image) bool {
 			g := uint8(g16 >> 8)
 			bl := uint8(b16 >> 8)
 			peak := max(r, max(g, bl))
-			if peak > maxCh {
-				maxCh = peak
-			}
-			if peak <= 8 {
+			peaks = append(peaks, peak)
+			if peak <= 10 {
 				dark++
 			}
-			total++
 		}
 	}
-	if total == 0 {
-		return true
-	}
-	return maxCh <= 16 && dark*100 >= total*98
+	slices.Sort(peaks)
+	p98Idx := ((len(peaks) - 1) * 98) / 100
+	p98Peak := peaks[p98Idx]
+	return p98Peak <= 16 && dark*100 >= total*97
 }
 
 // encodeImageBytesAsJPEGUnderLimit decodes JPEG/PNG bytes, runs FLAG_SECURE black-screen

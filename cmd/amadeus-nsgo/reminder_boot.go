@@ -106,6 +106,14 @@ func loadInitialSystemCapabilities(ctx context.Context, provider config.LocalCon
 		path, perr := provider.ResolvedPath()
 		if perr == nil {
 			if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
+				// No config.json (fresh mobile install / cloud-only providers.json mode):
+				// restore persisted capabilities from capabilities.json sidecar if present.
+				if sidecar, found, sErr := provider.LoadSystemCapabilitiesSidecar(); found {
+					if sErr != nil {
+						return failSafeSystemCapabilities(), true, sErr.Error()
+					}
+					return sidecar.Normalized(), false, ""
+				}
 				return config.DefaultSystemCapabilities(), false, ""
 			}
 		} else {
