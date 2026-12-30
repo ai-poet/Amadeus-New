@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { BatteryCharging, Bell, Camera, Clock, Layers, MessageSquare, Mic, RotateCw } from 'lucide-vue-next';
+import { BatteryCharging, Bell, Camera, Clock, Eye, Layers, MessageSquare, Mic, RotateCw } from 'lucide-vue-next';
 import { onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { AmBadge, AmButton, AmCard, AmSectionTitle, AmStatusBar, AmSwitch } from '@/app/components/am';
@@ -9,11 +9,13 @@ import { getMediaDevices, MEDIA_UNAVAILABLE, microphonePermission, openMicrophon
 import { isIOS } from '@/app/platform/native';
 import {
   getOverlayPermission,
+  getVideoWatchStatus,
   hasNsgoAndroidHost,
   isNsgoDesktop,
   isNsgoHost,
   nsgoCall,
   openOverlaySettings,
+  openUsageStatsSettings,
 } from '@/app/platform/nsgo';
 import { markPermissionsSeen } from '@/app/platform/onboarding';
 import { PERMISSION_CATALOG, useAmPermissionStore } from '@/app/stores/permissions';
@@ -114,6 +116,14 @@ const items = ref<Item[]>([
     viaSettings: true,
     state: 'unknown',
   },
+  {
+    key: 'usage-stats',
+    icon: Eye,
+    label: '使用情况访问权限（刷视频提醒）',
+    desc: '仅识别当前前台短视频应用包名与停留时长，不读取任何画面或内容。',
+    viaSettings: true,
+    state: 'unknown',
+  },
 ]);
 
 /** dontkillmyapp 式厂商定制引导：泛泛的「部分手机」等于没说 */
@@ -209,6 +219,9 @@ async function probe() {
     } else if (it.key === 'overlay') {
       const r = await getOverlayPermission().catch(() => null);
       if (r) it.state = mapNsgoPermState(r.status);
+    } else if (it.key === 'usage-stats') {
+      const r = await getVideoWatchStatus().catch(() => null);
+      if (r) it.state = mapNsgoPermState(r.permission);
     }
     // autostart 没有查询接口，保持 unknown —— 装作知道比诚实地不知道更糟
   }
@@ -294,6 +307,10 @@ async function request(it: Item) {
       await openOverlaySettings(false).catch(() => {});
       const r = await getOverlayPermission().catch(() => null);
       if (r) it.state = mapNsgoPermState(r.status);
+    } else if (it.key === 'usage-stats') {
+      await openUsageStatsSettings().catch(() => {});
+      const r = await getVideoWatchStatus().catch(() => null);
+      if (r) it.state = mapNsgoPermState(r.permission);
     }
   } finally {
     busy.value = '';

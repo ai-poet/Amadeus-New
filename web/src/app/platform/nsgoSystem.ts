@@ -9,11 +9,20 @@ export type SystemCapabilityToggleKey =
   | 'fun.petGestures.enabled'
   | 'fun.callMe.enabled'
   | 'fun.screenAware.enabled'
-  | 'fun.petTouch.enabled';
+  | 'fun.petTouch.enabled'
+  | 'fun.videoWatch.enabled';
 
 /** 2-2 看屏轻量版的隐私说明（设置页照抄，后端只读这三项）。 */
 export const SCREEN_AWARE_PRIVACY_NOTE =
   '只读应用名 + 是否全屏 + 空闲时长；不截屏、不读窗口标题';
+
+/** M2 L0 刷短视频时长感知的隐私说明。 */
+export const VIDEO_WATCH_PRIVACY_NOTE =
+  '只识别前台应用包名与连续停留时长，不读取任何页面文字、图片或视频内容；关闭开关后立即销毁后台监听';
+
+/** M2 L1 移动端「看看这条」按需单帧截屏点评的隐私说明。 */
+export const MOBILE_SCREEN_LOOK_PRIVACY_NOTE =
+  '仅在你主动点击「看看这条」时通过系统 MediaProjection 截取单帧画面（绝不使用无障碍服务，不做连续录屏或代操作），压缩至 ≤190KiB 仅用于当前轮点评、不落盘持久化；自动屏蔽微信/支付宝/银行/密码管理器/短信/系统设置等敏感页面';
 
 /** E2 摄像头摸立绘的隐私说明（设置页与指示器复用）。 */
 export const PET_TOUCH_PRIVACY_NOTE =
@@ -210,6 +219,8 @@ export function permissionNameLabel(name: string): string {
       return '输入监控';
     case 'overlay':
       return '悬浮窗显示';
+    case 'usageStats':
+      return '使用情况访问权限';
     default:
       return name;
   }

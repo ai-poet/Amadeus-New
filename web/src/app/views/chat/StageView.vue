@@ -54,10 +54,14 @@ import { onBackButton } from '@/app/platform/navigation';
 import {
   captureSystemScreen,
   fetchSystemScreenStatus,
+  getMobileScreenStatus,
+  hasNsgoAndroidHost,
+  isNsgoAndroid,
   isNsgoDesktop,
   isNsgoHost,
   onNsgoEvent,
   showDesktopPetBubble,
+  triggerMobileLookOnce,
   type SystemScreenStatus,
 } from '@/app/platform/nsgo';
 import {
@@ -129,6 +133,9 @@ const eggGallery = useEasterEggGallery();
 const isGuest = computed(() => !auth.isLoggedIn);
 const inNsgo = isNsgoHost();
 const isDesktop = isNsgoDesktop();
+const isAndroidLookHost = inNsgo && !isDesktop && isNsgoAndroid() && hasNsgoAndroidHost();
+const mobileLookBusy = ref(false);
+const mobileLookEnabled = ref(false);
 const voiceInputSupported = computed(() => activeBackendState.supportsVoiceInput !== false);
 
 // 舞台屏只保留「立绘 + 底部输入」单屏；完整 RINE 聊天在历史页与桌宠小组件的
@@ -1171,6 +1178,55 @@ async function startScreenWatchSession() {
   }
 }
 
+async function refreshMobileLookStatus() {
+  if (!isAndroidLookHost) return;
+  try {
+    const st = await getMobileScreenStatus();
+    mobileLookEnabled.value = Boolean(st?.supported && st?.enabled);
+  } catch {
+    mobileLookEnabled.value = false;
+  }
+}
+
+async function triggerAndroidStageLookOnce() {
+  if (!isAndroidLookHost || mobileLookBusy.value) return;
+  if (isGuest.value) {
+    promptLogin();
+    return;
+  }
+  void tapFeedback();
+  if (!mobileLookEnabled.value) {
+    await refreshMobileLookStatus();
+    if (!mobileLookEnabled.value) {
+      toast('先到 系统能力 → 看看这条 打开单帧看屏开关', 'info', 3600);
+      await router.push({ name: 'system' });
+      return;
+    }
+  }
+  mobileLookBusy.value = true;
+  screenPlayVisual.onLookingStart();
+  try {
+    const res = await triggerMobileLookOnce({ source: 'stage' });
+    if (res.status === 'ok' && res.commentary) {
+      screenPlayVisual.onReplyArrived(res.commentary);
+    } else if (res.status === 'blocked_sensitive') {
+      toast(res.message || '这个页面不方便看哦', 'info', 4000);
+    } else if (res.status === 'cancelled') {
+      screenPlayVisual.onCancelled();
+    } else if (res.status === 'error' || res.status === 'black_screen' || res.status === 'denied' || res.status === 'timeout') {
+      const msg = res.message || '截屏失败，请稍后重试';
+      toast(msg, 'error', 4200);
+      screenPlayVisual.onError(msg);
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '截屏失败，请稍后重试';
+    toast(msg, 'error', 4200);
+    screenPlayVisual.onError(msg);
+  } finally {
+    mobileLookBusy.value = false;
+  }
+}
+
 function stopScreenWatchSession() {
   if (!screenWatchState.value.active) return;
   void tapFeedback();
@@ -1266,6 +1322,11 @@ onMounted(async () => {
     void refreshScreenStatus();
     offScreenCaps = onNsgoEvent('system.capabilities', () => {
       void refreshScreenStatus();
+    });
+  } else if (isAndroidLookHost) {
+    void refreshMobileLookStatus();
+    offScreenCaps = onNsgoEvent('system.capabilities', () => {
+      void refreshMobileLookStatus();
     });
   }
 
@@ -1742,6 +1803,22 @@ function cancelLonerPress(e?: PointerEvent) {
         </button>
 
         <div class="stage__dock-right">
+        <!-- M2 L1 移动端「看看这条」按需单帧入口（仅 Android 原生宿主展示，不影响桌面 E5 胶囊） -->
+        <button
+          v-if="isAndroidLookHost"
+          type="button"
+          class="stage__scene-pill"
+          :class="{ 'stage__scene-pill--active': mobileLookBusy }"
+          :title="mobileLookEnabled ? '截取当前屏幕 1 帧让红莉栖点评（不落盘、自动屏蔽敏感应用）' : '前往系统能力开启「看看这条」'"
+          aria-label="看看这条"
+          data-testid="stage-mobile-look-btn"
+          :disabled="mobileLookBusy"
+          @click="triggerAndroidStageLookOnce"
+        >
+          <Monitor :size="12" aria-hidden="true" />
+          <span>{{ mobileLookBusy ? '看屏中…' : '看看这条' }}</span>
+        </button>
+
         <!-- E5 看屏陪玩胶囊（仅桌面端展示，移动端不渲染灰钮）：「看看我在干嘛」+「陪我看一会儿」 -->
         <div
           v-if="isDesktop"

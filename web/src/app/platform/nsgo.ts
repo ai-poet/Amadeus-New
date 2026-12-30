@@ -23,6 +23,7 @@ export interface NsgoCaps {
   mobileOverlay?: boolean;
   appWidgets?: boolean;
   callPip?: boolean;
+  videoWatch?: boolean;
   screenCapture?: boolean;
   inputControl?: boolean;
   reminders?: boolean;
@@ -259,6 +260,123 @@ export interface NsgoFunCap {
   petTouch?: {
     enabled: boolean;
   };
+  /** M2 L0 刷短视频时长感知（默认开，授权 UsageStats 后生效；只读包名与时长） */
+  videoWatch?: NsgoVideoWatchCap;
+}
+
+export interface NsgoVideoWatchTrackedApp {
+  packageName: string;
+  displayName: string;
+}
+
+export interface NsgoVideoWatchCap {
+  enabled: boolean;
+  supported?: boolean;
+  permission?: 'granted' | 'denied' | 'unavailable' | string;
+  running?: boolean;
+  thresholds?: number[];
+  packages?: string[];
+  currentPackage?: string;
+  currentAppName?: string;
+  isVideoApp?: boolean;
+  continuousSeconds?: number;
+  todayVideoSeconds?: number;
+  todayPerApp?: Record<string, number>;
+  lastAlertText?: string;
+  lastAlertAt?: string;
+}
+
+export interface NsgoVideoWatchStatus {
+  supported: boolean;
+  enabled: boolean;
+  permission: 'granted' | 'denied' | 'unavailable' | string;
+  running: boolean;
+  currentPackage?: string;
+  currentAppName?: string;
+  isVideoApp: boolean;
+  continuousSeconds: number;
+  todayVideoSeconds: number;
+  todayPerApp?: Record<string, number>;
+  thresholds?: number[];
+  trackedApps?: NsgoVideoWatchTrackedApp[];
+  lastAlertText?: string;
+  lastAlertApp?: string;
+  lastAlertMinutes?: number;
+  lastAlertAt?: string;
+  blacklistCount?: number;
+  reason?: string;
+}
+
+export interface NsgoVideoWatchThresholdEvent {
+  packageName?: string;
+  appName?: string;
+  thresholdMinutes?: number;
+  continuousMinutes?: number;
+  text?: string;
+  emotion?: string;
+  clipId?: string;
+  deliveredOverlay?: boolean;
+  at?: string;
+}
+
+export interface NsgoSensitiveAppEntry {
+  packageName: string;
+  category: string;
+  label: string;
+}
+
+export interface NsgoSensitiveBlacklist {
+  message: string;
+  total: number;
+  entries: NsgoSensitiveAppEntry[];
+}
+
+export interface NsgoMobileLookLastResult {
+  status?: string;
+  code?: string;
+  message?: string;
+  commentary?: string;
+  emotion?: string;
+  appName?: string;
+  packageName?: string;
+  capturedAt?: string;
+  mode?: string;
+  ttsPlayed?: boolean;
+}
+
+export interface NsgoMobileScreenStatus {
+  supported: boolean;
+  enabled: boolean;
+  busy: boolean;
+  sessionActive: boolean;
+  sessionExpiresAt?: string;
+  keepSession: boolean;
+  sessionTtlSec: number;
+  hasPendingFrame: boolean;
+  lastResult?: NsgoMobileLookLastResult;
+  reason?: string;
+}
+
+export interface NsgoPendingLookFrame {
+  pending: boolean;
+  requestId?: string;
+  imageBase64?: string;
+  mime?: string;
+  width?: number;
+  height?: number;
+  bytes?: number;
+  prompt?: string;
+  foregroundPackage?: string;
+  foregroundAppName?: string;
+  capturedAt?: string;
+}
+
+export interface NsgoMobileLookAck {
+  requestId: string;
+  status: 'accepted' | 'reply' | 'error';
+  text?: string;
+  emotion?: string;
+  message?: string;
 }
 
 export interface SystemCapabilitiesSnapshot {
@@ -803,5 +921,153 @@ export function onPipModeChanged(handler: (active: boolean) => void): () => void
   if (!isNsgoHost()) return () => {};
   return onNsgoEvent<{ active?: boolean }>('pip.modeChanged', (ev) => {
     handler(Boolean(ev?.active));
+  });
+}
+
+/** Queries Android L0 UsageStats short-video watching status & today's statistics. */
+export async function getVideoWatchStatus(): Promise<NsgoVideoWatchStatus> {
+  if (!isNsgoHost()) {
+    return {
+      supported: false,
+      enabled: false,
+      permission: 'unavailable',
+      running: false,
+      isVideoApp: false,
+      continuousSeconds: 0,
+      todayVideoSeconds: 0,
+      reason: '仅 Android 客户端支持刷视频时长感知',
+    };
+  }
+  return nsgoCall<NsgoVideoWatchStatus>('videoWatch.status', {});
+}
+
+/** Opens Android Usage Access system settings (PACKAGE_USAGE_STATS). */
+export async function openUsageStatsSettings(): Promise<{ opened: boolean }> {
+  if (!isNsgoHost()) {
+    return { opened: false };
+  }
+  return nsgoCall<{ opened: boolean }>('videoWatch.openUsageSettings', {});
+}
+
+/** Reads the hardcoded sensitive-app blacklist for inspection in Settings UI. */
+export async function getSensitiveBlacklist(): Promise<NsgoSensitiveBlacklist> {
+  if (!isNsgoHost()) {
+    return { message: '这个页面不方便看哦', total: 0, entries: [] };
+  }
+  return nsgoCall<NsgoSensitiveBlacklist>('videoWatch.blacklist', {});
+}
+
+/** Queries Android L1 MediaProjection status, session state, and latest commentary result. */
+export async function getMobileScreenStatus(): Promise<NsgoMobileScreenStatus> {
+  if (!isNsgoHost()) {
+    return {
+      supported: false,
+      enabled: false,
+      busy: false,
+      sessionActive: false,
+      keepSession: false,
+      sessionTtlSec: 180,
+      hasPendingFrame: false,
+      reason: '仅 Android 客户端支持「看看这条」按需单帧截屏点评',
+    };
+  }
+  return nsgoCall<NsgoMobileScreenStatus>('screen.mobileStatus', {});
+}
+
+/** Triggers Android L1 on-demand single-frame capture & Kurisu commentary. */
+export async function triggerMobileLookOnce(req?: {
+  source?: 'overlay' | 'system' | 'stage';
+  keepSession?: boolean;
+  sessionTtlSec?: number;
+}): Promise<NsgoMobileLookLastResult> {
+  if (!isNsgoHost()) {
+    return {
+      status: 'error',
+      code: 'unsupported',
+      message: '仅 Android 客户端支持「看看这条」按需单帧截屏点评',
+    };
+  }
+  return nsgoCall<NsgoMobileLookLastResult>('screen.lookOnce', (req ?? {}) as Record<string, unknown>);
+}
+
+/** Stops any active Android MediaProjection short session and destroys its foreground service. */
+export async function stopMobileScreenSession(): Promise<NsgoMobileScreenStatus> {
+  if (!isNsgoHost()) {
+    return {
+      supported: false,
+      enabled: false,
+      busy: false,
+      sessionActive: false,
+      keepSession: false,
+      sessionTtlSec: 180,
+      hasPendingFrame: false,
+    };
+  }
+  return nsgoCall<NsgoMobileScreenStatus>('screen.stopSession', {});
+}
+
+/** Updates Android L1 single-shot vs short-session MediaProjection preference. */
+export async function setMobileScreenSessionPrefs(req: {
+  keepSession: boolean;
+  sessionTtlSec?: number;
+}): Promise<NsgoMobileScreenStatus> {
+  if (!isNsgoHost()) {
+    return {
+      supported: false,
+      enabled: false,
+      busy: false,
+      sessionActive: false,
+      keepSession: req.keepSession,
+      sessionTtlSec: req.sessionTtlSec ?? 180,
+      hasPendingFrame: false,
+    };
+  }
+  return nsgoCall<NsgoMobileScreenStatus>('screen.setSessionPrefs', req as Record<string, unknown>);
+}
+
+/** Sends WebView acknowledgement or final reply back to Go's mobileScreenCommentaryController. */
+export async function ackMobileScreenLook(ack: NsgoMobileLookAck): Promise<{ ok: boolean }> {
+  if (!isNsgoHost()) return { ok: false };
+  return nsgoCall<{ ok: boolean }>('screen.lookAck', ack as unknown as Record<string, unknown>);
+}
+
+/** Consumes a RAM-only captured frame held while WebView was backgrounded in cloud mode. */
+export async function consumePendingLookFrame(): Promise<NsgoPendingLookFrame> {
+  if (!isNsgoHost()) return { pending: false };
+  return nsgoCall<NsgoPendingLookFrame>('screen.consumePendingLook', {});
+}
+
+export function onVideoWatchUpdate(handler: (st: NsgoVideoWatchStatus) => void): () => void {
+  if (!isNsgoHost()) return () => {};
+  return onNsgoEvent<NsgoVideoWatchStatus>('videoWatch.update', (ev) => {
+    if (ev && typeof ev === 'object') handler(ev);
+  });
+}
+
+export function onVideoWatchThreshold(handler: (ev: NsgoVideoWatchThresholdEvent) => void): () => void {
+  if (!isNsgoHost()) return () => {};
+  return onNsgoEvent<NsgoVideoWatchThresholdEvent>('videoWatch.threshold', (ev) => {
+    if (ev && typeof ev === 'object') handler(ev);
+  });
+}
+
+export function onMobileLookFrame(handler: (frame: NsgoPendingLookFrame) => void): () => void {
+  if (!isNsgoHost()) return () => {};
+  return onNsgoEvent<NsgoPendingLookFrame>('screen.lookFrame', (ev) => {
+    if (ev && typeof ev === 'object') handler(ev);
+  });
+}
+
+export function onMobileLookResult(handler: (res: NsgoMobileLookLastResult) => void): () => void {
+  if (!isNsgoHost()) return () => {};
+  return onNsgoEvent<NsgoMobileLookLastResult>('screen.lookResult', (ev) => {
+    if (ev && typeof ev === 'object') handler(ev);
+  });
+}
+
+export function onMobileScreenSessionEnded(handler: (reason: string) => void): () => void {
+  if (!isNsgoHost()) return () => {};
+  return onNsgoEvent<{ reason?: string }>('screen.sessionEnded', (ev) => {
+    handler(ev?.reason || '');
   });
 }

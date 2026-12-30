@@ -14,7 +14,15 @@ import { getPrefs } from '@/app/platform/prefs';
 import { stageBus } from '@/app/stage/bus';
 import { toast } from '@/app/platform/feedback';
 import { navigateToPath, onNativeNavigate } from '@/app/platform/nsgoNavigate';
-import { isNsgoHost, onNsgoEvent, signalBridgeReady } from '@/app/platform/nsgo';
+import {
+  consumePendingLookFrame,
+  isNsgoHost,
+  onMobileLookFrame,
+  onNsgoEvent,
+  onVideoWatchThreshold,
+  signalBridgeReady,
+} from '@/app/platform/nsgo';
+import { runMobileLookFrameInChat } from '@/app/platform/mobileVideoWatch';
 import {
   attachNsgoFileDropBridge,
   attachNsgoSceneSyncBridge,
@@ -256,6 +264,35 @@ onMounted(() => {
       }),
     );
 
+    // M2 L0 刷视频提醒：悬浮窗不在时走通知 + 回主 App 后气泡汇总，不静默
+    cleanups.push(
+      onVideoWatchThreshold((ev) => {
+        if (!ev?.text) return;
+        if (!ev.deliveredOverlay) {
+          toast(ev.text, 'info', 5500);
+        }
+      }),
+    );
+
+    // M2 L1「看看这条」：悬浮窗抓帧后若走 WebView 链路（云端模式或兜底），
+    // 直接复用现有发图/防注入/TTS 通道并在回复到达后回推悬浮窗气泡。
+    const processMobileLookFrame = (frame: Parameters<typeof runMobileLookFrameInChat>[0]) => {
+      void runMobileLookFrameInChat(frame, {
+        isLoggedIn: () => auth.isLoggedIn,
+        isConnected: () => chat.isConnected,
+        ensureSession: () => chat.ensureSession(),
+        isSpeaking: () => chat.speaking,
+        isAwaitingReply: () => chat.awaitingReply,
+        abort: () => chat.abort(),
+        sendImage: (dataUrl, prompt) => chat.sendImage(dataUrl, prompt),
+        getLastAssistant: () => chat.lastAssistant,
+        getEmotion: () => chat.emotion,
+        notify: (text, kind, ms) => toast(text, kind, ms),
+      });
+    };
+
+    cleanups.push(onMobileLookFrame(processMobileLookFrame));
+
     // All listeners are registered: signal Go shell to replay buffered startup events.
     void signalBridgeReady();
   }
@@ -286,6 +323,28 @@ onMounted(() => {
       if (active && stageBus.scene.mode === 'auto') stageBus.useAutoTime();
       if (active && auth.isLoggedIn) void skin.load();
       if (active && getPrefs().persistentNotification) void syncStandbyService(true);
+      if (active && isNsgoHost()) {
+        void consumePendingLookFrame()
+          .then((pending) => {
+            if (!pending?.pending || !pending.imageBase64) return;
+            if (route.name !== 'chat') {
+              void router.push({ name: 'chat' });
+            }
+            void runMobileLookFrameInChat(pending, {
+              isLoggedIn: () => auth.isLoggedIn,
+              isConnected: () => chat.isConnected,
+              ensureSession: () => chat.ensureSession(),
+              isSpeaking: () => chat.speaking,
+              isAwaitingReply: () => chat.awaitingReply,
+              abort: () => chat.abort(),
+              sendImage: (dataUrl, prompt) => chat.sendImage(dataUrl, prompt),
+              getLastAssistant: () => chat.lastAssistant,
+              getEmotion: () => chat.emotion,
+              notify: (text, kind, ms) => toast(text, kind, ms),
+            });
+          })
+          .catch(() => {});
+      }
       window.dispatchEvent(new CustomEvent('amadeus:appstate', { detail: { active } }));
     }),
   );

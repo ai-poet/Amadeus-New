@@ -18,22 +18,36 @@ import {
   captureSystemScreen,
   controlDesktopPet,
   fetchSystemCapabilities,
+  getMobileScreenStatus,
   getOverlayPermission,
   getPipStatus,
+  getSensitiveBlacklist,
+  getVideoWatchStatus,
   getWidgetStatus,
   isNsgoAndroid,
   isNsgoDesktop,
   isNsgoHost,
   nsgoCall,
+  onMobileLookResult,
+  onMobileScreenSessionEnded,
   onNsgoEvent,
+  onVideoWatchUpdate,
   openOverlaySettings,
+  openUsageStatsSettings,
   pinAppWidget,
   refreshAppWidget,
   setCallPipState,
+  setMobileScreenSessionPrefs,
+  stopMobileScreenSession,
+  triggerMobileLookOnce,
   type NsgoHotKeyCap,
+  type NsgoMobileLookLastResult,
+  type NsgoMobileScreenStatus,
   type NsgoOverlayPermissionResult,
   type NsgoPetStatus,
   type NsgoPipStatus,
+  type NsgoSensitiveBlacklist,
+  type NsgoVideoWatchStatus,
   type NsgoWidgetStatus,
   type SystemCapabilitiesSnapshot,
   updateSystemCapabilities,
@@ -42,6 +56,7 @@ import { getPrefs, setPrefs } from '@/app/platform/prefs';
 import {
   getScreenCaptureGateState,
   lookAtScreenOnce,
+  MOBILE_SCREEN_LOOK_PRIVACY_NOTE,
   permissionLabel,
   permissionNameLabel,
   PET_TOUCH_PRIVACY_NOTE,
@@ -50,7 +65,18 @@ import {
   SCREEN_CAPTURE_PRIVACY_NOTE,
   type SystemCapabilityToggleKey,
   toggleCapabilityPatch,
+  VIDEO_WATCH_PRIVACY_NOTE,
 } from '@/app/platform/nsgoSystem';
+import {
+  describeMobileLookOutcome,
+  formatThresholdList,
+  formatWatchDuration,
+  groupSensitiveBlacklist,
+  MOBILE_LOOK_SESSION_PRESETS,
+  parseVideoWatchThresholds,
+  thresholdsEqual,
+  VIDEO_WATCH_THRESHOLD_PRESETS,
+} from '@/app/platform/mobileVideoWatch';
 import { useHandTracking } from '@/app/composables/useHandTracking';
 import { useAmChatStore } from '@/app/stores/chat';
 
@@ -73,6 +99,14 @@ const widgetStatus = ref<NsgoWidgetStatus | null>(null);
 const widgetBusy = ref(false);
 const pipStatus = ref<NsgoPipStatus | null>(null);
 const callPipEnabled = ref(getPrefs().callPip);
+const videoWatchStatus = ref<NsgoVideoWatchStatus | null>(null);
+const videoWatchThresholdsInput = ref('5, 15, 30');
+const videoWatchSaving = ref(false);
+const mobileScreenStatus = ref<NsgoMobileScreenStatus | null>(null);
+const mobileScreenLooking = ref(false);
+const mobileScreenBusy = ref(false);
+const sensitiveBlacklist = ref<NsgoSensitiveBlacklist | null>(null);
+const blacklistOpen = ref(false);
 const hotkeySaving = ref('');
 const editingHotKeyId = ref('');
 const editingHotKeyCombo = ref('');
@@ -101,6 +135,10 @@ function syncFunFields(snap: SystemCapabilitiesSnapshot | null) {
   const pt = snap?.capabilities.fun?.petTouch;
   if (pt) {
     handTracking.setEnabled(Boolean(pt.enabled));
+  }
+  const vw = snap?.capabilities.fun?.videoWatch;
+  if (vw?.thresholds?.length) {
+    videoWatchThresholdsInput.value = formatThresholdList(vw.thresholds);
   }
 }
 
@@ -262,14 +300,186 @@ async function refreshPetStatus() {
 
 async function refreshMobileCompanionStatus() {
   if (!supported || isDesktop) return;
-  const [ovPerm, wid, pip] = await Promise.all([
+  const [ovPerm, wid, pip, vw, mScreen, bl] = await Promise.all([
     getOverlayPermission().catch(() => null),
     getWidgetStatus().catch(() => null),
     getPipStatus().catch(() => null),
+    getVideoWatchStatus().catch(() => null),
+    getMobileScreenStatus().catch(() => null),
+    sensitiveBlacklist.value ? Promise.resolve(sensitiveBlacklist.value) : getSensitiveBlacklist().catch(() => null),
   ]);
   overlayPerm.value = ovPerm;
   widgetStatus.value = wid;
   pipStatus.value = pip;
+  videoWatchStatus.value = vw;
+  if (vw?.thresholds?.length) {
+    videoWatchThresholdsInput.value = formatThresholdList(vw.thresholds);
+  }
+  mobileScreenStatus.value = mScreen;
+  if (bl) sensitiveBlacklist.value = bl;
+}
+
+const videoWatchSupported = computed(() => {
+  if (isDesktop) return false;
+  if (videoWatchStatus.value) return Boolean(videoWatchStatus.value.supported);
+  return isAndroid;
+});
+
+const videoWatchEnabled = computed(() => {
+  if (snapshot.value?.capabilities.fun?.videoWatch !== undefined) {
+    return Boolean(snapshot.value.capabilities.fun.videoWatch.enabled);
+  }
+  return Boolean(videoWatchStatus.value?.enabled);
+});
+
+const videoWatchPermGranted = computed(() => videoWatchStatus.value?.permission === 'granted');
+
+const videoWatchActiveThresholds = computed<number[]>(() => {
+  const fromSnap = snapshot.value?.capabilities.fun?.videoWatch?.thresholds;
+  if (Array.isArray(fromSnap) && fromSnap.length > 0) return fromSnap;
+  const fromSt = videoWatchStatus.value?.thresholds;
+  if (Array.isArray(fromSt) && fromSt.length > 0) return fromSt;
+  return [5, 15, 30];
+});
+
+const videoWatchPerAppChips = computed(() => {
+  const perApp = videoWatchStatus.value?.todayPerApp;
+  if (!perApp) return [];
+  const nameByPkg = new Map(
+    (videoWatchStatus.value?.trackedApps ?? []).map((a) => [a.packageName.toLowerCase(), a.displayName]),
+  );
+  return Object.entries(perApp)
+    .filter(([, sec]) => Number(sec) > 0)
+    .sort((a, b) => Number(b[1]) - Number(a[1]))
+    .map(([pkg, sec]) => ({
+      pkg,
+      name: nameByPkg.get(pkg.toLowerCase()) || pkg,
+      duration: formatWatchDuration(Number(sec)),
+    }));
+});
+
+const mobileScreenSupported = computed(() => {
+  if (isDesktop) return false;
+  if (mobileScreenStatus.value) return Boolean(mobileScreenStatus.value.supported);
+  return Boolean(snapshot.value?.capabilities.screenCapture.supported);
+});
+
+const mobileScreenEnabled = computed(() =>
+  Boolean(snapshot.value?.capabilities.screenCapture.enabled),
+);
+
+const mobileScreenOutcome = computed(() =>
+  describeMobileLookOutcome(mobileScreenStatus.value?.lastResult),
+);
+
+const blacklistGroups = computed(() =>
+  groupSensitiveBlacklist(sensitiveBlacklist.value?.entries),
+);
+
+async function openMobileUsageStatsPermission() {
+  if (!supported) return;
+  try {
+    await openUsageStatsSettings();
+    toast('请在系统「使用情况访问权限」中找到 Amadeus 并开启，返回后自动生效', 'info', 4800);
+    await refreshMobileCompanionStatus();
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '无法打开使用情况访问权限设置', 'error');
+  }
+}
+
+async function applyVideoWatchThresholds(next: number[]) {
+  if (!supported || videoWatchSaving.value) return;
+  videoWatchSaving.value = true;
+  try {
+    snapshot.value = await updateSystemCapabilities({
+      fun: {
+        videoWatch: {
+          thresholds: next,
+        },
+      },
+    });
+    syncFunFields(snapshot.value);
+    await refreshMobileCompanionStatus();
+    toast(`刷视频提醒阈值已更新为 ${next.join(' / ')} 分钟`, 'success');
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '保存提醒阈值失败', 'error');
+    await load();
+  } finally {
+    videoWatchSaving.value = false;
+  }
+}
+
+async function saveCustomVideoWatchThresholds() {
+  const parsed = parseVideoWatchThresholds(videoWatchThresholdsInput.value);
+  if (!parsed) {
+    toast('请输入 1–240 之间的分钟数，用逗号分隔（例如 5, 15, 30）', 'error');
+    return;
+  }
+  await applyVideoWatchThresholds(parsed);
+}
+
+async function updateMobileScreenSessionMode(keepSession: boolean, sessionTtlSec: number) {
+  if (!supported || mobileScreenBusy.value) return;
+  mobileScreenBusy.value = true;
+  try {
+    mobileScreenStatus.value = await setMobileScreenSessionPrefs({ keepSession, sessionTtlSec });
+    toast(
+      keepSession
+        ? '已切到短时会话模式（3 分钟内重复点「看看这条」免重复确认）'
+        : '已切到单次用完即停模式（每次抓完 1 帧立即销毁投屏服务）',
+      'info',
+      3800,
+    );
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '更新看屏会话模式失败', 'error');
+  } finally {
+    mobileScreenBusy.value = false;
+  }
+}
+
+async function triggerMobileLookFromSettings() {
+  if (!supported || mobileScreenLooking.value) return;
+  if (!mobileScreenSupported.value) {
+    toast(mobileScreenStatus.value?.reason || '当前环境不支持 Android 按需截屏点评', 'info', 4000);
+    return;
+  }
+  if (!mobileScreenEnabled.value) {
+    toast('请先打开「允许「看看这条」单帧看屏」开关', 'info', 3600);
+    return;
+  }
+  mobileScreenLooking.value = true;
+  try {
+    const res: NsgoMobileLookLastResult = await triggerMobileLookOnce({ source: 'system' });
+    await refreshMobileCompanionStatus();
+    if (res.status === 'ok') {
+      toast(res.commentary ? `红莉栖：${res.commentary}` : '红莉栖已完成本条画面点评', 'success', 5000);
+    } else if (res.status === 'blocked_sensitive') {
+      toast(res.message || '这个页面不方便看哦', 'info', 4200);
+    } else if (res.status === 'cancelled') {
+      toast('已取消本次屏幕共享授权', 'info', 2800);
+    } else if (res.status === 'pending_foreground') {
+      toast(res.message || '已抓到画面，请前往对话页查看点评', 'info', 4200);
+    } else {
+      toast(res.message || '截屏点评未完成，请稍后重试', 'error', 4200);
+    }
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '触发「看看这条」失败', 'error', 4200);
+  } finally {
+    mobileScreenLooking.value = false;
+  }
+}
+
+async function stopActiveMobileProjection() {
+  if (!supported || mobileScreenBusy.value) return;
+  mobileScreenBusy.value = true;
+  try {
+    mobileScreenStatus.value = await stopMobileScreenSession();
+    toast('已结束投屏会话，状态栏录屏指示已关闭', 'success');
+  } catch (e) {
+    toast(e instanceof Error ? e.message : '停止投屏会话失败', 'error');
+  } finally {
+    mobileScreenBusy.value = false;
+  }
 }
 
 const MOBILE_OVERLAY_STYLE_PRESETS = [
@@ -701,6 +911,9 @@ async function openPermSettings(name: string) {
 let unmounted = false;
 let offCaps: (() => void) | null = null;
 let offOverlayEnd: (() => void) | null = null;
+let offVideoWatch: (() => void) | null = null;
+let offLookResult: (() => void) | null = null;
+let offProjEnded: (() => void) | null = null;
 // The shell pushes system.capabilities as a content-free invalidation signal
 // (the snapshot itself is re-fetched over HTTP); coalesce bursts.
 let reloadTimer: ReturnType<typeof setTimeout> | null = null;
@@ -718,6 +931,21 @@ onMounted(() => {
     void refreshPetStatus();
     void refreshMobileCompanionStatus();
   });
+  offVideoWatch = onVideoWatchUpdate((st) => {
+    if (!unmounted) videoWatchStatus.value = st;
+  });
+  offLookResult = onMobileLookResult((res) => {
+    if (unmounted) return;
+    if (mobileScreenStatus.value) {
+      mobileScreenStatus.value = { ...mobileScreenStatus.value, lastResult: res, busy: false };
+    }
+  });
+  offProjEnded = onMobileScreenSessionEnded(() => {
+    if (unmounted) return;
+    if (mobileScreenStatus.value) {
+      mobileScreenStatus.value = { ...mobileScreenStatus.value, sessionActive: false, sessionExpiresAt: '' };
+    }
+  });
   void load();
 });
 
@@ -729,6 +957,9 @@ onUnmounted(() => {
   }
   offCaps?.();
   offOverlayEnd?.();
+  offVideoWatch?.();
+  offLookResult?.();
+  offProjEnded?.();
 });
 </script>
 
@@ -1406,6 +1637,274 @@ onUnmounted(() => {
           </p>
         </AmCard>
 
+        <AmCard v-if="!isDesktop" class="card" data-testid="mobile-video-watch-card">
+          <div class="meta-row">
+            <h2 class="section__title" style="margin: 0">屏幕使用感知 · 刷视频提醒（L0）</h2>
+            <AmBadge
+              :tone="
+                !videoWatchSupported
+                  ? 'neutral'
+                  : !videoWatchEnabled
+                    ? 'neutral'
+                    : !videoWatchPermGranted
+                      ? 'amber'
+                      : videoWatchStatus?.running
+                        ? 'success'
+                        : 'gold'
+              "
+            >
+              {{
+                !videoWatchSupported
+                  ? '仅 Android'
+                  : !videoWatchEnabled
+                    ? '已关闭'
+                    : !videoWatchPermGranted
+                      ? '待授权'
+                      : videoWatchStatus?.running
+                        ? '监听中'
+                        : '已就绪'
+              }}
+            </AmBadge>
+          </div>
+          <p v-if="!videoWatchSupported" class="meta-sub">
+            屏幕使用感知（UsageStats）仅支持 Android（iOS 不开放跨应用前台时长统计）。
+          </p>
+          <template v-else>
+            <div
+              v-if="!videoWatchPermGranted"
+              class="pet-restricted"
+              role="status"
+              data-testid="mobile-usage-perm-guide"
+            >
+              <span class="pet-restricted__lead">需要「使用情况访问权限」：</span>
+              开关默认开启，但需你主动在系统设置授予「使用情况访问权限」后才会生效；仅识别抖音/快手/B 站/小红书/YouTube 等短视频包名与停留时长。
+              <div class="screen-capture-acts" style="margin-top: 8px">
+                <AmButton
+                  size="sm"
+                  variant="outline"
+                  data-testid="mobile-usage-perm-btn"
+                  @click="openMobileUsageStatsPermission"
+                >
+                  开启使用情况访问权限
+                </AmButton>
+              </div>
+            </div>
+            <AmListRow
+              bare
+              title="刷视频提醒"
+              desc="连续刷短视频达到阈值时通过悬浮窗吐槽（无悬浮窗时发通知 + 回主窗汇总）；关闭即销毁监听"
+            >
+              <AmSwitch
+                :model-value="videoWatchEnabled"
+                label="刷视频提醒开关"
+                :disabled="saving"
+                @update:model-value="toggle('fun.videoWatch.enabled', $event)"
+              />
+            </AmListRow>
+            <p class="meta-sub" style="margin-top: 2px" data-testid="mobile-video-watch-privacy">
+              隐私说明：{{ VIDEO_WATCH_PRIVACY_NOTE }}。
+            </p>
+            <AmListRow bare title="连续刷屏提醒阈值（分钟）" desc="跨短视频 App 离开超过 3 分钟自动重置本轮计数">
+              <div class="pet-seg" role="group" aria-label="刷视频提醒阈值预设">
+                <button
+                  v-for="preset in VIDEO_WATCH_THRESHOLD_PRESETS"
+                  :key="preset.label"
+                  type="button"
+                  class="pet-seg__btn num"
+                  :class="{ 'pet-seg__btn--active': thresholdsEqual(videoWatchActiveThresholds, preset.value) }"
+                  :disabled="videoWatchSaving"
+                  @click="applyVideoWatchThresholds([...preset.value])"
+                >
+                  {{ preset.label }}
+                </button>
+              </div>
+            </AmListRow>
+            <div class="bubble-cfg">
+              <label class="bubble-cfg__field">
+                <span>自定义阈值（1–240 分钟，逗号分隔）</span>
+                <input
+                  v-model="videoWatchThresholdsInput"
+                  type="text"
+                  class="bubble-cfg__input num"
+                  placeholder="5, 15, 30"
+                  aria-label="自定义刷视频提醒阈值"
+                  :disabled="videoWatchSaving"
+                  @keydown.enter="saveCustomVideoWatchThresholds"
+                />
+              </label>
+              <AmButton
+                size="sm"
+                variant="outline"
+                :disabled="videoWatchSaving"
+                @click="saveCustomVideoWatchThresholds"
+              >
+                保存
+              </AmButton>
+              <AmButton
+                size="sm"
+                variant="ghost"
+                @click="refreshMobileCompanionStatus"
+              >
+                刷新统计
+              </AmButton>
+            </div>
+            <div class="watch-stats" data-testid="mobile-video-watch-stats">
+              <div class="watch-stats__row">
+                <span class="meta-sub" style="margin: 0">当前前台应用</span>
+                <strong class="watch-stats__val num">
+                  {{
+                    videoWatchStatus?.currentAppName
+                      ? `${videoWatchStatus.currentAppName}${videoWatchStatus.isVideoApp ? ` · 连刷 ${formatWatchDuration(videoWatchStatus.continuousSeconds)}` : ''}`
+                      : '未检测到短视频应用'
+                  }}
+                </strong>
+              </div>
+              <div class="watch-stats__row">
+                <span class="meta-sub" style="margin: 0">今日刷视频累计</span>
+                <strong class="watch-stats__val num">
+                  {{ formatWatchDuration(videoWatchStatus?.todayVideoSeconds) }}
+                </strong>
+              </div>
+              <div v-if="videoWatchPerAppChips.length" class="watch-chips">
+                <span v-for="chip in videoWatchPerAppChips" :key="chip.pkg" class="watch-chip num">
+                  {{ chip.name }} · {{ chip.duration }}
+                </span>
+              </div>
+              <p v-if="videoWatchStatus?.lastAlertText" class="meta-sub" style="margin: 6px 0 0">
+                最近提醒：{{ videoWatchStatus.lastAlertText }}
+              </p>
+            </div>
+          </template>
+        </AmCard>
+
+        <AmCard v-if="!isDesktop" class="card" data-testid="mobile-screen-look-card">
+          <div class="meta-row">
+            <h2 class="section__title" style="margin: 0">看看这条 · 按需单帧看屏（L1）</h2>
+            <AmBadge
+              :tone="
+                !mobileScreenSupported
+                  ? 'neutral'
+                  : mobileScreenStatus?.sessionActive
+                    ? 'gold'
+                    : mobileScreenEnabled
+                      ? 'success'
+                      : 'neutral'
+              "
+            >
+              {{
+                !mobileScreenSupported
+                  ? '仅 Android'
+                  : mobileScreenStatus?.sessionActive
+                    ? '投屏会话中'
+                    : mobileScreenEnabled
+                      ? '已就绪'
+                      : '未开启'
+              }}
+            </AmBadge>
+          </div>
+          <p v-if="!mobileScreenSupported" class="meta-sub">
+            按需跨应用单帧截屏（MediaProjection）仅支持 Android 原生宿主安装包（iOS 系统禁止跨应用截屏）。
+          </p>
+          <template v-else>
+            <AmListRow
+              bare
+              title="允许「看看这条」单帧看屏"
+              desc="开启后可在悬浮窗点「看看」或在下方触发：授权系统投屏抓 1 帧，由红莉栖气泡/语音吐槽"
+            >
+              <AmSwitch
+                :model-value="mobileScreenEnabled"
+                label="允许看看这条单帧看屏"
+                :disabled="saving || !snapshot.capabilities.screenCapture.supported"
+                @update:model-value="toggle('screenCapture.enabled', $event)"
+              />
+            </AmListRow>
+            <p class="meta-sub" style="margin-top: 2px" data-testid="mobile-screen-look-privacy">
+              隐私边界：{{ MOBILE_SCREEN_LOOK_PRIVACY_NOTE }}。
+            </p>
+            <AmListRow
+              bare
+              title="投屏会话释放策略"
+              desc="Android 14+ 每次新建投屏需系统确认；默认抓完 1 帧立即销毁服务，状态栏录屏图标随即消失"
+            >
+              <div class="pet-seg" role="group" aria-label="投屏会话策略">
+                <button
+                  v-for="preset in MOBILE_LOOK_SESSION_PRESETS"
+                  :key="preset.label"
+                  type="button"
+                  class="pet-seg__btn"
+                  :class="{ 'pet-seg__btn--active': Boolean(mobileScreenStatus?.keepSession) === preset.keepSession }"
+                  :disabled="mobileScreenBusy"
+                  @click="updateMobileScreenSessionMode(preset.keepSession, preset.ttlSec)"
+                >
+                  {{ preset.label }}
+                </button>
+              </div>
+            </AmListRow>
+            <div class="screen-capture-acts" style="margin-top: 8px">
+              <AmButton
+                size="sm"
+                variant="outline"
+                data-testid="mobile-screen-look-btn"
+                :disabled="!mobileScreenEnabled || mobileScreenLooking"
+                @click="triggerMobileLookFromSettings"
+              >
+                {{ mobileScreenLooking ? '正在查看画面…' : '看看这条' }}
+              </AmButton>
+              <AmButton
+                v-if="mobileScreenStatus?.sessionActive"
+                size="sm"
+                variant="ghost"
+                data-testid="mobile-screen-stop-btn"
+                :disabled="mobileScreenBusy"
+                @click="stopActiveMobileProjection"
+              >
+                结束投屏会话
+              </AmButton>
+              <AmButton
+                size="sm"
+                variant="ghost"
+                data-testid="mobile-blacklist-toggle"
+                @click="blacklistOpen = !blacklistOpen"
+              >
+                {{ blacklistOpen ? '收起隐私黑名单' : `查看隐私黑名单（${sensitiveBlacklist?.total ?? 0} 项）` }}
+              </AmButton>
+            </div>
+            <div
+              class="look-result-box"
+              :class="`look-result-box--${mobileScreenOutcome.tone}`"
+              data-testid="mobile-screen-last-result"
+            >
+              <div class="meta-row" style="margin-bottom: 4px">
+                <span class="meta__label" style="font-size: 12px">最近一次看屏结果</span>
+                <AmBadge :tone="mobileScreenOutcome.tone">{{ mobileScreenOutcome.label }}</AmBadge>
+              </div>
+              <p class="meta-sub" style="margin: 0">{{ mobileScreenOutcome.detail }}</p>
+              <p
+                v-if="mobileScreenStatus?.lastResult?.capturedAt"
+                class="meta-sub num"
+                style="margin: 4px 0 0"
+              >
+                {{ mobileScreenStatus.lastResult.appName ? `${mobileScreenStatus.lastResult.appName} · ` : '' }}
+                {{ mobileScreenStatus.lastResult.capturedAt }}
+                {{ mobileScreenStatus.lastResult.ttsPlayed ? ' · 已播语音' : '' }}
+              </p>
+            </div>
+            <div v-if="blacklistOpen" class="blacklist-panel" data-testid="mobile-blacklist-panel">
+              <p class="meta-sub" style="margin-bottom: 6px">
+                以下敏感应用为硬编码强制屏蔽（命中时拒绝截屏并提示「{{ sensitiveBlacklist?.message || '这个页面不方便看哦' }}」）：
+              </p>
+              <div v-for="group in blacklistGroups" :key="group.category" class="blacklist-group">
+                <div class="blacklist-group__title">{{ group.title }}</div>
+                <div class="watch-chips">
+                  <span v-for="item in group.entries" :key="item.packageName" class="watch-chip">
+                    {{ item.label }}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </template>
+        </AmCard>
+
         <AmCard v-if="!isDesktop" class="card" data-testid="mobile-companion-card">
           <h2 class="section__title">移动端互动与陪伴</h2>
           <p class="meta-sub" style="margin-bottom: 8px">
@@ -1610,5 +2109,69 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   margin-top: 6px;
+}
+.watch-stats {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-badge);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.watch-stats__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.watch-stats__val {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-hi);
+}
+.watch-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.watch-chip {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--bg);
+  font-size: 11px;
+  color: var(--text-2);
+}
+.look-result-box {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-badge);
+  background: var(--surface);
+}
+.look-result-box--amber {
+  border-color: rgba(255, 196, 18, 0.36);
+}
+.look-result-box--danger {
+  border-color: rgba(255, 92, 114, 0.38);
+}
+.blacklist-panel {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-badge);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.blacklist-group__title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 4px;
 }
 </style>
