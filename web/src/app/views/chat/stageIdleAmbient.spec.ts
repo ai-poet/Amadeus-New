@@ -1,0 +1,697 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Emotion } from '@/app/services/websocket/types';
+import {
+  createGazeController,
+  type ClipEndReason,
+  type GazeDirection,
+  type PlayClipOptions,
+} from '@/app/stage';
+import {
+  computeIdleClipWeights,
+  createStageIdleAmbientController,
+  IDLE_AMBIENT_MIN_IDLE_MS,
+  IDLE_CLIP_ENTER_FADE_MS,
+  IDLE_CLIP_EXIT_FADE_MS,
+  IDLE_GAZE_POINTER_IDLE_MS,
+  IDLE_YAWN_COOLDOWN_LATE_MS,
+  resolveAmbientCompatibility,
+  resolveIdleTimeSlot,
+  type StageIdleAmbientEngine,
+} from './stageIdleAmbient';
+
+function createMockEngine(opts?: {
+  clips?: string[];
+  expression?: string;
+  pose?: string | null;
+  hasGaze?: boolean;
+}) {
+  const clipSet = new Set(
+    opts?.clips ?? ['idle_glance', 'idle_hum', 'idle_fidget', 'idle_sigh', 'yawn_tired', 'stretch'],
+  );
+  let activeClip: string | null = null;
+  let activeOnComplete: ((reason: ClipEndReason) => void) | undefined;
+  const cooldownUntil = new Map<string, number>();
+
+  const playedClips: Array<{ id: string; opts?: PlayClipOptions }> = [];
+  const gazeCalls: Array<GazeDirection | null> = [];
+  const stopClip = vi.fn(() => {
+    if (!activeClip) return;
+    const cb = activeOnComplete;
+    activeClip = null;
+    activeOnComplete = undefined;
+    cb?.('stopped');
+  });
+
+  const playClip = vi.fn(async (id: string, playOpts?: PlayClipOptions) => {
+    if (!clipSet.has(id)) return false;
+    playedClips.push({ id, opts: playOpts });
+    activeClip = id;
+    activeOnComplete = playOpts?.onComplete;
+    return true;
+  });
+
+  const setGaze = vi.fn(async (dir: GazeDirection | null) => {
+    gazeCalls.push(dir);
+    return true;
+  });
+
+  const state = {
+    expression: opts?.expression ?? 'normal',
+    pose: opts?.pose !== undefined ? opts.pose : ('pose-folded-arms' as string | null),
+    hasGaze: opts?.hasGaze ?? true,
+  };
+
+  const engine: StageIdleAmbientEngine & {
+    finishActiveClip: (reason?: ClipEndReason) => void;
+    setCooldown: (id: string, untilMs: number) => void;
+    setExternalClip: (id: string | null) => void;
+    playedClips: typeof playedClips;
+    gazeCalls: typeof gazeCalls;
+    stopClip: typeof stopClip;
+    playClip: typeof playClip;
+    setGaze: typeof setGaze;
+    state: typeof state;
+  } = {
+    get currentExpression() {
+      return state.expression;
+    },
+    get currentPose() {
+      return state.pose;
+    },
+    get currentClip() {
+      return activeClip;
+    },
+    hasClip: (id: string) => clipSet.has(id),
+    getClips: () => Object.fromEntries([...clipSet].map((id) => [id, {}])),
+    isPlayingClip: () => activeClip !== null,
+    isClipOnCooldown: (id: string, nowMs = Date.now()) => (cooldownUntil.get(id) ?? 0) > nowMs,
+    hasGaze: () => state.hasGaze,
+    getGazeConfig: () =>
+      state.hasGaze
+        ? { left: 'gaze/left.webp', center: 'gaze/center.webp', right: 'gaze/right.webp', up: 'gaze/up.webp', down: 'gaze/down.webp' }
+        : null,
+    playClip,
+    stopClip,
+    setGaze,
+    finishActiveClip(reason: ClipEndReason = 'finished') {
+      if (!activeClip) return;
+      const cb = activeOnComplete;
+      activeClip = null;
+      activeOnComplete = undefined;
+      cb?.(reason);
+    },
+    setCooldown(id: string, untilMs: number) {
+      cooldownUntil.set(id, untilMs);
+    },
+    setExternalClip(id: string | null) {
+      activeClip = id;
+      activeOnComplete = undefined;
+    },
+    playedClips,
+    gazeCalls,
+    state,
+  };
+
+  return engine;
+}
+
+describe('stageIdleAmbient 闲时行为调度器', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 30, 14, 0, 0, 0));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('未满 45s 冷静期绝不触发微视线或闲时片段；满 45s 后进入 READY 并分别触发微视线与片段', async () => {
+    const engine = createMockEngine();
+    const gazeChanges: GazeDirection[] = [];
+    const gazeCtrl = createGazeController({
+      allowUp: true,
+      allowDown: true,
+      idleReturnMs: 0,
+      onChange: (dir) => {
+        gazeChanges.push(dir);
+        void engine.setGaze(dir);
+      },
+      onAmbientClear: () => {
+        void engine.setGaze(null);
+      },
+    });
+
+    const ctrl = createStageIdleAmbientController({
+      getEngine: () => engine,
+      getGazeController: () => gazeCtrl,
+      isEnabled: () => true,
+      isReducedMotion: () => false,
+      isVisible: () => true,
+      getPlace: () => 'lounge',
+      random: () => 0.1, // 低于 0.42 必命中
+      gazeMinIntervalMs: 10_000,
+      gazeMaxIntervalMs: 10_000,
+      gazeHoldMinMs: 1_500,
+      gazeHoldMaxMs: 1_500,
+      clipMinIntervalMs: 60_000,
+      clipMaxIntervalMs: 60_000,
+    });
+
+    ctrl.sync();
+    expect(ctrl.state).toBe('COOLING');
+
+    // 44.9s 内不触发任何微视线或片段
+    vi.advanceTimersByTime(IDLE_AMBIENT_MIN_IDLE_MS - 100);
+    expect(ctrl.state).toBe('COOLING');
+    expect(gazeChanges).toEqual([]);
+    expect(engine.playClip).not.toHaveBeenCalled();
+
+    // 满 45s 进入 READY
+    vi.advanceTimersByTime(100);
+    expect(ctrl.state).toBe('READY');
+
+    // 再过 10s 命中 Layer 1 微视线，停留 1.5s 后归回静态立绘（setGaze(null)）
+    vi.advanceTimersByTime(10_000);
+    expect(ctrl.state).toBe('PLAYING_GAZE');
+    expect(gazeChanges).toHaveLength(1);
+
+    vi.advanceTimersByTime(1_500);
+    expect(ctrl.state).toBe('READY');
+    expect(engine.gazeCalls.at(-1)).toBeNull();
+
+    // 从进入 READY 满 60s（已过 11.5s，再推 48.5s）命中 Layer 3 AI 片段
+    vi.advanceTimersByTime(48_500);
+    await Promise.resolve();
+    expect(ctrl.state).toBe('PLAYING_CLIP');
+    expect(engine.playClip).toHaveBeenCalledTimes(1);
+    expect(engine.playedClips[0].opts).toMatchObject({
+      interruptOnSpeech: true,
+      enterFadeMs: IDLE_CLIP_ENTER_FADE_MS,
+      exitFadeMs: IDLE_CLIP_EXIT_FADE_MS,
+    });
+
+    // 播完后记录 lastClipId 并退回 COOLING
+    engine.finishActiveClip('finished');
+    expect(ctrl.lastClipId).toBe(engine.playedClips[0].id);
+    expect(ctrl.state).toBe('COOLING');
+
+    ctrl.dispose();
+    gazeCtrl.dispose();
+  });
+
+  it('全量抑制矩阵逐一阻断触发（含开关/减动效/不可见/专注/通话/来电/看屏/说录想/唱歌/独处/瞬时字幕/浮层/已有播片）', async () => {
+    const flags = {
+      enabled: true,
+      reducedMotion: false,
+      visible: true,
+      focusing: false,
+      realtimeCall: false,
+      callNotice: false,
+      screenWatching: false,
+      speaking: false,
+      recording: false,
+      awaitingReply: false,
+      emotion: 'neutral' as Emotion,
+      loner: false,
+      transientSubtitle: false,
+      overlayOpen: false,
+      externalClip: false,
+    };
+
+    const cases: Array<[string, () => void, () => void]> = [
+      ['idleAmbient=false', () => { flags.enabled = false; }, () => { flags.enabled = true; }],
+      ['reducedMotion=true', () => { flags.reducedMotion = true; }, () => { flags.reducedMotion = false; }],
+      ['visible=false', () => { flags.visible = false; }, () => { flags.visible = true; }],
+      ['focusing', () => { flags.focusing = true; }, () => { flags.focusing = false; }],
+      ['realtimeCall', () => { flags.realtimeCall = true; }, () => { flags.realtimeCall = false; }],
+      ['callNotice', () => { flags.callNotice = true; }, () => { flags.callNotice = false; }],
+      ['screenWatching', () => { flags.screenWatching = true; }, () => { flags.screenWatching = false; }],
+      ['speaking', () => { flags.speaking = true; }, () => { flags.speaking = false; }],
+      ['recording', () => { flags.recording = true; }, () => { flags.recording = false; }],
+      ['awaitingReply', () => { flags.awaitingReply = true; }, () => { flags.awaitingReply = false; }],
+      ['singing', () => { flags.emotion = 'sing'; }, () => { flags.emotion = 'neutral'; }],
+      ['loner', () => { flags.loner = true; }, () => { flags.loner = false; }],
+      ['transientSubtitle', () => { flags.transientSubtitle = true; }, () => { flags.transientSubtitle = false; }],
+      ['overlayOpen', () => { flags.overlayOpen = true; }, () => { flags.overlayOpen = false; }],
+      ['isPlayingClip=true', () => { flags.externalClip = true; }, () => { flags.externalClip = false; }],
+    ];
+
+    for (const [label, enableBlock, disableBlock] of cases) {
+      const engine = createMockEngine();
+      const ctrl = createStageIdleAmbientController({
+        getEngine: () => {
+          if (flags.externalClip) engine.setExternalClip('pet_react');
+          else engine.setExternalClip(null);
+          return engine;
+        },
+        isEnabled: () => flags.enabled,
+        isReducedMotion: () => flags.reducedMotion,
+        isVisible: () => flags.visible,
+        isFocusing: () => flags.focusing,
+        isRealtimeCall: () => flags.realtimeCall,
+        hasCallNotice: () => flags.callNotice,
+        isScreenWatching: () => flags.screenWatching,
+        isSpeaking: () => flags.speaking,
+        isRecording: () => flags.recording,
+        isAwaitingReply: () => flags.awaitingReply,
+        getEmotion: () => flags.emotion,
+        isLoner: () => flags.loner,
+        hasTransientSubtitle: () => flags.transientSubtitle,
+        isOverlayOpen: () => flags.overlayOpen,
+        random: () => 0.1,
+        clipMinIntervalMs: 5_000,
+        clipMaxIntervalMs: 5_000,
+      });
+
+      enableBlock();
+      ctrl.sync();
+      vi.advanceTimersByTime(120_000);
+      await Promise.resolve();
+      expect(engine.playClip, `抑制条件 ${label} 应阻断播片`).not.toHaveBeenCalled();
+
+      disableBlock();
+      ctrl.dispose();
+    }
+  });
+
+  it('姿态/表情兼容矩阵：normal+pose-folded-arms 允许触发（回归修复原草稿陷阱）；pose-sit 跳过；happy/blush/annoyed 跳过；sad 仅播 idle_sigh', async () => {
+    expect(resolveAmbientCompatibility('normal', 'pose-folded-arms')).toBe('full');
+    expect(resolveAmbientCompatibility('normal', null)).toBe('full');
+    expect(resolveAmbientCompatibility('normal', 'pose-sit')).toBe('none');
+    expect(resolveAmbientCompatibility('normal', 'pose-sit-desk')).toBe('none');
+    expect(resolveAmbientCompatibility('happy', 'pose-clasped-hands')).toBe('none');
+    expect(resolveAmbientCompatibility('blush', 'pose-shy-clasp')).toBe('none');
+    expect(resolveAmbientCompatibility('annoyed', 'pose-folded-arms')).toBe('none');
+    expect(resolveAmbientCompatibility('sad', 'pose-low-clasp')).toBe('sigh-only');
+    expect(resolveAmbientCompatibility('disappointed', null)).toBe('sigh-only');
+
+    // 1. normal + pose-folded-arms 必须允许触发
+    const engPose = createMockEngine({ expression: 'normal', pose: 'pose-folded-arms' });
+    const c1 = createStageIdleAmbientController({
+      getEngine: () => engPose,
+      isEnabled: () => true,
+      isReducedMotion: () => false,
+      isVisible: () => true,
+      random: () => 0.05,
+      minIdleMs: 1_000,
+      clipMinIntervalMs: 2_000,
+      clipMaxIntervalMs: 2_000,
+    });
+    c1.sync();
+    vi.advanceTimersByTime(3_500);
+    await Promise.resolve();
+    expect(engPose.playClip).toHaveBeenCalledTimes(1);
+    c1.dispose();
+
+    // 2. pose-sit 必须跳过
+    const engSit = createMockEngine({ expression: 'normal', pose: 'pose-sit' });
+    const c2 = createStageIdleAmbientController({
+      getEngine: () => engSit,
+      isEnabled: () => true,
+      isReducedMotion: () => false,
+      isVisible: () => true,
+      random: () => 0.05,
+      minIdleMs: 1_000,
+      clipMinIntervalMs: 2_000,
+      clipMaxIntervalMs: 2_000,
+    });
+    c2.sync();
+    vi.advanceTimersByTime(10_000);
+    await Promise.resolve();
+    expect(engSit.playClip).not.toHaveBeenCalled();
+    c2.dispose();
+
+    // 3. happy / blush / annoyed 必须跳过
+    for (const expr of ['happy', 'blush', 'annoyed']) {
+      const engStrong = createMockEngine({ expression: expr, pose: null });
+      const c = createStageIdleAmbientController({
+        getEngine: () => engStrong,
+        isEnabled: () => true,
+        isReducedMotion: () => false,
+        isVisible: () => true,
+        random: () => 0.05,
+        minIdleMs: 1_000,
+        clipMinIntervalMs: 2_000,
+        clipMaxIntervalMs: 2_000,
+      });
+      c.sync();
+      vi.advanceTimersByTime(6_000);
+      await Promise.resolve();
+      expect(engStrong.playClip, `expression=${expr} 应跳过`).not.toHaveBeenCalled();
+      c.dispose();
+    }
+
+    // 4. sad 仅允许播 idle_sigh
+    const engSad = createMockEngine({ expression: 'sad', pose: 'pose-low-clasp' });
+    const cSad = createStageIdleAmbientController({
+      getEngine: () => engSad,
+      isEnabled: () => true,
+      isReducedMotion: () => false,
+      isVisible: () => true,
+      random: () => 0.05,
+      minIdleMs: 1_000,
+      clipMinIntervalMs: 2_000,
+      clipMaxIntervalMs: 2_000,
+    });
+    cSad.sync();
+    vi.advanceTimersByTime(3_500);
+    await Promise.resolve();
+    expect(engSad.playedClips.map((p) => p.id)).toEqual(['idle_sigh']);
+    cSad.dispose();
+  });
+
+  it('防连播校验：连续 20 次触发绝不出现相邻同 id', async () => {
+    const engine = createMockEngine({
+      clips: ['idle_glance', 'idle_hum', 'idle_fidget', 'idle_sigh'],
+    });
+    let step = 0;
+    const seq = [0.05, 0.12, 0.08, 0.25, 0.02, 0.35, 0.19, 0.01];
+    const ctrl = createStageIdleAmbientController({
+      getEngine: () => engine,
+      isEnabled: () => true,
+      isReducedMotion: () => false,
+      isVisible: () => true,
+      getPlace: () => 'lounge',
+      random: () => seq[step++ % seq.length],
+      minIdleMs: 1_000,
+      clipMinIntervalMs: 2_000,
+      clipMaxIntervalMs: 2_000,
+    });
+
+    ctrl.sync();
+    for (let i = 0; i < 20; i++) {
+      vi.advanceTimersByTime(3_500);
+      await Promise.resolve();
+      engine.finishActiveClip('finished');
+    }
+
+    const ids = engine.playedClips.map((p) => p.id);
+    expect(ids.length).toBe(20);
+    for (let i = 1; i < ids.length; i++) {
+      expect(ids[i], `第 ${i} 次与前一次连播了 ${ids[i]}`).not.toBe(ids[i - 1]);
+    }
+    ctrl.dispose();
+  });
+
+  it('场景与时段权重：lounge 偏 glance/hum，desk 偏 fidget，深夜禁 idle_hum 且 yawn_tired 遵守 30min 冷却', async () => {
+    expect(resolveIdleTimeSlot(new Date(2026, 11, 30, 8, 0).getTime())).toBe('morning');
+    expect(resolveIdleTimeSlot(new Date(2026, 11, 30, 14, 0).getTime())).toBe('day');
+    expect(resolveIdleTimeSlot(new Date(2026, 11, 30, 20, 0).getTime())).toBe('evening');
+    expect(resolveIdleTimeSlot(new Date(2026, 11, 30, 23, 30).getTime())).toBe('late');
+    expect(resolveIdleTimeSlot(new Date(2026, 11, 31, 1, 15).getTime())).toBe('late');
+    expect(resolveIdleTimeSlot(new Date(2026, 11, 31, 3, 0).getTime())).toBe('dawn');
+
+    const loungeDay = computeIdleClipWeights({
+      slot: 'day',
+      place: 'lounge',
+      silenceMs: 5 * 60 * 1000,
+      compat: 'full',
+    });
+    expect(loungeDay.idle_glance).toBeGreaterThan(loungeDay.idle_fidget);
+    expect(loungeDay.idle_hum).toBeGreaterThan(loungeDay.idle_fidget);
+
+    const deskDay = computeIdleClipWeights({
+      slot: 'day',
+      place: 'desk',
+      silenceMs: 5 * 60 * 1000,
+      compat: 'full',
+    });
+    expect(deskDay.idle_fidget).toBeGreaterThan(deskDay.idle_glance);
+
+    const lateWeights = computeIdleClipWeights({
+      slot: 'late',
+      place: 'lounge',
+      silenceMs: 5 * 60 * 1000,
+      compat: 'full',
+    });
+    expect(lateWeights.idle_hum).toBe(0);
+    expect(lateWeights.yawn_tired).toBe(35);
+
+    // 深夜 23:30 仅放 yawn_tired 与 idle_hum（idle_hum 权重 0）验证 yawn_tired 30min 冷却
+    vi.setSystemTime(new Date(2026, 11, 30, 23, 30, 0, 0));
+    const engLate = createMockEngine({ clips: ['idle_hum', 'yawn_tired'] });
+    const ctrlLate = createStageIdleAmbientController({
+      getEngine: () => engLate,
+      isEnabled: () => true,
+      isReducedMotion: () => false,
+      isVisible: () => true,
+      random: () => 0.1, // < 0.25 命中
+      minIdleMs: 4 * 60 * 1000, // 超过 3min 沉默阈值
+      clipMinIntervalMs: 5_000,
+      clipMaxIntervalMs: 5_000,
+    });
+    ctrlLate.sync();
+    vi.advanceTimersByTime(4 * 60 * 1000 + 5_000);
+    await Promise.resolve();
+    expect(engLate.playedClips.map((p) => p.id)).toEqual(['yawn_tired']);
+    engLate.finishActiveClip('finished');
+
+    // 10 分钟内仍在 30min 冷却且不能连播 → 不再触发
+    vi.advanceTimersByTime(10 * 60 * 1000);
+    await Promise.resolve();
+    expect(engLate.playedClips).toHaveLength(1);
+
+    // 即使只放 yawn_tired 与 idle_sigh，超过 30min 且中间隔了一条 idle_sigh 后可以再次播 yawn_tired
+    const engLate2 = createMockEngine({ clips: ['idle_sigh', 'yawn_tired'] });
+    let rIdx = 0;
+    const rolls = [0.05, 0.9, 0.05, 0.01, 0.05, 0.9]; // 第一次选 yawn_tired，第二次选 idle_sigh，第三次选 yawn_tired
+    const ctrlLate2 = createStageIdleAmbientController({
+      getEngine: () => engLate2,
+      isEnabled: () => true,
+      isReducedMotion: () => false,
+      isVisible: () => true,
+      random: () => rolls[rIdx++ % rolls.length],
+      minIdleMs: 4 * 60 * 1000,
+      gazeMinIntervalMs: 10_000,
+      gazeMaxIntervalMs: 10_000,
+      gazeHoldMinMs: 1_500,
+      gazeHoldMaxMs: 1_500,
+      clipMinIntervalMs: 10_000,
+      clipMaxIntervalMs: 10_000,
+    });
+    ctrlLate2.sync();
+    vi.advanceTimersByTime(4 * 60 * 1000 + 10_000);
+    await Promise.resolve();
+    expect(engLate2.playedClips.at(-1)?.id).toBe('yawn_tired');
+    engLate2.finishActiveClip('finished');
+
+    // 过了 4min + 10s 播了 idle_sigh
+    vi.advanceTimersByTime(4 * 60 * 1000 + 10_000);
+    await Promise.resolve();
+    expect(engLate2.playedClips.at(-1)?.id).toBe('idle_sigh');
+    engLate2.finishActiveClip('finished');
+
+    // 推过 30min 冷却窗，再次允许播 yawn_tired
+    vi.advanceTimersByTime(IDLE_YAWN_COOLDOWN_LATE_MS);
+    await Promise.resolve();
+    expect(engLate2.playedClips.at(-1)?.id).toBe('yawn_tired');
+
+    ctrlLate.dispose();
+    ctrlLate2.dispose();
+  });
+
+  it('交互打断与重置：PLAYING_CLIP 中收到 recordInteraction(interrupt:true) 立即 stopClip 并重计 45s', async () => {
+    const engine = createMockEngine();
+    const ctrl = createStageIdleAmbientController({
+      getEngine: () => engine,
+      isEnabled: () => true,
+      isReducedMotion: () => false,
+      isVisible: () => true,
+      random: () => 0.05,
+      clipMinIntervalMs: 5_000,
+      clipMaxIntervalMs: 5_000,
+    });
+
+    ctrl.sync();
+    vi.advanceTimersByTime(IDLE_AMBIENT_MIN_IDLE_MS + 5_000);
+    await Promise.resolve();
+    expect(ctrl.state).toBe('PLAYING_CLIP');
+
+    ctrl.recordInteraction({ interrupt: true });
+    expect(engine.stopClip).toHaveBeenCalledTimes(1);
+    expect(ctrl.state).toBe('COOLING');
+
+    // 44s 内不重新进入 READY
+    vi.advanceTimersByTime(IDLE_AMBIENT_MIN_IDLE_MS - 1_000);
+    expect(ctrl.state).toBe('COOLING');
+    vi.advanceTimersByTime(1_000);
+    expect(ctrl.state).toBe('READY');
+
+    ctrl.dispose();
+  });
+
+  it('窗口切后台（visibilitychange / appstate）立即打断并暂停；回前台先走 45s 冷静期不立刻喷片', async () => {
+    let visibilityState: 'visible' | 'hidden' = 'visible';
+    const docListeners = new Map<string, Set<() => void>>();
+    vi.stubGlobal('document', {
+      get visibilityState() {
+        return visibilityState;
+      },
+      addEventListener(type: string, fn: () => void) {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type)!.add(fn);
+      },
+      removeEventListener(type: string, fn: () => void) {
+        docListeners.get(type)?.delete(fn);
+      },
+    });
+    const winListeners = new Map<string, Set<(e: Event) => void>>();
+    vi.stubGlobal('window', {
+      addEventListener(type: string, fn: (e: Event) => void) {
+        if (!winListeners.has(type)) winListeners.set(type, new Set());
+        winListeners.get(type)!.add(fn);
+      },
+      removeEventListener(type: string, fn: (e: Event) => void) {
+        winListeners.get(type)?.delete(fn);
+      },
+    });
+
+    const engine = createMockEngine();
+    const ctrl = createStageIdleAmbientController({
+      getEngine: () => engine,
+      isEnabled: () => true,
+      isReducedMotion: () => false,
+      random: () => 0.05,
+      clipMinIntervalMs: 5_000,
+      clipMaxIntervalMs: 5_000,
+    });
+
+    ctrl.attach();
+    vi.advanceTimersByTime(IDLE_AMBIENT_MIN_IDLE_MS + 5_000);
+    await Promise.resolve();
+    expect(ctrl.state).toBe('PLAYING_CLIP');
+
+    // 切后台隐藏 → 立刻停片并 SUSPENDED
+    visibilityState = 'hidden';
+    docListeners.get('visibilitychange')?.forEach((fn) => fn());
+    expect(engine.stopClip).toHaveBeenCalledTimes(1);
+    expect(ctrl.state).toBe('SUSPENDED');
+
+    // 隐藏期间推进很久也不会触发播片
+    engine.playClip.mockClear();
+    vi.advanceTimersByTime(300_000);
+    expect(engine.playClip).not.toHaveBeenCalled();
+
+    // 切回前台 → 先走 45s 冷静期，不立刻播片
+    visibilityState = 'visible';
+    docListeners.get('visibilitychange')?.forEach((fn) => fn());
+    expect(ctrl.state).toBe('COOLING');
+    vi.advanceTimersByTime(10_000);
+    expect(engine.playClip).not.toHaveBeenCalled();
+
+    // 满 45s + 5s 后恢复正常抽检
+    vi.advanceTimersByTime(IDLE_AMBIENT_MIN_IDLE_MS);
+    await Promise.resolve();
+    expect(engine.playClip).toHaveBeenCalledTimes(1);
+
+    ctrl.dispose();
+  });
+
+  it('微视线与指针优先权：自主 gaze 中 pointermove 立即交权，6s 内不再抢夺；对话微视线联动正常', () => {
+    const engine = createMockEngine();
+    const gazeEvents: GazeDirection[] = [];
+    const gazeCtrl = createGazeController({
+      throttleMs: 0,
+      hysteresisMs: 0,
+      idleReturnMs: 0,
+      allowUp: true,
+      allowDown: true,
+      onChange: (dir) => {
+        gazeEvents.push(dir);
+        void engine.setGaze(dir);
+      },
+      onAmbientClear: () => {
+        void engine.setGaze(null);
+      },
+    });
+
+    const ctrl = createStageIdleAmbientController({
+      getEngine: () => engine,
+      getGazeController: () => gazeCtrl,
+      isEnabled: () => true,
+      isReducedMotion: () => false,
+      isVisible: () => true,
+      getPlace: () => 'desk',
+      random: () => 0.1,
+      minIdleMs: 1_000,
+      gazeMinIntervalMs: 2_000,
+      gazeMaxIntervalMs: 2_000,
+      gazeHoldMinMs: 2_000,
+      gazeHoldMaxMs: 2_000,
+      gazePointerIdleMs: IDLE_GAZE_POINTER_IDLE_MS,
+      clipMinIntervalMs: 600_000,
+      clipMaxIntervalMs: 600_000,
+    });
+
+    ctrl.sync();
+    vi.advanceTimersByTime(3_000);
+    expect(ctrl.state).toBe('PLAYING_GAZE');
+    expect(gazeCtrl.ambientActive).toBe(true);
+
+    // 指针移动：立刻交还控制权给鼠标，退出 PLAYING_GAZE
+    gazeCtrl.onPointerMove(0.1, 0.5);
+    ctrl.onPointerMove();
+    expect(gazeCtrl.ambientActive).toBe(false);
+    expect(gazeCtrl.direction).toBe('left');
+    expect(ctrl.state).toBe('READY');
+
+    // 6s 内即使微视线定时器再触发，也不会覆盖鼠标方向
+    vi.advanceTimersByTime(4_000);
+    expect(gazeCtrl.ambientActive).toBe(false);
+    expect(gazeCtrl.direction).toBe('left');
+
+    // 超过 6s 指针静默后（t=9000 触发，停留至 t=11000），微视线可再次接管
+    vi.advanceTimersByTime(3_000);
+    expect(ctrl.state).toBe('PLAYING_GAZE');
+    expect(gazeCtrl.ambientActive).toBe(true);
+    // 停留结束自动回中
+    vi.advanceTimersByTime(1_500);
+    expect(ctrl.state).toBe('READY');
+    expect(gazeCtrl.ambientActive).toBe(false);
+
+    // 对话联动：打字看下 → 1.5s 回中；思考看上 → 说话立即回中
+    ctrl.recordInteraction({ interrupt: false });
+    expect(ctrl.nudgeDialogueGaze('typing')).toBe(true);
+    expect(gazeCtrl.direction).toBe('down');
+    vi.advanceTimersByTime(1_600);
+    expect(gazeCtrl.ambientActive).toBe(false);
+
+    expect(ctrl.nudgeDialogueGaze('thinking')).toBe(true);
+    expect(gazeCtrl.direction).toBe('up');
+    expect(ctrl.nudgeDialogueGaze('speaking')).toBe(true);
+    expect(gazeCtrl.ambientActive).toBe(false);
+    expect(engine.gazeCalls.at(-1)).toBeNull();
+
+    ctrl.dispose();
+    gazeCtrl.dispose();
+  });
+
+  it('dispose 清理全部定时器且后续推进时钟零回调、零抛错；manifest 缺全部 idle_*（圣诞皮肤）时自动静默跳过', async () => {
+    const emptyEngine = createMockEngine({ clips: [], hasGaze: false });
+    const ctrl = createStageIdleAmbientController({
+      getEngine: () => emptyEngine,
+      isEnabled: () => true,
+      isReducedMotion: () => false,
+      isVisible: () => true,
+      random: () => 0.01,
+      minIdleMs: 1_000,
+      gazeMinIntervalMs: 1_000,
+      gazeMaxIntervalMs: 1_000,
+      clipMinIntervalMs: 2_000,
+      clipMaxIntervalMs: 2_000,
+    });
+
+    ctrl.sync();
+    vi.advanceTimersByTime(20_000);
+    await Promise.resolve();
+    expect(emptyEngine.playClip).not.toHaveBeenCalled();
+    expect(emptyEngine.setGaze).not.toHaveBeenCalled();
+
+    // dispose 后再推进 10 分钟零调用零异常
+    ctrl.dispose();
+    expect(ctrl.state).toBe('SUSPENDED');
+    expect(() => vi.advanceTimersByTime(600_000)).not.toThrow();
+    expect(emptyEngine.playClip).not.toHaveBeenCalled();
+  });
+});

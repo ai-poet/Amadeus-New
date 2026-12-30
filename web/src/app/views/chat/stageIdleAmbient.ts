@@ -1,0 +1,972 @@
+import type { Emotion } from '@/app/services/websocket/types';
+import {
+  isSingingEmotion,
+  prefersReducedMotion,
+  type ClipEndReason,
+  type GazeConfig,
+  type GazeController,
+  type GazeDirection,
+  type PlayClipOptions,
+  type ScenePlace,
+} from '@/app/stage';
+import { stageBus } from '@/app/stage/bus';
+
+/** 交互后进入 READY 态所需的最短静默冷静期（45s） */
+export const IDLE_AMBIENT_MIN_IDLE_MS = 45_000;
+
+/** Layer 1：微视线漫游周期与停留时长（ms） */
+export const IDLE_GAZE_MIN_INTERVAL_MS = 10_000;
+export const IDLE_GAZE_MAX_INTERVAL_MS = 22_000;
+export const IDLE_GAZE_HOLD_MIN_MS = 1_200;
+export const IDLE_GAZE_HOLD_MAX_MS = 2_200;
+/** 鼠标/指尖最近移动过该时长内不主动抢夺视线 */
+export const IDLE_GAZE_POINTER_IDLE_MS = 6_000;
+
+/** 对话微视线联动参数 */
+export const DIALOGUE_TYPING_GAZE_HOLD_MS = 1_500;
+export const DIALOGUE_TYPING_GAZE_COOLDOWN_MS = 4_000;
+export const DIALOGUE_THINKING_GAZE_HOLD_MS = 1_200;
+
+/** Layer 3：AI 闲时片段抽检周期（55–135s） */
+export const IDLE_CLIP_MIN_INTERVAL_MS = 55_000;
+export const IDLE_CLIP_MAX_INTERVAL_MS = 135_000;
+
+/** 沉默余韵与久坐阈值 */
+export const IDLE_SILENCE_WARM_MS = 3 * 60 * 1000;
+export const IDLE_SILENCE_LONG_MS = 15 * 60 * 1000;
+
+/** 控制器级冷却（避免深夜打哈欠与白天伸懒腰滥用） */
+export const IDLE_YAWN_COOLDOWN_LATE_MS = 30 * 60 * 1000;
+export const IDLE_YAWN_COOLDOWN_DAWN_MS = 45 * 60 * 1000;
+export const IDLE_STRETCH_COOLDOWN_MORNING_MS = 15 * 60 * 1000;
+export const IDLE_STRETCH_COOLDOWN_DAY_MS = 20 * 60 * 1000;
+
+/** 闲时片段默认淡入/淡出时长（柔和跨过站姿手臂差异） */
+export const IDLE_CLIP_ENTER_FADE_MS = 140;
+export const IDLE_CLIP_EXIT_FADE_MS = 180;
+
+export const IDLE_AMBIENT_CLIP_IDS = [
+  'idle_glance',
+  'idle_hum',
+  'idle_fidget',
+  'idle_sigh',
+  'yawn_tired',
+  'stretch',
+] as const;
+
+export type IdleAmbientClipId = (typeof IDLE_AMBIENT_CLIP_IDS)[number];
+
+export type IdleAmbientState =
+  | 'SUSPENDED'
+  | 'COOLING'
+  | 'BUSY'
+  | 'READY'
+  | 'PLAYING_GAZE'
+  | 'PLAYING_CLIP';
+
+export type IdleTimeSlot = 'morning' | 'day' | 'evening' | 'late' | 'dawn';
+
+export type AmbientCompatibility = 'full' | 'sigh-only' | 'none';
+
+export type DialogueGazeTrigger = 'typing' | 'thinking' | 'speaking';
+
+const BLACKLISTED_POSES: ReadonlySet<string> = new Set(['pose-sit', 'pose-sit-desk']);
+
+const FULL_AMBIENT_EXPRESSIONS: ReadonlySet<string> = new Set([
+  'normal',
+  'eyes_closed',
+  'sided_pleasant',
+  'side',
+  'indifferent',
+]);
+
+const SIGH_ONLY_EXPRESSIONS: ReadonlySet<string> = new Set([
+  'sad',
+  'disappointed',
+  'sided_worried',
+]);
+
+export interface StageIdleAmbientEngine {
+  readonly currentExpression?: string;
+  readonly currentPose?: string | null;
+  readonly currentClip?: string | null;
+  playClip?: (id: string, opts?: PlayClipOptions) => unknown;
+  stopClip?: () => void;
+  isPlayingClip?: () => boolean;
+  hasClip?: (id: string) => boolean;
+  getClips?: () => Record<string, unknown>;
+  isClipOnCooldown?: (id: string, nowMs?: number) => boolean;
+  hasGaze?: () => boolean;
+  getGazeConfig?: () => GazeConfig | null;
+  setGaze?: (dir: GazeDirection | null) => unknown;
+}
+
+export interface StageIdleAmbientOptions {
+  getEngine?: () => StageIdleAmbientEngine | null | undefined;
+  getGazeController?: () => GazeController | null | undefined;
+  isEnabled?: () => boolean;
+  isReducedMotion?: () => boolean;
+  isVisible?: () => boolean;
+  isFocusing?: () => boolean;
+  isRealtimeCall?: () => boolean;
+  hasCallNotice?: () => boolean;
+  isScreenWatching?: () => boolean;
+  isSpeaking?: () => boolean;
+  isRecording?: () => boolean;
+  isAwaitingReply?: () => boolean;
+  getEmotion?: () => Emotion | null | undefined;
+  isLoner?: () => boolean;
+  hasTransientSubtitle?: () => boolean;
+  isOverlayOpen?: () => boolean;
+  getPlace?: () => ScenePlace;
+  now?: () => number;
+  random?: () => number;
+  minIdleMs?: number;
+  gazeMinIntervalMs?: number;
+  gazeMaxIntervalMs?: number;
+  gazeHoldMinMs?: number;
+  gazeHoldMaxMs?: number;
+  gazePointerIdleMs?: number;
+  clipMinIntervalMs?: number;
+  clipMaxIntervalMs?: number;
+}
+
+export interface StageIdleAmbientController {
+  readonly state: IdleAmbientState;
+  readonly lastClipId: IdleAmbientClipId | null;
+  /** 同步全部外部抑制信号与状态机转移（供 Vue watch 与内部事件调用） */
+  sync(): void;
+  /** 记录显式用户交互；interrupt=true 时立即打断正在播的闲时片段并重计 45s 冷静期 */
+  recordInteraction(opts?: { interrupt?: boolean }): void;
+  /** 舞台 pointermove 通知：立刻把微视线交还给指针，但不打断正在播的闲时片段 */
+  onPointerMove(): void;
+  /** 对话微视线联动（打字轻看下 / 思考轻看上 / 说话立即回中） */
+  nudgeDialogueGaze(trigger: DialogueGazeTrigger): boolean;
+  /** 挂载 visibilitychange / amadeus:appstate 监听并启动调度器 */
+  attach(): () => void;
+  /** 清理全部定时器、监听器并停止本调度器触发的片段与视线 */
+  dispose(): void;
+}
+
+/** 根据本地小时划分时段槽位 */
+export function resolveIdleTimeSlot(ts: number): IdleTimeSlot {
+  const hour = new Date(ts).getHours();
+  if (hour >= 6 && hour < 10) return 'morning';
+  if (hour >= 10 && hour < 18) return 'day';
+  if (hour >= 18 && hour < 23) return 'evening';
+  if (hour >= 23 || hour < 2) return 'late';
+  return 'dawn';
+}
+
+/** 各时段单拍抽检命中 AI 片段的概率 */
+export function idleClipHitChanceForSlot(slot: IdleTimeSlot): number {
+  if (slot === 'late') return 0.25;
+  if (slot === 'dawn') return 0.15;
+  return 0.42;
+}
+
+function stripSkinPrefix(expr: string): string {
+  const trimmed = expr.trim();
+  if (!trimmed) return '';
+  if (FULL_AMBIENT_EXPRESSIONS.has(trimmed) || SIGH_ONLY_EXPRESSIONS.has(trimmed)) {
+    return trimmed;
+  }
+  const idx = trimmed.indexOf('_');
+  if (idx > 0) {
+    const rest = trimmed.slice(idx + 1);
+    if (FULL_AMBIENT_EXPRESSIONS.has(rest) || SIGH_ONLY_EXPRESSIONS.has(rest)) {
+      return rest;
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * 判定当前表情 + 姿态的闲时片段兼容性（§6.4）：
+ * - pose-sit / pose-sit-desk 黑名单直接跳过（常规站姿如 pose-folded-arms 允许触发）
+ * - 中性/放松族允许全量池；低落族仅允许 idle_sigh；强情绪族跳过
+ */
+export function resolveAmbientCompatibility(
+  expression: string | null | undefined,
+  pose: string | null | undefined,
+): AmbientCompatibility {
+  if (pose && BLACKLISTED_POSES.has(pose)) return 'none';
+  if (!expression) return 'full';
+  const bare = stripSkinPrefix(expression);
+  if (FULL_AMBIENT_EXPRESSIONS.has(bare)) return 'full';
+  if (SIGH_ONLY_EXPRESSIONS.has(bare)) return 'sigh-only';
+  return 'none';
+}
+
+export interface IdleClipWeightInput {
+  slot: IdleTimeSlot;
+  place: ScenePlace;
+  silenceMs: number;
+  compat: AmbientCompatibility;
+}
+
+/** 计算给定「时段 × 场景 × 沉默时长 × 表情兼容」下各候选闲时片段的权重 */
+export function computeIdleClipWeights(
+  input: IdleClipWeightInput,
+): Record<IdleAmbientClipId, number> {
+  const { slot, place, silenceMs, compat } = input;
+  if (compat === 'none') {
+    return {
+      idle_glance: 0,
+      idle_hum: 0,
+      idle_fidget: 0,
+      idle_sigh: 0,
+      yawn_tired: 0,
+      stretch: 0,
+    };
+  }
+
+  let weights: Record<IdleAmbientClipId, number>;
+  switch (slot) {
+    case 'morning':
+      weights = {
+        idle_glance: 35,
+        idle_hum: 25,
+        idle_fidget: 15,
+        idle_sigh: 5,
+        yawn_tired: 0,
+        stretch: 20,
+      };
+      break;
+    case 'day':
+      if (place === 'lounge') {
+        weights = {
+          idle_glance: 45,
+          idle_hum: 35,
+          idle_fidget: 15,
+          idle_sigh: 5,
+          yawn_tired: 0,
+          stretch: silenceMs >= IDLE_SILENCE_LONG_MS ? 10 : 0,
+        };
+      } else {
+        weights = {
+          idle_glance: 25,
+          idle_hum: 20,
+          idle_fidget: 35,
+          idle_sigh: 15,
+          yawn_tired: 0,
+          stretch: silenceMs >= IDLE_SILENCE_LONG_MS ? 15 : 5,
+        };
+      }
+      break;
+    case 'evening':
+      weights = {
+        idle_glance: 25,
+        idle_hum: 30,
+        idle_fidget: 20,
+        idle_sigh: 25,
+        yawn_tired: 0,
+        stretch: 0,
+      };
+      break;
+    case 'late':
+      weights = {
+        idle_glance: 10,
+        idle_hum: 0,
+        idle_fidget: 10,
+        idle_sigh: 45,
+        yawn_tired: 35,
+        stretch: 0,
+      };
+      break;
+    case 'dawn':
+      weights = {
+        idle_glance: 10,
+        idle_hum: 0,
+        idle_fidget: 10,
+        idle_sigh: 60,
+        yawn_tired: 20,
+        stretch: 0,
+      };
+      break;
+  }
+
+  // 沉默时长修饰：刚交互余韵期不急着烦躁/叹气；久坐 ≥15min 更易微动
+  if (silenceMs < IDLE_SILENCE_WARM_MS) {
+    weights.idle_fidget *= 0.5;
+    weights.idle_sigh *= 0.5;
+  } else if (silenceMs >= IDLE_SILENCE_LONG_MS) {
+    weights.idle_fidget *= 1.5;
+  }
+
+  if (compat === 'sigh-only') {
+    return {
+      idle_glance: 0,
+      idle_hum: 0,
+      idle_fidget: 0,
+      idle_sigh: weights.idle_sigh * 0.6,
+      yawn_tired: 0,
+      stretch: 0,
+    };
+  }
+
+  return weights;
+}
+
+function defaultIsVisible(): boolean {
+  if (typeof document === 'undefined') return true;
+  return document.visibilityState !== 'hidden';
+}
+
+function engineHasClip(engine: StageIdleAmbientEngine, id: string): boolean {
+  if (typeof engine.hasClip === 'function') return engine.hasClip(id);
+  if (typeof engine.getClips === 'function') {
+    const map = engine.getClips();
+    return Boolean(map && Object.prototype.hasOwnProperty.call(map, id));
+  }
+  return false;
+}
+
+function pickWeighted<T>(
+  items: ReadonlyArray<{ item: T; weight: number }>,
+  rand: () => number,
+): T | null {
+  let total = 0;
+  for (const entry of items) {
+    if (entry.weight > 0) total += entry.weight;
+  }
+  if (total <= 0) return null;
+  let roll = Math.min(0.999999999, Math.max(0, rand())) * total;
+  for (const entry of items) {
+    if (entry.weight <= 0) continue;
+    roll -= entry.weight;
+    if (roll < 0) return entry.item;
+  }
+  return items[items.length - 1]?.item ?? null;
+}
+
+/**
+ * 舞台闲时行为调度器（§6）：
+ * - 三层节律：高频微视线（10–22s）+ 中频姿态轮换（由 StageEngine 50s 协同）+ 低频 AI 片段（55–135s）
+ * - 完整抑制矩阵 + 表情白名单/姿态黑名单 + 时段×场景×沉默时长加权 + 严格防连播
+ * - 缺素材（如新 idle_* 未落库或圣诞皮肤 clips:{}）时自动静默跳过，绝不抛错或死循环
+ */
+export function createStageIdleAmbientController(
+  opts: StageIdleAmbientOptions = {},
+): StageIdleAmbientController {
+  const getEngine = opts.getEngine ?? (() => stageBus.engine);
+  const getGazeController = opts.getGazeController ?? (() => null);
+  const isEnabled = opts.isEnabled ?? (() => stageBus.display.idleAmbient !== false);
+  const isReducedMotion = opts.isReducedMotion ?? prefersReducedMotion;
+  const isVisibleOpt = opts.isVisible ?? defaultIsVisible;
+  const isFocusing = opts.isFocusing ?? (() => false);
+  const isRealtimeCall = opts.isRealtimeCall ?? (() => false);
+  const hasCallNotice = opts.hasCallNotice ?? (() => false);
+  const isScreenWatching = opts.isScreenWatching ?? (() => false);
+  const isSpeaking = opts.isSpeaking ?? (() => false);
+  const isRecording = opts.isRecording ?? (() => false);
+  const isAwaitingReply = opts.isAwaitingReply ?? (() => false);
+  const getEmotion = opts.getEmotion ?? (() => 'neutral');
+  const isLoner = opts.isLoner ?? (() => false);
+  const hasTransientSubtitle = opts.hasTransientSubtitle ?? (() => false);
+  const isOverlayOpen = opts.isOverlayOpen ?? (() => false);
+  const getPlace = opts.getPlace ?? (() => stageBus.scene.place);
+  const nowFn = opts.now ?? (() => Date.now());
+  const randomFn = opts.random ?? Math.random;
+
+  const minIdleMs = Math.max(0, opts.minIdleMs ?? IDLE_AMBIENT_MIN_IDLE_MS);
+  const gazeMinMs = Math.max(500, opts.gazeMinIntervalMs ?? IDLE_GAZE_MIN_INTERVAL_MS);
+  const gazeMaxMs = Math.max(gazeMinMs, opts.gazeMaxIntervalMs ?? IDLE_GAZE_MAX_INTERVAL_MS);
+  const gazeHoldMinMs = Math.max(200, opts.gazeHoldMinMs ?? IDLE_GAZE_HOLD_MIN_MS);
+  const gazeHoldMaxMs = Math.max(gazeHoldMinMs, opts.gazeHoldMaxMs ?? IDLE_GAZE_HOLD_MAX_MS);
+  const gazePointerIdleMs = Math.max(0, opts.gazePointerIdleMs ?? IDLE_GAZE_POINTER_IDLE_MS);
+  const clipMinMs = Math.max(1000, opts.clipMinIntervalMs ?? IDLE_CLIP_MIN_INTERVAL_MS);
+  const clipMaxMs = Math.max(clipMinMs, opts.clipMaxIntervalMs ?? IDLE_CLIP_MAX_INTERVAL_MS);
+
+  let state: IdleAmbientState = 'SUSPENDED';
+  let appActive = true;
+  let disposed = false;
+  let attached = false;
+  let lastActivityAt = nowFn();
+  let lastClipId: IdleAmbientClipId | null = null;
+  let lastAmbientGazeDir: GazeDirection | null = null;
+  let lastYawnAt = -Infinity;
+  let lastStretchAt = -Infinity;
+  let lastTypingGazeAt = -Infinity;
+  let playingOwnClipId: IdleAmbientClipId | null = null;
+  let playSeq = 0;
+  let wasBusyWithReset = false;
+
+  let coolingTimer: ReturnType<typeof setTimeout> | null = null;
+  let gazeTimer: ReturnType<typeof setTimeout> | null = null;
+  let gazeHoldTimer: ReturnType<typeof setTimeout> | null = null;
+  let dialogueGazeTimer: ReturnType<typeof setTimeout> | null = null;
+  let clipTimer: ReturnType<typeof setTimeout> | null = null;
+  let detachListeners: (() => void) | null = null;
+
+  function randomBetween(min: number, max: number): number {
+    if (max <= min) return min;
+    const r = Math.min(0.999999999, Math.max(0, randomFn()));
+    return Math.round(min + r * (max - min));
+  }
+
+  function clearCoolingTimer(): void {
+    if (coolingTimer !== null) {
+      clearTimeout(coolingTimer);
+      coolingTimer = null;
+    }
+  }
+
+  function clearGazeTimers(): void {
+    if (gazeTimer !== null) {
+      clearTimeout(gazeTimer);
+      gazeTimer = null;
+    }
+    if (gazeHoldTimer !== null) {
+      clearTimeout(gazeHoldTimer);
+      gazeHoldTimer = null;
+    }
+  }
+
+  function clearDialogueGazeTimer(): void {
+    if (dialogueGazeTimer !== null) {
+      clearTimeout(dialogueGazeTimer);
+      dialogueGazeTimer = null;
+    }
+  }
+
+  function clearClipTimer(): void {
+    if (clipTimer !== null) {
+      clearTimeout(clipTimer);
+      clipTimer = null;
+    }
+  }
+
+  function clearAllTimers(): void {
+    clearCoolingTimer();
+    clearGazeTimers();
+    clearDialogueGazeTimer();
+    clearClipTimer();
+  }
+
+  function isVisible(): boolean {
+    return appActive && isVisibleOpt();
+  }
+
+  function isHardSuspended(): boolean {
+    return disposed || !isEnabled() || isReducedMotion() || !isVisible();
+  }
+
+  function isHardBusy(): boolean {
+    return (
+      isFocusing() ||
+      isRealtimeCall() ||
+      hasCallNotice() ||
+      isScreenWatching() ||
+      isSpeaking() ||
+      isRecording() ||
+      isAwaitingReply() ||
+      isSingingEmotion(getEmotion())
+    );
+  }
+
+  function isSoftBusyWithReset(): boolean {
+    return isLoner() || hasTransientSubtitle();
+  }
+
+  function isSoftBlockedNoReset(): boolean {
+    return isOverlayOpen();
+  }
+
+  function clearAmbientGazeNow(force = false): void {
+    clearDialogueGazeTimer();
+    if (gazeHoldTimer !== null) {
+      clearTimeout(gazeHoldTimer);
+      gazeHoldTimer = null;
+    }
+    const gazeCtrl = getGazeController();
+    const eng = getEngine();
+    if (gazeCtrl) {
+      const cleared = gazeCtrl.setAmbientGaze(null, { force });
+      if (cleared && eng?.hasGaze?.()) {
+        void Promise.resolve(eng.setGaze?.(null)).catch(() => {});
+      }
+    } else if (force && eng?.hasGaze?.()) {
+      void Promise.resolve(eng.setGaze?.(null)).catch(() => {});
+    }
+  }
+
+  function stopOwnClipIfPlaying(): void {
+    if (!playingOwnClipId) return;
+    const ownId = playingOwnClipId;
+    playingOwnClipId = null;
+    ++playSeq;
+    if (state === 'PLAYING_CLIP') {
+      state = 'COOLING';
+    }
+    const eng = getEngine();
+    if (eng && typeof eng.stopClip === 'function') {
+      // 只打断自己触发的闲时片段，绝不误停高优互动/专注/唤醒片段
+      if (!eng.currentClip || eng.currentClip === ownId) {
+        try {
+          eng.stopClip();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  function enterCooling(resetActivity: boolean): void {
+    clearGazeTimers();
+    clearClipTimer();
+    if (resetActivity) {
+      lastActivityAt = nowFn();
+    }
+    state = 'COOLING';
+    const remaining = Math.max(0, minIdleMs - (nowFn() - lastActivityAt));
+    clearCoolingTimer();
+    coolingTimer = setTimeout(() => {
+      coolingTimer = null;
+      sync();
+    }, remaining);
+  }
+
+  function armReadyTimers(): void {
+    if (gazeTimer === null && gazeHoldTimer === null) {
+      gazeTimer = setTimeout(() => {
+        gazeTimer = null;
+        runMicroGazeBeat();
+      }, randomBetween(gazeMinMs, gazeMaxMs));
+    }
+    if (clipTimer === null) {
+      clipTimer = setTimeout(() => {
+        clipTimer = null;
+        runClipBeat();
+      }, randomBetween(clipMinMs, clipMaxMs));
+    }
+  }
+
+  function pickMicroGazeDirection(eng: StageIdleAmbientEngine): GazeDirection | null {
+    const cfg = eng.getGazeConfig?.();
+    if (!cfg) return null;
+    const place = getPlace();
+    const base: Array<{ item: GazeDirection; weight: number }> =
+      place === 'lounge'
+        ? [
+            { item: 'left', weight: 35 },
+            { item: 'right', weight: 35 },
+            { item: 'up', weight: 25 },
+            { item: 'down', weight: 5 },
+          ]
+        : [
+            { item: 'down', weight: 40 },
+            { item: 'left', weight: 25 },
+            { item: 'right', weight: 25 },
+            { item: 'up', weight: 10 },
+          ];
+
+    const available = base.filter((entry) => Boolean(cfg[entry.item]));
+    if (!available.length) return null;
+    const nonRepeat = available.filter((entry) => entry.item !== lastAmbientGazeDir);
+    const pool = nonRepeat.length ? nonRepeat : available;
+    return pickWeighted(pool, randomFn);
+  }
+
+  function runMicroGazeBeat(): void {
+    if (disposed || state !== 'READY') return;
+    if (isHardSuspended() || isHardBusy() || isSoftBusyWithReset() || isSoftBlockedNoReset()) {
+      sync();
+      return;
+    }
+
+    const eng = getEngine();
+    const gazeCtrl = getGazeController();
+    if (
+      !eng ||
+      !eng.hasGaze?.() ||
+      eng.isPlayingClip?.() ||
+      !gazeCtrl ||
+      gazeCtrl.lastPointerAgeMs() < gazePointerIdleMs
+    ) {
+      armReadyTimers();
+      return;
+    }
+
+    const dir = pickMicroGazeDirection(eng);
+    if (!dir) {
+      armReadyTimers();
+      return;
+    }
+
+    const applied = gazeCtrl.setAmbientGaze(dir, { minPointerIdleMs: gazePointerIdleMs });
+    if (!applied) {
+      armReadyTimers();
+      return;
+    }
+
+    lastAmbientGazeDir = dir;
+    state = 'PLAYING_GAZE';
+    gazeHoldTimer = setTimeout(() => {
+      gazeHoldTimer = null;
+      if (disposed) return;
+      clearAmbientGazeNow(false);
+      if (state === 'PLAYING_GAZE') {
+        state = 'READY';
+        sync();
+      }
+    }, randomBetween(gazeHoldMinMs, gazeHoldMaxMs));
+  }
+
+  function isControllerClipOnCooldown(id: IdleAmbientClipId, ts: number, slot: IdleTimeSlot, silenceMs: number): boolean {
+    if (id === 'yawn_tired') {
+      if (silenceMs < IDLE_SILENCE_WARM_MS) return true;
+      const cd = slot === 'dawn' ? IDLE_YAWN_COOLDOWN_DAWN_MS : IDLE_YAWN_COOLDOWN_LATE_MS;
+      return ts - lastYawnAt < cd;
+    }
+    if (id === 'stretch') {
+      const cd = slot === 'morning' ? IDLE_STRETCH_COOLDOWN_MORNING_MS : IDLE_STRETCH_COOLDOWN_DAY_MS;
+      return ts - lastStretchAt < cd;
+    }
+    return false;
+  }
+
+  function runClipBeat(): void {
+    if (disposed || (state !== 'READY' && state !== 'PLAYING_GAZE')) return;
+    if (isHardSuspended() || isHardBusy() || isSoftBusyWithReset() || isSoftBlockedNoReset()) {
+      sync();
+      return;
+    }
+
+    const eng = getEngine();
+    if (!eng || typeof eng.playClip !== 'function' || eng.isPlayingClip?.()) {
+      armReadyTimers();
+      return;
+    }
+
+    const ts = nowFn();
+    const slot = resolveIdleTimeSlot(ts);
+    const hitChance = idleClipHitChanceForSlot(slot);
+    if (randomFn() >= hitChance) {
+      armReadyTimers();
+      return;
+    }
+
+    const compat = resolveAmbientCompatibility(eng.currentExpression, eng.currentPose);
+    if (compat === 'none') {
+      armReadyTimers();
+      return;
+    }
+
+    const silenceMs = Math.max(0, ts - lastActivityAt);
+    const weights = computeIdleClipWeights({
+      slot,
+      place: getPlace(),
+      silenceMs,
+      compat,
+    });
+
+    const candidates: Array<{ item: IdleAmbientClipId; weight: number }> = [];
+    for (const id of IDLE_AMBIENT_CLIP_IDS) {
+      const w = weights[id];
+      if (w <= 0) continue;
+      if (id === lastClipId) continue;
+      if (!engineHasClip(eng, id)) continue;
+      if (eng.isClipOnCooldown?.(id, ts)) continue;
+      if (isControllerClipOnCooldown(id, ts, slot, silenceMs)) continue;
+      candidates.push({ item: id, weight: w });
+    }
+
+    const picked = pickWeighted(candidates, randomFn);
+    if (!picked) {
+      armReadyTimers();
+      return;
+    }
+
+    // 播放闲时片段前交出微视线
+    clearAmbientGazeNow(false);
+    clearGazeTimers();
+    clearClipTimer();
+
+    const seq = ++playSeq;
+    playingOwnClipId = picked;
+    state = 'PLAYING_CLIP';
+
+    const onFinished = (reason: ClipEndReason) => {
+      if (seq !== playSeq) return;
+      playingOwnClipId = null;
+      if (reason === 'finished') {
+        lastClipId = picked;
+        const doneAt = nowFn();
+        if (picked === 'yawn_tired') lastYawnAt = doneAt;
+        if (picked === 'stretch') lastStretchAt = doneAt;
+        if (!disposed) {
+          enterCooling(true);
+        }
+      } else if (!disposed) {
+        sync();
+      }
+    };
+
+    try {
+      void Promise.resolve(
+        eng.playClip(picked, {
+          interruptOnSpeech: true,
+          enterFadeMs: IDLE_CLIP_ENTER_FADE_MS,
+          exitFadeMs: IDLE_CLIP_EXIT_FADE_MS,
+          onComplete: onFinished,
+        }),
+      )
+        .then((started) => {
+          if (seq !== playSeq) return;
+          if (started === false) {
+            playingOwnClipId = null;
+            if (!disposed && state === 'PLAYING_CLIP') {
+              state = 'READY';
+              armReadyTimers();
+            }
+          }
+        })
+        .catch(() => {
+          if (seq !== playSeq) return;
+          playingOwnClipId = null;
+          if (!disposed && state === 'PLAYING_CLIP') {
+            state = 'READY';
+            armReadyTimers();
+          }
+        });
+    } catch {
+      if (seq === playSeq) {
+        playingOwnClipId = null;
+        state = 'READY';
+        armReadyTimers();
+      }
+    }
+  }
+
+  function sync(): void {
+    if (disposed) {
+      state = 'SUSPENDED';
+      return;
+    }
+
+    // 1. P0 硬暂停：关开关 / 减动效 / 窗口隐藏
+    if (isHardSuspended()) {
+      clearAllTimers();
+      clearAmbientGazeNow(true);
+      stopOwnClipIfPlaying();
+      wasBusyWithReset = false;
+      state = 'SUSPENDED';
+      return;
+    }
+
+    // 2. P1/P2 硬忙碌：立刻打断闲时片段与微视线，退出时重置 45s 冷静期
+    if (isHardBusy()) {
+      clearAllTimers();
+      clearAmbientGazeNow(false);
+      stopOwnClipIfPlaying();
+      wasBusyWithReset = true;
+      state = 'BUSY';
+      return;
+    }
+
+    // 3. 软忙碌（独处 / 舞台瞬时字幕）：不打断已播片段，但阻断新启动并在退出时重置 45s
+    if (isSoftBusyWithReset()) {
+      wasBusyWithReset = true;
+      if (state === 'PLAYING_CLIP') return;
+      clearGazeTimers();
+      clearClipTimer();
+      clearAmbientGazeNow(false);
+      state = 'BUSY';
+      return;
+    }
+
+    // 4. 刚从忙碌态退出：重置 45s 冷静期
+    if (wasBusyWithReset) {
+      wasBusyWithReset = false;
+      enterCooling(true);
+      return;
+    }
+
+    // 5. 软暂停（登录弹窗 / 换装面板）：不打断已播片段，也不重置 45s 计时
+    if (isSoftBlockedNoReset()) {
+      if (state === 'PLAYING_CLIP') return;
+      clearGazeTimers();
+      clearClipTimer();
+      clearAmbientGazeNow(false);
+      state = 'BUSY';
+      return;
+    }
+
+    // 6. 正在播自己的闲时片段或微视线：保持当前态
+    if (state === 'PLAYING_CLIP' || state === 'PLAYING_GAZE') {
+      return;
+    }
+
+    // 7. 判断是否已过 45s 冷静期
+    const idleElapsed = nowFn() - lastActivityAt;
+    if (idleElapsed < minIdleMs) {
+      enterCooling(false);
+      return;
+    }
+
+    clearCoolingTimer();
+    state = 'READY';
+    armReadyTimers();
+  }
+
+  function recordInteraction(interactionOpts?: { interrupt?: boolean }): void {
+    if (disposed) return;
+    lastActivityAt = nowFn();
+    clearAmbientGazeNow(false);
+    if (interactionOpts?.interrupt) {
+      stopOwnClipIfPlaying();
+    }
+    if (isHardSuspended()) {
+      state = 'SUSPENDED';
+      return;
+    }
+    if (isHardBusy() || isSoftBusyWithReset()) {
+      wasBusyWithReset = true;
+      state = 'BUSY';
+      return;
+    }
+    if (state !== 'PLAYING_CLIP') {
+      enterCooling(false);
+    }
+  }
+
+  function onPointerMove(): void {
+    if (disposed) return;
+    clearDialogueGazeTimer();
+    if (gazeHoldTimer !== null) {
+      clearTimeout(gazeHoldTimer);
+      gazeHoldTimer = null;
+    }
+    if (state === 'PLAYING_GAZE') {
+      state = 'READY';
+      armReadyTimers();
+    }
+  }
+
+  function nudgeDialogueGaze(trigger: DialogueGazeTrigger): boolean {
+    if (disposed || !isEnabled() || isReducedMotion() || !isVisible()) return false;
+    const eng = getEngine();
+    const gazeCtrl = getGazeController();
+    if (!eng?.hasGaze?.() || !gazeCtrl) return false;
+
+    if (trigger === 'speaking') {
+      clearAmbientGazeNow(true);
+      return true;
+    }
+
+    if (eng.isPlayingClip?.() || isSpeaking() || isSingingEmotion(getEmotion())) {
+      return false;
+    }
+
+    const ts = nowFn();
+    if (trigger === 'typing') {
+      if (ts - lastTypingGazeAt < DIALOGUE_TYPING_GAZE_COOLDOWN_MS) return false;
+      const applied = gazeCtrl.setAmbientGaze('down', { minPointerIdleMs: 1_500 });
+      if (!applied) return false;
+      lastTypingGazeAt = ts;
+      clearDialogueGazeTimer();
+      dialogueGazeTimer = setTimeout(() => {
+        dialogueGazeTimer = null;
+        clearAmbientGazeNow(false);
+      }, DIALOGUE_TYPING_GAZE_HOLD_MS);
+      return true;
+    }
+
+    if (trigger === 'thinking') {
+      const applied = gazeCtrl.setAmbientGaze('up', { minPointerIdleMs: 1_000 });
+      if (!applied) return false;
+      clearDialogueGazeTimer();
+      dialogueGazeTimer = setTimeout(() => {
+        dialogueGazeTimer = null;
+        clearAmbientGazeNow(false);
+      }, DIALOGUE_THINKING_GAZE_HOLD_MS);
+      return true;
+    }
+
+    return false;
+  }
+
+  function attach(): () => void {
+    detachListeners?.();
+    attached = true;
+    lastActivityAt = nowFn();
+
+    const onVisibility = () => {
+      if (typeof document === 'undefined') return;
+      if (document.visibilityState === 'hidden') {
+        sync();
+      } else if (document.visibilityState === 'visible') {
+        // 回到前台后重置冷静期，把首帧让给 wake_up / turn_side
+        lastActivityAt = nowFn();
+        sync();
+      }
+    };
+
+    const onAppState = (e: Event) => {
+      const active = (e as CustomEvent<{ active?: boolean }>).detail?.active;
+      if (active === false) {
+        appActive = false;
+        sync();
+      } else if (active === true) {
+        appActive = true;
+        lastActivityAt = nowFn();
+        sync();
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('amadeus:appstate', onAppState);
+    }
+
+    sync();
+
+    const detach = () => {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('amadeus:appstate', onAppState);
+      }
+      if (detachListeners === detach) {
+        detachListeners = null;
+      }
+      attached = false;
+    };
+    detachListeners = detach;
+    return detach;
+  }
+
+  function dispose(): void {
+    if (disposed) return;
+    disposed = true;
+    detachListeners?.();
+    detachListeners = null;
+    clearAllTimers();
+    clearAmbientGazeNow(false);
+    stopOwnClipIfPlaying();
+    state = 'SUSPENDED';
+    attached = false;
+  }
+
+  // 未显式 attach 前（单测直接调用 sync 时）也可直接驱动
+  void attached;
+
+  return {
+    get state(): IdleAmbientState {
+      return state;
+    },
+    get lastClipId(): IdleAmbientClipId | null {
+      return lastClipId;
+    },
+    sync,
+    recordInteraction,
+    onPointerMove,
+    nudgeDialogueGaze,
+    attach,
+    dispose,
+  };
+}
