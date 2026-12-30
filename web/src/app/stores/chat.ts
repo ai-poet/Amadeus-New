@@ -1318,10 +1318,18 @@ export const useAmChatStore = defineStore('am-chat', {
       this.finishSinging();
     },
 
-    /** 更新立绘情绪；同值 sing 重申时递增 emotionSeq，触发组件重新 apply */
+    /** 更新立绘情绪；同值 sing 重申时递增 emotionSeq，触发组件重新 apply；空闲时尝试播情绪过渡片段 */
     setEmotion(e: Emotion) {
       if (this.emotion === e && isSingingEmotion(e)) this.emotionSeq += 1;
       this.emotion = e;
+      if (!this.speaking && !this.recording && !isSingingEmotion(e)) {
+        const eng = stageBus.engine as
+          | { tryPlayEmotionClip?: (emotion: Emotion) => unknown }
+          | null;
+        if (eng && typeof eng.tryPlayEmotionClip === 'function') {
+          void Promise.resolve(eng.tryPlayEmotionClip(e)).catch(() => {});
+        }
+      }
     },
 
     /** 唱歌只属于当前轮次；不覆盖新表情，也不在思考结束后恢复旧歌。 */

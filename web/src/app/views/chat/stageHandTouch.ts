@@ -11,10 +11,17 @@ import {
   type HandTrackingSample,
 } from '@/app/composables/useHandTracking';
 
-export const STAGE_PET_TOUCH_CLIP: Partial<Record<HandGesture, string>> = {
+export const STAGE_PET_TOUCH_CLIP: Readonly<Record<HandGesture, string>> = {
   pet: 'pet_react',
-  stroke: 'pet_react',
+  poke: 'poke_react',
+  stroke: 'shy_react',
 };
+
+/** 连续被戳（冷却/重复窗口内再戳）触发抱臂傲娇片段 */
+export const STAGE_POKE_REPEAT_CLIP = 'arms_crossed';
+export const STAGE_POKE_REPEAT_WINDOW_MS = 20_000;
+/** stroke 连续摸触发 shy_react 的冷却时长（冷却内不重复触发） */
+export const STAGE_STROKE_SHY_COOLDOWN_MS = 20_000;
 
 export interface StageHandTouchEngine {
   playMotion: (action: string) => unknown;
@@ -29,6 +36,8 @@ export interface StageHandTouchResult {
   emotion: 'happy' | 'angry';
   text: string;
   sfx: string;
+  /** 本次尝试播放的 AI 预制片段 ID（冷却/受限时为 null） */
+  clipId?: string | null;
 }
 
 export interface StageHandTouchOptions {
@@ -41,7 +50,12 @@ export interface StageHandTouchOptions {
   onRipple?: (ripple: { x: number; y: number; gesture: HandGesture }) => void;
   playAudio?: (file: string, opts?: { volume?: number }) => void;
   random?: () => number;
+  now?: () => number;
   subtitleDurationMs?: number;
+  /** 连续被戳判定窗口（ms），默认 20s（与 poke_react 冷却对齐） */
+  pokeRepeatWindowMs?: number;
+  /** stroke 触发 shy_react 的冷却时长（ms），默认 20s */
+  strokeShyCooldownMs?: number;
 }
 
 export interface StageHandTouchHandler {
@@ -54,7 +68,8 @@ const SUBTITLE_FADE_TAIL_MS = 450;
 
 /**
  * 主窗舞台「摄像头摸立绘」命中处理器：
- * 1. 调 stageBus.engine?.playMotion('cheer' | 'surprise')
+ * 1. 优先播放 AI 预制片段：pet → pet_react、poke → poke_react（窗口内连续再戳 → arms_crossed）、
+ *    stroke → shy_react（冷却内不重复）；片段缺失/冷却/reduced-motion 时优雅回落 playMotion('cheer' | 'surprise')
  * 2. 经 chat.setEmotion 切表情（happy / angry），~4s 无人打断时恢复原表情
  * 3. 在舞台字幕（stage__say）显示红莉栖口吻台词（随机不重复），~4s 淡出
  * 4. 播放轻音量现有语音/音效（说话或录音中自动跳过）
@@ -62,13 +77,18 @@ const SUBTITLE_FADE_TAIL_MS = 450;
 export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageHandTouchHandler {
   const getEngine = opts.getEngine ?? (() => stageBus.engine);
   const playAudio = opts.playAudio ?? playSfx;
+  const nowFn = opts.now ?? (() => Date.now());
   const durationMs = Math.max(800, opts.subtitleDurationMs ?? DEFAULT_SUBTITLE_DURATION_MS);
+  const pokeRepeatWindowMs = Math.max(0, opts.pokeRepeatWindowMs ?? STAGE_POKE_REPEAT_WINDOW_MS);
+  const strokeShyCooldownMs = Math.max(0, opts.strokeShyCooldownMs ?? STAGE_STROKE_SHY_COOLDOWN_MS);
 
   const lastQuote: Partial<Record<HandGesture, string>> = {};
   let fadeTimer: ReturnType<typeof setTimeout> | null = null;
   let clearTimer: ReturnType<typeof setTimeout> | null = null;
   let restoreEmotion: Emotion | null = null;
   let appliedEmotion: Emotion | null = null;
+  let lastPokeAt = -Infinity;
+  let lastShyAt = -Infinity;
 
   function clearTimers() {
     if (fadeTimer !== null) {
@@ -81,6 +101,35 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
     }
   }
 
+  function applyFallbackEmotion(emotion: Emotion) {
+    const cur = opts.getEmotion();
+    if (!opts.isSpeaking() && !isSingingEmotion(cur)) {
+      if (restoreEmotion === null) {
+        restoreEmotion = cur;
+      }
+      appliedEmotion = emotion;
+      opts.setEmotion(emotion);
+    }
+  }
+
+  function resolveClipForGesture(gesture: HandGesture, ts: number): { clipId: string | null; isShy: boolean } {
+    if (gesture === 'poke') {
+      const isRepeat = pokeRepeatWindowMs > 0 && ts - lastPokeAt < pokeRepeatWindowMs;
+      lastPokeAt = ts;
+      return {
+        clipId: isRepeat ? STAGE_POKE_REPEAT_CLIP : STAGE_PET_TOUCH_CLIP.poke,
+        isShy: false,
+      };
+    }
+    if (gesture === 'stroke') {
+      if (strokeShyCooldownMs > 0 && ts - lastShyAt < strokeShyCooldownMs) {
+        return { clipId: null, isShy: true };
+      }
+      return { clipId: STAGE_PET_TOUCH_CLIP.stroke, isShy: true };
+    }
+    return { clipId: STAGE_PET_TOUCH_CLIP[gesture] ?? null, isShy: false };
+  }
+
   function trigger(
     sample: Pick<HandTrackingSample, 'gesture' | 'x' | 'y'>,
   ): StageHandTouchResult | null {
@@ -91,10 +140,11 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
     if (!text) return null;
     lastQuote[gesture] = text;
 
+    const ts = nowFn();
     const motion = STAGE_PET_TOUCH_MOTION[gesture];
-    const clipId = STAGE_PET_TOUCH_CLIP[gesture];
     const emotion = STAGE_PET_TOUCH_EMOTION[gesture];
     const sfx = STAGE_PET_TOUCH_SFX[gesture];
+    const { clipId, isShy } = resolveClipForGesture(gesture, ts);
 
     const curEmotion = opts.getEmotion();
     const canPlayClip =
@@ -104,33 +154,48 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
       !prefersReducedMotion();
 
     const engine = getEngine();
+    let attemptedClipId: string | null = null;
+    let deferEmotionToFallback = false;
+
     if (engine) {
       let clipAttempted = false;
       if (canPlayClip && clipId && typeof engine.playClip === 'function') {
         clipAttempted = true;
         try {
           if (!engine.isPlayingClip?.()) {
+            attemptedClipId = clipId;
+            deferEmotionToFallback = true;
+            const prevShyAt = lastShyAt;
+            if (isShy) lastShyAt = ts;
             void Promise.resolve(engine.playClip(clipId))
               .then((played) => {
-                if (
-                  played === false &&
-                  !engine.isPlayingClip?.() &&
-                  typeof engine.playMotion === 'function'
-                ) {
-                  void Promise.resolve(engine.playMotion(motion)).catch(() => {});
+                if (played === false) {
+                  if (isShy && lastShyAt === ts) lastShyAt = prevShyAt;
+                  if (!engine.isPlayingClip?.()) {
+                    if (typeof engine.playMotion === 'function') {
+                      void Promise.resolve(engine.playMotion(motion)).catch(() => {});
+                    }
+                    applyFallbackEmotion(emotion);
+                  }
                 }
               })
               .catch(() => {
-                if (!engine.isPlayingClip?.() && typeof engine.playMotion === 'function') {
-                  void Promise.resolve(engine.playMotion(motion)).catch(() => {});
+                if (isShy && lastShyAt === ts) lastShyAt = prevShyAt;
+                if (!engine.isPlayingClip?.()) {
+                  if (typeof engine.playMotion === 'function') {
+                    void Promise.resolve(engine.playMotion(motion)).catch(() => {});
+                  }
+                  applyFallbackEmotion(emotion);
                 }
               });
           }
         } catch {
           clipAttempted = false;
+          attemptedClipId = null;
+          deferEmotionToFallback = false;
         }
       }
-      if (!clipAttempted && typeof engine.playMotion === 'function') {
+      if (!clipAttempted && !engine.isPlayingClip?.() && typeof engine.playMotion === 'function') {
         try {
           void Promise.resolve(engine.playMotion(motion)).catch(() => {});
         } catch {
@@ -144,12 +209,8 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
       }
     }
 
-    if (!opts.isSpeaking() && !isSingingEmotion(curEmotion)) {
-      if (restoreEmotion === null) {
-        restoreEmotion = curEmotion;
-      }
-      appliedEmotion = emotion;
-      opts.setEmotion(emotion);
+    if (!deferEmotionToFallback && !engine?.isPlayingClip?.()) {
+      applyFallbackEmotion(emotion);
     }
 
     opts.onRipple?.({ x: sample.x, y: sample.y, gesture });
@@ -187,13 +248,15 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
       }
     }
 
-    return { gesture, motion, emotion, text, sfx };
+    return { gesture, motion, emotion, text, sfx, clipId: attemptedClipId };
   }
 
   function dispose() {
     clearTimers();
     restoreEmotion = null;
     appliedEmotion = null;
+    lastPokeAt = -Infinity;
+    lastShyAt = -Infinity;
     opts.onSubtitle('', false);
   }
 

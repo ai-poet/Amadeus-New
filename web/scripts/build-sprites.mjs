@@ -17,7 +17,7 @@ export const MIN_CLIP_FRAMES = 8;
 export const MAX_CLIP_BYTES = Math.floor(0.8 * 1024 * 1024);
 
 const VALID_CLIP_KINDS = new Set(['frames', 'morph']);
-const GAZE_DIRECTIONS = ['left', 'center', 'right'];
+const GAZE_DIRECTIONS = ['left', 'center', 'right', 'up', 'down'];
 
 /**
  * 纯 Node 解析 WebP（VP8X / VP8L / VP8 ）头部尺寸，零第三方依赖。
@@ -361,7 +361,7 @@ function main() {
         '',
         '校验 manifest.json 中引用的立绘、背景、clips（含兼容 transitions）与 gaze 素材：',
         `  - clips 帧文件全部存在、帧数 >= ${MIN_CLIP_FRAMES}、单条总体积 <= 0.8MB、帧宽与 packWidth 一致`,
-        '  - gaze.left/center/right 引用文件存在',
+        '  - gaze.left/center/right/up/down 引用文件存在',
         '  - 无 clips / gaze 时直接通过',
       ].join('\n'),
     );

@@ -31,6 +31,7 @@ export const PET_GESTURE_MOTION: Record<string, 'cheer' | 'surprise'> = {
 /** 桌宠手势优先播放的 AI 预制动画片段（不可用或 reduced-motion 时优雅回落到 playMotion）。 */
 export const PET_GESTURE_CLIP: Record<string, string> = {
   pet: 'pet_react',
+  poke: 'poke_react',
 };
 
 export interface PetGestureStageEngine {

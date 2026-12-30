@@ -155,14 +155,14 @@ export function normalizeGazeConfig(raw: unknown): GazeConfig | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const obj = raw as Record<string, unknown>;
   const out: GazeConfig = {};
-  for (const dir of ['left', 'center', 'right'] as const) {
+  for (const dir of ['left', 'center', 'right', 'up', 'down'] as const) {
     if (typeof obj[dir] === 'string' && obj[dir].trim()) {
       out[dir] = obj[dir].trim();
     }
   }
   const packWidth = finiteNumber(obj.packWidth);
   if (packWidth && packWidth > 0) out.packWidth = packWidth;
-  if (!out.left && !out.center && !out.right) return undefined;
+  if (!out.left && !out.center && !out.right && !out.up && !out.down) return undefined;
   return out;
 }
 

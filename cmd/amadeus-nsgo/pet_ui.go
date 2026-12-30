@@ -162,7 +162,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 				return
 			}
 			// Avoid restarting from frame 0 when the main window echoes stage.syncState
-			// right after TriggerGesture("pet") already started the same clip locally.
+			// right after TriggerGesture("pet"/"poke") already started the same clip locally.
 			if clipPlaying && clipID == nextClip && clipSkin == skin && clipElapsed < 500*time.Millisecond {
 				return
 			}

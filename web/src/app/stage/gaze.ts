@@ -3,8 +3,28 @@ import type { GazeDirection } from './types';
 export const GAZE_THROTTLE_MS = 80;
 export const GAZE_HYSTERESIS_MS = 120;
 export const GAZE_DEADZONE_HALF = 0.12;
+export const GAZE_DEADZONE_Y_HALF = 0.14;
+/** 左右为主、上下为次：|dy| > |dx| * 该倍数时才优先判为 up/down */
+export const GAZE_HORIZONTAL_PRIORITY = 1.25;
 export const GAZE_POINTER_PRIORITY_MS = 1000;
 export const GAZE_IDLE_RETURN_MS = 3000;
+
+export interface ClassifyGazeOptions {
+  /** 角色中心归一化横坐标 [0, 1]，默认 0.5 */
+  centerX?: number;
+  /** 角色中心归一化纵坐标 [0, 1]，默认 0.5 */
+  centerY?: number;
+  /** 横向居中死区半宽（归一化），默认 0.12 */
+  deadzoneX?: number;
+  /** 纵向居中死区半高（归一化），默认 0.14 */
+  deadzoneY?: number;
+  /** manifest 是否配置了 up 图；false 时绝不返回 'up' */
+  allowUp?: boolean;
+  /** manifest 是否配置了 down 图；false 时绝不返回 'down' */
+  allowDown?: boolean;
+  /** 水平优先系数（≥1），默认 1.25 */
+  horizontalPriority?: number;
+}
 
 export interface GazeControllerOptions {
   /** 指针事件节流间隔（ms），默认 80ms */
@@ -13,8 +33,18 @@ export interface GazeControllerOptions {
   hysteresisMs?: number;
   /** 角色中心归一化横坐标 [0, 1]，默认 0.5 */
   centerX?: number;
-  /** 居中死区半宽（归一化），[centerX - deadzone, centerX + deadzone] 视为 center，默认 0.12 */
+  /** 角色中心归一化纵坐标 [0, 1]，默认 0.5 */
+  centerY?: number;
+  /** 横向居中死区半宽（归一化），[centerX - deadzone, centerX + deadzone] 视为 center，默认 0.12 */
   deadzone?: number;
+  /** 纵向居中死区半高（归一化），默认 0.14 */
+  deadzoneY?: number;
+  /** 是否启用 up 视线（未配时保持 3 向） */
+  allowUp?: boolean;
+  /** 是否启用 down 视线（未配时保持 3 向） */
+  allowDown?: boolean;
+  /** 水平优先系数（≥1），默认 1.25 */
+  horizontalPriority?: number;
   /** 指针优先窗口（ms）：最近移动过指针时忽略摄像头指尖输入，默认 1000ms */
   pointerPriorityMs?: number;
   /** 无移动后自动回中时长（ms），传 0 禁用自动回中，默认 3000ms */
@@ -27,12 +57,14 @@ export interface GazeControllerOptions {
 
 export interface GazeController {
   readonly direction: GazeDirection;
-  /** 传入归一化横坐标 [0, 1]（如 (clientX - rect.left) / rect.width） */
-  onPointerMove(normX: number): void;
+  /** 传入归一化坐标 [0, 1]（normY 可选；未传或未启用 up/down 时保持 3 向行为） */
+  onPointerMove(normX: number, normY?: number): void;
   /** 指针离开舞台，经迟滞后回中 */
   onPointerLeave(): void;
   /** E2 摄像头手部追踪指尖坐标（指针最近未移动时生效） */
-  onHandCursor(normX: number, visible: boolean): void;
+  onHandCursor(normX: number, visible: boolean, normY?: number): void;
+  /** 动态更新是否允许 up/down（切皮肤或重载 manifest 时调用） */
+  setAllowedVertical(allowUp: boolean, allowDown: boolean): void;
   /** 立即归位 center 并清理挂起定时器 */
   reset(): void;
   /** 销毁全部定时器 */
@@ -40,7 +72,7 @@ export interface GazeController {
 }
 
 /**
- * 将归一化横坐标映射为视线方向（含居中死区）。
+ * 将归一化横坐标映射为 3 向视线方向（含居中死区）。
  * normX < centerX - deadzone → 'left'
  * normX > centerX + deadzone → 'right'
  * 其余（含 NaN / 死区内） → 'center'
@@ -59,7 +91,48 @@ export function classifyGazeX(
 }
 
 /**
+ * 根据指针相对立绘中心的方向判定 5 向视线（左右为主、上下为次，带双向死区）：
+ * - 当 allowUp 与 allowDown 均为 false，或未提供有效 normY 时，保持原有 3 向行为
+ * - 仅当纵向偏移超过 deadzoneY 且显著大于横向偏移（|dy| > |dx| * horizontalPriority）时，
+ *   优先选中已配置的 'up' 或 'down'；否则按横向偏移判定 'left' / 'right' / 'center'
+ */
+export function classifyGaze(
+  normX: number,
+  normY?: number,
+  opts: ClassifyGazeOptions = {},
+): GazeDirection {
+  if (!Number.isFinite(normX)) return 'center';
+  const centerX = opts.centerX ?? 0.5;
+  const deadzoneX = Math.max(0, opts.deadzoneX ?? GAZE_DEADZONE_HALF);
+  const clampedX = Math.max(0, Math.min(1, normX));
+  const dx = clampedX - centerX;
+
+  const allowUp = Boolean(opts.allowUp);
+  const allowDown = Boolean(opts.allowDown);
+  if ((allowUp || allowDown) && typeof normY === 'number' && Number.isFinite(normY)) {
+    const centerY = opts.centerY ?? 0.5;
+    const deadzoneY = Math.max(0, opts.deadzoneY ?? GAZE_DEADZONE_Y_HALF);
+    const horizontalPriority = Math.max(1, opts.horizontalPriority ?? GAZE_HORIZONTAL_PRIORITY);
+    const clampedY = Math.max(0, Math.min(1, normY));
+    const dy = clampedY - centerY;
+    const absX = Math.abs(dx);
+    const absY = Math.abs(dy);
+
+    if (absY > deadzoneY && absY > absX * horizontalPriority) {
+      if (dy < 0 && allowUp) return 'up';
+      if (dy > 0 && allowDown) return 'down';
+    }
+  }
+
+  if (dx < -deadzoneX) return 'left';
+  if (dx > deadzoneX) return 'right';
+  return 'center';
+}
+
+/**
  * 纯逻辑视线状态机（不依赖 DOM，便于单测）：
+ * - 支持 3 向（left/center/right）与 5 向（+ up/down），左右为主、上下为次
+ * - 未配置 up/down 时严格保持 3 向行为
  * - pointermove 节流（~80ms，带尾触发不丢最后落点）
  * - 120ms 迟滞防抖（短时间晃过边界不闪烁）
  * - 居中死区（人物中轴附近保持 center）
@@ -69,18 +142,23 @@ export function createGazeController(opts: GazeControllerOptions): GazeControlle
   const throttleMs = Math.max(0, opts.throttleMs ?? GAZE_THROTTLE_MS);
   const hysteresisMs = Math.max(0, opts.hysteresisMs ?? GAZE_HYSTERESIS_MS);
   const centerX = opts.centerX ?? 0.5;
+  const centerY = opts.centerY ?? 0.5;
   const deadzone = Math.max(0, opts.deadzone ?? GAZE_DEADZONE_HALF);
+  const deadzoneY = Math.max(0, opts.deadzoneY ?? GAZE_DEADZONE_Y_HALF);
+  const horizontalPriority = Math.max(1, opts.horizontalPriority ?? GAZE_HORIZONTAL_PRIORITY);
   const pointerPriorityMs = Math.max(0, opts.pointerPriorityMs ?? GAZE_POINTER_PRIORITY_MS);
   const idleReturnMs = Math.max(0, opts.idleReturnMs ?? GAZE_IDLE_RETURN_MS);
   const nowFn = opts.now ?? (() => Date.now());
 
+  let allowUp = Boolean(opts.allowUp);
+  let allowDown = Boolean(opts.allowDown);
   let current: GazeDirection = 'center';
   let pending: GazeDirection | null = null;
   let hysteresisTimer: ReturnType<typeof setTimeout> | null = null;
   let throttleTimer: ReturnType<typeof setTimeout> | null = null;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let lastSampleAt = -Infinity;
-  let trailingX: number | null = null;
+  let trailingSample: { x: number; y?: number } | null = null;
   let lastPointerAt = -Infinity;
   let handActive = false;
   let disposed = false;
@@ -98,7 +176,7 @@ export function createGazeController(opts: GazeControllerOptions): GazeControlle
       clearTimeout(throttleTimer);
       throttleTimer = null;
     }
-    trailingX = null;
+    trailingSample = null;
   }
 
   function clearIdle(): void {
@@ -146,31 +224,39 @@ export function createGazeController(opts: GazeControllerOptions): GazeControlle
     }, idleReturnMs);
   }
 
-  function ingestSample(normX: number): void {
+  function ingestSample(normX: number, normY?: number): void {
     if (disposed) return;
     lastSampleAt = nowFn();
-    const target = classifyGazeX(normX, centerX, deadzone);
+    const target = classifyGaze(normX, normY, {
+      centerX,
+      centerY,
+      deadzoneX: deadzone,
+      deadzoneY,
+      allowUp,
+      allowDown,
+      horizontalPriority,
+    });
     scheduleTarget(target);
     bumpIdleTimer(target);
   }
 
-  function feedThrottled(normX: number): void {
+  function feedThrottled(normX: number, normY?: number): void {
     if (disposed) return;
     const elapsed = nowFn() - lastSampleAt;
     if (throttleMs === 0 || elapsed >= throttleMs) {
       clearThrottle();
-      ingestSample(normX);
+      ingestSample(normX, normY);
       return;
     }
-    trailingX = normX;
+    trailingSample = { x: normX, y: normY };
     if (throttleTimer === null) {
       const wait = Math.max(0, throttleMs - elapsed);
       throttleTimer = setTimeout(() => {
         throttleTimer = null;
-        if (trailingX !== null && !disposed) {
-          const x = trailingX;
-          trailingX = null;
-          ingestSample(x);
+        if (trailingSample !== null && !disposed) {
+          const sample = trailingSample;
+          trailingSample = null;
+          ingestSample(sample.x, sample.y);
         }
       }, wait);
     }
@@ -181,10 +267,10 @@ export function createGazeController(opts: GazeControllerOptions): GazeControlle
       return current;
     },
 
-    onPointerMove(normX: number): void {
+    onPointerMove(normX: number, normY?: number): void {
       if (disposed || !Number.isFinite(normX)) return;
       lastPointerAt = nowFn();
-      feedThrottled(normX);
+      feedThrottled(normX, normY);
     },
 
     onPointerLeave(): void {
@@ -194,7 +280,7 @@ export function createGazeController(opts: GazeControllerOptions): GazeControlle
       scheduleTarget('center');
     },
 
-    onHandCursor(normX: number, visible: boolean): void {
+    onHandCursor(normX: number, visible: boolean, normY?: number): void {
       if (disposed) return;
       const pointerRecent = nowFn() - lastPointerAt < pointerPriorityMs;
       if (pointerRecent) return;
@@ -209,7 +295,18 @@ export function createGazeController(opts: GazeControllerOptions): GazeControlle
       }
       if (!Number.isFinite(normX)) return;
       handActive = true;
-      feedThrottled(normX);
+      feedThrottled(normX, normY);
+    },
+
+    setAllowedVertical(nextUp: boolean, nextDown: boolean): void {
+      allowUp = Boolean(nextUp);
+      allowDown = Boolean(nextDown);
+      if ((current === 'up' && !allowUp) || (current === 'down' && !allowDown)) {
+        clearHysteresis();
+        commit('center');
+      } else if ((pending === 'up' && !allowUp) || (pending === 'down' && !allowDown)) {
+        clearHysteresis();
+      }
     },
 
     reset(): void {

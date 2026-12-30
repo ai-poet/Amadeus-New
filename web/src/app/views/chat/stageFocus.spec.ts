@@ -196,4 +196,152 @@ describe('E3 StageView 专注胶囊与桌宠联动', () => {
     // AppShell 挂载全局专注协调器
     expect(appShellSfc).toContain('attachFocusCompanionCoordinator');
   });
+
+  it('E3 专注 AI 片段链路：开始→sit_down→idle_loop(loop:true)→忙碌打断/空闲恢复→休息 stretch→结束 stopClip+stand_up', async () => {
+    let activeClip: string | null = null;
+    let sitDownComplete: ((reason: 'finished' | 'stopped' | 'cancelled' | 'error') => void) | undefined;
+
+    const playClip = vi.fn(async (id: string, opts?: { loop?: boolean; onComplete?: (r: 'finished' | 'stopped' | 'cancelled' | 'error') => void }) => {
+      activeClip = id;
+      if (id === 'sit_down') {
+        sitDownComplete = opts?.onComplete;
+      }
+      return true;
+    });
+    const stopClip = vi.fn(() => {
+      activeClip = null;
+    });
+    const playMotion = vi.fn(async () => '');
+
+    const engine = {
+      playClip,
+      stopClip,
+      playMotion,
+      isPlayingClip: () => activeClip !== null,
+      get currentClip() {
+        return activeClip;
+      },
+    };
+
+    let emotion: Emotion = 'neutral';
+    const visual = createStageFocusVisualHandler({
+      getEngine: () => engine,
+      getEmotion: () => emotion,
+      setEmotion: (e) => { emotion = e; },
+      isSpeaking: () => false,
+      isRecording: () => false,
+      onSubtitle: () => {},
+      playAudio: vi.fn(),
+      isReducedMotion: () => false,
+    });
+
+    const baseEv = {
+      seq: 1,
+      quote: '好了，计时开始。',
+      summaryText: '今天已经和你一起专注 25 分钟了（完成 1 轮）。',
+      todayFocusSeconds: DEFAULT_FOCUS_SECONDS,
+      sessions: 1,
+      elapsedSeconds: DEFAULT_FOCUS_SECONDS,
+      focusMinutes: 25,
+      breakMinutes: 5,
+    };
+
+    // 1. 开始专注 → playClip('sit_down')
+    visual.handle({ ...baseEv, kind: 'focus-start' });
+    await Promise.resolve();
+    expect(playClip).toHaveBeenCalledWith('sit_down', expect.objectContaining({ onComplete: expect.any(Function) }));
+
+    // sit_down 尚未播完时 syncIdleState 不会抢播 idle_loop
+    visual.syncIdleState({ focusing: true, busy: false });
+    expect(playClip).toHaveBeenCalledTimes(1);
+
+    // 2. sit_down 正常结束后 → playClip('idle_loop', { loop: true })
+    activeClip = null;
+    sitDownComplete?.('finished');
+    await Promise.resolve();
+    expect(playClip).toHaveBeenLastCalledWith('idle_loop', { loop: true });
+    expect(activeClip).toBe('idle_loop');
+
+    // 3. 说话/忙碌时停播 idle_loop，恢复空闲后重新播 idle_loop
+    visual.syncIdleState({ focusing: true, busy: true });
+    expect(stopClip).toHaveBeenCalledTimes(1);
+    expect(activeClip).toBeNull();
+
+    visual.syncIdleState({ focusing: true, busy: false });
+    await Promise.resolve();
+    expect(playClip).toHaveBeenLastCalledWith('idle_loop', { loop: true });
+    expect(activeClip).toBe('idle_loop');
+
+    // 4. 专注完成进入休息 → stopClip() 后 playClip('stretch')
+    stopClip.mockClear();
+    playClip.mockClear();
+    visual.handle({ ...baseEv, kind: 'focus-complete', quote: FOCUS_BREAK_QUOTES[0] });
+    await Promise.resolve();
+    expect(stopClip).toHaveBeenCalledTimes(1);
+    expect(playClip).toHaveBeenCalledWith('stretch');
+    expect(playMotion).not.toHaveBeenCalled();
+
+    // 5. 休息结束回到专注，若 sit_down 不存在则直接进入 idle_loop
+    playClip.mockImplementationOnce(async () => false);
+    activeClip = null;
+    visual.handle({ ...baseEv, kind: 'break-end', quote: '休息结束' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(playClip).toHaveBeenCalledWith('sit_down', expect.any(Object));
+    expect(playClip).toHaveBeenLastCalledWith('idle_loop', { loop: true });
+
+    // 6. 主动结束 → 先 stopClip() 再 playClip('stand_up')
+    const order: string[] = [];
+    stopClip.mockImplementation(() => {
+      order.push('stopClip');
+      activeClip = null;
+    });
+    playClip.mockImplementation(async (id: string) => {
+      order.push(`playClip:${id}`);
+      activeClip = id;
+      return true;
+    });
+    visual.handle({ ...baseEv, kind: 'stop' });
+    await Promise.resolve();
+    expect(order).toEqual(['stopClip', 'playClip:stand_up']);
+
+    visual.dispose();
+  });
+
+  it('E3 专注在 stretch 片段缺失时静默回落 playMotion(stretch) + happy 表情，不崩', async () => {
+    const playClip = vi.fn(async () => false);
+    const stopClip = vi.fn();
+    const playMotion = vi.fn(async () => '');
+    let emotion: Emotion = 'neutral';
+
+    const visual = createStageFocusVisualHandler({
+      getEngine: () => ({ playClip, stopClip, playMotion, isPlayingClip: () => false }),
+      getEmotion: () => emotion,
+      setEmotion: (e) => { emotion = e; },
+      isSpeaking: () => false,
+      isRecording: () => false,
+      onSubtitle: () => {},
+      playAudio: vi.fn(),
+      isReducedMotion: () => false,
+    });
+
+    visual.handle({
+      seq: 1,
+      kind: 'focus-complete',
+      quote: FOCUS_BREAK_QUOTES[0],
+      summaryText: '摘要',
+      todayFocusSeconds: DEFAULT_FOCUS_SECONDS,
+      sessions: 1,
+      elapsedSeconds: DEFAULT_FOCUS_SECONDS,
+      focusMinutes: 25,
+      breakMinutes: 5,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(playClip).toHaveBeenCalledWith('stretch');
+    expect(playMotion).toHaveBeenCalledWith('stretch');
+    expect(emotion).toBe('happy');
+
+    visual.dispose();
+  });
 });

@@ -141,7 +141,8 @@ describe('E2 舞台摄像头摸立绘（StageView 集成与触发映射）', () 
     expect(appShellSfc).toContain('setHandTrackingRoute');
   });
 
-  it('pet 手势在支持 playClip 的引擎上优先调 playClip(pet_react) 且不重复调 playMotion，prefersReducedMotion 不播', async () => {
+  it('pet/poke/stroke 优先播对应预制片段，连续戳播 arms_crossed，stroke 冷却内不重复 shy_react，缺素材与 reduced-motion 回落 playMotion', async () => {
+    let nowMs = 100_000;
     const playClip = vi.fn(async () => true);
     const playMotion = vi.fn(async () => '');
     const resetIdleTimer = vi.fn();
@@ -161,29 +162,71 @@ describe('E2 舞台摄像头摸立绘（StageView 集成与触发映射）', () 
       onSubtitle: () => {},
       playAudio: vi.fn(),
       random: () => 0,
+      now: () => nowMs,
+      pokeRepeatWindowMs: 20_000,
+      strokeShyCooldownMs: 20_000,
     });
 
+    // 1. pet → pet_react
     handler.trigger({ gesture: 'pet', x: 0.5, y: 0.62 });
     await Promise.resolve();
     expect(playClip).toHaveBeenCalledTimes(1);
-    expect(playClip).toHaveBeenCalledWith('pet_react');
+    expect(playClip).toHaveBeenLastCalledWith('pet_react');
     expect(playMotion).not.toHaveBeenCalled();
     expect(resetIdleTimer).toHaveBeenCalledTimes(1);
 
-    // poke 仍走 surprise，不播 pet_react
+    // 2. 首次 poke → poke_react
     handler.trigger({ gesture: 'poke', x: 0.5, y: 0.55 });
-    expect(playMotion).toHaveBeenCalledWith('surprise');
-    expect(playClip).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    expect(playClip).toHaveBeenCalledTimes(2);
+    expect(playClip).toHaveBeenLastCalledWith('poke_react');
+    expect(playMotion).not.toHaveBeenCalled();
 
-    // prefersReducedMotion 时不调 playClip
+    // 3. 冷却/重复窗口内再次 poke（连续被戳）→ arms_crossed
+    nowMs += 5_000;
+    handler.trigger({ gesture: 'poke', x: 0.5, y: 0.55 });
+    await Promise.resolve();
+    expect(playClip).toHaveBeenCalledTimes(3);
+    expect(playClip).toHaveBeenLastCalledWith('arms_crossed');
+
+    // 4. 超过重复窗口后再次 poke → 回到 poke_react
+    nowMs += 25_000;
+    handler.trigger({ gesture: 'poke', x: 0.5, y: 0.55 });
+    await Promise.resolve();
+    expect(playClip).toHaveBeenCalledTimes(4);
+    expect(playClip).toHaveBeenLastCalledWith('poke_react');
+
+    // 5. stroke → shy_react；冷却内再次 stroke 不重复播 shy_react（回落 playMotion）
+    handler.trigger({ gesture: 'stroke', x: 0.52, y: 0.6 });
+    await Promise.resolve();
+    expect(playClip).toHaveBeenCalledTimes(5);
+    expect(playClip).toHaveBeenLastCalledWith('shy_react');
+
+    nowMs += 5_000;
+    playMotion.mockClear();
+    handler.trigger({ gesture: 'stroke', x: 0.54, y: 0.6 });
+    await Promise.resolve();
+    expect(playClip).toHaveBeenCalledTimes(5);
+    expect(playMotion).toHaveBeenCalledWith('cheer');
+
+    // 6. 超过 stroke 冷却后可再次播 shy_react
+    nowMs += 20_000;
+    handler.trigger({ gesture: 'stroke', x: 0.54, y: 0.6 });
+    await Promise.resolve();
+    expect(playClip).toHaveBeenCalledTimes(6);
+    expect(playClip).toHaveBeenLastCalledWith('shy_react');
+
+    // 7. prefersReducedMotion 时不调 playClip，全部回落 playMotion
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
     playClip.mockClear();
     playMotion.mockClear();
     handler.trigger({ gesture: 'pet', x: 0.5, y: 0.62 });
+    handler.trigger({ gesture: 'poke', x: 0.5, y: 0.55 });
     expect(playClip).not.toHaveBeenCalled();
     expect(playMotion).toHaveBeenCalledWith('cheer');
+    expect(playMotion).toHaveBeenCalledWith('surprise');
 
-    // 非 reduced-motion 且 playClip 返回 false（如冷却/无素材）时回落 playMotion
+    // 8. 非 reduced-motion 且 playClip 返回 false（无素材/冷却）时回落 playMotion + 表情
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
     const playClipFalse = vi.fn(async () => false);
     const playMotionFb = vi.fn(async () => '');
@@ -192,11 +235,15 @@ describe('E2 舞台摄像头摸立绘（StageView 集成与触发映射）', () 
       playMotion: playMotionFb,
       isPlayingClip: () => false,
     } as unknown as NonNullable<typeof stageBus.engine>;
+    nowMs += 30_000;
     handler.trigger({ gesture: 'pet', x: 0.5, y: 0.62 });
+    handler.trigger({ gesture: 'poke', x: 0.5, y: 0.55 });
     await Promise.resolve();
     await Promise.resolve();
     expect(playClipFalse).toHaveBeenCalledWith('pet_react');
+    expect(playClipFalse).toHaveBeenCalledWith('poke_react');
     expect(playMotionFb).toHaveBeenCalledWith('cheer');
+    expect(playMotionFb).toHaveBeenCalledWith('surprise');
 
     handler.dispose();
   });

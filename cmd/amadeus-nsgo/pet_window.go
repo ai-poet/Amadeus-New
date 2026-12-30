@@ -802,14 +802,17 @@ func (c *desktopPetController) triggerGestureOnEngine(gesture string) string {
 	c.localBubbleAt.Set(now)
 	c.bubbleExpireSig.Set(now.Add(petGestureBubbleDuration))
 	if c.hub != nil {
+		startedClip := false
 		if clipID := petGestureClip(gesture); clipID != "" {
 			skin := c.activeSkinOnEngine()
 			if c.sprites != nil && !c.sprites.ClipFrame(skin, clipID, 0).Done {
 				c.hub.ApplyPatch(host.StageStatePayload{Clip: clipID})
+				startedClip = true
 			}
-		} else if c.hub.Snapshot().Clip != "" {
-			// Non-clip gestures (e.g. poke) immediately restore layered sprite so
-			// the reaction expression is visible right away.
+		}
+		if !startedClip && c.hub.Snapshot().Clip != "" {
+			// Clip unavailable for this gesture/skin: immediately restore layered
+			// sprite so the static reaction expression is visible right away.
 			c.hub.ClearClip()
 		}
 	}

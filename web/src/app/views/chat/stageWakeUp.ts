@@ -20,6 +20,8 @@ export interface StageWakeUpOptions {
   isRecording?: () => boolean;
   /** 触发唤醒所需的最短不活跃时长（毫秒），默认 5 分钟 */
   thresholdMs?: number;
+  /** 未达到 wake_up 阈值就恢复可见时的回调（供主窗被唤起播 turn_side 使用，不与 wake_up 冲突） */
+  onShortReactivate?: (elapsedMs: number) => void;
   now?: () => number;
   isReducedMotion?: () => boolean;
 }
@@ -67,7 +69,14 @@ export function createStageWakeUpController(
     if (inactiveSince === null) return false;
     const elapsed = now() - inactiveSince;
     inactiveSince = null;
-    if (elapsed < thresholdMs) return false;
+    if (elapsed < thresholdMs) {
+      try {
+        opts.onShortReactivate?.(elapsed);
+      } catch {
+        // ignore
+      }
+      return false;
+    }
     if (isReducedMotion()) return false;
     if (isSpeaking() || isRecording() || isSingingEmotion(getEmotion())) return false;
 

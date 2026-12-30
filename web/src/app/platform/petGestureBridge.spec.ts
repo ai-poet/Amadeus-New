@@ -89,8 +89,9 @@ describe('2-3 桌宠手势 pet.quickAction(gesture)', () => {
     expect(appShell).toContain('playPetGestureMotion(ev.gesture)');
   });
 
-  it('pet 手势在支持 playClip 的引擎上优先播 pet_react 且不重复调 playMotion，poke 仍走 surprise', async () => {
+  it('pet 与 poke 手势在支持 playClip 的引擎上分别优先播 pet_react / poke_react 且不重复调 playMotion', async () => {
     expect(PET_GESTURE_CLIP.pet).toBe('pet_react');
+    expect(PET_GESTURE_CLIP.poke).toBe('poke_react');
     const playClip = vi.fn(async () => true);
     const playMotion = vi.fn(async () => '');
     const engine = { playClip, playMotion, isPlayingClip: () => false } as unknown as NonNullable<
@@ -101,15 +102,17 @@ describe('2-3 桌宠手势 pet.quickAction(gesture)', () => {
     expect(playPetGestureMotion('pet')).toBe(true);
     await Promise.resolve();
     expect(playClip).toHaveBeenCalledTimes(1);
-    expect(playClip).toHaveBeenCalledWith('pet_react');
+    expect(playClip).toHaveBeenLastCalledWith('pet_react');
     expect(playMotion).not.toHaveBeenCalled();
 
     expect(playPetGestureMotion('poke')).toBe(true);
-    expect(playMotion).toHaveBeenCalledWith('surprise');
-    expect(playClip).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    expect(playClip).toHaveBeenCalledTimes(2);
+    expect(playClip).toHaveBeenLastCalledWith('poke_react');
+    expect(playMotion).not.toHaveBeenCalled();
   });
 
-  it('prefersReducedMotion 下 pet 手势不播 pet_react；playClip 返回 false 时回落 playMotion', async () => {
+  it('prefersReducedMotion 下 pet/poke 手势不播片段；playClip 返回 false 时回落 playMotion', async () => {
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
     const playClip = vi.fn(async () => true);
     const playMotion = vi.fn(async () => '');
@@ -118,10 +121,12 @@ describe('2-3 桌宠手势 pet.quickAction(gesture)', () => {
     >;
 
     expect(playPetGestureMotion('pet', engine)).toBe(true);
+    expect(playPetGestureMotion('poke', engine)).toBe(true);
     expect(playClip).not.toHaveBeenCalled();
     expect(playMotion).toHaveBeenCalledWith('cheer');
+    expect(playMotion).toHaveBeenCalledWith('surprise');
 
-    // 取消 reduced-motion，模拟 playClip 返回 false（例如冷却中或圣诞皮肤无片段）→ 优雅回落 playMotion
+    // 取消 reduced-motion，模拟 playClip 返回 false（无素材/冷却）→ 优雅回落 playMotion
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
     const playClipMiss = vi.fn(async () => false);
     const playMotionFallback = vi.fn(async () => '');
@@ -132,9 +137,18 @@ describe('2-3 桌宠手势 pet.quickAction(gesture)', () => {
         isPlayingClip: () => false,
       }),
     ).toBe(true);
+    expect(
+      playPetGestureMotion('poke', {
+        playClip: playClipMiss,
+        playMotion: playMotionFallback,
+        isPlayingClip: () => false,
+      }),
+    ).toBe(true);
     await Promise.resolve();
     await Promise.resolve();
     expect(playClipMiss).toHaveBeenCalledWith('pet_react');
+    expect(playClipMiss).toHaveBeenCalledWith('poke_react');
     expect(playMotionFallback).toHaveBeenCalledWith('cheer');
+    expect(playMotionFallback).toHaveBeenCalledWith('surprise');
   });
 });

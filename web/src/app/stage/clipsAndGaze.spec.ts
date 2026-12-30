@@ -5,11 +5,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Assets } from 'pixi8';
+import { createPinia, setActivePinia } from 'pinia';
 import { syncStageState } from '@/app/platform/nsgo';
 import { createStageSyncBridge } from '@/app/platform/nsgoDesktopBridge';
-import { classifyGazeX, createGazeController } from './gaze';
+import { stageBus } from './bus';
+import { useAmChatStore } from '@/app/stores/chat';
+import { classifyGaze, classifyGazeX, createGazeController } from './gaze';
 import { normalizeSpriteManifest } from './manifest';
-import { resetEntryMemory, StageEngine } from './StageEngine';
+import {
+  EMOTION_CLIP_MIN_INTERVAL_MS,
+  resetEntryMemory,
+  StageEngine,
+} from './StageEngine';
 import type { ClipEntry, SpriteManifest } from './types';
 import {
   checkManifestFile,
@@ -505,6 +512,178 @@ describe('StageEngine 帧片段播放器（playClip / stopClip / isPlayingClip�
     engine.stopClip();
     await engine.destroy();
   });
+
+  it('emotion → clip 过渡（happy/surprised/blush），pet_react 落定 happy 后绝不循环触发 happy_react，支持开关控制', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 30, 14, 0, 0, 0));
+    setActivePinia(createPinia());
+
+    const manifest = structuredClone(baseManifest);
+    manifest.clips = {
+      pet_react: makeFakeClip({
+        frames: Array.from({ length: 8 }, (_, i) => `clips/pet_react/f${String(i).padStart(2, '0')}.webp`),
+        fps: 12,
+        enterFadeMs: 0,
+        exitFadeMs: 0,
+        cooldownMs: 0,
+        from: { expression: 'normal' },
+        to: { expression: 'happy' },
+      }),
+      happy_react: makeFakeClip({
+        frames: Array.from({ length: 8 }, (_, i) => `clips/happy_react/f${String(i).padStart(2, '0')}.webp`),
+        fps: 12,
+        enterFadeMs: 0,
+        exitFadeMs: 0,
+        cooldownMs: 0,
+        from: { expression: 'normal' },
+        to: { expression: 'happy' },
+      }),
+      surprised_react: makeFakeClip({
+        frames: Array.from({ length: 8 }, (_, i) => `clips/surprised_react/f${String(i).padStart(2, '0')}.webp`),
+        fps: 12,
+        enterFadeMs: 0,
+        exitFadeMs: 0,
+        cooldownMs: 0,
+        from: { expression: 'normal' },
+        to: { expression: 'surprised' },
+      }),
+      shy_react: makeFakeClip({
+        frames: Array.from({ length: 8 }, (_, i) => `clips/shy_react/f${String(i).padStart(2, '0')}.webp`),
+        fps: 12,
+        enterFadeMs: 0,
+        exitFadeMs: 0,
+        cooldownMs: 0,
+        from: { expression: 'normal' },
+        to: { expression: 'blush' },
+      }),
+      enter: makeFakeClip({
+        frames: Array.from({ length: 8 }, (_, i) => `clips/enter/f${String(i).padStart(2, '0')}.webp`),
+        fps: 12,
+        enterFadeMs: 0,
+        exitFadeMs: 0,
+        cooldownMs: 0,
+        to: { expression: 'normal' },
+      }),
+    };
+
+    const engine = new StageEngine({ manifest, baseUrl: '/sprites' });
+    await engine.setExpression('normal');
+    stageBus.engine = engine;
+    const chat = useAmChatStore();
+
+    // 1. 播完 pet_react（落定 happy）→ 紧跟 chat.setEmotion('happy') 绝不触发 happy_react 循环
+    expect(await engine.playClip('pet_react')).toBe(true);
+    engine['onTick'](700); // 8 帧 @ 12fps = 666.7ms → 落定 happy 并结束
+    await flushMicrotasks();
+    expect(engine.isPlayingClip()).toBe(false);
+    expect(engine.currentExpression).toBe('happy');
+
+    chat.setEmotion('happy');
+    await flushMicrotasks();
+    expect(engine.isPlayingClip()).toBe(false);
+    expect(await engine.tryPlayEmotionClip('happy')).toBe(false);
+
+    // 即使过了最小间隔，仍停留在 pet_react 落定的 happy 表情时也不重播 happy_react
+    vi.advanceTimersByTime(EMOTION_CLIP_MIN_INTERVAL_MS + 1000);
+    expect(await engine.tryPlayEmotionClip('happy')).toBe(false);
+
+    // 2. 切回 normal 后再收到 chat.setEmotion('happy') → 正常播 happy_react
+    await engine.setExpression('normal');
+    chat.setEmotion('happy');
+    await flushMicrotasks();
+    expect(engine.isPlayingClip()).toBe(true);
+    expect(engine.currentClip).toBe('happy_react');
+
+    // happy_react 播完落定 happy 后也不会自循环
+    engine['onTick'](700);
+    await flushMicrotasks();
+    expect(engine.isPlayingClip()).toBe(false);
+    expect(await engine.tryPlayEmotionClip('happy')).toBe(false);
+
+    // 3. surprised → surprised_react（且随后 applyEmotion('surprised') 不打断它）
+    vi.advanceTimersByTime(EMOTION_CLIP_MIN_INTERVAL_MS + 500);
+    await engine.setExpression('normal');
+    chat.setEmotion('surprised');
+    await flushMicrotasks();
+    expect(engine.isPlayingClip()).toBe(true);
+    expect(engine.currentClip).toBe('surprised_react');
+    await engine.applyEmotion('surprised');
+    expect(engine.currentClip).toBe('surprised_react');
+    engine['onTick'](700);
+    await flushMicrotasks();
+    expect(engine.isPlayingClip()).toBe(false);
+    expect(engine.currentExpression).toBe('sided_surprised');
+
+    // 4. blush / embarrassed → shy_react
+    vi.advanceTimersByTime(EMOTION_CLIP_MIN_INTERVAL_MS + 500);
+    await engine.setExpression('normal');
+    expect(await engine.tryPlayEmotionClip('blush')).toBe(true);
+    expect(engine.currentClip).toBe('shy_react');
+    engine.stopClip();
+
+    vi.advanceTimersByTime(EMOTION_CLIP_MIN_INTERVAL_MS + 500);
+    chat.setEmotion('embarrassed');
+    await flushMicrotasks();
+    expect(engine.currentClip).toBe('shy_react');
+    engine.stopClip();
+
+    // 5. 关闭开关后不再触发 emotion → clip
+    vi.advanceTimersByTime(EMOTION_CLIP_MIN_INTERVAL_MS + 500);
+    engine.setEmotionClipsEnabled(false);
+    expect(engine.isEmotionClipsEnabled()).toBe(false);
+    chat.setEmotion('happy');
+    await flushMicrotasks();
+    expect(engine.isPlayingClip()).toBe(false);
+
+    // 6. enter 保留手动 playClip('enter') 能力（不硬接自动触发）
+    expect(await engine.playClip('enter')).toBe(true);
+    expect(engine.currentClip).toBe('enter');
+    engine.stopClip();
+
+    stageBus.engine = null;
+    await engine.destroy();
+  });
+
+  it('长时间循环播放 idle_loop（45 分钟模拟）稳定循环且开口说话时 driveMouth 自动打断恢复口型', async () => {
+    const manifest = structuredClone(baseManifest);
+    manifest.clips = {
+      idle_loop: makeFakeClip({
+        frames: ['clips/idle/f00.webp', 'clips/idle/f01.webp', 'clips/idle/f02.webp', 'clips/idle/f03.webp'],
+        fps: 12,
+        loop: true,
+        pingpong: true,
+        suppress: ['mouth', 'blink', 'breath'],
+        enterFadeMs: 0,
+        exitFadeMs: 0,
+        cooldownMs: 0,
+      }),
+    };
+
+    const engine = new StageEngine({ manifest, baseUrl: '/sprites' });
+    await engine.setExpression('normal');
+
+    const onComplete = vi.fn();
+    expect(await engine.playClip('idle_loop', { loop: true, onComplete })).toBe(true);
+    expect(engine.isPlayingClip()).toBe(true);
+
+    // 模拟长时间专注陪读（45 分钟 = 2,700,000ms），分批推进仍然正常循环不越界
+    for (let i = 0; i < 45; i++) {
+      engine['onTick'](60_000);
+    }
+    await flushMicrotasks();
+    expect(engine.isPlayingClip()).toBe(true);
+    expect(engine.currentClip).toBe('idle_loop');
+    expect(engine['activeClip']!.elapsedMs).toBeLessThan(1000);
+
+    // 说话开始：driveMouth 自动打断 idle_loop 并恢复口型同步
+    engine.driveMouth(0.6);
+    expect(engine.isPlayingClip()).toBe(false);
+    expect(engine['mouthState']).toBe('open');
+    expect(engine['body'].visible).toBe(true);
+    expect(onComplete).toHaveBeenCalledWith('cancelled');
+
+    await engine.destroy();
+  });
 });
 
 describe('gaze 视线切换（节流 ~80ms、120ms 迟滞、死区、E2 指尖源与 StageEngine 联动）', () => {
@@ -666,6 +845,95 @@ describe('gaze 视线切换（节流 ~80ms、120ms 迟滞、死区、E2 指尖�
     expect(engine['body'].visible).toBe(true);
 
     await engine.destroy();
+  });
+
+  it('gaze 5 向判定（左右为主、上下为次、死区与迟滞）及未配 up/down 时严格回退 3 向行为', async () => {
+    vi.useFakeTimers();
+
+    // 1. 启用 up/down：正上/正下判 up/down，45° 对角线优先 left/right，中心双向死区判 center
+    expect(classifyGaze(0.5, 0.15, { allowUp: true, allowDown: true })).toBe('up');
+    expect(classifyGaze(0.5, 0.85, { allowUp: true, allowDown: true })).toBe('down');
+    expect(classifyGaze(0.5, 0.42, { allowUp: true, allowDown: true })).toBe('center');
+    expect(classifyGaze(0.5, 0.58, { allowUp: true, allowDown: true })).toBe('center');
+    expect(classifyGaze(0.2, 0.2, { allowUp: true, allowDown: true })).toBe('left');
+    expect(classifyGaze(0.8, 0.8, { allowUp: true, allowDown: true })).toBe('right');
+    expect(classifyGaze(0.42, 0.08, { allowUp: true, allowDown: true })).toBe('up');
+    expect(classifyGaze(0.58, 0.92, { allowUp: true, allowDown: true })).toBe('down');
+
+    // 2. 未配 up/down（默认或 allowUp/Down=false）时严格保持 3 向行为
+    expect(classifyGaze(0.5, 0.05)).toBe('center');
+    expect(classifyGaze(0.5, 0.95)).toBe('center');
+    expect(classifyGaze(0.2, 0.05)).toBe('left');
+    expect(classifyGaze(0.8, 0.95)).toBe('right');
+    expect(classifyGaze(0.5, 0.1, { allowUp: true, allowDown: false })).toBe('up');
+    expect(classifyGaze(0.5, 0.9, { allowUp: true, allowDown: false })).toBe('center');
+
+    // 3. normalizeSpriteManifest 保留 up/down
+    const raw5 = {
+      ...structuredClone(baseManifest),
+      gaze: {
+        left: 'gaze/left.webp',
+        center: 'gaze/center.webp',
+        right: 'gaze/right.webp',
+        up: 'gaze/up.webp',
+        down: 'gaze/down.webp',
+        packWidth: 512,
+      },
+    };
+    const norm5 = normalizeSpriteManifest(raw5, '/sprites');
+    expect(norm5.gaze).toEqual({
+      left: 'gaze/left.webp',
+      center: 'gaze/center.webp',
+      right: 'gaze/right.webp',
+      up: 'gaze/up.webp',
+      down: 'gaze/down.webp',
+      packWidth: 512,
+    });
+
+    // 4. controller 5 向迟滞切换 + 切回 3 向自动回中
+    const changes: string[] = [];
+    const ctrl = createGazeController({
+      throttleMs: 80,
+      hysteresisMs: 120,
+      idleReturnMs: 0,
+      allowUp: true,
+      allowDown: true,
+      onChange: (d) => changes.push(d),
+    });
+
+    ctrl.onPointerMove(0.5, 0.1);
+    vi.advanceTimersByTime(130);
+    expect(ctrl.direction).toBe('up');
+
+    ctrl.onPointerMove(0.5, 0.9);
+    vi.advanceTimersByTime(130);
+    expect(ctrl.direction).toBe('down');
+
+    // 动态切回 3 向（如切换皮肤没有 up/down）→ 立即归回 center 且后续不再判 up/down
+    ctrl.setAllowedVertical(false, false);
+    expect(ctrl.direction).toBe('center');
+    ctrl.onPointerMove(0.5, 0.05);
+    vi.advanceTimersByTime(130);
+    expect(ctrl.direction).toBe('center');
+    expect(changes).toEqual(['up', 'down', 'center']);
+    ctrl.dispose();
+
+    // 5. StageEngine.setGaze 支持 up/down，未配 up/down 时静默返回 false
+    const engine5 = new StageEngine({ manifest: norm5, baseUrl: '/sprites' });
+    await engine5.setExpression('normal');
+    expect(await engine5.setGaze('up')).toBe(true);
+    expect(engine5.currentGaze).toBe('up');
+    expect(engine5['gazeSprite'].texture).toBe(pixiMock.texFor('/sprites/gaze/up.webp'));
+    expect(await engine5.setGaze('down')).toBe(true);
+    expect(engine5.currentGaze).toBe('down');
+    expect(engine5['gazeSprite'].texture).toBe(pixiMock.texFor('/sprites/gaze/down.webp'));
+    await engine5.destroy();
+
+    const engine3 = new StageEngine({ manifest: baseManifest, baseUrl: '/sprites' });
+    await engine3.setExpression('normal');
+    expect(await engine3.setGaze('up')).toBe(false);
+    expect(await engine3.setGaze('down')).toBe(false);
+    await engine3.destroy();
   });
 });
 
@@ -858,12 +1126,38 @@ describe('build-sprites.mjs --check 校验脚本（真实临时假 WebP 夹具�
     expect(r3.ok).toBe(false);
     expect(r3.errors.some((e) => e.includes('packWidth=512 不一致'))).toBe(true);
 
-    // 4. gaze 文件缺失
+    // 4. gaze 文件缺失（含 5 向 up / down）
     const missingGaze = createTempSkin((_dir, m) => {
-      m.gaze = { left: 'clips/gaze/missing.webp' };
+      m.gaze = {
+        left: 'clips/gaze/missing.webp',
+        up: 'clips/gaze/missing-up.webp',
+        down: 'clips/gaze/missing-down.webp',
+      };
     });
     const r4 = checkManifestFile(missingGaze.manifestPath);
     expect(r4.ok).toBe(false);
     expect(r4.errors.some((e) => e.includes('gaze.left: 文件不存在'))).toBe(true);
+    expect(r4.errors.some((e) => e.includes('gaze.up: 文件不存在'))).toBe(true);
+    expect(r4.errors.some((e) => e.includes('gaze.down: 文件不存在'))).toBe(true);
+
+    // 5. 合法 5 向 gaze（left/center/right/up/down）全部通过校验
+    const valid5Gaze = createTempSkin((dir, m) => {
+      const gazeDir = path.join(dir, 'clips', 'gaze');
+      mkdirSync(gazeDir, { recursive: true });
+      for (const side of ['left', 'center', 'right', 'up', 'down']) {
+        writeFileSync(path.join(gazeDir, `${side}.webp`), makeFakeWebp(512, 512, 256));
+      }
+      m.gaze = {
+        left: 'clips/gaze/left.webp',
+        center: 'clips/gaze/center.webp',
+        right: 'clips/gaze/right.webp',
+        up: 'clips/gaze/up.webp',
+        down: 'clips/gaze/down.webp',
+        packWidth: 512,
+      };
+    });
+    const r5 = checkManifestFile(valid5Gaze.manifestPath);
+    expect(r5.ok, r5.errors.join('\n')).toBe(true);
+    expect(r5.stats.gaze).toBe(5);
   });
 });

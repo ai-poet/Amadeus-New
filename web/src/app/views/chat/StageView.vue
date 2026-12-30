@@ -89,6 +89,7 @@ import {
 } from './stageGuest';
 import { createStageFocusVisualHandler } from './stageFocus';
 import { createStageHandTouchHandler } from './stageHandTouch';
+import { createStageClipTriggersController } from './stageClipTriggers';
 import { createStageWakeUpController } from './stageWakeUp';
 import {
   createScreenWatchSession,
@@ -250,7 +251,10 @@ async function focusStageInput() {
 }
 
 watch(dialogFocusSeq, (seq) => {
-  if (seq > 0) void focusStageInput();
+  if (seq > 0) {
+    void focusStageInput();
+    clipTriggers.triggerTurnSide({ queueIfNotReady: true });
+  }
 });
 
 let reminderHideTimer: ReturnType<typeof setTimeout> | null = null;
@@ -323,7 +327,9 @@ function onStagePointerMove(e: PointerEvent) {
   if (!el) return;
   const rect = el.getBoundingClientRect();
   if (rect.width <= 0) return;
-  gazeController.onPointerMove((e.clientX - rect.left) / rect.width);
+  const normX = (e.clientX - rect.left) / rect.width;
+  const normY = rect.height > 0 ? (e.clientY - rect.top) / rect.height : undefined;
+  gazeController.onPointerMove(normX, normY);
 }
 
 function onStagePointerLeave() {
@@ -342,7 +348,14 @@ function onEngineReady(eng: StageEngine) {
       stageSync.pushImmediate({ clip: 'none' });
     }
   });
+  const gazeCfg = eng.getGazeConfig();
+  gazeController.setAllowedVertical(Boolean(gazeCfg?.up), Boolean(gazeCfg?.down));
   gazeController.reset();
+  clipTriggers.onEngineReady();
+  focusVisualHandler.syncIdleState({
+    focusing: focus.isFocusing,
+    busy: chat.speaking || chat.recording || chat.awaitingReply,
+  });
 }
 
 // 显示偏好同样跟 bus：舞台设置页拨的开关要在这一屏生效
@@ -554,12 +567,28 @@ const handTouchHandler = createStageHandTouchHandler({
   },
 });
 
-// P1 试点：页面隐藏/主窗最小化 ≥5 分钟后恢复可见时播一次「她醒来」片段（wake_up）
+// 批次 A/B 场景片段触发器：wave_hello（会话首次进舞台）、yawn_tired（深夜 23:00–02:00 空闲）、turn_side（热键/主窗唤起）
+const clipTriggers = createStageClipTriggersController({
+  getEngine: () => stageBus.engine ?? stageEngine,
+  isLoggedIn: () => auth.isLoggedIn,
+  isConnected: () => chat.isConnected,
+  getEmotion: () => chat.emotion,
+  isSpeaking: () => chat.speaking,
+  isRecording: () => chat.recording,
+  isAwaitingReply: () => chat.awaitingReply,
+  isFocusing: () => focus.isFocusing,
+});
+
+// P1 试点：页面隐藏/主窗最小化 ≥5 分钟后恢复可见时播一次「她醒来」片段（wake_up）；
+// 短时唤起（未触发 wake_up）则触发 turn_side 回头片段
 const wakeUpController = createStageWakeUpController({
   getEngine: () => stageBus.engine ?? stageEngine,
   getEmotion: () => chat.emotion,
   isSpeaking: () => chat.speaking,
   isRecording: () => chat.recording,
+  onShortReactivate: (elapsedMs) => {
+    clipTriggers.onShortWindowReactivate(elapsedMs);
+  },
 });
 
 const showHandCursor = computed(
@@ -572,11 +601,35 @@ const showHandCursor = computed(
 
 // E2 手部追踪指尖位置可作为 gaze 指针源（鼠标最近移动时鼠标优先，无 gaze 配置时静默）
 watch(
-  () => ({ active: showHandCursor.value, x: handTracking.cursor.value.x }),
-  ({ active, x }) => {
+  () => ({
+    active: showHandCursor.value,
+    x: handTracking.cursor.value.x,
+    y: handTracking.cursor.value.y,
+  }),
+  ({ active, x, y }) => {
     const eng = stageBus.engine ?? stageEngine;
     if (!eng?.hasGaze()) return;
-    gazeController.onHandCursor(x, active);
+    gazeController.onHandCursor(x, active, y);
+  },
+);
+
+watch(
+  [() => auth.isLoggedIn, () => chat.isConnected],
+  () => {
+    clipTriggers.tryWaveHello();
+  },
+);
+
+watch(
+  [() => focus.isFocusing, () => chat.speaking, () => chat.recording, () => chat.awaitingReply],
+  ([focusing, speaking, recording, awaiting]) => {
+    focusVisualHandler.syncIdleState({
+      focusing,
+      busy: speaking || recording || awaiting,
+    });
+    if (speaking || recording || awaiting) {
+      clipTriggers.recordActivity();
+    }
   },
 );
 
@@ -977,9 +1030,11 @@ onMounted(async () => {
 
   handTracking.setStageBbox(STAGE_SPRITE_BBOX);
   offHandGesture = handTracking.onStageGesture((sample) => {
+    clipTriggers.recordActivity();
     handTouchHandler.trigger(sample);
   });
   wakeUpController.attach();
+  clipTriggers.attach();
 
   if (!focus.hydrated) {
     focus.hydrate();
@@ -1015,6 +1070,7 @@ onMounted(async () => {
   }
   if (dialogFocusSeq.value > 0) {
     void focusStageInput();
+    clipTriggers.triggerTurnSide({ queueIfNotReady: true });
   }
 });
 
@@ -1029,6 +1085,7 @@ onBeforeUnmount(() => {
   offHandGesture = null;
   handTouchHandler.dispose();
   wakeUpController.dispose();
+  clipTriggers.dispose();
   offFocusTransition?.();
   offFocusTransition = null;
   focusVisualHandler.dispose();
@@ -1072,6 +1129,7 @@ function send() {
   if (chat.speaking || chat.awaitingReply) chat.abort();
   chat.sendText(t);
   draft.value = '';
+  clipTriggers.recordActivity();
   stageEngine?.resetIdleTimer();
 }
 
@@ -1184,6 +1242,7 @@ async function toggleListen() {
   if (listenToggling) return;
   listenToggling = true;
   try {
+    clipTriggers.recordActivity();
     stageEngine?.resetIdleTimer();
     if (chat.recording) await chat.stopRecording();
     else await chat.startRecording();

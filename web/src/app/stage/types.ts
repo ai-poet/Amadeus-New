@@ -46,13 +46,15 @@ export interface ClipEntry {
   qa?: ClipQaMetrics;
 }
 
-export type GazeDirection = 'left' | 'center' | 'right';
+export type GazeDirection = 'left' | 'center' | 'right' | 'up' | 'down';
 
-/** 视线整图配置（不拆层，缺省时不切换） */
+/** 视线整图配置（不拆层，缺省时不切换；up/down 可选，未配时保持 3 向行为） */
 export interface GazeConfig {
   left?: string;
   center?: string;
   right?: string;
+  up?: string;
+  down?: string;
   packWidth?: number;
 }
 

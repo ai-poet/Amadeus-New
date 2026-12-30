@@ -9,13 +9,17 @@ export {
 } from './closedEyes';
 export { emotionLabel } from './emotionLabel';
 export {
+  classifyGaze,
   classifyGazeX,
   createGazeController,
   GAZE_DEADZONE_HALF,
+  GAZE_DEADZONE_Y_HALF,
+  GAZE_HORIZONTAL_PRIORITY,
   GAZE_HYSTERESIS_MS,
   GAZE_IDLE_RETURN_MS,
   GAZE_POINTER_PRIORITY_MS,
   GAZE_THROTTLE_MS,
+  type ClassifyGazeOptions,
   type GazeController,
   type GazeControllerOptions,
 } from './gaze';
@@ -33,10 +37,14 @@ export {
 export { mouthOffsetFor } from './mouthOffsets';
 export { isSingingEmotion, prefersReducedMotion, singingFxState, SINGING_EMOTION } from './singingFx';
 export {
+  EMOTION_CLIP_MIN_INTERVAL_MS,
+  EMOTION_CLIP_SETTLE_GUARD_MS,
+  EMOTION_TRANSITION_CLIPS,
   posePoolFor,
   StageEngine,
   type ClipEndReason,
   type PlayClipOptions,
+  type TryEmotionClipOptions,
 } from './StageEngine';
 export {
   isMotionAction,

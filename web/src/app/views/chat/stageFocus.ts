@@ -2,7 +2,7 @@ import { toast } from '@/app/platform/feedback';
 import { isNsgoHost, showDesktopPetBubble } from '@/app/platform/nsgo';
 import { playSfx } from '@/app/services/audio/sfx';
 import type { Emotion } from '@/app/services/websocket/types';
-import { isSingingEmotion } from '@/app/stage';
+import { isSingingEmotion, prefersReducedMotion, type PlayClipOptions } from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
 import {
   onFocusTransition,
@@ -10,18 +10,35 @@ import {
   type FocusTransitionEvent,
 } from '@/app/stores/focus';
 
+export const FOCUS_SIT_DOWN_CLIP = 'sit_down';
+export const FOCUS_IDLE_LOOP_CLIP = 'idle_loop';
+export const FOCUS_STRETCH_CLIP = 'stretch';
+export const FOCUS_STAND_UP_CLIP = 'stand_up';
+
+export interface StageFocusVisualEngine {
+  playMotion: (action: string) => unknown;
+  playClip?: (id: string, opts?: PlayClipOptions) => unknown;
+  stopClip?: () => void;
+  isPlayingClip?: () => boolean;
+  readonly currentClip?: string | null;
+  resetIdleTimer?: () => void;
+}
+
 export interface StageFocusVisualOptions {
-  getEngine?: () => { playMotion: (action: string) => unknown; resetIdleTimer?: () => void } | null | undefined;
+  getEngine?: () => StageFocusVisualEngine | null | undefined;
   getEmotion: () => Emotion;
   setEmotion: (emotion: Emotion) => void;
   isSpeaking: () => boolean;
   isRecording: () => boolean;
   onSubtitle: (text: string, fading: boolean) => void;
   playAudio?: (file: string, opts?: { volume?: number }) => void;
+  isReducedMotion?: () => boolean;
 }
 
 export interface StageFocusVisualHandler {
   handle(ev: FocusTransitionEvent): void;
+  /** 专注态或忙碌态变化时同步 idle_loop 循环（专注空闲播 idle_loop，说话/暂停时停播） */
+  syncIdleState(state: { focusing: boolean; busy: boolean }): void;
   dispose(): void;
 }
 
@@ -29,20 +46,29 @@ const FOCUS_SUBTITLE_FADE_TAIL_MS = 450;
 
 /**
  * 舞台页的专注状态反馈控制器：
- * - 专注开始 / 休息结束：简短红莉栖字幕提示（~4.5s 自动淡出），休息结束轻做 salute 动作
- * - 专注完成进入休息：stretch 伸展动作 + happy 表情 + 红莉栖休息台词（~6s）+ 轻柔提示语音（nice.ogg）
- * - 主动结束（专注 ≥60s）：显示今日累计专注摘要字幕 + 轻微笑表情
+ * - 专注开始 / 休息结束：播 sit_down，结束后（或 sit_down 不可用时）进入 idle_loop（loop: true）；
+ *   显示简短红莉栖字幕提示（~4.5s 自动淡出），无 clip 时休息结束回落 salute 动作
+ * - 专注进行中且空闲：维持 idle_loop 循环；说话/录音/暂停时停播让位给实时分层
+ * - 专注完成进入休息：stopClip 后优先播 stretch 片段（不可用回落 stretch 动作 + happy 表情）
+ *   + 红莉栖休息台词（~6s）+ 轻柔提示语音（nice.ogg）
+ * - 主动结束：stopClip 后播 stand_up 片段；专注 ≥60s 显示今日累计专注摘要字幕
  */
 export function createStageFocusVisualHandler(
   opts: StageFocusVisualOptions,
 ): StageFocusVisualHandler {
   const getEngine = opts.getEngine ?? (() => stageBus.engine);
   const playAudio = opts.playAudio ?? playSfx;
+  const isReducedMotion = opts.isReducedMotion ?? prefersReducedMotion;
 
   let fadeTimer: ReturnType<typeof setTimeout> | null = null;
   let clearTimer: ReturnType<typeof setTimeout> | null = null;
   let restoreEmotion: Emotion | null = null;
   let appliedEmotion: Emotion | null = null;
+  let focusing = false;
+  let busy = false;
+  let sitDownPending = false;
+  let disposed = false;
+  let focusSeq = 0;
 
   function clearTimers() {
     if (fadeTimer !== null) {
@@ -55,16 +81,22 @@ export function createStageFocusVisualHandler(
     }
   }
 
-  function showSubtitle(text: string, durationMs: number, emotion?: Emotion) {
-    if (!text.trim()) return;
-    clearTimers();
-
-    if (emotion && !opts.isSpeaking() && !isSingingEmotion(opts.getEmotion())) {
+  function applyFocusEmotion(emotion: Emotion) {
+    if (!opts.isSpeaking() && !isSingingEmotion(opts.getEmotion())) {
       if (restoreEmotion === null) {
         restoreEmotion = opts.getEmotion();
       }
       appliedEmotion = emotion;
       opts.setEmotion(emotion);
+    }
+  }
+
+  function showSubtitle(text: string, durationMs: number, emotion?: Emotion) {
+    if (!text.trim()) return;
+    clearTimers();
+
+    if (emotion) {
+      applyFocusEmotion(emotion);
     }
 
     opts.onSubtitle(text, false);
@@ -106,14 +138,140 @@ export function createStageFocusVisualHandler(
     }
   }
 
+  function canPlayFocusClip(): boolean {
+    return (
+      !disposed &&
+      !isReducedMotion() &&
+      !opts.isSpeaking() &&
+      !opts.isRecording() &&
+      !isSingingEmotion(opts.getEmotion())
+    );
+  }
+
+  function stopActiveClip(onlyIdleLoop = false) {
+    const engine = getEngine();
+    if (!engine || typeof engine.stopClip !== 'function') return;
+    if (onlyIdleLoop && engine.currentClip !== FOCUS_IDLE_LOOP_CLIP) return;
+    try {
+      engine.stopClip();
+    } catch {
+      // ignore
+    }
+  }
+
+  function startIdleLoop(expectedSeq: number, onUnavailable?: () => void) {
+    if (disposed || !focusing || busy || expectedSeq !== focusSeq) return;
+    if (!canPlayFocusClip()) {
+      onUnavailable?.();
+      return;
+    }
+    const engine = getEngine();
+    if (!engine || typeof engine.playClip !== 'function') {
+      onUnavailable?.();
+      return;
+    }
+    if (engine.isPlayingClip?.()) return;
+    try {
+      void Promise.resolve(engine.playClip(FOCUS_IDLE_LOOP_CLIP, { loop: true }))
+        .then((played) => {
+          if (played === false && expectedSeq === focusSeq) {
+            onUnavailable?.();
+          }
+        })
+        .catch(() => {
+          if (expectedSeq === focusSeq) onUnavailable?.();
+        });
+    } catch {
+      onUnavailable?.();
+    }
+  }
+
+  function startFocusClipSequence(fallbackMotion?: string) {
+    focusing = true;
+    const seq = ++focusSeq;
+    const engine = getEngine();
+
+    if (!canPlayFocusClip() || !engine || typeof engine.playClip !== 'function') {
+      sitDownPending = false;
+      if (fallbackMotion) playMotion(fallbackMotion);
+      return;
+    }
+
+    sitDownPending = true;
+    try {
+      void Promise.resolve(
+        engine.playClip(FOCUS_SIT_DOWN_CLIP, {
+          onComplete: (reason) => {
+            if (seq !== focusSeq) return;
+            sitDownPending = false;
+            if (reason === 'finished' && focusing && !busy) {
+              startIdleLoop(seq);
+            }
+          },
+        }),
+      )
+        .then((played) => {
+          if (seq !== focusSeq) return;
+          if (played === false) {
+            sitDownPending = false;
+            startIdleLoop(seq, () => {
+              if (fallbackMotion) playMotion(fallbackMotion);
+            });
+          }
+        })
+        .catch(() => {
+          if (seq !== focusSeq) return;
+          sitDownPending = false;
+          startIdleLoop(seq, () => {
+            if (fallbackMotion) playMotion(fallbackMotion);
+          });
+        });
+    } catch {
+      sitDownPending = false;
+      if (fallbackMotion) playMotion(fallbackMotion);
+    }
+  }
+
   function handle(ev: FocusTransitionEvent) {
     switch (ev.kind) {
       case 'focus-start':
         showSubtitle(ev.quote, 4500);
+        startFocusClipSequence();
         break;
-      case 'focus-complete':
-        playMotion('stretch');
-        showSubtitle(ev.quote, 6200, 'happy');
+      case 'focus-complete': {
+        focusing = false;
+        sitDownPending = false;
+        const seq = ++focusSeq;
+        stopActiveClip(false);
+
+        const engine = getEngine();
+        const tryStretchClip =
+          canPlayFocusClip() && Boolean(engine && typeof engine.playClip === 'function');
+        if (tryStretchClip && engine?.playClip) {
+          showSubtitle(ev.quote, 6200);
+          try {
+            void Promise.resolve(engine.playClip(FOCUS_STRETCH_CLIP))
+              .then((played) => {
+                if (played === false && seq === focusSeq && !disposed) {
+                  playMotion('stretch');
+                  applyFocusEmotion('happy');
+                }
+              })
+              .catch(() => {
+                if (seq === focusSeq && !disposed) {
+                  playMotion('stretch');
+                  applyFocusEmotion('happy');
+                }
+              });
+          } catch {
+            playMotion('stretch');
+            applyFocusEmotion('happy');
+          }
+        } else {
+          playMotion('stretch');
+          showSubtitle(ev.quote, 6200, 'happy');
+        }
+
         if (!opts.isSpeaking() && !opts.isRecording()) {
           try {
             playAudio('nice.ogg', { volume: 0.3 });
@@ -122,29 +280,87 @@ export function createStageFocusVisualHandler(
           }
         }
         break;
+      }
       case 'break-end':
-        playMotion('salute');
         showSubtitle(ev.quote, 4500);
+        startFocusClipSequence('salute');
         break;
-      case 'stop':
-        if (ev.elapsedSeconds >= 60 || ev.sessions > 0) {
+      case 'stop': {
+        focusing = false;
+        sitDownPending = false;
+        const seq = ++focusSeq;
+        stopActiveClip(false);
+
+        const showSummary = ev.elapsedSeconds >= 60 || ev.sessions > 0;
+        const engine = getEngine();
+        const tryStandUpClip =
+          canPlayFocusClip() && Boolean(engine && typeof engine.playClip === 'function');
+
+        if (tryStandUpClip && engine?.playClip) {
+          if (showSummary) {
+            showSubtitle(ev.summaryText, 4800);
+          } else {
+            clearTimers();
+            opts.onSubtitle('', false);
+          }
+          try {
+            void Promise.resolve(engine.playClip(FOCUS_STAND_UP_CLIP))
+              .then((played) => {
+                if (played === false && showSummary && seq === focusSeq && !disposed) {
+                  applyFocusEmotion('happy');
+                }
+              })
+              .catch(() => {
+                if (showSummary && seq === focusSeq && !disposed) {
+                  applyFocusEmotion('happy');
+                }
+              });
+          } catch {
+            if (showSummary) applyFocusEmotion('happy');
+          }
+        } else if (showSummary) {
           showSubtitle(ev.summaryText, 4800, 'happy');
         } else {
           clearTimers();
           opts.onSubtitle('', false);
         }
         break;
+      }
+    }
+  }
+
+  function syncIdleState(state: { focusing: boolean; busy: boolean }) {
+    if (disposed) return;
+    focusing = state.focusing;
+    busy = state.busy;
+
+    if (!focusing || busy) {
+      if (!focusing) {
+        sitDownPending = false;
+        ++focusSeq;
+      }
+      stopActiveClip(true);
+      return;
+    }
+
+    if (!sitDownPending) {
+      startIdleLoop(focusSeq);
     }
   }
 
   function dispose() {
+    disposed = true;
+    focusing = false;
+    sitDownPending = false;
+    ++focusSeq;
+    stopActiveClip(true);
     clearTimers();
     restoreEmotion = null;
     appliedEmotion = null;
     opts.onSubtitle('', false);
   }
 
-  return { handle, dispose };
+  return { handle, syncIdleState, dispose };
 }
 
 /**

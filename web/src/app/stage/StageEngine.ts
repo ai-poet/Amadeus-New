@@ -59,6 +59,8 @@ export interface StageOptions {
    * 把计数顶到 2，开场一随机它们就会 load 不同的图，那条会以很难看懂的方式挂掉。
    */
   random?: () => number;
+  /** 是否开启 chat.setEmotion → 预制情绪过渡片段（默认开启，可运行期开关） */
+  emotionClipsEnabled?: boolean;
 }
 
 const DEFAULT_THRESHOLDS = { small: 0.08, open: 0.30 };
@@ -277,6 +279,23 @@ const SWAY_DECAY_MS = 300;
 
 export type ClipEndReason = 'finished' | 'stopped' | 'cancelled' | 'error';
 
+/**
+ * 情绪 → AI 预制过渡片段映射（可选开关式；仅当 manifest 存在对应 clip 且满足防循环规则时触发）。
+ * 兼容直接传表情名 'blush' 以及映射到 blush 表情的 embarrassed / loving。
+ */
+export const EMOTION_TRANSITION_CLIPS: Readonly<Record<string, string>> = Object.freeze({
+  happy: 'happy_react',
+  surprised: 'surprised_react',
+  blush: 'shy_react',
+  embarrassed: 'shy_react',
+  loving: 'shy_react',
+});
+
+/** 任意片段结束后允许自动触发情绪过渡片段的最小间隔（ms），避免片段背靠背连播 */
+export const EMOTION_CLIP_MIN_INTERVAL_MS = 3000;
+/** 刚播完某片段落定目标表情后，阻止同目标情绪重复触发过渡片段的保护窗（ms） */
+export const EMOTION_CLIP_SETTLE_GUARD_MS = 10_000;
+
 export interface PlayClipOptions {
   /** 忽略 cooldownMs（调试或显式重放时使用） */
   ignoreCooldown?: boolean;
@@ -288,6 +307,13 @@ export interface PlayClipOptions {
   pingpong?: boolean;
   /** 播放结束、手动停止或被打断时的回调 */
   onComplete?: (reason: ClipEndReason) => void;
+}
+
+export interface TryEmotionClipOptions {
+  /** 覆盖最小间隔（ms），默认 EMOTION_CLIP_MIN_INTERVAL_MS */
+  minIntervalMs?: number;
+  /** 覆盖落定保护窗（ms），默认 EMOTION_CLIP_SETTLE_GUARD_MS */
+  settleGuardMs?: number;
 }
 
 interface ActiveClipState {
@@ -311,6 +337,7 @@ interface ActiveClipState {
   loadedFrames: Map<number, { url: string; texture: Texture }>;
   inFlightFrames: Set<number>;
   settled: boolean;
+  forEmotion: string | null;
   onComplete?: (reason: ClipEndReason) => void;
 }
 
@@ -343,10 +370,13 @@ export class StageEngine {
   private clipsMap: Record<string, ClipEntry>;
   private gazeConfig: GazeConfig | null;
   private activeClip: ActiveClipState | null = null;
-  private pendingClip: { seq: number; toExpression: string | null } | null = null;
+  private pendingClip: { seq: number; toExpression: string | null; emotion: string | null } | null = null;
   private clipCooldownUntil = new Map<string, number>();
   private clipSeq = 0;
   private clipListeners = new Set<(clipId: string | null, reason: 'start' | ClipEndReason) => void>();
+  private emotionClipsEnabled = true;
+  private lastClipEndedAt = -Infinity;
+  private lastClipSettled: { clipId: string; toExpression: string | null; endedAt: number } | null = null;
   private gazeDirection: GazeDirection | null = null;
   private gazeVersion = 0;
 
@@ -438,6 +468,7 @@ export class StageEngine {
     this.thresholds = opts.mouthThresholds ?? DEFAULT_THRESHOLDS;
     this.defaultRandom = opts.random ?? Math.random;
     this.random = this.defaultRandom;
+    this.emotionClipsEnabled = opts.emotionClipsEnabled ?? true;
     this.clipsMap = normalizeClipsMap(opts.manifest.clips, opts.manifest.transitions);
     this.gazeConfig = normalizeGazeConfig(opts.manifest.gaze) ?? null;
     this.gazeContainer.visible = false;
@@ -481,6 +512,14 @@ export class StageEngine {
 
   getGazeConfig(): GazeConfig | null {
     return this.gazeConfig ? { ...this.gazeConfig } : null;
+  }
+
+  isEmotionClipsEnabled(): boolean {
+    return this.emotionClipsEnabled;
+  }
+
+  setEmotionClipsEnabled(enabled: boolean): void {
+    this.emotionClipsEnabled = Boolean(enabled);
   }
 
   onClipChange(
@@ -773,13 +812,16 @@ export class StageEngine {
     }
     if (!candidates.length) return;
 
-    // 正在播放（或首帧加载中）的预制片段终点表情本身就是该情绪时，
-    // 不应被紧随其后的同目标 chat.setEmotion 立即打断（例如摸摸头同时触发 pet_react 与 happy）。
+    // 正在播放（或首帧加载中）的预制片段终点表情本身就是该情绪，
+    // 或该片段正是为本次情绪过渡启动时，不应被紧随其后的同目标 chat.setEmotion 立即打断
+    // （例如摸摸头同时触发 pet_react 与 happy，或 chat.setEmotion('surprised') 触发 surprised_react）。
     const activeToExpr = this.activeClip?.entry.to?.expression
       ? resolveExpressionName(this.activeClip.entry.to.expression)
       : null;
     const pendingToExpr = this.pendingClip?.toExpression ?? null;
     if (
+      this.activeClip?.forEmotion === emotion ||
+      this.pendingClip?.emotion === emotion ||
       (activeToExpr && candidates.includes(activeToExpr)) ||
       (pendingToExpr && candidates.includes(pendingToExpr))
     ) {
@@ -878,6 +920,9 @@ export class StageEngine {
 
     this.expression = target;
     this.pose = null;
+    if (this.lastClipSettled && this.lastClipSettled.toExpression !== target) {
+      this.lastClipSettled = null;
+    }
     if (!closedEyesEnabled) this.eye = 'open';
     // 作废加载期间按旧形态发起的在途口型/眼态刷新，避免旧贴图迟到覆盖新形态
     ++this.mouthVersion;
@@ -1097,6 +1142,15 @@ export class StageEngine {
 
   /** TTS 音量包络驱动。0~1 */
   driveMouth(level: number): void {
+    // 长时间循环的角色片段（如 E3 专注 idle_loop）在开口说话时自动让位，恢复实时口型同步
+    if (
+      this.activeClip &&
+      this.activeClip.loop &&
+      this.activeClip.suppress.has('mouth') &&
+      level >= this.thresholds.small
+    ) {
+      this.cancelActiveClip('cancelled', { restoreMouth: false, restoreBlink: true });
+    }
     if (this.isLayerSuppressed('mouth')) return;
     const next: MouthState =
       level >= this.thresholds.open ? 'open'
@@ -1544,6 +1598,69 @@ export class StageEngine {
    * - 按 suppress 屏蔽 mouth / blink / breath，播完按 to.expression 落定并用 exitFadeMs 淡回静态立绘
    */
   async playClip(id: string, opts?: PlayClipOptions): Promise<boolean> {
+    return this.playClipInternal(id, opts, null);
+  }
+
+  /**
+   * 可选开关式情绪 → 预制动画过渡（chat.setEmotion 触发）：
+   * - happy → happy_react、surprised → surprised_react、blush/embarrassed/loving → shy_react
+   * - 无对应 clip、开关关闭、正在播/加载 clip、说话/唱歌中、prefers-reduced-motion 或冷却中一律静默返回 false
+   * - 防循环规则：
+   *   1) 任意 clip 刚结束未满最小间隔（默认 3s）不触发；
+   *   2) 刚播完的 clip 落定表情与本次情绪目标一致（如 pet_react 落定 happy → 紧随 happy）且仍处该表情或保护窗内，不触发。
+   */
+  async tryPlayEmotionClip(
+    emotion: Emotion | string,
+    opts?: TryEmotionClipOptions,
+  ): Promise<boolean> {
+    if (this.destroyed || !this.emotionClipsEnabled) return false;
+    const key = String(emotion ?? '').trim().toLowerCase();
+    const clipId = EMOTION_TRANSITION_CLIPS[key];
+    if (!clipId) return false;
+
+    const entry = this.clipsMap[clipId];
+    if (!entry || !entry.frames.length) return false;
+    if (this.activeClip || this.pendingClip) return false;
+    if (this.mouthState !== 'closed' || this.isSinging()) return false;
+    if (prefersReducedMotion()) return false;
+
+    const now = Date.now();
+    const minIntervalMs = Math.max(0, opts?.minIntervalMs ?? EMOTION_CLIP_MIN_INTERVAL_MS);
+    if (now - this.lastClipEndedAt < minIntervalMs) return false;
+
+    if (this.lastClipSettled?.toExpression) {
+      const settledExpr = this.lastClipSettled.toExpression;
+      const settleGuardMs = Math.max(0, opts?.settleGuardMs ?? EMOTION_CLIP_SETTLE_GUARD_MS);
+      const targets = new Set<string>([resolveExpressionName(key)]);
+      for (const raw of [
+        this.manifest.emotionMap?.[key as Emotion],
+        this.defaultManifest !== this.manifest
+          ? this.defaultManifest.emotionMap?.[key as Emotion]
+          : undefined,
+      ]) {
+        for (const expr of toExpressionList(raw)) {
+          targets.add(resolveExpressionName(expr));
+        }
+      }
+      if (entry.to?.expression) {
+        targets.add(resolveExpressionName(entry.to.expression));
+      }
+      if (
+        targets.has(settledExpr) &&
+        (this.expression === settledExpr || now - this.lastClipSettled.endedAt < settleGuardMs)
+      ) {
+        return false;
+      }
+    }
+
+    return this.playClipInternal(clipId, undefined, key);
+  }
+
+  private async playClipInternal(
+    id: string,
+    opts: PlayClipOptions | undefined,
+    forEmotion: string | null,
+  ): Promise<boolean> {
     if (this.destroyed) return false;
     const key = id.trim();
     const entry = key ? this.clipsMap[key] : undefined;
@@ -1581,6 +1698,7 @@ export class StageEngine {
     this.pendingClip = {
       seq,
       toExpression: entry.to?.expression ? resolveExpressionName(entry.to.expression) : null,
+      emotion: forEmotion,
     };
 
     let firstTexture: Texture;
@@ -1648,6 +1766,7 @@ export class StageEngine {
       loadedFrames: new Map([[firstFrameIdx, { url: firstUrl, texture: firstTexture }]]),
       inFlightFrames: new Set(),
       settled: false,
+      forEmotion,
       onComplete: opts?.onComplete,
     };
     this.activeClip = active;
@@ -1759,6 +1878,13 @@ export class StageEngine {
 
     if (c.phase === 'playing') {
       c.elapsedMs += dt;
+      // 长时间循环播放（如专注陪读 idle_loop）按单周期取模，防止累计毫秒浮点漂移
+      if (c.loop && c.sequence.length > 0 && c.fps > 0) {
+        const cycleMs = (c.sequence.length * 1000) / c.fps;
+        if (cycleMs > 0 && c.elapsedMs >= cycleMs) {
+          c.elapsedMs = c.elapsedMs % cycleMs;
+        }
+      }
       const step = Math.floor((c.elapsedMs / 1000) * c.fps);
       if (!c.loop && step >= c.sequence.length) {
         this.beginClipExit(c);
@@ -1814,8 +1940,15 @@ export class StageEngine {
     exprName: string,
     poseId: string | null,
   ): Promise<void> {
-    const target = resolveExpressionName(exprName);
-    const src = this.expressionSource(target);
+    let target = resolveExpressionName(exprName);
+    let src = this.expressionSource(target);
+    if (!src) {
+      const mapped = this.resolveEmotionCandidates(exprName as Emotion)[0];
+      if (mapped) {
+        target = mapped;
+        src = this.expressionSource(target);
+      }
+    }
     if (src) {
       const { entry, baseUrl } = src;
       const pose = poseId ? entry.poses[poseId] : undefined;
@@ -1877,6 +2010,16 @@ export class StageEngine {
     this.clipSprite.alpha = 1;
     this.releaseAllClipFrames(c);
 
+    const endedAt = Date.now();
+    this.lastClipEndedAt = endedAt;
+    if (reason === 'finished') {
+      this.lastClipSettled = {
+        clipId: c.id,
+        toExpression: c.entry.to?.expression ? resolveExpressionName(c.entry.to.expression) : this.expression,
+        endedAt,
+      };
+    }
+
     this.setBaseLayersVisible(true);
     if (this.gazeDirection !== null) this.syncGazeVisibility();
     if (c.suppress.has('mouth')) {
@@ -1901,6 +2044,7 @@ export class StageEngine {
     this.clipSprite.texture = Texture.EMPTY;
     this.clipSprite.alpha = 1;
     this.releaseAllClipFrames(c);
+    this.lastClipEndedAt = Date.now();
 
     this.setBaseLayersVisible(true);
     if (this.gazeDirection !== null) this.syncGazeVisibility();
