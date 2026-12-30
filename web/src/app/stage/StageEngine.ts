@@ -58,6 +58,8 @@ export interface StageOptions {
   mouthThresholds?: { small: number; open: number };
   /** 脸部保护线：底部字幕条和输入区的覆盖高度 */
   bottomInset?: number;
+  /** 顶部安全区：顶部 HUD 高度与余量，人物包围盒顶边不得高于此线 */
+  topInset?: number;
   /**
    * 随机源，用于开场形态与多表情候选挑选。
    *
@@ -254,6 +256,47 @@ const FACE_CLEARANCE_PX = 24;
 /** 脸部护栏放大人物时，最多允许裁掉视口高度这么多的头顶 */
 const MAX_TOP_CROP_RATIO = 0.08;
 
+/** 顶部安全区余量：在顶部 HUD 下沿之外再留出呼吸起伏与 clip 帧头顶波动空间 */
+export const TOP_SAFE_CLEARANCE_PX = 16;
+/** 主舞台默认顶部安全高度（48px HUD + 16px 余量），供 DOM 尚未量取时的首帧兜底 */
+export const DEFAULT_STAGE_TOP_INSET_PX = 64;
+
+function sanitizeInset(px: number | undefined): number {
+  if (typeof px !== 'number' || !Number.isFinite(px) || px <= 0) return 0;
+  return px;
+}
+
+export interface StageTopInsetMeasureInput {
+  rootHeight: number;
+  rootTop: number;
+  hudBottom?: number | null;
+  hudHeight?: number | null;
+  hudHidden?: boolean;
+  clearancePx?: number;
+  fallbackPx?: number;
+}
+
+/**
+ * 由舞台容器与顶部 HUD 实测几何计算传给 StageEngine.setTopInset 的安全高度：
+ * - 容器尚未完成布局（rootHeight <= 0）：回退首帧兜底 DEFAULT_STAGE_TOP_INSET_PX
+ * - HUD 隐藏/无高度（如全屏隐藏 HUD 态）：仅保留最小顶部余量 TOP_SAFE_CLEARANCE_PX，避免呼吸或 clip 顶边贴 0 被裁
+ * - HUD 可见：HUD 底边相对舞台顶部的高度 + TOP_SAFE_CLEARANCE_PX（桌面 48 + 16 = 64px）
+ */
+export function computeStageTopInset(input: StageTopInsetMeasureInput): number {
+  const clearance = sanitizeInset(input.clearancePx ?? TOP_SAFE_CLEARANCE_PX);
+  const fallback = sanitizeInset(input.fallbackPx ?? DEFAULT_STAGE_TOP_INSET_PX);
+  if (!Number.isFinite(input.rootHeight) || input.rootHeight <= 0) {
+    return fallback;
+  }
+  const hudHeight = input.hudHeight ?? 0;
+  if (input.hudHidden || !Number.isFinite(hudHeight) || hudHeight <= 0) {
+    return clearance;
+  }
+  const hudBottom = (input.hudBottom ?? input.rootTop) - input.rootTop;
+  const safeHudBottom = Number.isFinite(hudBottom) && hudBottom > 0 ? Math.ceil(hudBottom) : 0;
+  return safeHudBottom + clearance;
+}
+
 /**
  * rig 模式下头部点动的轴心（占画布高的比例）。
  *
@@ -386,6 +429,7 @@ export class StageEngine {
   private defaultBaseUrl: string;
   private thresholds: { small: number; open: number };
   private bottomInset = 0;
+  private topInset = 0;
   private clipsMap: Record<string, ClipEntry>;
   private gazeConfig: GazeConfig | null;
   private windowTransitionsMap: Record<string, WindowTransitionEntry>;
@@ -486,7 +530,8 @@ export class StageEngine {
 
   constructor(opts: StageOptions) {
     this.manifest = opts.manifest;
-    this.bottomInset = opts.bottomInset ?? 0;
+    this.bottomInset = sanitizeInset(opts.bottomInset);
+    this.topInset = sanitizeInset(opts.topInset);
     this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
     this.defaultManifest = opts.defaultManifest ?? opts.manifest;
     this.defaultBaseUrl = (opts.defaultBaseUrl ?? opts.baseUrl).replace(/\/+$/, '');
@@ -662,10 +707,24 @@ export class StageEngine {
     const { width: cw, height: ch } = this.manifest.canvas;
     const c = this.manifest.content;
     const { width: vw, height: vh } = app.renderer.screen;
+    if (vw <= 0 || vh <= 0) return;
     const landscape = vw >= vh;
 
-    const heightScale = (vh * (landscape ? HEIGHT_FILL_LANDSCAPE : HEIGHT_FILL_PORTRAIT))
-      / (ch * c.heightRatio);
+    // 顶部安全区：有 topInset 时把可用高度收紧到 vh - topSafe，保证底边贴底的同时
+    // 人物包围盒顶边（root.y + ch * scale * topYRatio）始终 >= topSafe；
+    // topInset = 0 时退化回整视口比例填充，保持预览/无 HUD 场景既有观感。
+    const topSafe = Math.min(this.topInset, Math.max(0, vh - 1));
+    const availableHeight = Math.max(1, vh - topSafe);
+    const spanHeightRatio = c.bottomYRatio - c.topYRatio;
+    const effectiveHeightRatio = spanHeightRatio > 0
+      ? Math.max(c.heightRatio, spanHeightRatio)
+      : c.heightRatio;
+    const targetHeight = Math.min(
+      vh * (landscape ? HEIGHT_FILL_LANDSCAPE : HEIGHT_FILL_PORTRAIT),
+      availableHeight,
+    );
+
+    const heightScale = targetHeight / (ch * effectiveHeightRatio);
     const widthScale = (vw * (landscape ? MAX_WIDTH_FILL_LANDSCAPE : MAX_WIDTH_FILL_PORTRAIT))
       / (cw * c.widthRatio);
     let scale = Math.min(heightScale, widthScale);
@@ -679,9 +738,12 @@ export class StageEngine {
      * 上限都救不回来时（极矮视口 + 极大 inset）宁可露出底边硬切，
      * 也不能把她的脸埋进 UI 里。
      */
-    const minScale = (this.bottomInset + FACE_CLEARANCE_PX) / (ch * (1 - c.mouthYRatio));
+    const mouthSpanRatio = c.bottomYRatio - c.mouthYRatio > 0
+      ? c.bottomYRatio - c.mouthYRatio
+      : 1 - c.mouthYRatio;
+    const minScale = (this.bottomInset + FACE_CLEARANCE_PX) / (ch * mouthSpanRatio);
     if (scale < minScale) {
-      const grown = Math.min(minScale, scale * (1 + (MAX_TOP_CROP_RATIO * vh) / (ch * scale)));
+      const grown = Math.min(minScale, scale + (MAX_TOP_CROP_RATIO * vh) / ch);
       scale = grown;
       y = grown >= minScale
         ? vh - ch * scale * c.bottomYRatio
@@ -696,6 +758,15 @@ export class StageEngine {
   }
 
   /**
+   * 顶部安全区高度：人物包围盒顶边（`root.y + ch * scale * topYRatio`）不得高于此线
+   * （极矮视口触发脸部护栏时优先保脸）。无 HUD 预览或隐藏 HUD 时传 0 或最小余量。
+   */
+  setTopInset(px: number): void {
+    this.topInset = sanitizeInset(px);
+    this.layout();
+  }
+
+  /**
    * 脸部保护线：张嘴下沿不得低于 `视口高 - 这个值 - 24`。
    *
    * 语义变了 —— 以前是「脚底站在这条线上」。现在人物底边贴屏幕底，
@@ -703,7 +774,7 @@ export class StageEngine {
    * 这个值只用来保证脸不会被盖住。沉浸模式传 0。
    */
   setBottomInset(px: number): void {
-    this.bottomInset = px;
+    this.bottomInset = sanitizeInset(px);
     this.layout();
   }
 

@@ -45,7 +45,16 @@ import {
 import { useStageScene } from '@/app/composables/useStageScene';
 import { useTypewriter } from '@/app/composables/useTypewriter';
 import { PET_TOUCH_PRIVACY_NOTE } from '@/app/platform/nsgoSystem';
-import { createGazeController, isSingingEmotion, prefersReducedMotion, type SkinId, type StageEngine } from '@/app/stage';
+import {
+  computeStageTopInset,
+  createGazeController,
+  DEFAULT_STAGE_TOP_INSET_PX,
+  isSingingEmotion,
+  prefersReducedMotion,
+  TOP_SAFE_CLEARANCE_PX,
+  type SkinId,
+  type StageEngine,
+} from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
 import { confirmFeedback, tapFeedback, toast } from '@/app/platform/feedback';
 import { attachFieldFocusRepair, focusTextField, resolveClickTarget } from '@/app/platform/inputFocus';
@@ -255,8 +264,53 @@ async function selectSkin(id: SkinId) {
 const draft = ref('');
 const previewSrc = ref('');
 const rootEl = ref<HTMLElement | null>(null);
+const hudEl = ref<HTMLElement | null>(null);
 const fieldEl = ref<HTMLTextAreaElement | null>(null);
 const guestGateEl = ref<HTMLButtonElement | null>(null);
+/** 舞台顶部安全高度（实测 HUD 底边 + 余量；首帧未量取前兜底 64px） */
+const stageTopInset = ref<number>(DEFAULT_STAGE_TOP_INSET_PX);
+let topInsetRo: ResizeObserver | null = null;
+
+function measureStageTopInset(): number {
+  const root = rootEl.value;
+  if (!root) return DEFAULT_STAGE_TOP_INSET_PX;
+  const rootRect = root.getBoundingClientRect();
+  const hud = hudEl.value;
+  if (!hud) {
+    return computeStageTopInset({
+      rootHeight: rootRect.height,
+      rootTop: rootRect.top,
+      hudHidden: true,
+      clearancePx: TOP_SAFE_CLEARANCE_PX,
+      fallbackPx: DEFAULT_STAGE_TOP_INSET_PX,
+    });
+  }
+  const style =
+    typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+      ? window.getComputedStyle(hud)
+      : null;
+  const hudHidden = Boolean(
+    style && (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0'),
+  );
+  const hudRect = hud.getBoundingClientRect();
+  return computeStageTopInset({
+    rootHeight: rootRect.height,
+    rootTop: rootRect.top,
+    hudBottom: hudRect.bottom,
+    hudHeight: hudRect.height,
+    hudHidden,
+    clearancePx: TOP_SAFE_CLEARANCE_PX,
+    fallbackPx: DEFAULT_STAGE_TOP_INSET_PX,
+  });
+}
+
+function syncStageTopInset() {
+  const next = measureStageTopInset();
+  if (next !== stageTopInset.value) {
+    stageTopInset.value = next;
+  }
+  stageEngine?.setTopInset(next);
+}
 
 async function focusStageInput() {
   await nextTick();
@@ -365,6 +419,7 @@ function onStagePointerLeave() {
 
 function onEngineReady(eng: StageEngine) {
   stageEngine = eng;
+  syncStageTopInset();
   offEngineClip?.();
   offEngineClip = eng.onClipChange((clipId, reason) => {
     if (reason === 'start' && clipId) {
@@ -1264,6 +1319,22 @@ watch(
   },
 );
 
+watch(
+  [
+    () => focus.phase,
+    () => focus.isFocusing,
+    () => chat.loner,
+    () => activityLabel.value,
+    () => handTracking.status.value,
+    () => screenWatchState.value.active,
+    () => screenLookPhase.value,
+    () => caps.value.nativeStatusBar,
+  ],
+  () => {
+    void nextTick(syncStageTopInset);
+  },
+);
+
 let offHandGesture: (() => void) | null = null;
 let offDropped: (() => void) | null = null;
 let offFocusRepair: (() => void) | null = null;
@@ -1272,6 +1343,21 @@ onMounted(async () => {
   // P1-1：鼠标点输入框不聚焦（WebKitGTK/GTK IME 吞掉默认聚焦）。在根容器上
   // 捕获阶段显式聚焦命中的输入框，见 inputFocus.ts。
   offFocusRepair = attachFieldFocusRepair(rootEl.value);
+
+  syncStageTopInset();
+  void nextTick(syncStageTopInset);
+  if (typeof ResizeObserver !== 'undefined') {
+    topInsetRo = new ResizeObserver(() => syncStageTopInset());
+    if (rootEl.value) topInsetRo.observe(rootEl.value);
+    if (hudEl.value) topInsetRo.observe(hudEl.value);
+    if (focusDockEl.value) topInsetRo.observe(focusDockEl.value);
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', syncStageTopInset);
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('fullscreenchange', syncStageTopInset);
+  }
 
   if (caps.value.desktopFileDrop) {
     offDropped = onDroppedFiles((files) => {
@@ -1410,6 +1496,15 @@ onBeforeUnmount(() => {
   offDropped?.();
   offEngineClip?.();
   offEngineClip = null;
+  topInsetRo?.disconnect();
+  topInsetRo = null;
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('resize', syncStageTopInset);
+  }
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('fullscreenchange', syncStageTopInset);
+  }
+  stageEngine = null;
   gazeController.dispose();
 });
 
@@ -1631,8 +1726,8 @@ function cancelLonerPress(e?: PointerEvent) {
       <!-- 层序即绘制序：网格是场景背景，必须垫在立绘**下面**——
            曾经排在画布之后，加上组件自带的黑底，把她整个盖成黑墙 -->
       <AmBackdrop variant="grid" />
-      <!-- 人物底边贴屏底，bottomInset 只保护脸部：字幕条和输入区约 114px，
-           左侧抽屉不占底部空间 -->
+      <!-- 人物底边贴屏底，topInset 为顶部 HUD 留安全区，bottomInset 只保护脸部：
+           字幕条和输入区约 114px，左侧抽屉不占底部空间 -->
       <StageCanvas
         :level="chat.speaking ? chat.level : 0"
         :emotion="chat.emotion"
@@ -1642,6 +1737,7 @@ function cancelLonerPress(e?: PointerEvent) {
         :auto-blink="display.autoBlink"
         :breathing="display.breathing"
         :lip-sync="display.lipSync"
+        :top-inset="stageTopInset"
         :bottom-inset="114"
         :enable-window-transitions="true"
         @ready="onEngineReady"
@@ -1718,7 +1814,7 @@ function cancelLonerPress(e?: PointerEvent) {
     <AmStatusBar />
 
     <!-- 顶部 HUD -->
-    <div class="stage__hud">
+    <div ref="hudEl" class="stage__hud">
       <span class="stage__hud-left">
         <span class="stage__connection"><AmStatusDot :tone="stateTone" />{{ stateLabel }}</span>
         <span v-if="activityLabel" class="stage__activity">{{ activityLabel }}</span>

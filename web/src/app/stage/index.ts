@@ -42,13 +42,17 @@ export {
 export { mouthOffsetFor } from './mouthOffsets';
 export { isSingingEmotion, prefersReducedMotion, singingFxState, SINGING_EMOTION } from './singingFx';
 export {
+  computeStageTopInset,
+  DEFAULT_STAGE_TOP_INSET_PX,
   EMOTION_CLIP_MIN_INTERVAL_MS,
   EMOTION_CLIP_SETTLE_GUARD_MS,
   EMOTION_TRANSITION_CLIPS,
   posePoolFor,
   StageEngine,
+  TOP_SAFE_CLEARANCE_PX,
   type ClipEndReason,
   type PlayClipOptions,
+  type StageTopInsetMeasureInput,
   type TryEmotionClipOptions,
 } from './StageEngine';
 export {

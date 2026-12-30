@@ -25,6 +25,11 @@ const props = withDefaults(
     /** 关掉后口型不再跟 TTS 包络，保持闭嘴 */
     lipSync?: boolean;
     /**
+     * 顶部安全区：顶部 HUD 高度与余量，人物包围盒顶边不得高于此线。
+     * 默认 0，保持预览框与无 HUD 场景既有观感。
+     */
+    topInset?: number;
+    /**
      * 脸部保护线：底部 UI（字幕/输入区）的高度。
      *
      * 人物底边贴屏幕底、UI 直接盖在躯干上，这个值只用来保证脸不被盖住 ——
@@ -43,6 +48,7 @@ const props = withDefaults(
     autoBlink: true,
     breathing: true,
     lipSync: true,
+    topInset: 0,
     bottomInset: 0,
     enableWindowTransitions: false,
   },

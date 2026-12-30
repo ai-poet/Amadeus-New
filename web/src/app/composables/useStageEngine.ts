@@ -41,6 +41,8 @@ export interface StageEngineProps {
   lipSync: boolean;
   /** 脸部保护线：底部 UI（字幕/输入区）的高度，沉浸模式传 0 */
   bottomInset: number;
+  /** 顶部安全区：顶部 HUD 高度与余量，默认 0（预览/无 HUD 沿用原填充比例） */
+  topInset?: number;
   /** 是否允许在场景/昼夜/换肤切换时触发全屏转场（默认 false，防止 StageSettingsView/TogetherView 误播） */
   enableWindowTransitions?: boolean;
 }
@@ -330,6 +332,8 @@ export function useStageEngine(opts: UseStageEngineOptions) {
         manifest,
         defaultManifest,
         defaultBaseUrl: SPRITES_BASE,
+        topInset: props.topInset ?? 0,
+        bottomInset: props.bottomInset,
       });
       engine = eng;
       updateBackground();
@@ -342,6 +346,7 @@ export function useStageEngine(opts: UseStageEngineOptions) {
       }
       eng.setAutoBlink(props.autoBlink);
       eng.setBreathing(props.breathing);
+      eng.setTopInset(props.topInset ?? 0);
       eng.setBottomInset(props.bottomInset);
       // 首帧表情：chat.emotion 可能早已是 sad —— 不补这一下，重进舞台会干等
       // 下一条 llm 消息才纠正。
@@ -475,6 +480,7 @@ export function useStageEngine(opts: UseStageEngineOptions) {
   );
   watch(() => props.autoBlink, (v) => engine?.setAutoBlink(v));
   watch(() => props.breathing, (v) => engine?.setBreathing(v));
+  watch(() => props.topInset, (v) => engine?.setTopInset(v ?? 0));
   watch(() => props.bottomInset, (v) => engine?.setBottomInset(v));
 
   return {

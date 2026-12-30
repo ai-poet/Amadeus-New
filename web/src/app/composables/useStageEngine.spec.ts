@@ -1,6 +1,7 @@
 import { nextTick, reactive, ref } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Emotion } from '@/app/services/websocket/types';
+import type { StageEngineProps } from './useStageEngine';
 import { loadSpriteManifest, type ScenePlace, type SceneTime } from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
 import {
@@ -19,6 +20,7 @@ const h = vi.hoisted(() => {
     setScene = vi.fn();
     setAutoBlink = vi.fn();
     setBreathing = vi.fn();
+    setTopInset = vi.fn();
     setBottomInset = vi.fn();
     applyEmotion = vi.fn(async () => {});
     driveMouth = vi.fn();
@@ -120,8 +122,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function makeProps(patch: Partial<Record<string, unknown>> = {}) {
-  return reactive({
+function makeProps(patch: Partial<StageEngineProps> = {}): StageEngineProps {
+  return reactive<StageEngineProps>({
     level: 0,
     emotion: 'neutral' as Emotion,
     emotionSeq: 0,
@@ -130,6 +132,7 @@ function makeProps(patch: Partial<Record<string, unknown>> = {}) {
     autoBlink: true,
     breathing: true,
     lipSync: true,
+    topInset: 0,
     bottomInset: 0,
     ...patch,
   });
@@ -160,6 +163,7 @@ describe('useStageEngine', () => {
     // 背景 <img> 在 canvas 之前：canvas 插在 bg 之后、状态文字之前
     expect(host.root.children).toEqual([host.img, host.created[0], host.text]);
     expect(h.engines[0].setScene).toHaveBeenCalledWith('lounge', 'night', host.img);
+    expect(h.engines[0].setTopInset).toHaveBeenCalledWith(0);
     expect(onReady).toHaveBeenCalledWith(h.engines[0]);
 
     h.holder.skin.skinVersion = 2;
@@ -200,6 +204,25 @@ describe('useStageEngine', () => {
     h.holder.skin.skinVersion = 3;
     await flush();
     expect(h.engines).toHaveLength(1);
+  });
+
+  it('将 topInset 透传给 StageEngine 并在变更时实时调用 setTopInset', async () => {
+    const { useStageEngine } = await import('./useStageEngine');
+    const props = makeProps({ topInset: 64, bottomInset: 114 });
+    useStageEngine({
+      stageEl: ref(host.root as unknown as HTMLElement),
+      bgEl: ref(host.img as unknown as HTMLImageElement),
+      props,
+    });
+
+    await h.hooks.mounted();
+    expect(h.engines[0].setTopInset).toHaveBeenCalledWith(64);
+    expect(h.engines[0].setBottomInset).toHaveBeenCalledWith(114);
+
+    h.engines[0].setTopInset.mockClear();
+    props.topInset = 80;
+    await nextTick();
+    expect(h.engines[0].setTopInset).toHaveBeenCalledWith(80);
   });
 
   it('manifest 有 scene_switch 时：切 place 走主窗口转场并延后到 swapAtMs 换底图，切 time 立即换底图不播转场', async () => {
