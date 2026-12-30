@@ -7,6 +7,7 @@ import {
   PET_GESTURE_CLIP,
   PET_GESTURE_MOTION,
   playPetGestureMotion,
+  resetPetGestureStreakForTests,
   type PetQuickActionPayload,
 } from './nsgoDesktopBridge';
 
@@ -15,6 +16,7 @@ const appShell = readFileSync(new URL('../AppShell.vue', import.meta.url), 'utf8
 describe('2-3 桌宠手势 pet.quickAction(gesture)', () => {
   afterEach(() => {
     stageBus.engine = null;
+    resetPetGestureStreakForTests();
     delete (globalThis as Record<string, unknown>).__AMADEUS_NATIVE__;
     vi.unstubAllGlobals();
   });
@@ -150,5 +152,52 @@ describe('2-3 桌宠手势 pet.quickAction(gesture)', () => {
     expect(playClipMiss).toHaveBeenCalledWith('poke_react');
     expect(playMotionFallback).toHaveBeenCalledWith('cheer');
     expect(playMotionFallback).toHaveBeenCalledWith('surprise');
+  });
+
+  it('20s 窗口内桌宠连戳升级：1 次 poke_react → 2 次 arms_crossed → 3 次 angry_react；缺 angry_react 回退 arms_crossed', async () => {
+    let nowMs = 500_000;
+    const played: string[] = [];
+    const engine = {
+      playClip: vi.fn(async (id: string) => {
+        played.push(id);
+        return true;
+      }),
+      playMotion: vi.fn(async () => ''),
+      isPlayingClip: () => false,
+      hasClip: () => true,
+    };
+
+    playPetGestureMotion('poke', engine, { now: () => nowMs });
+    nowMs += 4_000;
+    playPetGestureMotion('poke', engine, { now: () => nowMs });
+    nowMs += 4_000;
+    playPetGestureMotion('poke', engine, { now: () => nowMs });
+    await Promise.resolve();
+    expect(played).toEqual(['poke_react', 'arms_crossed', 'angry_react']);
+
+    // 超过 20s 窗口重置
+    nowMs += 25_000;
+    playPetGestureMotion('poke', engine, { now: () => nowMs });
+    await Promise.resolve();
+    expect(played).toEqual(['poke_react', 'arms_crossed', 'angry_react', 'poke_react']);
+
+    // 无 angry_react 时第 3 连戳回退 arms_crossed
+    const playedFallback: string[] = [];
+    const engNoAngry = {
+      playClip: vi.fn(async (id: string) => {
+        playedFallback.push(id);
+        return true;
+      }),
+      playMotion: vi.fn(async () => ''),
+      isPlayingClip: () => false,
+      hasClip: (id: string) => id !== 'angry_react',
+    };
+    playPetGestureMotion('poke', engNoAngry, { now: () => nowMs });
+    nowMs += 3_000;
+    playPetGestureMotion('poke', engNoAngry, { now: () => nowMs });
+    nowMs += 3_000;
+    playPetGestureMotion('poke', engNoAngry, { now: () => nowMs });
+    await Promise.resolve();
+    expect(playedFallback).toEqual(['poke_react', 'arms_crossed', 'arms_crossed']);
   });
 });

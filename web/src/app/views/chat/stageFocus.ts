@@ -12,16 +12,21 @@ import {
 } from '@/app/stores/focus';
 
 export const FOCUS_SIT_DOWN_CLIP = 'sit_down';
+export const FOCUS_WRITE_LOOP_CLIP = 'focus_write_loop';
 export const FOCUS_IDLE_LOOP_CLIP = 'idle_loop';
 export const FOCUS_STRETCH_CLIP = 'stretch';
 export const FOCUS_STAND_UP_CLIP = 'stand_up';
 export const FOCUS_ENTER_TRANSITION = 'focus_enter';
+export const FOCUS_EXIT_TRANSITION = 'focus_exit';
+/** 主动结束专注时触发 focus_exit 转场的最短已专注时长（秒） */
+export const FOCUS_EXIT_MIN_ELAPSED_SECONDS = 5;
 
 export interface StageFocusVisualEngine {
   playMotion: (action: string) => unknown;
   playClip?: (id: string, opts?: PlayClipOptions) => unknown;
   stopClip?: () => void;
   isPlayingClip?: () => boolean;
+  hasClip?: (id: string) => boolean;
   readonly currentClip?: string | null;
   resetIdleTimer?: () => void;
 }
@@ -150,10 +155,14 @@ export function createStageFocusVisualHandler(
     );
   }
 
+  function isFocusLoopClip(clipId: string | null | undefined): boolean {
+    return clipId === FOCUS_WRITE_LOOP_CLIP || clipId === FOCUS_IDLE_LOOP_CLIP;
+  }
+
   function stopActiveClip(onlyIdleLoop = false) {
     const engine = getEngine();
     if (!engine || typeof engine.stopClip !== 'function') return;
-    if (onlyIdleLoop && engine.currentClip !== FOCUS_IDLE_LOOP_CLIP) return;
+    if (onlyIdleLoop && !isFocusLoopClip(engine.currentClip)) return;
     try {
       engine.stopClip();
     } catch {
@@ -173,18 +182,45 @@ export function createStageFocusVisualHandler(
       return;
     }
     if (engine.isPlayingClip?.()) return;
+
+    const loopOpts: PlayClipOptions = { loop: true, interruptOnSpeech: true };
+    const playFallbackIdle = () => {
+      if (disposed || !focusing || busy || expectedSeq !== focusSeq) return;
+      if (engine.isPlayingClip?.()) return;
+      try {
+        void Promise.resolve(engine.playClip?.(FOCUS_IDLE_LOOP_CLIP, loopOpts))
+          .then((played) => {
+            if (played === false && expectedSeq === focusSeq) {
+              onUnavailable?.();
+            }
+          })
+          .catch(() => {
+            if (expectedSeq === focusSeq) onUnavailable?.();
+          });
+      } catch {
+        onUnavailable?.();
+      }
+    };
+
+    const preferWriteLoop =
+      typeof engine.hasClip === 'function' ? engine.hasClip(FOCUS_WRITE_LOOP_CLIP) : true;
+    if (!preferWriteLoop) {
+      playFallbackIdle();
+      return;
+    }
+
     try {
-      void Promise.resolve(engine.playClip(FOCUS_IDLE_LOOP_CLIP, { loop: true }))
+      void Promise.resolve(engine.playClip(FOCUS_WRITE_LOOP_CLIP, loopOpts))
         .then((played) => {
           if (played === false && expectedSeq === focusSeq) {
-            onUnavailable?.();
+            playFallbackIdle();
           }
         })
         .catch(() => {
-          if (expectedSeq === focusSeq) onUnavailable?.();
+          if (expectedSeq === focusSeq) playFallbackIdle();
         });
     } catch {
-      onUnavailable?.();
+      playFallbackIdle();
     }
   }
 
@@ -239,6 +275,11 @@ export function createStageFocusVisualHandler(
     void playWindowTransition(FOCUS_ENTER_TRANSITION, { isReducedMotion });
   }
 
+  function triggerFocusExitTransition() {
+    if (disposed || isReducedMotion()) return;
+    void playWindowTransition(FOCUS_EXIT_TRANSITION, { isReducedMotion });
+  }
+
   function handle(ev: FocusTransitionEvent) {
     switch (ev.kind) {
       case 'focus-start': {
@@ -249,10 +290,12 @@ export function createStageFocusVisualHandler(
         break;
       }
       case 'focus-complete': {
+        const wasFocusing = focusing;
         focusing = false;
         sitDownPending = false;
         const seq = ++focusSeq;
         stopActiveClip(false);
+        if (wasFocusing) triggerFocusExitTransition();
 
         const engine = getEngine();
         const tryStretchClip =
@@ -299,15 +342,24 @@ export function createStageFocusVisualHandler(
         break;
       }
       case 'stop': {
+        const wasFocusing = focusing;
         focusing = false;
         sitDownPending = false;
         const seq = ++focusSeq;
         stopActiveClip(false);
 
+        // D6: 仅当真正离开专注坐姿（wasFocusing）且专注 ≥5s 时播 focus_exit，
+        // 仅当 wasFocusing 时播 stand_up，修复 break → stop 误播起身的穿帮
+        if (wasFocusing && ev.elapsedSeconds >= FOCUS_EXIT_MIN_ELAPSED_SECONDS) {
+          triggerFocusExitTransition();
+        }
+
         const showSummary = ev.elapsedSeconds >= 60 || ev.sessions > 0;
         const engine = getEngine();
         const tryStandUpClip =
-          canPlayFocusClip() && Boolean(engine && typeof engine.playClip === 'function');
+          wasFocusing &&
+          canPlayFocusClip() &&
+          Boolean(engine && typeof engine.playClip === 'function');
 
         if (tryStandUpClip && engine?.playClip) {
           if (showSummary) {

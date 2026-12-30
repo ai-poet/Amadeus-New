@@ -247,4 +247,84 @@ describe('E2 舞台摄像头摸立绘（StageView 集成与触发映射）', () 
 
     handler.dispose();
   });
+
+  it('20s 连戳升级：第 1 次 poke_react → 第 2 次 arms_crossed → 第 3 次 angry_react；angry_react 缺失回退 arms_crossed', async () => {
+    let nowMs = 200_000;
+    const played: string[] = [];
+    const playClip = vi.fn(async (id: string) => {
+      played.push(id);
+      return true;
+    });
+    const playMotion = vi.fn(async () => '');
+    stageBus.engine = {
+      playClip,
+      playMotion,
+      isPlayingClip: () => false,
+      hasClip: () => true,
+    } as unknown as NonNullable<typeof stageBus.engine>;
+
+    let emotion: Emotion = 'neutral';
+    const handler = createStageHandTouchHandler({
+      getEmotion: () => emotion,
+      setEmotion: (e) => { emotion = e; },
+      isSpeaking: () => false,
+      isRecording: () => false,
+      onSubtitle: () => {},
+      playAudio: vi.fn(),
+      random: () => 0,
+      now: () => nowMs,
+      pokeRepeatWindowMs: 20_000,
+    });
+
+    handler.trigger({ gesture: 'poke', x: 0.5, y: 0.5 });
+    nowMs += 4_000;
+    handler.trigger({ gesture: 'poke', x: 0.5, y: 0.5 });
+    nowMs += 4_000;
+    handler.trigger({ gesture: 'poke', x: 0.5, y: 0.5 });
+    await Promise.resolve();
+    expect(played).toEqual(['poke_react', 'arms_crossed', 'angry_react']);
+
+    // 超过 20s 归零回到 poke_react
+    nowMs += 25_000;
+    handler.trigger({ gesture: 'poke', x: 0.5, y: 0.5 });
+    await Promise.resolve();
+    expect(played).toEqual(['poke_react', 'arms_crossed', 'angry_react', 'poke_react']);
+
+    // manifest 缺失 angry_react 时，第 3 连戳静默回落 arms_crossed
+    const playedFallback: string[] = [];
+    stageBus.engine = {
+      playClip: vi.fn(async (id: string) => {
+        if (id === 'angry_react') return false;
+        playedFallback.push(id);
+        return true;
+      }),
+      playMotion,
+      isPlayingClip: () => false,
+      hasClip: (id: string) => id !== 'angry_react',
+    } as unknown as NonNullable<typeof stageBus.engine>;
+    nowMs += 30_000;
+    handler.trigger({ gesture: 'poke', x: 0.5, y: 0.5 });
+    nowMs += 3_000;
+    handler.trigger({ gesture: 'poke', x: 0.5, y: 0.5 });
+    nowMs += 3_000;
+    handler.trigger({ gesture: 'poke', x: 0.5, y: 0.5 });
+    await Promise.resolve();
+    expect(playedFallback).toEqual(['poke_react', 'arms_crossed', 'arms_crossed']);
+
+    handler.dispose();
+  });
+
+  it('StageView 右键互动菜单、enableWindowTransitions、call_ring CSS 扫光、圣诞飘雪与 StageSettingsView 闲时开关接线', () => {
+    const settingsSfc = readFileSync(new URL('../tools/StageSettingsView.vue', import.meta.url), 'utf8');
+    expect(stageSfc).toContain('@contextmenu.prevent="openStageContextMenu"');
+    expect(stageSfc).toContain('data-testid="stage-context-menu"');
+    expect(stageSfc).toContain('data-testid="stage-menu-pet"');
+    expect(stageSfc).toContain('data-testid="stage-menu-poke"');
+    expect(stageSfc).toContain(':enable-window-transitions="true"');
+    expect(stageSfc).toContain('stage-call-ring-sweep');
+    expect(stageSfc).toContain('data-testid="stage-christmas-snow"');
+    expect(settingsSfc).toContain('闲时小动作');
+    expect(settingsSfc).toContain('idleAmbient');
+    expect(settingsSfc).not.toContain('enable-window-transitions');
+  });
 });

@@ -10,7 +10,17 @@ import {
   resetFocusRuntimeForTests,
   useAmFocusStore,
 } from '@/app/stores/focus';
-import { attachFocusCompanionCoordinator, createStageFocusVisualHandler } from './stageFocus';
+import {
+  registerWindowTransitions,
+  resetWindowTransitionForTests,
+  windowTransitionState,
+} from '@/app/composables/useWindowTransition';
+import {
+  attachFocusCompanionCoordinator,
+  createStageFocusVisualHandler,
+  FOCUS_IDLE_LOOP_CLIP,
+  FOCUS_WRITE_LOOP_CLIP,
+} from './stageFocus';
 
 const stageSfc = readFileSync(new URL('./StageView.vue', import.meta.url), 'utf8');
 const appShellSfc = readFileSync(new URL('../../AppShell.vue', import.meta.url), 'utf8');
@@ -60,6 +70,7 @@ describe('E3 StageView 专注胶囊与桌宠联动', () => {
   afterEach(() => {
     stageBus.engine = null;
     resetFocusRuntimeForTests();
+    resetWindowTransitionForTests();
     delete (globalThis as Record<string, unknown>).__AMADEUS_NATIVE__;
     vi.unstubAllGlobals();
     vi.useRealTimers();
@@ -255,22 +266,28 @@ describe('E3 StageView 专注胶囊与桌宠联动', () => {
     visual.syncIdleState({ focusing: true, busy: false });
     expect(playClip).toHaveBeenCalledTimes(1);
 
-    // 2. sit_down 正常结束后 → playClip('idle_loop', { loop: true })
+    // 2. sit_down 正常结束后 → 优先播 focus_write_loop({ loop: true, interruptOnSpeech: true })
     activeClip = null;
     sitDownComplete?.('finished');
     await Promise.resolve();
-    expect(playClip).toHaveBeenLastCalledWith('idle_loop', { loop: true });
-    expect(activeClip).toBe('idle_loop');
+    expect(playClip).toHaveBeenLastCalledWith(FOCUS_WRITE_LOOP_CLIP, {
+      loop: true,
+      interruptOnSpeech: true,
+    });
+    expect(activeClip).toBe(FOCUS_WRITE_LOOP_CLIP);
 
-    // 3. 说话/忙碌时停播 idle_loop，恢复空闲后重新播 idle_loop
+    // 3. 说话/忙碌时停播循环，恢复空闲后重新播 focus_write_loop
     visual.syncIdleState({ focusing: true, busy: true });
     expect(stopClip).toHaveBeenCalledTimes(1);
     expect(activeClip).toBeNull();
 
     visual.syncIdleState({ focusing: true, busy: false });
     await Promise.resolve();
-    expect(playClip).toHaveBeenLastCalledWith('idle_loop', { loop: true });
-    expect(activeClip).toBe('idle_loop');
+    expect(playClip).toHaveBeenLastCalledWith(FOCUS_WRITE_LOOP_CLIP, {
+      loop: true,
+      interruptOnSpeech: true,
+    });
+    expect(activeClip).toBe(FOCUS_WRITE_LOOP_CLIP);
 
     // 4. 专注完成进入休息 → stopClip() 后 playClip('stretch')
     stopClip.mockClear();
@@ -281,16 +298,19 @@ describe('E3 StageView 专注胶囊与桌宠联动', () => {
     expect(playClip).toHaveBeenCalledWith('stretch');
     expect(playMotion).not.toHaveBeenCalled();
 
-    // 5. 休息结束回到专注，若 sit_down 不存在则直接进入 idle_loop
+    // 5. 休息结束回到专注，若 sit_down 不存在则直接进入 focus_write_loop
     playClip.mockImplementationOnce(async () => false);
     activeClip = null;
     visual.handle({ ...baseEv, kind: 'break-end', quote: '休息结束' });
     await Promise.resolve();
     await Promise.resolve();
     expect(playClip).toHaveBeenCalledWith('sit_down', expect.any(Object));
-    expect(playClip).toHaveBeenLastCalledWith('idle_loop', { loop: true });
+    expect(playClip).toHaveBeenLastCalledWith(FOCUS_WRITE_LOOP_CLIP, {
+      loop: true,
+      interruptOnSpeech: true,
+    });
 
-    // 6. 主动结束 → 先 stopClip() 再 playClip('stand_up')
+    // 6. 主动结束（wasFocusing=true）→ 先 stopClip() 再 playClip('stand_up')
     const order: string[] = [];
     stopClip.mockImplementation(() => {
       order.push('stopClip');
@@ -304,6 +324,100 @@ describe('E3 StageView 专注胶囊与桌宠联动', () => {
     visual.handle({ ...baseEv, kind: 'stop' });
     await Promise.resolve();
     expect(order).toEqual(['stopClip', 'playClip:stand_up']);
+
+    visual.dispose();
+  });
+
+  it('D6 + Phase 2/3：focus_write_loop 缺失回退 idle_loop；break→stop 不误播 stand_up/focus_exit；离开专注播 focus_exit', async () => {
+    registerWindowTransitions({
+      focus_exit: {
+        kind: 'video',
+        src: 'transition/focus_exit.webm',
+        durationMs: 833,
+        alpha: true,
+      },
+    });
+
+    let activeClip: string | null = null;
+    const playClip = vi.fn(async (id: string) => {
+      if (id === FOCUS_WRITE_LOOP_CLIP) return false;
+      activeClip = id;
+      return true;
+    });
+    const stopClip = vi.fn(() => {
+      activeClip = null;
+    });
+    let emotion: Emotion = 'neutral';
+
+    const visual = createStageFocusVisualHandler({
+      getEngine: () => ({
+        playClip,
+        stopClip,
+        playMotion: vi.fn(async () => ''),
+        isPlayingClip: () => activeClip !== null,
+        hasClip: (id: string) => id !== FOCUS_WRITE_LOOP_CLIP,
+        get currentClip() {
+          return activeClip;
+        },
+      }),
+      getEmotion: () => emotion,
+      setEmotion: (e) => { emotion = e; },
+      isSpeaking: () => false,
+      isRecording: () => false,
+      onSubtitle: () => {},
+      playAudio: vi.fn(),
+      isReducedMotion: () => false,
+    });
+
+    const baseEv = {
+      seq: 1,
+      quote: '开始专注',
+      summaryText: '今天专注了 25 分钟。',
+      todayFocusSeconds: DEFAULT_FOCUS_SECONDS,
+      sessions: 1,
+      elapsedSeconds: 30,
+      focusMinutes: 25,
+      breakMinutes: 5,
+    };
+
+    // 1. manifest 缺 focus_write_loop（hasClip 返回 false）→ 直接回退 idle_loop
+    visual.syncIdleState({ focusing: true, busy: false });
+    await Promise.resolve();
+    expect(playClip).toHaveBeenCalledWith(FOCUS_IDLE_LOOP_CLIP, {
+      loop: true,
+      interruptOnSpeech: true,
+    });
+
+    // 2. focus → break（focus-complete，wasFocusing=true）→ 播 focus_exit + stretch
+    playClip.mockClear();
+    visual.handle({ ...baseEv, kind: 'focus-complete' });
+    expect(windowTransitionState.activeId).toBe('focus_exit');
+    expect(playClip).toHaveBeenCalledWith('stretch');
+    vi.advanceTimersByTime(833);
+    expect(windowTransitionState.activeId).toBeNull();
+
+    // 3. break → stop（wasFocusing=false）→ 绝不误播 stand_up 或 focus_exit
+    playClip.mockClear();
+    visual.handle({ ...baseEv, kind: 'stop', elapsedSeconds: 300 });
+    await Promise.resolve();
+    expect(playClip).not.toHaveBeenCalledWith('stand_up');
+    expect(windowTransitionState.activeId).toBeNull();
+
+    // 4. focus → stop 但 elapsedSeconds < 5s → 播 stand_up，不播 focus_exit
+    visual.syncIdleState({ focusing: true, busy: false });
+    playClip.mockClear();
+    visual.handle({ ...baseEv, kind: 'stop', elapsedSeconds: 3 });
+    await Promise.resolve();
+    expect(playClip).toHaveBeenCalledWith('stand_up');
+    expect(windowTransitionState.activeId).toBeNull();
+
+    // 5. focus → stop 且 elapsedSeconds >= 5s → 同时播 focus_exit 与 stand_up
+    visual.syncIdleState({ focusing: true, busy: false });
+    playClip.mockClear();
+    visual.handle({ ...baseEv, kind: 'stop', elapsedSeconds: 120 });
+    await Promise.resolve();
+    expect(playClip).toHaveBeenCalledWith('stand_up');
+    expect(windowTransitionState.activeId).toBe('focus_exit');
 
     visual.dispose();
   });

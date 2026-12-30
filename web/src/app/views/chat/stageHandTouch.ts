@@ -17,8 +17,10 @@ export const STAGE_PET_TOUCH_CLIP: Readonly<Record<HandGesture, string>> = {
   stroke: 'shy_react',
 };
 
-/** 连续被戳（冷却/重复窗口内再戳）触发抱臂傲娇片段 */
+/** 连续被戳（20s 窗口内第 2 次）触发抱臂傲娇片段 */
 export const STAGE_POKE_REPEAT_CLIP = 'arms_crossed';
+/** 连续被戳（20s 窗口内第 3 次及以上）触发傲娇生气片段（缺失时回退 arms_crossed） */
+export const STAGE_POKE_ANGRY_CLIP = 'angry_react';
 export const STAGE_POKE_REPEAT_WINDOW_MS = 20_000;
 /** stroke 连续摸触发 shy_react 的冷却时长（冷却内不重复触发） */
 export const STAGE_STROKE_SHY_COOLDOWN_MS = 20_000;
@@ -27,6 +29,7 @@ export interface StageHandTouchEngine {
   playMotion: (action: string) => unknown;
   playClip?: (id: string, opts?: { ignoreCooldown?: boolean; ignoreReducedMotion?: boolean }) => unknown;
   isPlayingClip?: () => boolean;
+  hasClip?: (id: string) => boolean;
   resetIdleTimer?: () => void;
 }
 
@@ -88,6 +91,7 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
   let restoreEmotion: Emotion | null = null;
   let appliedEmotion: Emotion | null = null;
   let lastPokeAt = -Infinity;
+  let pokeStreak = 0;
   let lastShyAt = -Infinity;
 
   function clearTimers() {
@@ -112,22 +116,39 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
     }
   }
 
-  function resolveClipForGesture(gesture: HandGesture, ts: number): { clipId: string | null; isShy: boolean } {
+  function resolveClipsForGesture(
+    gesture: HandGesture,
+    ts: number,
+  ): { clipIds: string[]; isShy: boolean } {
     if (gesture === 'poke') {
-      const isRepeat = pokeRepeatWindowMs > 0 && ts - lastPokeAt < pokeRepeatWindowMs;
+      if (pokeRepeatWindowMs > 0 && ts - lastPokeAt < pokeRepeatWindowMs) {
+        pokeStreak += 1;
+      } else {
+        pokeStreak = 1;
+      }
       lastPokeAt = ts;
-      return {
-        clipId: isRepeat ? STAGE_POKE_REPEAT_CLIP : STAGE_PET_TOUCH_CLIP.poke,
-        isShy: false,
-      };
+      if (pokeStreak >= 3) {
+        return {
+          clipIds: [STAGE_POKE_ANGRY_CLIP, STAGE_POKE_REPEAT_CLIP, STAGE_PET_TOUCH_CLIP.poke],
+          isShy: false,
+        };
+      }
+      if (pokeStreak === 2) {
+        return {
+          clipIds: [STAGE_POKE_REPEAT_CLIP, STAGE_PET_TOUCH_CLIP.poke],
+          isShy: false,
+        };
+      }
+      return { clipIds: [STAGE_PET_TOUCH_CLIP.poke], isShy: false };
     }
     if (gesture === 'stroke') {
       if (strokeShyCooldownMs > 0 && ts - lastShyAt < strokeShyCooldownMs) {
-        return { clipId: null, isShy: true };
+        return { clipIds: [], isShy: true };
       }
-      return { clipId: STAGE_PET_TOUCH_CLIP.stroke, isShy: true };
+      return { clipIds: [STAGE_PET_TOUCH_CLIP.stroke], isShy: true };
     }
-    return { clipId: STAGE_PET_TOUCH_CLIP[gesture] ?? null, isShy: false };
+    const primary = STAGE_PET_TOUCH_CLIP[gesture];
+    return { clipIds: primary ? [primary] : [], isShy: false };
   }
 
   function trigger(
@@ -144,11 +165,11 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
     const motion = STAGE_PET_TOUCH_MOTION[gesture];
     const emotion = STAGE_PET_TOUCH_EMOTION[gesture];
     const sfx = STAGE_PET_TOUCH_SFX[gesture];
-    const { clipId, isShy } = resolveClipForGesture(gesture, ts);
+    const { clipIds, isShy } = resolveClipsForGesture(gesture, ts);
 
     const curEmotion = opts.getEmotion();
     const canPlayClip =
-      Boolean(clipId) &&
+      clipIds.length > 0 &&
       !opts.isSpeaking() &&
       !isSingingEmotion(curEmotion) &&
       !prefersReducedMotion();
@@ -159,27 +180,22 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
 
     if (engine) {
       let clipAttempted = false;
-      if (canPlayClip && clipId && typeof engine.playClip === 'function') {
+      const availableClips =
+        typeof engine.hasClip === 'function'
+          ? clipIds.filter((id) => engine.hasClip!(id))
+          : clipIds;
+
+      if (canPlayClip && availableClips.length > 0 && typeof engine.playClip === 'function') {
         clipAttempted = true;
         try {
           if (!engine.isPlayingClip?.()) {
-            attemptedClipId = clipId;
+            attemptedClipId = availableClips[0];
             deferEmotionToFallback = true;
             const prevShyAt = lastShyAt;
             if (isShy) lastShyAt = ts;
-            void Promise.resolve(engine.playClip(clipId))
-              .then((played) => {
-                if (played === false) {
-                  if (isShy && lastShyAt === ts) lastShyAt = prevShyAt;
-                  if (!engine.isPlayingClip?.()) {
-                    if (typeof engine.playMotion === 'function') {
-                      void Promise.resolve(engine.playMotion(motion)).catch(() => {});
-                    }
-                    applyFallbackEmotion(emotion);
-                  }
-                }
-              })
-              .catch(() => {
+
+            const tryNext = (idx: number): void => {
+              if (idx >= availableClips.length) {
                 if (isShy && lastShyAt === ts) lastShyAt = prevShyAt;
                 if (!engine.isPlayingClip?.()) {
                   if (typeof engine.playMotion === 'function') {
@@ -187,7 +203,25 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
                   }
                   applyFallbackEmotion(emotion);
                 }
-              });
+                return;
+              }
+              const cid = availableClips[idx];
+              void Promise.resolve(engine.playClip!(cid))
+                .then((played) => {
+                  if (played === false) {
+                    if (!engine.isPlayingClip?.()) {
+                      tryNext(idx + 1);
+                    }
+                  }
+                })
+                .catch(() => {
+                  if (!engine.isPlayingClip?.()) {
+                    tryNext(idx + 1);
+                  }
+                });
+            };
+
+            tryNext(0);
           }
         } catch {
           clipAttempted = false;
@@ -256,6 +290,7 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
     restoreEmotion = null;
     appliedEmotion = null;
     lastPokeAt = -Infinity;
+    pokeStreak = 0;
     lastShyAt = -Infinity;
     opts.onSubtitle('', false);
   }

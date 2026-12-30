@@ -34,50 +34,105 @@ export const PET_GESTURE_CLIP: Record<string, string> = {
   poke: 'poke_react',
 };
 
+/** 桌宠 20s 窗口内连戳升级片段（第 2 次抱臂，第 3 次及以上傲娇生气，缺素材自动回落） */
+export const PET_POKE_REPEAT_CLIP = 'arms_crossed';
+export const PET_POKE_ANGRY_CLIP = 'angry_react';
+export const PET_POKE_REPEAT_WINDOW_MS = 20_000;
+
 export interface PetGestureStageEngine {
   playMotion: (action: string) => unknown;
   playClip?: (id: string, opts?: { ignoreCooldown?: boolean; ignoreReducedMotion?: boolean }) => unknown;
   isPlayingClip?: () => boolean;
+  hasClip?: (id: string) => boolean;
+}
+
+export interface PlayPetGestureOptions {
+  now?: () => number;
+  pokeRepeatWindowMs?: number;
+}
+
+let petPokeStreakByEngine = new WeakMap<object, { streak: number; lastPokeAt: number }>();
+
+export function resetPetGestureStreakForTests(): void {
+  petPokeStreakByEngine = new WeakMap();
+}
+
+function resolvePetGestureClips(
+  gesture: string,
+  engine: object,
+  nowMs: number,
+  windowMs: number,
+): string[] {
+  if (gesture === 'poke') {
+    const prev = petPokeStreakByEngine.get(engine);
+    const nextStreak =
+      prev && windowMs > 0 && nowMs - prev.lastPokeAt < windowMs ? prev.streak + 1 : 1;
+    petPokeStreakByEngine.set(engine, { streak: nextStreak, lastPokeAt: nowMs });
+    if (nextStreak >= 3) {
+      return [PET_POKE_ANGRY_CLIP, PET_POKE_REPEAT_CLIP, PET_GESTURE_CLIP.poke];
+    }
+    if (nextStreak === 2) {
+      return [PET_POKE_REPEAT_CLIP, PET_GESTURE_CLIP.poke];
+    }
+    return [PET_GESTURE_CLIP.poke];
+  }
+  const clip = PET_GESTURE_CLIP[gesture];
+  return clip ? [clip] : [];
 }
 
 /**
  * 把桌宠手势事件落到舞台引擎：
- * - 「摸摸她」（pet）在非 prefers-reduced-motion 且引擎支持 playClip 时优先播 `pet_react`
- *   （避免与 playMotion 重复触发；片段不可用或冷却中返回 false 时回落到 playMotion('cheer')）
- * - 其它手势或不支持 playClip 时直接调 playMotion
+ * - pet → pet_react；poke 在 20s 窗口内按 1/2/3 次连戳升级：poke_react → arms_crossed → angry_react
+ *   （缺失新素材时自动逐级回落，全部不可用或 reduced-motion 时回落 playMotion('cheer' | 'surprise')）
  * - 主窗没开 / 舞台没挂 / 动作不存在一律静默忽略，绝不抛错影响桌宠本身
  * 返回是否真的触发了动作/片段（便于测试断言）。
  */
 export function playPetGestureMotion(
   gesture: string | undefined,
   engine: PetGestureStageEngine | null | undefined = stageBus.engine,
+  opts?: PlayPetGestureOptions,
 ): boolean {
   const action = gesture ? PET_GESTURE_MOTION[gesture] : undefined;
-  if (!action || !engine) return false;
+  if (!action || !engine || !gesture) return false;
 
-  const clipId = gesture ? PET_GESTURE_CLIP[gesture] : undefined;
-  if (clipId && typeof engine.playClip === 'function' && !prefersReducedMotion()) {
-    try {
-      if (engine.isPlayingClip?.()) return true;
-      const res = engine.playClip(clipId);
-      void Promise.resolve(res)
-        .then((played) => {
-          if (
-            played === false &&
-            !engine.isPlayingClip?.() &&
-            typeof engine.playMotion === 'function'
-          ) {
-            void Promise.resolve(engine.playMotion(action)).catch(() => {});
+  const nowMs = (opts?.now ?? Date.now)();
+  const windowMs = Math.max(0, opts?.pokeRepeatWindowMs ?? PET_POKE_REPEAT_WINDOW_MS);
+
+  if (typeof engine.playClip === 'function' && !prefersReducedMotion()) {
+    const rawClips = resolvePetGestureClips(gesture, engine, nowMs, windowMs);
+    const candidates =
+      typeof engine.hasClip === 'function'
+        ? rawClips.filter((id) => engine.hasClip!(id))
+        : rawClips;
+
+    if (candidates.length > 0) {
+      try {
+        if (engine.isPlayingClip?.()) return true;
+        const tryNext = (idx: number): void => {
+          if (idx >= candidates.length) {
+            if (!engine.isPlayingClip?.() && typeof engine.playMotion === 'function') {
+              void Promise.resolve(engine.playMotion(action)).catch(() => {});
+            }
+            return;
           }
-        })
-        .catch(() => {
-          if (!engine.isPlayingClip?.() && typeof engine.playMotion === 'function') {
-            void Promise.resolve(engine.playMotion(action)).catch(() => {});
-          }
-        });
-      return true;
-    } catch {
-      // playClip 同步抛错时继续尝试回落到 playMotion
+          const cid = candidates[idx];
+          void Promise.resolve(engine.playClip!(cid))
+            .then((played) => {
+              if (played === false && !engine.isPlayingClip?.()) {
+                tryNext(idx + 1);
+              }
+            })
+            .catch(() => {
+              if (!engine.isPlayingClip?.()) {
+                tryNext(idx + 1);
+              }
+            });
+        };
+        tryNext(0);
+        return true;
+      } catch {
+        // playClip 同步抛错时继续尝试回落到 playMotion
+      }
     }
   }
 
