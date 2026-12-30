@@ -25,6 +25,7 @@ export {
 } from './gaze';
 export {
   loadSpriteManifest,
+  normalizeBgLoop,
   normalizeClipEntry,
   normalizeClipsMap,
   normalizeGazeConfig,
@@ -51,6 +52,9 @@ export {
 export {
   isMotionAction,
   MOTION_ACTIONS,
+  type BgLoopEntry,
+  type BgLoopKind,
+  type BgLoopMode,
   type ClipEndpoint,
   type ClipEntry,
   type ClipQaMetrics,

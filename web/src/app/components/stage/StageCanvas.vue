@@ -39,10 +39,20 @@ const emit = defineEmits<{ ready: [StageEngine]; error: [string] }>();
 
 const stageEl = ref<HTMLDivElement | null>(null);
 const bgEl = ref<HTMLImageElement | null>(null);
+const bgLoopEl = ref<HTMLVideoElement | null>(null);
 
-const { engine, status, errorText } = useStageEngine({
+const {
+  engine,
+  status,
+  errorText,
+  bgLoopSrc,
+  bgLoopVisible,
+  onBgLoopError,
+  onBgLoopPlay,
+} = useStageEngine({
   stageEl,
   bgEl,
+  bgLoopEl,
   props,
   onReady: (eng) => emit('ready', eng),
   onError: (msg) => emit('error', msg),
@@ -54,6 +64,21 @@ defineExpose({ engine });
 <template>
   <div ref="stageEl" class="stagec">
     <img ref="bgEl" class="stagec__bg" alt="" />
+    <video
+      v-if="bgLoopSrc"
+      v-show="bgLoopVisible"
+      ref="bgLoopEl"
+      class="stagec__bgloop"
+      :src="bgLoopSrc"
+      autoplay
+      loop
+      muted
+      playsinline
+      preload="auto"
+      aria-hidden="true"
+      @play="onBgLoopPlay"
+      @error="onBgLoopError"
+    />
     <p v-if="status === 'error'" class="stagec__err">{{ errorText }}</p>
     <p v-else-if="status === 'loading'" class="stagec__loading">立绘加载中…</p>
   </div>
@@ -74,6 +99,17 @@ defineExpose({ engine });
   object-fit: cover;
   /* 新 Lab 风背景按 100% 亮度定稿（2026-12-30），0.5 会暗一档；抬到 0.88 保留一点压暗，舞台上下还有 .stage__veil 渐变护字幕 */
   opacity: 0.88;
+}
+
+.stagec__bgloop {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.88;
+  pointer-events: none;
+  z-index: 0;
 }
 
 .stagec__canvas {

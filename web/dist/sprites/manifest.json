@@ -2012,5 +2012,18 @@
    "frames": 20,
    "alpha": true
   }
+ },
+ "bgLoop": {
+  "kind": "video",
+  "src": "transition/bg_loop.webm",
+  "width": 1280,
+  "height": 720,
+  "fps": 12,
+  "durationMs": 3000,
+  "frames": 36,
+  "loop": true,
+  "loopMode": "seamless",
+  "alpha": false,
+  "scene": "desk-night"
  }
 }

@@ -1,5 +1,8 @@
 import type { Emotion } from '@/app/services/websocket/types';
 import type {
+  BgLoopEntry,
+  BgLoopKind,
+  BgLoopMode,
   ClipEndpoint,
   ClipEntry,
   ClipQaMetrics,
@@ -231,6 +234,58 @@ export function normalizeWindowTransitions(
   return Object.keys(out).length ? out : undefined;
 }
 
+const VALID_BG_LOOP_KINDS: ReadonlySet<string> = new Set(['video', 'frames']);
+const VALID_BG_LOOP_MODES: ReadonlySet<string> = new Set(['seamless', 'pingpong']);
+
+export function normalizeBgLoop(raw: unknown): BgLoopEntry | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+
+  if (typeof obj.kind !== 'string' || !VALID_BG_LOOP_KINDS.has(obj.kind)) {
+    return undefined;
+  }
+  const kind = obj.kind as BgLoopKind;
+
+  if (typeof obj.src !== 'string' || !obj.src.trim()) {
+    return undefined;
+  }
+  const src = obj.src.trim();
+
+  const entry: BgLoopEntry = {
+    kind,
+    src,
+  };
+
+  const width = finiteNumber(obj.width);
+  if (width !== undefined && width > 0) entry.width = width;
+
+  const height = finiteNumber(obj.height);
+  if (height !== undefined && height > 0) entry.height = height;
+
+  const fps = finiteNumber(obj.fps);
+  if (fps !== undefined && fps > 0) entry.fps = fps;
+
+  const durationMs = finiteNumber(obj.durationMs);
+  if (durationMs !== undefined && durationMs > 0) entry.durationMs = durationMs;
+
+  const frames = finiteNumber(obj.frames);
+  if (frames !== undefined && frames > 0) entry.frames = frames;
+
+  if (typeof obj.loop === 'boolean') entry.loop = obj.loop;
+
+  if (typeof obj.loopMode === 'string' && VALID_BG_LOOP_MODES.has(obj.loopMode)) {
+    entry.loopMode = obj.loopMode as BgLoopMode;
+  }
+
+  if (typeof obj.alpha === 'boolean') entry.alpha = obj.alpha;
+
+  if (typeof obj.scene === 'string' && obj.scene.trim()) {
+    entry.scene = obj.scene.trim();
+  }
+
+  return entry;
+}
+
 /**
  * 旧素材包（没有 content 字段）的兜底。
  *
@@ -283,6 +338,7 @@ export function normalizeSpriteManifest(raw: unknown, baseUrl?: string): SpriteM
     transitions?: unknown;
     gaze?: unknown;
     windowTransitions?: unknown;
+    bgLoop?: unknown;
   };
 
   const normalizedEmotionMap: Record<string, string[]> = {};
@@ -295,6 +351,7 @@ export function normalizeSpriteManifest(raw: unknown, baseUrl?: string): SpriteM
   const clips = normalizeClipsMap(input.clips, input.transitions);
   const gaze = normalizeGazeConfig(input.gaze);
   const windowTransitions = normalizeWindowTransitions(input.windowTransitions);
+  const bgLoop = normalizeBgLoop(input.bgLoop);
 
   return {
     version: input.version ?? 2,
@@ -309,6 +366,7 @@ export function normalizeSpriteManifest(raw: unknown, baseUrl?: string): SpriteM
     clips,
     ...(gaze ? { gaze } : {}),
     ...(windowTransitions ? { windowTransitions } : {}),
+    ...(bgLoop ? { bgLoop } : {}),
     content: input.content ?? LEGACY_CONTENT,
     ...(baseUrl ? { baseUrl } : {}),
   };

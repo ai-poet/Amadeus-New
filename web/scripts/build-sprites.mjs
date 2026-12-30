@@ -18,6 +18,7 @@ export const MAX_CLIP_BYTES = Math.floor(0.8 * 1024 * 1024);
 
 const VALID_CLIP_KINDS = new Set(['frames', 'morph']);
 const VALID_WINDOW_TRANSITION_KINDS = new Set(['video', 'frames']);
+const VALID_BG_LOOP_KINDS = new Set(['video', 'frames']);
 const GAZE_DIRECTIONS = ['left', 'center', 'right', 'up', 'down'];
 
 /**
@@ -277,14 +278,61 @@ function checkWindowTransitions(skinDir, windowTransitions, errors) {
   return count;
 }
 
+function checkBgLoop(skinDir, bgLoop, errors) {
+  if (bgLoop === undefined || bgLoop === null) return 0;
+  if (typeof bgLoop !== 'object' || Array.isArray(bgLoop)) {
+    errors.push('bgLoop 必须是对象');
+    return 0;
+  }
+
+  if (typeof bgLoop.kind !== 'string' || !VALID_BG_LOOP_KINDS.has(bgLoop.kind)) {
+    errors.push(`bgLoop: kind 无效（${String(bgLoop.kind)}），应为 "video" 或 "frames"`);
+  }
+
+  if (
+    bgLoop.durationMs !== undefined &&
+    (typeof bgLoop.durationMs !== 'number' || !Number.isFinite(bgLoop.durationMs) || bgLoop.durationMs <= 0)
+  ) {
+    errors.push(`bgLoop: durationMs 必须是正数（当前: ${String(bgLoop.durationMs)}）`);
+  }
+
+  if (
+    bgLoop.fps !== undefined &&
+    (typeof bgLoop.fps !== 'number' || !Number.isFinite(bgLoop.fps) || bgLoop.fps <= 0)
+  ) {
+    errors.push(`bgLoop: fps 必须是正数（当前: ${String(bgLoop.fps)}）`);
+  }
+
+  if (
+    bgLoop.frames !== undefined &&
+    (typeof bgLoop.frames !== 'number' || !Number.isInteger(bgLoop.frames) || bgLoop.frames <= 0)
+  ) {
+    errors.push(`bgLoop: frames 必须是正整数（当前: ${String(bgLoop.frames)}）`);
+  }
+
+  const fullPath = resolveSafeRelative(skinDir, bgLoop.src);
+  if (!fullPath) {
+    errors.push(`bgLoop.src: 非法相对路径 "${String(bgLoop.src)}"`);
+  } else if (!existsSync(fullPath)) {
+    errors.push(`bgLoop.src: 文件不存在 (${bgLoop.src})`);
+  } else {
+    const st = statSync(fullPath);
+    if (!st.isFile() || st.size === 0) {
+      errors.push(`bgLoop.src: 文件为空或不是普通文件 (${bgLoop.src})`);
+    }
+  }
+
+  return 1;
+}
+
 /**
- * 校验单个皮肤 manifest.json 及其引用的立绘、背景、clips（含兼容 transitions）、gaze 与 windowTransitions 文件。
+ * 校验单个皮肤 manifest.json 及其引用的立绘、背景、clips（含兼容 transitions）、gaze、windowTransitions 与 bgLoop 文件。
  */
 export function checkManifestFile(manifestPath) {
   const resolvedManifest = path.resolve(manifestPath);
   const skinDir = path.dirname(resolvedManifest);
   const errors = [];
-  const stats = { expressions: 0, backgrounds: 0, clips: 0, gaze: 0, windowTransitions: 0 };
+  const stats = { expressions: 0, backgrounds: 0, clips: 0, gaze: 0, windowTransitions: 0, bgLoop: 0 };
 
   if (!existsSync(resolvedManifest)) {
     return {
@@ -375,6 +423,9 @@ export function checkManifestFile(manifestPath) {
   // 5. 校验 windowTransitions 引用（缺省直接通过）
   stats.windowTransitions = checkWindowTransitions(skinDir, manifest.windowTransitions, errors);
 
+  // 6. 校验 bgLoop 引用（缺省直接通过）
+  stats.bgLoop = checkBgLoop(skinDir, manifest.bgLoop, errors);
+
   return {
     ok: errors.length === 0,
     manifestPath: resolvedManifest,
@@ -424,11 +475,12 @@ function main() {
       [
         '用法: node web/scripts/build-sprites.mjs --check [--root <spritesDir>] [--manifest <path>]',
         '',
-        '校验 manifest.json 中引用的立绘、背景、clips（含兼容 transitions）、gaze 与 windowTransitions 素材：',
+        '校验 manifest.json 中引用的立绘、背景、clips（含兼容 transitions）、gaze、windowTransitions 与 bgLoop 素材：',
         `  - clips 帧文件全部存在、帧数 >= ${MIN_CLIP_FRAMES}、单条总体积 <= 0.8MB、帧宽与 packWidth 一致`,
         '  - gaze.left/center/right/up/down 引用文件存在',
         '  - windowTransitions.<id>.src 引用文件存在且 kind/durationMs 合法',
-        '  - 无 clips / gaze / windowTransitions 时直接通过',
+        '  - bgLoop.src 引用文件存在且 kind 合法',
+        '  - 无 clips / gaze / windowTransitions / bgLoop 时直接通过',
       ].join('\n'),
     );
     process.exit(opts.help ? 0 : 1);
@@ -451,7 +503,7 @@ function main() {
     const label = path.relative(process.cwd(), res.manifestPath) || res.manifestPath;
     if (res.ok) {
       console.log(
-        `[OK] ${label} (expressions=${res.stats.expressions}, backgrounds=${res.stats.backgrounds}, clips=${res.stats.clips}, gaze=${res.stats.gaze}, windowTransitions=${res.stats.windowTransitions})`,
+        `[OK] ${label} (expressions=${res.stats.expressions}, backgrounds=${res.stats.backgrounds}, clips=${res.stats.clips}, gaze=${res.stats.gaze}, windowTransitions=${res.stats.windowTransitions}, bgLoop=${res.stats.bgLoop})`,
       );
     } else {
       hasFailure = true;

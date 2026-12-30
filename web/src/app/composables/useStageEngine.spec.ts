@@ -290,4 +290,215 @@ describe('useStageEngine', () => {
     expect(h.engines[0].setScene).toHaveBeenCalledTimes(1);
     expect(h.engines[0].setScene).toHaveBeenCalledWith('desk', 'night', host.img);
   });
+
+  it('无 bgLoop 配置时不渲染视频（bgLoopSrc 为 null，bgLoopVisible 为 false）', async () => {
+    const { useStageEngine } = await import('./useStageEngine');
+    const props = makeProps({ place: 'desk', time: 'night' });
+    const { bgLoopSrc, bgLoopVisible } = useStageEngine({
+      stageEl: ref(host.root as unknown as HTMLElement),
+      bgEl: ref(host.img as unknown as HTMLImageElement),
+      props,
+    });
+
+    await h.hooks.mounted();
+    expect(bgLoopSrc.value).toBeNull();
+    expect(bgLoopVisible.value).toBe(false);
+  });
+
+  it('bgLoop 仅在 desk-night + default + 非 reducedMotion 显示并 play；lounge/noon/christmas 隐藏并 pause；遵循 scene_switch 550ms 延后换底', async () => {
+    vi.useFakeTimers();
+    const bgLoopManifest = {
+      baseUrl: '/sprites',
+      bgLoop: {
+        kind: 'video',
+        src: 'transition/bg_loop.webm',
+        width: 1280,
+        height: 720,
+        fps: 12,
+        durationMs: 3000,
+        frames: 36,
+        loop: true,
+        loopMode: 'seamless',
+        alpha: false,
+        scene: 'desk-night',
+      },
+      windowTransitions: {
+        scene_switch: {
+          kind: 'video',
+          src: 'transition/scene_switch.webm',
+          width: 1280,
+          height: 720,
+          fps: 24,
+          durationMs: 1000,
+          frames: 24,
+          alpha: true,
+          swapAtMs: 550,
+        },
+      },
+    };
+    vi.mocked(loadSpriteManifest).mockImplementation(async (skin = 'default') => (
+      skin === 'christmas'
+        ? ({ baseUrl: '/sprites/christmas' } as never)
+        : (bgLoopManifest as never)
+    ));
+
+    const fakeVideo = Object.assign(new FakeNode(), {
+      play: vi.fn(() => Promise.resolve()),
+      pause: vi.fn(),
+    });
+    host.root.insertBefore(fakeVideo, host.text);
+    const bgLoopEl = ref(fakeVideo as unknown as HTMLVideoElement);
+
+    const { useStageEngine } = await import('./useStageEngine');
+    const props = makeProps({ place: 'desk', time: 'night' });
+    const { bgLoopSrc, bgLoopVisible } = useStageEngine({
+      stageEl: ref(host.root as unknown as HTMLElement),
+      bgEl: ref(host.img as unknown as HTMLImageElement),
+      bgLoopEl,
+      props,
+    });
+
+    await h.hooks.mounted();
+    await flush();
+
+    // canvas 插在 bgLoop video 之后、text 之前（DOM 层序：img → video → canvas → text）
+    expect(host.root.children).toEqual([host.img, fakeVideo, host.created[0], host.text]);
+    expect(bgLoopSrc.value).toBe('/sprites/transition/bg_loop.webm');
+    expect(bgLoopVisible.value).toBe(true);
+    expect(fakeVideo.play).toHaveBeenCalledTimes(1);
+
+    // 1. 切到 noon（仅改时间立即换底）：隐藏并 pause
+    fakeVideo.play.mockClear();
+    fakeVideo.pause.mockClear();
+    props.time = 'noon';
+    await flush();
+    expect(bgLoopVisible.value).toBe(false);
+    expect(fakeVideo.pause).toHaveBeenCalledTimes(1);
+    expect(fakeVideo.play).not.toHaveBeenCalled();
+
+    // 2. 切回 night：显示并 play
+    fakeVideo.play.mockClear();
+    fakeVideo.pause.mockClear();
+    props.time = 'night';
+    await flush();
+    expect(bgLoopVisible.value).toBe(true);
+    expect(fakeVideo.play).toHaveBeenCalledTimes(1);
+
+    // 3. 切到 lounge（走 scene_switch 550ms 延后换底）：换底前保持显示，满 550ms 换底后隐藏并 pause
+    fakeVideo.play.mockClear();
+    fakeVideo.pause.mockClear();
+    props.place = 'lounge';
+    await flush();
+    expect(bgLoopVisible.value).toBe(true);
+    expect(fakeVideo.pause).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(549);
+    await flush();
+    expect(bgLoopVisible.value).toBe(true);
+
+    vi.advanceTimersByTime(1);
+    await flush();
+    expect(bgLoopVisible.value).toBe(false);
+    expect(fakeVideo.pause).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(450);
+
+    // 4. 从 lounge 切回 desk（走 scene_switch 550ms 延后换底）：换底前绝不抢跑显示，换底后才显示并 play
+    fakeVideo.play.mockClear();
+    fakeVideo.pause.mockClear();
+    props.place = 'desk';
+    await flush();
+    expect(bgLoopVisible.value).toBe(false);
+    expect(fakeVideo.play).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(549);
+    await flush();
+    expect(bgLoopVisible.value).toBe(false);
+    expect(fakeVideo.play).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    await flush();
+    expect(bgLoopVisible.value).toBe(true);
+    expect(fakeVideo.play).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(450);
+
+    // 5. 切到 christmas 皮肤：隐藏、置空 src 并 pause
+    fakeVideo.play.mockClear();
+    fakeVideo.pause.mockClear();
+    h.holder.skin.effectiveSkin = 'christmas';
+    await flush();
+    expect(bgLoopVisible.value).toBe(false);
+    expect(bgLoopSrc.value).toBeNull();
+    expect(fakeVideo.pause).toHaveBeenCalled();
+    expect(fakeVideo.play).not.toHaveBeenCalled();
+
+    // 6. 切回 default 皮肤：恢复显示并 play
+    fakeVideo.play.mockClear();
+    h.holder.skin.effectiveSkin = 'default';
+    await flush();
+    expect(bgLoopSrc.value).toBe('/sprites/transition/bg_loop.webm');
+    expect(bgLoopVisible.value).toBe(true);
+    expect(fakeVideo.play).toHaveBeenCalledTimes(1);
+  });
+
+  it('prefers-reduced-motion 下隐藏且不播 bgLoop；自动播放拦截与 video error 均静默回退静态 img', async () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+    vi.mocked(loadSpriteManifest).mockResolvedValue({
+      baseUrl: '/sprites',
+      bgLoop: {
+        kind: 'video',
+        src: 'transition/bg_loop.webm',
+        scene: 'desk-night',
+      },
+    } as never);
+
+    const fakeVideo = Object.assign(new FakeNode(), {
+      play: vi.fn(() => Promise.reject(new Error('autoplay blocked'))),
+      pause: vi.fn(),
+    });
+    const bgLoopEl = ref(fakeVideo as unknown as HTMLVideoElement);
+    const onError = vi.fn();
+
+    const { useStageEngine } = await import('./useStageEngine');
+    const props = makeProps({ place: 'desk', time: 'night' });
+    const { status, bgLoopSrc, bgLoopVisible, bgLoopFailed, onBgLoopError, onBgLoopPlay } = useStageEngine({
+      stageEl: ref(host.root as unknown as HTMLElement),
+      bgEl: ref(host.img as unknown as HTMLImageElement),
+      bgLoopEl,
+      props,
+      onError,
+    });
+
+    await h.hooks.mounted();
+    await flush();
+
+    // reducedMotion 开启：隐藏并 pause，不调 play；即便 autoplay 触发 @play 也立刻 pause
+    expect(bgLoopVisible.value).toBe(false);
+    expect(fakeVideo.play).not.toHaveBeenCalled();
+    expect(fakeVideo.pause).toHaveBeenCalled();
+    fakeVideo.pause.mockClear();
+    onBgLoopPlay();
+    expect(fakeVideo.pause).toHaveBeenCalledTimes(1);
+
+    // 关闭 reducedMotion 并触发更新：play() 被浏览器拦截也不抛未捕获异常
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
+    props.time = 'noon';
+    await flush();
+    props.time = 'night';
+    await flush();
+    expect(bgLoopVisible.value).toBe(true);
+    expect(fakeVideo.play).toHaveBeenCalledTimes(1);
+
+    // video error 事件：隐藏 loop、置空 src、调 pause，且不把舞台打成 error 状态
+    fakeVideo.pause.mockClear();
+    onBgLoopError();
+    await flush();
+    expect(bgLoopFailed.value).toBe(true);
+    expect(bgLoopVisible.value).toBe(false);
+    expect(bgLoopSrc.value).toBeNull();
+    expect(fakeVideo.pause).toHaveBeenCalled();
+    expect(status.value).toBe('ready');
+    expect(onError).not.toHaveBeenCalled();
+  });
 });

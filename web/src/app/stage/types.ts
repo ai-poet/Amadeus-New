@@ -77,6 +77,26 @@ export interface WindowTransitionEntry {
   swapAtMs?: number;
 }
 
+export type BgLoopKind = 'video' | 'frames';
+export type BgLoopMode = 'seamless' | 'pingpong';
+
+/** 主窗背景循环配置（C4：如 desk-night 夜雨 Lab 背景循环视频） */
+export interface BgLoopEntry {
+  kind: BgLoopKind;
+  /** 相对素材包根路径的资源路径（如 "transition/bg_loop.webm"） */
+  src: string;
+  width?: number;
+  height?: number;
+  fps?: number;
+  durationMs?: number;
+  frames?: number;
+  loop?: boolean;
+  loopMode?: BgLoopMode;
+  alpha?: boolean;
+  /** 适用场景标识（如 "desk-night"），缺省默认 "desk-night" */
+  scene?: string;
+}
+
 /** scripts/build-sprites.mjs 产出的运行时清单 */
 export interface SpriteManifest {
   version: number;
@@ -96,6 +116,8 @@ export interface SpriteManifest {
   gaze?: GazeConfig;
   /** 主窗口全屏转场配置（无素材时缺省） */
   windowTransitions?: Record<string, WindowTransitionEntry>;
+  /** 主窗背景循环配置（无素材时缺省） */
+  bgLoop?: BgLoopEntry;
   /** 布局校准，由打包器实测写入。旧素材包没有，loadSpriteManifest 会补兜底 */
   content: StageContent;
   /** 实际加载到的素材包根路径（由 loadSpriteManifest 填充；圣诞包 404 回落时为 default 路径） */

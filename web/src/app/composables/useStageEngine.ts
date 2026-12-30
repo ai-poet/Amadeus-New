@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { Ref } from 'vue';
 import type { Emotion } from '@/app/services/websocket/types';
 import {
@@ -6,8 +6,10 @@ import {
   spritesBase,
   SPRITES_BASE,
   StageEngine,
+  type BgLoopEntry,
   type ScenePlace,
   type SceneTime,
+  type SkinId,
   type WindowTransitionEntry,
 } from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
@@ -45,6 +47,8 @@ export interface UseStageEngineOptions {
   stageEl: Ref<HTMLElement | null>;
   /** 背景 `<img ref="bgEl">`：canvas 必须插在它之后，场景切换也靠它 */
   bgEl: Ref<HTMLImageElement | null>;
+  /** 背景循环 `<video ref="bgLoopEl">`（可选，供 play/pause 控制与 canvas 插入顺序参考） */
+  bgLoopEl?: Ref<HTMLVideoElement | null>;
   /** 组件的 props（响应式对象，watch / 读 setter 参数都从它取） */
   props: StageEngineProps;
   /** 引擎就绪回调（StageCanvas 传给 emit('ready')） */
@@ -53,17 +57,77 @@ export interface UseStageEngineOptions {
   onError?: (message: string) => void;
 }
 
+export interface BgLoopConditionInput {
+  bgLoop?: BgLoopEntry | null;
+  place: ScenePlace;
+  time: SceneTime;
+  skin: SkinId | string;
+  reducedMotion: boolean;
+  failed?: boolean;
+}
+
+/**
+ * 判断主窗背景循环视频是否应当显示并播放：
+ * - manifest 已配置合法 video 类型 bgLoop
+ * - 当前皮肤为 default（christmas 皮肤有自己的背景，不播 loop）
+ * - 当前场景命中 bgLoop.scene（缺省为 desk-night，即 place='desk' && time='night'）
+ * - 未开启 prefers-reduced-motion
+ * - 未发生视频加载/解码错误
+ */
+export function shouldShowBgLoop(input: BgLoopConditionInput): boolean {
+  const { bgLoop, place, time, skin, reducedMotion, failed = false } = input;
+  if (!bgLoop || bgLoop.kind !== 'video' || !bgLoop.src.trim()) return false;
+  if (failed || reducedMotion) return false;
+  if (skin !== 'default') return false;
+  const targetScene = (bgLoop.scene ?? 'desk-night').trim() || 'desk-night';
+  return `${place}-${time}` === targetScene;
+}
+
 export function useStageEngine(opts: UseStageEngineOptions) {
-  const { stageEl, bgEl, props, onReady, onError } = opts;
+  const { stageEl, bgEl, bgLoopEl, props, onReady, onError } = opts;
 
   const skin = useAmSkinStore();
   const status = ref<'loading' | 'ready' | 'error'>('loading');
   const errorText = ref('');
+  /** 当前 manifest 提供的 bgLoop 条目（仅 default 皮肤有效，christmas 不回落 default） */
+  const bgLoopEntry = ref<BgLoopEntry | null>(null);
+  const bgLoopBaseUrl = ref(SPRITES_BASE);
+  /** 背景循环视频加载/解码失败标记：置 true 后静默回退静态 img */
+  const bgLoopFailed = ref(false);
+  /** 已实际生效到底图 <img> 的场景（跟随 updateBackground，避免 scene_switch 换底前抢跑显示 loop） */
+  const appliedPlace = ref<ScenePlace>(props.place);
+  const appliedTime = ref<SceneTime>(props.time);
+  /** prefers-reduced-motion 变更通知计数，驱动 bgLoopVisible 实时重算 */
+  const reducedMotionTick = ref(0);
+
+  const bgLoopSrc = computed<string | null>(() => {
+    const entry = bgLoopEntry.value;
+    if (!entry || entry.kind !== 'video' || !entry.src.trim()) return null;
+    if (skin.effectiveSkin !== 'default' || bgLoopFailed.value) return null;
+    const base = bgLoopBaseUrl.value.trim().replace(/\/+$/, '') || SPRITES_BASE;
+    return `${base}/${entry.src.replace(/^\/+/, '')}`;
+  });
+
+  const bgLoopVisible = computed<boolean>(() => {
+    void reducedMotionTick.value;
+    return shouldShowBgLoop({
+      bgLoop: bgLoopEntry.value,
+      place: appliedPlace.value,
+      time: appliedTime.value,
+      skin: skin.effectiveSkin,
+      reducedMotion: prefersReducedMotion(),
+      failed: bgLoopFailed.value,
+    });
+  });
 
   /** 当前这次 mount 用的 <canvas>：每次 mountEngine 都新建一块（见 makeCanvas） */
   let canvasEl: HTMLCanvasElement | null = null;
   let engine: StageEngine | null = null;
   let ro: ResizeObserver | null = null;
+  let reducedMotionMql: MediaQueryList | null = null;
+  const onReducedMotionChange = () => {
+    reducedMotionTick.value += 1;
+  };
   /** 挂载流程里每个 await 之后都要看它：快速切路由时组件可能已经卸载 */
   let unmounted = false;
   /** 防止并发切皮肤/重载时旧异步流程覆盖新引擎 */
@@ -72,8 +136,55 @@ export function useStageEngine(opts: UseStageEngineOptions) {
   let loadedWindowTransitions: Record<string, WindowTransitionEntry> | undefined;
   let loadedWindowTransitionsBase = SPRITES_BASE;
 
+  function pauseBgLoopVideo(el: HTMLVideoElement | null | undefined) {
+    if (!el || typeof el.pause !== 'function') return;
+    try {
+      el.pause();
+    } catch {
+      // ignore
+    }
+  }
+
+  function playBgLoopVideo(el: HTMLVideoElement | null | undefined) {
+    if (!el || typeof el.play !== 'function') return;
+    try {
+      const p = el.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {
+          // 自动播放受限时静默忽略，底层静态 img 保持兜底
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  function syncBgLoopPlayback() {
+    const el = bgLoopEl?.value;
+    if (!el) return;
+    if (bgLoopVisible.value) {
+      playBgLoopVideo(el);
+    } else {
+      pauseBgLoopVideo(el);
+    }
+  }
+
+  function onBgLoopError() {
+    bgLoopFailed.value = true;
+    pauseBgLoopVideo(bgLoopEl?.value);
+  }
+
+  function onBgLoopPlay() {
+    // 防止带 autoplay 属性的隐藏 <video> 在就绪后自行后台播放耗电
+    if (!bgLoopVisible.value) {
+      pauseBgLoopVideo(bgLoopEl?.value);
+    }
+  }
+
   // 只依赖 manifest 和 img，不等 Pixi 初始化或立绘纹理加载成功。
   function updateBackground() {
+    appliedPlace.value = props.place;
+    appliedTime.value = props.time;
     if (bgEl.value) engine?.setScene(props.place, props.time, bgEl.value);
   }
 
@@ -102,8 +213,9 @@ export function useStageEngine(opts: UseStageEngineOptions) {
     c.style.zIndex = '1';
     const prev = canvasEl;
     if (prev && prev.parentNode === host) host.replaceChild(c, prev);
-    // 必须在背景 <img> 之后、状态文字之前：DOM 顺序决定绘制顺序，插在 <img> 前面
+    // 必须在背景 <img>（及背景循环 <video>）之后、状态文字之前：DOM 顺序决定绘制顺序，插在 <img> 前面
     // 会让不透明的背景盖住 canvas（立绘看不见）
+    else if (bgLoopEl?.value && bgLoopEl.value.parentNode === host) host.insertBefore(c, bgLoopEl.value.nextSibling);
     else host.insertBefore(c, bgEl.value?.nextSibling ?? host.firstChild);
     canvasEl = c;
     return c;
@@ -132,6 +244,10 @@ export function useStageEngine(opts: UseStageEngineOptions) {
       loadedWindowTransitions = wt;
       loadedWindowTransitionsBase = wtBase;
       registerWindowTransitions(wt, wtBase);
+
+      bgLoopEntry.value = activeSkin === 'default' ? (manifest.bgLoop ?? null) : null;
+      bgLoopBaseUrl.value = manifest.baseUrl ?? spritesBase(activeSkin);
+      bgLoopFailed.value = false;
 
       const prev = engine;
       if (prev) {
@@ -194,6 +310,10 @@ export function useStageEngine(opts: UseStageEngineOptions) {
   }
 
   onMounted(async () => {
+    if (typeof globalThis.matchMedia === 'function') {
+      reducedMotionMql = globalThis.matchMedia('(prefers-reduced-motion: reduce)');
+      reducedMotionMql?.addEventListener?.('change', onReducedMotionChange);
+    }
     await skin.waitInFlight();
     if (unmounted) return;
     await mountEngine();
@@ -202,12 +322,20 @@ export function useStageEngine(opts: UseStageEngineOptions) {
   onBeforeUnmount(async () => {
     unmounted = true;
     ++mountSeq;
+    reducedMotionMql?.removeEventListener?.('change', onReducedMotionChange);
+    reducedMotionMql = null;
+    pauseBgLoopVideo(bgLoopEl?.value);
     // 只摘自己那台：新屏可能已经接上了（切路由时新旧短暂共存）
     if (engine) stageBus.detach(engine);
     ro?.disconnect();
     ro = null;
     await engine?.destroy();
     engine = null;
+  });
+
+  // 背景循环显隐或视频元素挂载变更时同步 play / pause，隐藏时立即暂停避免后台耗电
+  watch([bgLoopVisible, () => bgLoopEl?.value ?? null, bgLoopSrc], () => {
+    syncBgLoopPlayback();
   });
 
   // 皮肤开关或 skinVersion 变化时重拉 manifest 并重建引擎
@@ -249,5 +377,10 @@ export function useStageEngine(opts: UseStageEngineOptions) {
     engine: () => engine,
     status,
     errorText,
+    bgLoopSrc,
+    bgLoopVisible,
+    bgLoopFailed,
+    onBgLoopError,
+    onBgLoopPlay,
   };
 }
