@@ -773,6 +773,8 @@ watch(
       idleAmbient.nudgeDialogueGaze('speaking');
     } else if (awaiting && !prevAwaiting && !speaking) {
       idleAmbient.nudgeDialogueGaze('thinking');
+    } else if (!awaiting && prevAwaiting && !speaking) {
+      idleAmbient.nudgeDialogueGaze('reply');
     }
   },
 );
@@ -1468,6 +1470,7 @@ let lonerPointerId: number | undefined;
 
 function startLonerPress(e: PointerEvent) {
   if (e.button !== 0 || lonerPointerId !== undefined) return;
+  idleAmbient.recordInteraction({ interrupt: true });
   lonerPointerId = e.pointerId;
   lonerTimer = setTimeout(() => {
     if (isGuest.value) promptLogin();

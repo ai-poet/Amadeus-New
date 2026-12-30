@@ -68,7 +68,7 @@ export type IdleTimeSlot = 'morning' | 'day' | 'evening' | 'late' | 'dawn';
 
 export type AmbientCompatibility = 'full' | 'sigh-only' | 'none';
 
-export type DialogueGazeTrigger = 'typing' | 'thinking' | 'speaking';
+export type DialogueGazeTrigger = 'typing' | 'thinking' | 'speaking' | 'reply';
 
 const BLACKLISTED_POSES: ReadonlySet<string> = new Set(['pose-sit', 'pose-sit-desk']);
 
@@ -140,7 +140,7 @@ export interface StageIdleAmbientController {
   recordInteraction(opts?: { interrupt?: boolean }): void;
   /** 舞台 pointermove 通知：立刻把微视线交还给指针，但不打断正在播的闲时片段 */
   onPointerMove(): void;
-  /** 对话微视线联动（打字轻看下 / 思考轻看上 / 说话立即回中） */
+  /** 对话微视线联动（打字轻看下 / 思考轻看上 / 说话或收到回复立即回中） */
   nudgeDialogueGaze(trigger: DialogueGazeTrigger): boolean;
   /** 挂载 visibilitychange / amadeus:appstate 监听并启动调度器 */
   attach(): () => void;
@@ -378,6 +378,8 @@ export function createStageIdleAmbientController(
   const clipMinMs = Math.max(1000, opts.clipMinIntervalMs ?? IDLE_CLIP_MIN_INTERVAL_MS);
   const clipMaxMs = Math.max(clipMinMs, opts.clipMaxIntervalMs ?? IDLE_CLIP_MAX_INTERVAL_MS);
 
+  type ActiveGazeSource = 'none' | 'ambient' | 'typing' | 'thinking';
+
   let state: IdleAmbientState = 'SUSPENDED';
   let appActive = true;
   let disposed = false;
@@ -389,6 +391,9 @@ export function createStageIdleAmbientController(
   let lastStretchAt = -Infinity;
   let lastTypingGazeAt = -Infinity;
   let playingOwnClipId: IdleAmbientClipId | null = null;
+  let playingOwnEngine: StageIdleAmbientEngine | null = null;
+  let ownClipStarted = false;
+  let activeGazeSource: ActiveGazeSource = 'none';
   let playSeq = 0;
   let wasBusyWithReset = false;
 
@@ -412,15 +417,19 @@ export function createStageIdleAmbientController(
     }
   }
 
+  function clearGazeHoldTimer(): void {
+    if (gazeHoldTimer !== null) {
+      clearTimeout(gazeHoldTimer);
+      gazeHoldTimer = null;
+    }
+  }
+
   function clearGazeTimers(): void {
     if (gazeTimer !== null) {
       clearTimeout(gazeTimer);
       gazeTimer = null;
     }
-    if (gazeHoldTimer !== null) {
-      clearTimeout(gazeHoldTimer);
-      gazeHoldTimer = null;
-    }
+    clearGazeHoldTimer();
   }
 
   function clearDialogueGazeTimer(): void {
@@ -437,11 +446,15 @@ export function createStageIdleAmbientController(
     }
   }
 
-  function clearAllTimers(): void {
+  function clearAmbientTimers(): void {
     clearCoolingTimer();
     clearGazeTimers();
-    clearDialogueGazeTimer();
     clearClipTimer();
+  }
+
+  function clearAllTimers(): void {
+    clearAmbientTimers();
+    clearDialogueGazeTimer();
   }
 
   function isVisible(): boolean {
@@ -452,7 +465,7 @@ export function createStageIdleAmbientController(
     return disposed || !isEnabled() || isReducedMotion() || !isVisible();
   }
 
-  function isHardBusy(): boolean {
+  function isNonThinkingHardBusy(): boolean {
     return (
       isFocusing() ||
       isRealtimeCall() ||
@@ -460,9 +473,16 @@ export function createStageIdleAmbientController(
       isScreenWatching() ||
       isSpeaking() ||
       isRecording() ||
-      isAwaitingReply() ||
       isSingingEmotion(getEmotion())
     );
+  }
+
+  function isHardBusy(): boolean {
+    return isNonThinkingHardBusy() || isAwaitingReply();
+  }
+
+  function allowsThinkingDialogueGaze(): boolean {
+    return isAwaitingReply() && !isNonThinkingHardBusy();
   }
 
   function isSoftBusyWithReset(): boolean {
@@ -473,12 +493,34 @@ export function createStageIdleAmbientController(
     return isOverlayOpen();
   }
 
+  function clearOwnClipTracking(): void {
+    playingOwnClipId = null;
+    playingOwnEngine = null;
+    ownClipStarted = false;
+  }
+
+  function isPlayingOwnClip(): boolean {
+    if (state !== 'PLAYING_CLIP' || playingOwnClipId === null) {
+      return false;
+    }
+    const eng = getEngine();
+    if (!eng || (playingOwnEngine !== null && eng !== playingOwnEngine)) {
+      ++playSeq;
+      clearOwnClipTracking();
+      return false;
+    }
+    if (ownClipStarted && eng.currentClip !== undefined && eng.currentClip !== playingOwnClipId) {
+      ++playSeq;
+      clearOwnClipTracking();
+      return false;
+    }
+    return true;
+  }
+
   function clearAmbientGazeNow(force = false): void {
     clearDialogueGazeTimer();
-    if (gazeHoldTimer !== null) {
-      clearTimeout(gazeHoldTimer);
-      gazeHoldTimer = null;
-    }
+    clearGazeHoldTimer();
+    activeGazeSource = 'none';
     const gazeCtrl = getGazeController();
     const eng = getEngine();
     if (gazeCtrl) {
@@ -492,15 +534,18 @@ export function createStageIdleAmbientController(
   }
 
   function stopOwnClipIfPlaying(): void {
-    if (!playingOwnClipId) return;
     const ownId = playingOwnClipId;
-    playingOwnClipId = null;
-    ++playSeq;
+    const ownEng = playingOwnEngine;
+    clearOwnClipTracking();
+    if (ownId) {
+      ++playSeq;
+    }
     if (state === 'PLAYING_CLIP') {
       state = 'COOLING';
     }
+    if (!ownId) return;
     const eng = getEngine();
-    if (eng && typeof eng.stopClip === 'function') {
+    if (eng && (!ownEng || eng === ownEng) && typeof eng.stopClip === 'function') {
       // 只打断自己触发的闲时片段，绝不误停高优互动/专注/唤醒片段
       if (!eng.currentClip || eng.currentClip === ownId) {
         try {
@@ -575,6 +620,11 @@ export function createStageIdleAmbientController(
       return;
     }
 
+    if (activeGazeSource === 'typing' || activeGazeSource === 'thinking') {
+      armReadyTimers();
+      return;
+    }
+
     const eng = getEngine();
     const gazeCtrl = getGazeController();
     if (
@@ -600,12 +650,15 @@ export function createStageIdleAmbientController(
       return;
     }
 
+    activeGazeSource = 'ambient';
     lastAmbientGazeDir = dir;
     state = 'PLAYING_GAZE';
     gazeHoldTimer = setTimeout(() => {
       gazeHoldTimer = null;
       if (disposed) return;
-      clearAmbientGazeNow(false);
+      if (activeGazeSource === 'ambient') {
+        clearAmbientGazeNow(false);
+      }
       if (state === 'PLAYING_GAZE') {
         state = 'READY';
         sync();
@@ -685,22 +738,36 @@ export function createStageIdleAmbientController(
 
     const seq = ++playSeq;
     playingOwnClipId = picked;
+    playingOwnEngine = eng;
+    ownClipStarted = false;
     state = 'PLAYING_CLIP';
 
-    const onFinished = (reason: ClipEndReason) => {
-      if (seq !== playSeq) return;
-      playingOwnClipId = null;
-      if (reason === 'finished') {
+    const settleOwnClip = (result: { completed: boolean; resetCooldown: boolean }) => {
+      clearOwnClipTracking();
+      if (state === 'PLAYING_CLIP') {
+        state = 'COOLING';
+      }
+      if (result.completed) {
         lastClipId = picked;
         const doneAt = nowFn();
         if (picked === 'yawn_tired') lastYawnAt = doneAt;
         if (picked === 'stretch') lastStretchAt = doneAt;
-        if (!disposed) {
-          enterCooling(true);
-        }
-      } else if (!disposed) {
+        lastActivityAt = doneAt;
+      } else if (result.resetCooldown) {
+        lastActivityAt = nowFn();
+      }
+      if (!disposed) {
         sync();
       }
+    };
+
+    const onFinished = (reason: ClipEndReason) => {
+      if (seq !== playSeq) return;
+      ++playSeq;
+      settleOwnClip({
+        completed: reason === 'finished',
+        resetCooldown: true,
+      });
     };
 
     try {
@@ -715,26 +782,24 @@ export function createStageIdleAmbientController(
         .then((started) => {
           if (seq !== playSeq) return;
           if (started === false) {
-            playingOwnClipId = null;
-            if (!disposed && state === 'PLAYING_CLIP') {
-              state = 'READY';
-              armReadyTimers();
-            }
+            ++playSeq;
+            settleOwnClip({ completed: false, resetCooldown: false });
+            return;
+          }
+          ownClipStarted = true;
+          if (!isPlayingOwnClip() && !disposed) {
+            settleOwnClip({ completed: false, resetCooldown: true });
           }
         })
         .catch(() => {
           if (seq !== playSeq) return;
-          playingOwnClipId = null;
-          if (!disposed && state === 'PLAYING_CLIP') {
-            state = 'READY';
-            armReadyTimers();
-          }
+          ++playSeq;
+          settleOwnClip({ completed: false, resetCooldown: false });
         });
     } catch {
       if (seq === playSeq) {
-        playingOwnClipId = null;
-        state = 'READY';
-        armReadyTimers();
+        ++playSeq;
+        settleOwnClip({ completed: false, resetCooldown: false });
       }
     }
   }
@@ -755,10 +820,16 @@ export function createStageIdleAmbientController(
       return;
     }
 
-    // 2. P1/P2 硬忙碌：立刻打断闲时片段与微视线，退出时重置 45s 冷静期
+    // 2. P1/P2 硬忙碌：立刻打断闲时片段与微视线，退出时重置 45s 冷静期；
+    //    等待回复主动触发的思索视线（up，1.2s）在纯等待回复窗口内保持对话控制权，不被同 tick 误清
     if (isHardBusy()) {
-      clearAllTimers();
-      clearAmbientGazeNow(false);
+      const keepThinkingGaze = activeGazeSource === 'thinking' && allowsThinkingDialogueGaze();
+      if (keepThinkingGaze) {
+        clearAmbientTimers();
+      } else {
+        clearAllTimers();
+        clearAmbientGazeNow(false);
+      }
       stopOwnClipIfPlaying();
       wasBusyWithReset = true;
       state = 'BUSY';
@@ -768,7 +839,7 @@ export function createStageIdleAmbientController(
     // 3. 软忙碌（独处 / 舞台瞬时字幕）：不打断已播片段，但阻断新启动并在退出时重置 45s
     if (isSoftBusyWithReset()) {
       wasBusyWithReset = true;
-      if (state === 'PLAYING_CLIP') return;
+      if (isPlayingOwnClip()) return;
       clearGazeTimers();
       clearClipTimer();
       clearAmbientGazeNow(false);
@@ -776,16 +847,19 @@ export function createStageIdleAmbientController(
       return;
     }
 
-    // 4. 刚从忙碌态退出：重置 45s 冷静期
+    // 4. 刚从忙碌态退出：重置 45s 冷静期（退出等待回复后残留的思索视线同步归位）
     if (wasBusyWithReset) {
       wasBusyWithReset = false;
+      if (activeGazeSource === 'thinking') {
+        clearAmbientGazeNow(false);
+      }
       enterCooling(true);
       return;
     }
 
     // 5. 软暂停（登录弹窗 / 换装面板）：不打断已播片段，也不重置 45s 计时
     if (isSoftBlockedNoReset()) {
-      if (state === 'PLAYING_CLIP') return;
+      if (isPlayingOwnClip()) return;
       clearGazeTimers();
       clearClipTimer();
       clearAmbientGazeNow(false);
@@ -794,7 +868,7 @@ export function createStageIdleAmbientController(
     }
 
     // 6. 正在播自己的闲时片段或微视线：保持当前态
-    if (state === 'PLAYING_CLIP' || state === 'PLAYING_GAZE') {
+    if (isPlayingOwnClip() || (state === 'PLAYING_GAZE' && activeGazeSource === 'ambient' && gazeHoldTimer !== null)) {
       return;
     }
 
@@ -818,15 +892,17 @@ export function createStageIdleAmbientController(
       stopOwnClipIfPlaying();
     }
     if (isHardSuspended()) {
+      clearAllTimers();
       state = 'SUSPENDED';
       return;
     }
     if (isHardBusy() || isSoftBusyWithReset()) {
+      clearAmbientTimers();
       wasBusyWithReset = true;
       state = 'BUSY';
       return;
     }
-    if (state !== 'PLAYING_CLIP') {
+    if (!isPlayingOwnClip()) {
       enterCooling(false);
     }
   }
@@ -834,10 +910,8 @@ export function createStageIdleAmbientController(
   function onPointerMove(): void {
     if (disposed) return;
     clearDialogueGazeTimer();
-    if (gazeHoldTimer !== null) {
-      clearTimeout(gazeHoldTimer);
-      gazeHoldTimer = null;
-    }
+    clearGazeHoldTimer();
+    activeGazeSource = 'none';
     if (state === 'PLAYING_GAZE') {
       state = 'READY';
       armReadyTimers();
@@ -850,36 +924,64 @@ export function createStageIdleAmbientController(
     const gazeCtrl = getGazeController();
     if (!eng?.hasGaze?.() || !gazeCtrl) return false;
 
-    if (trigger === 'speaking') {
+    if (trigger === 'speaking' || trigger === 'reply') {
+      const wasPlayingGaze = state === 'PLAYING_GAZE';
       clearAmbientGazeNow(true);
+      if (wasPlayingGaze) {
+        state = 'READY';
+        sync();
+      }
       return true;
     }
 
-    if (eng.isPlayingClip?.() || isSpeaking() || isSingingEmotion(getEmotion())) {
-      return false;
-    }
-
-    const ts = nowFn();
     if (trigger === 'typing') {
+      if (eng.isPlayingClip?.() || isSpeaking() || isSingingEmotion(getEmotion())) {
+        return false;
+      }
+      const ts = nowFn();
       if (ts - lastTypingGazeAt < DIALOGUE_TYPING_GAZE_COOLDOWN_MS) return false;
       const applied = gazeCtrl.setAmbientGaze('down', { minPointerIdleMs: 1_500 });
       if (!applied) return false;
+      clearGazeHoldTimer();
+      if (state === 'PLAYING_GAZE') {
+        state = 'READY';
+        armReadyTimers();
+      }
+      activeGazeSource = 'typing';
       lastTypingGazeAt = ts;
       clearDialogueGazeTimer();
       dialogueGazeTimer = setTimeout(() => {
         dialogueGazeTimer = null;
-        clearAmbientGazeNow(false);
+        if (activeGazeSource === 'typing') {
+          clearAmbientGazeNow(false);
+        }
       }, DIALOGUE_TYPING_GAZE_HOLD_MS);
       return true;
     }
 
     if (trigger === 'thinking') {
+      if (isPlayingOwnClip()) {
+        stopOwnClipIfPlaying();
+        lastActivityAt = nowFn();
+        sync();
+      }
+      if (eng.isPlayingClip?.() || isNonThinkingHardBusy()) {
+        return false;
+      }
       const applied = gazeCtrl.setAmbientGaze('up', { minPointerIdleMs: 1_000 });
       if (!applied) return false;
+      clearGazeHoldTimer();
+      if (state === 'PLAYING_GAZE') {
+        state = 'READY';
+        armReadyTimers();
+      }
+      activeGazeSource = 'thinking';
       clearDialogueGazeTimer();
       dialogueGazeTimer = setTimeout(() => {
         dialogueGazeTimer = null;
-        clearAmbientGazeNow(false);
+        if (activeGazeSource === 'thinking') {
+          clearAmbientGazeNow(false);
+        }
       }, DIALOGUE_THINKING_GAZE_HOLD_MS);
       return true;
     }

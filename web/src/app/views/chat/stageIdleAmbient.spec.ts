@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { nextTick, ref, watch } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Emotion } from '@/app/services/websocket/types';
 import {
@@ -9,6 +11,8 @@ import {
 import {
   computeIdleClipWeights,
   createStageIdleAmbientController,
+  DIALOGUE_THINKING_GAZE_HOLD_MS,
+  DIALOGUE_TYPING_GAZE_HOLD_MS,
   IDLE_AMBIENT_MIN_IDLE_MS,
   IDLE_CLIP_ENTER_FADE_MS,
   IDLE_CLIP_EXIT_FADE_MS,
@@ -63,6 +67,7 @@ function createMockEngine(opts?: {
 
   const engine: StageIdleAmbientEngine & {
     finishActiveClip: (reason?: ClipEndReason) => void;
+    preemptWithExternalClip: (externalClipId: string, reason?: ClipEndReason) => void;
     setCooldown: (id: string, untilMs: number) => void;
     setExternalClip: (id: string | null) => void;
     playedClips: typeof playedClips;
@@ -97,6 +102,12 @@ function createMockEngine(opts?: {
       if (!activeClip) return;
       const cb = activeOnComplete;
       activeClip = null;
+      activeOnComplete = undefined;
+      cb?.(reason);
+    },
+    preemptWithExternalClip(externalClipId: string, reason: ClipEndReason = 'cancelled') {
+      const cb = activeOnComplete;
+      activeClip = externalClipId;
       activeOnComplete = undefined;
       cb?.(reason);
     },
@@ -693,5 +704,374 @@ describe('stageIdleAmbient 闲时行为调度器', () => {
     expect(ctrl.state).toBe('SUSPENDED');
     expect(() => vi.advanceTimersByTime(600_000)).not.toThrow();
     expect(emptyEngine.playClip).not.toHaveBeenCalled();
+  });
+
+  it('回归 F1：闲时 clip 被外部 clip 抢占后不卡死 PLAYING_CLIP，可重新出微视线/闲时 clip，且 recordInteraction 正常进 COOLING', async () => {
+    const engine = createMockEngine();
+    const gazeChanges: GazeDirection[] = [];
+    const gazeCtrl = createGazeController({
+      allowUp: true,
+      allowDown: true,
+      idleReturnMs: 0,
+      onChange: (dir) => {
+        gazeChanges.push(dir);
+        void engine.setGaze(dir);
+      },
+      onAmbientClear: () => {
+        void engine.setGaze(null);
+      },
+    });
+
+    const ctrl = createStageIdleAmbientController({
+      getEngine: () => engine,
+      getGazeController: () => gazeCtrl,
+      isEnabled: () => true,
+      isReducedMotion: () => false,
+      isVisible: () => true,
+      getPlace: () => 'lounge',
+      random: () => 0.05,
+      gazeMinIntervalMs: 10_000,
+      gazeMaxIntervalMs: 10_000,
+      gazeHoldMinMs: 1_500,
+      gazeHoldMaxMs: 1_500,
+      clipMinIntervalMs: 25_000,
+      clipMaxIntervalMs: 25_000,
+    });
+
+    ctrl.sync();
+    // 45s 冷静 + 25s 命中首条闲时 clip（中途会出 2 次微视线）
+    vi.advanceTimersByTime(IDLE_AMBIENT_MIN_IDLE_MS + 25_000);
+    await Promise.resolve();
+    expect(ctrl.state).toBe('PLAYING_CLIP');
+    const playedBefore = engine.playedClips.length;
+    expect(playedBefore).toBe(1);
+
+    // 外部 clip（turn_side）抢占：onComplete('cancelled')
+    engine.preemptWithExternalClip('turn_side', 'cancelled');
+    expect(engine.currentClip).toBe('turn_side');
+    expect(ctrl.state).toBe('COOLING');
+
+    // 抢占后调用 recordInteraction（无论 interrupt true/false）都正常保持/进入 COOLING，且不误停外部 clip
+    ctrl.recordInteraction({ interrupt: false });
+    expect(ctrl.state).toBe('COOLING');
+    ctrl.recordInteraction({ interrupt: true });
+    expect(ctrl.state).toBe('COOLING');
+    expect(engine.stopClip).not.toHaveBeenCalled();
+
+    // 外部 clip 结束
+    engine.setExternalClip(null);
+    ctrl.sync();
+    expect(ctrl.state).toBe('COOLING');
+
+    const gazeCountBefore = gazeChanges.length;
+    // 推过 45s 冷静期 → 恢复 READY，随后能再次触发微视线和闲时 clip
+    vi.advanceTimersByTime(IDLE_AMBIENT_MIN_IDLE_MS);
+    expect(ctrl.state).toBe('READY');
+
+    vi.advanceTimersByTime(10_000);
+    expect(ctrl.state).toBe('PLAYING_GAZE');
+    expect(gazeChanges.length).toBeGreaterThan(gazeCountBefore);
+
+    vi.advanceTimersByTime(1_500);
+    expect(ctrl.state).toBe('READY');
+
+    // 再推到 25s 节点命中下一条闲时 clip
+    vi.advanceTimersByTime(15_000);
+    await Promise.resolve();
+    expect(ctrl.state).toBe('PLAYING_CLIP');
+    expect(engine.playedClips.length).toBe(playedBefore + 1);
+
+    ctrl.dispose();
+    gazeCtrl.dispose();
+  });
+
+  it('回归 F1 边界：多次连续抢占、软忙碌期抢占、异步加载期失败返回 false 均不卡死', async () => {
+    const engine = createMockEngine();
+    let speaking = false;
+    let transientSubtitle = false;
+
+    const ctrl = createStageIdleAmbientController({
+      getEngine: () => engine,
+      isEnabled: () => true,
+      isReducedMotion: () => false,
+      isVisible: () => true,
+      isSpeaking: () => speaking,
+      hasTransientSubtitle: () => transientSubtitle,
+      random: () => 0.05,
+      minIdleMs: 5_000,
+      clipMinIntervalMs: 3_000,
+      clipMaxIntervalMs: 3_000,
+    });
+
+    ctrl.sync();
+
+    // 第 1 次抢占：被情绪 clip 取消
+    vi.advanceTimersByTime(8_000);
+    await Promise.resolve();
+    expect(ctrl.state).toBe('PLAYING_CLIP');
+    engine.preemptWithExternalClip('happy_react', 'cancelled');
+    expect(ctrl.state).toBe('COOLING');
+    engine.setExternalClip(null);
+
+    // 第 2 次抢占：被外部 stopClip / 说话打断（reason='stopped'），同步进入 speaking=true
+    vi.advanceTimersByTime(8_000);
+    await Promise.resolve();
+    expect(ctrl.state).toBe('PLAYING_CLIP');
+    speaking = true;
+    engine.finishActiveClip('stopped');
+    expect(ctrl.state).toBe('BUSY');
+    speaking = false;
+    ctrl.sync();
+    expect(ctrl.state).toBe('COOLING');
+
+    // 第 3 次抢占：软忙碌（瞬时字幕）期间被外部抢占 → 应立刻切 BUSY，字幕消失后恢复 COOLING→READY
+    vi.advanceTimersByTime(8_000);
+    await Promise.resolve();
+    expect(ctrl.state).toBe('PLAYING_CLIP');
+    transientSubtitle = true;
+    ctrl.sync();
+    expect(ctrl.state).toBe('PLAYING_CLIP'); // 软忙碌不主动打断已播闲时片段
+    engine.preemptWithExternalClip('pet_react', 'cancelled');
+    expect(ctrl.state).toBe('BUSY');
+    engine.setExternalClip(null);
+    transientSubtitle = false;
+    ctrl.sync();
+    expect(ctrl.state).toBe('COOLING');
+
+    // 第 4 次：异步 playClip 加载期间被抢占，playClip 最终 resolve(false) 且未触发 onComplete
+    const deferred: { resolve?: (ok: boolean) => void } = {};
+    engine.playClip.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    );
+    vi.advanceTimersByTime(8_000);
+    expect(ctrl.state).toBe('PLAYING_CLIP');
+    deferred.resolve?.(false);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ctrl.state).toBe('READY');
+
+    // 之后仍能再次触发新闲时 clip
+    const playedBeforeFinal = engine.playedClips.length;
+    vi.advanceTimersByTime(3_000);
+    await Promise.resolve();
+    expect(ctrl.state).toBe('PLAYING_CLIP');
+    expect(engine.playedClips.length).toBe(playedBeforeFinal + 1);
+
+    // 第 5 次：极端兜底——外部静默改写 currentClip 未回调 onComplete 时，sync / recordInteraction 也能自愈
+    engine.setExternalClip('turn_side');
+    ctrl.recordInteraction({ interrupt: false });
+    expect(ctrl.state).toBe('COOLING');
+
+    ctrl.dispose();
+  });
+
+  it('回归 F2（Phase 0 #9）：awaitingReply→up 不被同 tick sync 清掉，稳定保持 1.2s；收到回复/说话/交互/指针均正常打断', async () => {
+    const engine = createMockEngine();
+    const gazeCtrl = createGazeController({
+      throttleMs: 0,
+      hysteresisMs: 0,
+      idleReturnMs: 0,
+      allowUp: true,
+      allowDown: true,
+      onChange: (dir) => {
+        void engine.setGaze(dir);
+      },
+      onAmbientClear: () => {
+        void engine.setGaze(null);
+      },
+    });
+
+    const speaking = ref(false);
+    const awaitingReply = ref(false);
+    const focusing = ref(false);
+    const enabled = ref(true);
+
+    const ctrl = createStageIdleAmbientController({
+      getEngine: () => engine,
+      getGazeController: () => gazeCtrl,
+      isEnabled: () => enabled.value,
+      isReducedMotion: () => false,
+      isVisible: () => true,
+      isFocusing: () => focusing.value,
+      isSpeaking: () => speaking.value,
+      isAwaitingReply: () => awaitingReply.value,
+      random: () => 0.05,
+      minIdleMs: 1_000,
+      gazeMinIntervalMs: 2_000,
+      gazeMaxIntervalMs: 2_000,
+      gazeHoldMinMs: 2_000,
+      gazeHoldMaxMs: 2_000,
+      clipMinIntervalMs: 60_000,
+      clipMaxIntervalMs: 60_000,
+    });
+
+    // 精确复刻 StageView.vue 两条同 tick 触发的 watch 顺序
+    const stopDialogueWatch = watch(
+      [speaking, awaitingReply],
+      ([s, a], [prevS, prevA]) => {
+        if (s && !prevS) {
+          ctrl.nudgeDialogueGaze('speaking');
+        } else if (a && !prevA && !s) {
+          ctrl.nudgeDialogueGaze('thinking');
+        } else if (!a && prevA && !s) {
+          ctrl.nudgeDialogueGaze('reply');
+        }
+      },
+    );
+    const stopSyncWatch = watch([enabled, focusing, speaking, awaitingReply], () => {
+      ctrl.sync();
+    });
+
+    ctrl.sync();
+
+    // 1. awaitingReply=true：setGaze 序列必须只有 ['up']，绝不出现同 tick null
+    awaitingReply.value = true;
+    await nextTick();
+    expect(ctrl.state).toBe('BUSY');
+    expect(gazeCtrl.direction).toBe('up');
+    expect(gazeCtrl.ambientActive).toBe(true);
+    expect(engine.gazeCalls).toEqual(['up']);
+
+    // 等待期间额外触发 sync()（如无关状态更新）也不误清思索视线
+    vi.advanceTimersByTime(500);
+    ctrl.sync();
+    expect(gazeCtrl.direction).toBe('up');
+    expect(engine.gazeCalls).toEqual(['up']);
+
+    // 1.1s 时仍保持 up；满 1.2s 后自动归位 null
+    vi.advanceTimersByTime(DIALOGUE_THINKING_GAZE_HOLD_MS - 600);
+    expect(gazeCtrl.direction).toBe('up');
+    expect(engine.gazeCalls).toEqual(['up']);
+    vi.advanceTimersByTime(100);
+    expect(gazeCtrl.ambientActive).toBe(false);
+    expect(gazeCtrl.direction).toBe('center');
+    expect(engine.gazeCalls.at(-1)).toBeNull();
+
+    // 2. 纯文本收到回复（awaitingReply true→false 且不说话）：立即回中，无需等满 1.2s
+    awaitingReply.value = false;
+    await nextTick();
+    engine.gazeCalls.length = 0;
+
+    awaitingReply.value = true;
+    await nextTick();
+    expect(engine.gazeCalls).toEqual(['up']);
+    vi.advanceTimersByTime(300);
+    awaitingReply.value = false;
+    await nextTick();
+    expect(gazeCtrl.ambientActive).toBe(false);
+    expect(gazeCtrl.direction).toBe('center');
+    expect(engine.gazeCalls.at(-1)).toBeNull();
+
+    // 3. 开口说话（speaking false→true）：立即回中
+    engine.gazeCalls.length = 0;
+    awaitingReply.value = true;
+    await nextTick();
+    expect(engine.gazeCalls).toEqual(['up']);
+    vi.advanceTimersByTime(300);
+    awaitingReply.value = false;
+    speaking.value = true;
+    await nextTick();
+    expect(gazeCtrl.ambientActive).toBe(false);
+    expect(engine.gazeCalls.at(-1)).toBeNull();
+    speaking.value = false;
+    await nextTick();
+
+    // 4. 交互打断（recordInteraction）立即清掉思索视线
+    engine.gazeCalls.length = 0;
+    awaitingReply.value = true;
+    await nextTick();
+    expect(engine.gazeCalls).toEqual(['up']);
+    ctrl.recordInteraction({ interrupt: true });
+    expect(gazeCtrl.ambientActive).toBe(false);
+    expect(engine.gazeCalls.at(-1)).toBeNull();
+    awaitingReply.value = false;
+    await nextTick();
+
+    // 5. 指针移动优先权：思索期间移动鼠标立即交权给鼠标，1.2s 后绝不覆盖鼠标方向
+    engine.gazeCalls.length = 0;
+    awaitingReply.value = true;
+    await nextTick();
+    expect(engine.gazeCalls).toEqual(['up']);
+    gazeCtrl.onPointerMove(0.1, 0.5);
+    ctrl.onPointerMove();
+    expect(gazeCtrl.direction).toBe('left');
+    expect(gazeCtrl.ambientActive).toBe(false);
+    vi.advanceTimersByTime(DIALOGUE_THINKING_GAZE_HOLD_MS + 200);
+    expect(gazeCtrl.direction).toBe('left');
+    awaitingReply.value = false;
+    await nextTick();
+
+    // 6. 其它硬忙（focusing=true）与硬暂停（enabled=false）仍立即清掉思索视线与自主微视线
+    vi.advanceTimersByTime(IDLE_GAZE_POINTER_IDLE_MS + 2_000);
+    engine.gazeCalls.length = 0;
+    awaitingReply.value = true;
+    await nextTick();
+    expect(engine.gazeCalls).toEqual(['up']);
+    focusing.value = true;
+    await nextTick();
+    expect(gazeCtrl.ambientActive).toBe(false);
+    expect(engine.gazeCalls.at(-1)).toBeNull();
+    focusing.value = false;
+    awaitingReply.value = false;
+    await nextTick();
+
+    engine.gazeCalls.length = 0;
+    awaitingReply.value = true;
+    await nextTick();
+    expect(engine.gazeCalls).toEqual(['up']);
+    enabled.value = false;
+    await nextTick();
+    expect(ctrl.state).toBe('SUSPENDED');
+    expect(gazeCtrl.ambientActive).toBe(false);
+    expect(engine.gazeCalls.at(-1)).toBeNull();
+    enabled.value = true;
+    awaitingReply.value = false;
+    await nextTick();
+
+    // 7. 自主微视线漫游与打字 down 1.5s 不回退
+    vi.advanceTimersByTime(1_000 + 2_000);
+    expect(ctrl.state).toBe('PLAYING_GAZE');
+    expect(gazeCtrl.ambientActive).toBe(true);
+    // 硬忙（非 thinking）立即清掉自主微视线
+    focusing.value = true;
+    await nextTick();
+    expect(ctrl.state).toBe('BUSY');
+    expect(gazeCtrl.ambientActive).toBe(false);
+    focusing.value = false;
+    await nextTick();
+
+    ctrl.recordInteraction({ interrupt: false });
+    expect(ctrl.nudgeDialogueGaze('typing')).toBe(true);
+    expect(gazeCtrl.direction).toBe('down');
+    vi.advanceTimersByTime(DIALOGUE_TYPING_GAZE_HOLD_MS - 100);
+    expect(gazeCtrl.direction).toBe('down');
+    vi.advanceTimersByTime(100);
+    expect(gazeCtrl.ambientActive).toBe(false);
+
+    // 8. 闲时 clip 播放中突然 awaitingReply=true：打断自身闲时 clip 且正常抬头看 up（无同 tick null）
+    vi.advanceTimersByTime(65_000);
+    await Promise.resolve();
+    expect(ctrl.state).toBe('PLAYING_CLIP');
+    engine.gazeCalls.length = 0;
+    awaitingReply.value = true;
+    await nextTick();
+    expect(ctrl.state).toBe('BUSY');
+    expect(gazeCtrl.direction).toBe('up');
+    expect(engine.gazeCalls).toEqual(['up']);
+
+    stopDialogueWatch();
+    stopSyncWatch();
+    ctrl.dispose();
+    gazeCtrl.dispose();
+  });
+
+  it('StageView 接线：收到纯文本回复回中 gaze 与独处长按打断闲时调度', () => {
+    const stageSfc = readFileSync(new URL('./StageView.vue', import.meta.url), 'utf8');
+    expect(stageSfc).toContain("idleAmbient.nudgeDialogueGaze('reply')");
+    const startLonerFn = stageSfc.match(/function startLonerPress[\s\S]*?\n\}/)?.[0] ?? '';
+    expect(startLonerFn).toContain('idleAmbient.recordInteraction({ interrupt: true })');
   });
 });
