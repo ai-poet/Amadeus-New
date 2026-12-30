@@ -28,6 +28,7 @@ object ScreenCaptureManager {
 
     private var appContext: Context? = null
     private var foregroundPkgProvider: (() -> String)? = null
+    private var usagePermProvider: (() -> Boolean)? = null
     private var sessionEndedListener: ((String) -> Unit)? = null
 
     private var pendingCallback: ((Map<String, Any>) -> Unit)? = null
@@ -45,11 +46,13 @@ object ScreenCaptureManager {
     fun init(
         context: Context,
         foregroundPackageProvider: () -> String,
+        usagePermissionProvider: (() -> Boolean)? = null,
         onSessionEnded: ((String) -> Unit)? = null,
     ) {
         synchronized(lock) {
             appContext = context.applicationContext
             foregroundPkgProvider = foregroundPackageProvider
+            usagePermProvider = usagePermissionProvider
             sessionEndedListener = onSessionEnded
         }
     }
@@ -59,6 +62,7 @@ object ScreenCaptureManager {
         callback: (Map<String, Any>) -> Unit,
     ) {
         val ctx: Context
+        val hasUsagePerm: Boolean
         val fgPkg: String
         synchronized(lock) {
             ctx = appContext ?: run {
@@ -69,10 +73,44 @@ object ScreenCaptureManager {
                 callback(errorPayload("internal", "正在处理上一次看屏请求，请稍候"))
                 return
             }
-            fgPkg = runCatching { foregroundPkgProvider?.invoke().orEmpty() }.getOrDefault("")
+            hasUsagePerm = runCatching {
+                usagePermProvider?.invoke() ?: UsageStatsWatcher.hasUsageStatsPermission(ctx)
+            }.getOrDefault(false)
+            fgPkg = if (hasUsagePerm) {
+                runCatching { foregroundPkgProvider?.invoke().orEmpty().trim() }.getOrDefault("")
+            } else {
+                ""
+            }
         }
 
-        // 1. Sensitive-app blacklist check BEFORE requesting MediaProjection or reading any pixels.
+        // 1a. Fail-closed privacy gate: require UsageStats permission so the sensitive-app
+        // blacklist can never be silently bypassed for WeChat/Alipay/banking/password apps.
+        if (!hasUsagePerm) {
+            val msg = "请先授予「使用情况访问权限」，启用隐私黑名单保护后再使用「看看这条」"
+            recordFailure("usage_permission_required", msg, "", "")
+            callback(errorPayload("usage_permission_required", msg))
+            return
+        }
+
+        // 1b. Fail-closed when foreground package cannot be determined.
+        if (fgPkg.isEmpty()) {
+            val msg = "暂时无法确认当前前台应用，为保护隐私已拦截本次看屏，请切回视频页面后重试"
+            recordFailure("blocked_sensitive", msg, "", "")
+            callback(
+                mapOf(
+                    "ok" to false,
+                    "code" to "blocked_sensitive",
+                    "message" to msg,
+                    "blockedPackage" to "",
+                    "category" to "unknown_foreground",
+                    "label" to "未知前台应用",
+                    "sessionActive" to ScreenProjectionService.isSessionActive(),
+                ),
+            )
+            return
+        }
+
+        // 1c. Sensitive-app blacklist check BEFORE requesting MediaProjection or reading any pixels.
         val match = ScreenCaptureBlacklist.isSensitivePackage(fgPkg)
         if (match.blocked) {
             recordFailure("blocked_sensitive", match.userMessage, fgPkg, match.label)

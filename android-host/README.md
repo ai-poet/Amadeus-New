@@ -24,4 +24,4 @@ cd ../../android-host
 gradle assembleDebug   # 或在 Android Studio 中打开 android-host/ 目录直接 Run
 ```
 
-> **注意**：`app/build.gradle.kts` 已按 NSGo 嵌入文档要求启用 `packaging { jniLibs { useLegacyPackaging = true } }` 以确保 `libnsgo.so` 可正常提取加载。
+> **注意**：`app/build.gradle.kts` 已按 NSGo v0.7.0 嵌入 AAR 清单要求将 `minSdk` 设为 `28`（Android 9+），并启用 `packaging { jniLibs { useLegacyPackaging = true } }` 以确保 `libnsgo.so` 可正常提取加载。

@@ -51,6 +51,9 @@ class AmadeusApp : Application() {
     var pipEnabled: Boolean = true
         private set
 
+    @Volatile
+    private var activityForeground: Boolean = false
+
     fun currentActivity(): MainActivity? {
         val act = activeActivity?.get() ?: return null
         return if (act.isFinishing || act.isDestroyed) null else act
@@ -59,7 +62,6 @@ class AmadeusApp : Application() {
     fun currentActivityOrApp(): Context = currentActivity() ?: applicationContext
 
     fun isPipSupported(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         return packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
     }
 
@@ -99,10 +101,14 @@ class AmadeusApp : Application() {
         val created = UsageStatsWatcher(
             appContext = applicationContext,
             isOverlayActive = { overlayActive },
-            isSelfForeground = { currentActivity() != null },
+            isSelfForeground = { activityForeground && currentActivity() != null },
         )
         usageWatcher = created
         return created
+    }
+
+    fun onActivityForegroundChanged(foreground: Boolean) {
+        activityForeground = foreground
     }
 
     fun onActivityResumed() {
@@ -180,6 +186,7 @@ class AmadeusApp : Application() {
         ScreenCaptureManager.init(
             context = applicationContext,
             foregroundPackageProvider = { watcher.currentForegroundPackage() },
+            usagePermissionProvider = { UsageStatsWatcher.hasUsageStatsPermission(applicationContext) },
             onSessionEnded = { reason ->
                 view.send("screen.sessionEnded", mapOf("reason" to reason))
             },
@@ -212,6 +219,7 @@ class AmadeusApp : Application() {
     fun detachPrimaryView(activity: MainActivity) {
         if (activeActivity?.get() === activity) {
             activeActivity = null
+            activityForeground = false
         }
         if (engineInstance?.isAlive() == true) {
             engineHasRun = true

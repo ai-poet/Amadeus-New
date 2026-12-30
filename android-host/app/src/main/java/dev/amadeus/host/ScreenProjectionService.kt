@@ -198,7 +198,8 @@ class ScreenProjectionService : Service() {
                 }
 
                 // Brief settle delay lets the system consent dialog animate away before grabbing frame 1.
-                scheduleCapture(maxWidth, quality, keepSession, ttlSec, settleDelayMs = CAPTURE_SETTLE_DELAY_MS, forceRedraw = false)
+                // forceRedraw=true nudges SurfaceFlinger even on paused videos or static article pages.
+                scheduleCapture(maxWidth, quality, keepSession, ttlSec, settleDelayMs = CAPTURE_SETTLE_DELAY_MS, forceRedraw = true)
             }
             else -> {
                 teardownAndStop("unknown_action")
@@ -352,24 +353,26 @@ class ScreenProjectionService : Service() {
                 return@postDelayed
             }
 
-            // Drain any stale frame queued from earlier playback.
+            // Drain any stale frame queued from earlier playback or consent animation.
             while (true) {
                 val stale = runCatching { reader.acquireLatestImage() }.getOrNull() ?: break
                 stale.close()
             }
 
-            if (forceRedraw) {
-                // Re-attaching the same surface nudges SurfaceFlinger to composite a fresh frame
-                // even when the underlying video/page is paused.
-                runCatching {
-                    vd.surface = null
-                    vd.surface = reader.surface
+            val settled = AtomicBoolean(false)
+            val redrawRetryTask = Runnable {
+                if (!settled.get()) {
+                    // Second-chance SurfaceFlinger nudge for stubborn static pages / paused videos.
+                    runCatching {
+                        vd.resize(captureWidth, captureHeight, captureDpi)
+                        vd.surface = null
+                        vd.surface = reader.surface
+                    }
                 }
             }
-
-            val settled = AtomicBoolean(false)
             val timeoutTask = Runnable {
                 if (settled.compareAndSet(false, true)) {
+                    h.removeCallbacks(redrawRetryTask)
                     reader.setOnImageAvailableListener(null, null)
                     captureInFlight.set(false)
                     ScreenCaptureManager.deliverCaptureError("timeout", "等待屏幕画面超时，请重试")
@@ -378,14 +381,16 @@ class ScreenProjectionService : Service() {
                     }
                 }
             }
-            h.postDelayed(timeoutTask, CAPTURE_FRAME_TIMEOUT_MS)
 
+            // Register listener BEFORE nudging SurfaceFlinger so the immediately composited
+            // static frame is never missed.
             reader.setOnImageAvailableListener({ r ->
                 val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
                 if (!settled.compareAndSet(false, true)) {
                     img.close()
                     return@setOnImageAvailableListener
                 }
+                h.removeCallbacks(redrawRetryTask)
                 h.removeCallbacks(timeoutTask)
                 r.setOnImageAvailableListener(null, null)
                 try {
@@ -395,6 +400,18 @@ class ScreenProjectionService : Service() {
                     captureInFlight.set(false)
                 }
             }, h)
+
+            h.postDelayed(redrawRetryTask, 1200L)
+            h.postDelayed(timeoutTask, CAPTURE_FRAME_TIMEOUT_MS)
+
+            if (forceRedraw) {
+                // Re-attaching the same surface nudges SurfaceFlinger to composite a fresh frame
+                // even when the underlying video/page is paused or static.
+                runCatching {
+                    vd.surface = null
+                    vd.surface = reader.surface
+                }
+            }
         }, settleDelayMs)
     }
 

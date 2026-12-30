@@ -207,32 +207,46 @@ object ScreenCaptureBlacklist {
 
     /**
      * Detects FLAG_SECURE / DRM black frames by sampling an evenly spaced 24x24 grid
-     * across an ARGB_8888 pixel array. Returns true when >= 98% of sampled pixels are
-     * nearly pure black (R,G,B <= 8) and max channel intensity <= 16.
+     * across the content interior (cropping out top status bar ~8%, bottom navigation
+     * bar ~7%, and side edges ~3% so system bars never defeat black-screen detection).
+     * Returns true when >= 97% of sampled interior pixels are near-black (peak <= 10)
+     * and the 98th-percentile channel peak is <= 16.
      */
     fun isLikelyBlackScreen(pixels: IntArray, width: Int, height: Int): Boolean {
         if (width <= 0 || height <= 0 || pixels.size < width * height) return true
-        val cols = minOf(24, width)
-        val rows = minOf(24, height)
-        var total = 0
+
+        val xMin = if (width >= 64) (width * 3) / 100 else 0
+        val xMax = if (width >= 64) width - (width * 3) / 100 else width
+        val yMin = if (height >= 64) (height * 8) / 100 else 0
+        val yMax = if (height >= 64) height - (height * 7) / 100 else height
+        val cropW = maxOf(1, xMax - xMin)
+        val cropH = maxOf(1, yMax - yMin)
+
+        val cols = minOf(24, cropW)
+        val rows = minOf(24, cropH)
+        val total = cols * rows
+        if (total == 0) return true
+
+        val peaks = IntArray(total)
+        var idx = 0
         var darkCount = 0
-        var maxChannel = 0
         for (ry in 0 until rows) {
-            val y = ((ry + 0.5) * height / rows).toInt().coerceIn(0, height - 1)
+            val y = (yMin + ((ry + 0.5) * cropH / rows).toInt()).coerceIn(0, height - 1)
             val rowOff = y * width
             for (rx in 0 until cols) {
-                val x = ((rx + 0.5) * width / cols).toInt().coerceIn(0, width - 1)
+                val x = (xMin + ((rx + 0.5) * cropW / cols).toInt()).coerceIn(0, width - 1)
                 val argb = pixels[rowOff + x]
                 val r = (argb ushr 16) and 0xFF
                 val g = (argb ushr 8) and 0xFF
                 val b = argb and 0xFF
                 val peak = maxOf(r, maxOf(g, b))
-                if (peak > maxChannel) maxChannel = peak
-                if (peak <= 8) darkCount++
-                total++
+                peaks[idx++] = peak
+                if (peak <= 10) darkCount++
             }
         }
-        if (total == 0) return true
-        return maxChannel <= 16 && (darkCount * 100 >= total * 98)
+        peaks.sort()
+        val p98Idx = ((total - 1) * 98) / 100
+        val p98Peak = peaks[p98Idx]
+        return p98Peak <= 16 && (darkCount * 100 >= total * 97)
     }
 }

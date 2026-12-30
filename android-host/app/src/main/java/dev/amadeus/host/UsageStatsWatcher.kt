@@ -363,14 +363,22 @@ class UsageStatsWatcher(
     }
 
     /**
-     * Returns the most recent foreground package (preferring a fresh short UsageEvents
+     * Returns the most recent foreground package (preferring a fresh UsageEvents
      * query so L1 sensitive-app blacklist checks are always up to date).
+     * Never returns stale cached packages when UsageStats permission is not granted.
      */
     fun currentForegroundPackage(): String {
-        val fresh = queryForegroundPackageNow(appContext, lookbackMs = 120_000L)
-        if (fresh.isNotEmpty()) {
-            lastObservedForegroundPkg = fresh
-            return fresh
+        if (!hasUsageStatsPermission(appContext)) {
+            lastObservedForegroundPkg = ""
+            return ""
+        }
+        val lookbacks = longArrayOf(120_000L, 30 * 60 * 1000L, 24 * 60 * 60 * 1000L)
+        for (windowMs in lookbacks) {
+            val fresh = queryForegroundPackageNow(appContext, lookbackMs = windowMs)
+            if (fresh.isNotEmpty()) {
+                lastObservedForegroundPkg = fresh
+                return fresh
+            }
         }
         val cached = lastObservedForegroundPkg
         if (cached.isNotEmpty()) return cached

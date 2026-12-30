@@ -27,6 +27,7 @@ import dev.oneo.nsgo.NsgoView
 class MainActivity : AppCompatActivity() {
 
     private lateinit var nsgoView: NsgoView
+    private var applyingCallPipParams = false
 
     private val amadeusApp: AmadeusApp
         get() = application as AmadeusApp
@@ -47,9 +48,42 @@ class MainActivity : AppCompatActivity() {
         handleIncomingIntent(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        amadeusApp.onActivityForegroundChanged(true)
+    }
+
     override fun onResume() {
         super.onResume()
+        amadeusApp.onActivityForegroundChanged(true)
         amadeusApp.onActivityResumed()
+        syncCallPipParamsOnly()
+        window?.decorView?.post { syncCallPipParamsOnly() }
+    }
+
+    override fun onStop() {
+        amadeusApp.onActivityForegroundChanged(false)
+        super.onStop()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Re-assert call PiP params after NsgoView.onWindowFocusChanged triggers
+        // VideoPictureInPicture.updateAutomatic() (which sets autoEnterEnabled=false
+        // when no native VideoNode is playing).
+        if (hasFocus) {
+            syncCallPipParamsOnly()
+            window?.decorView?.post { syncCallPipParamsOnly() }
+        }
+    }
+
+    override fun setPictureInPictureParams(params: PictureInPictureParams) {
+        val app = application as? AmadeusApp
+        if (!applyingCallPipParams && app != null && app.pipInCall && app.pipEnabled && app.isPipSupported()) {
+            super.setPictureInPictureParams(buildCallPipParams(autoEnter = true))
+            return
+        }
+        super.setPictureInPictureParams(params)
     }
 
     @Deprecated("Forwarded to NsgoView per NSGo embedding contract")
@@ -60,14 +94,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (::nsgoView.isInitialized) {
+            nsgoView.permissionResult(requestCode, permissions, grantResults)
+        }
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (::nsgoView.isInitialized) {
             nsgoView.onUserLeaveHint()
         }
-        // Android 8-11 (API 26-30): autoEnterEnabled is API 31+, so enter PiP manually
+        // Android 9-11 (API 28-30): autoEnterEnabled is API 31+, so enter PiP manually
         // when the user leaves the app during an active realtime call.
-        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             if (amadeusApp.pipInCall && amadeusApp.pipEnabled && amadeusApp.isPipSupported() && !isInPictureInPictureMode) {
                 runCatching { enterPictureInPictureMode(buildCallPipParams(autoEnter = false)) }
             }
@@ -82,6 +127,11 @@ class MainActivity : AppCompatActivity() {
         if (::nsgoView.isInitialized) {
             nsgoView.onPictureInPictureModeChanged(isInPictureInPictureMode)
             nsgoView.send("pip.modeChanged", mapOf("active" to isInPictureInPictureMode))
+        }
+        // Restore autoEnterEnabled after leaving PiP if the call is still ongoing.
+        if (!isInPictureInPictureMode) {
+            syncCallPipParamsOnly()
+            window?.decorView?.post { syncCallPipParamsOnly() }
         }
     }
 
@@ -98,12 +148,18 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    internal fun syncCallPipParamsOnly() {
+        if (!amadeusApp.isPipSupported() || isFinishing || isDestroyed) return
+        val shouldAuto = amadeusApp.pipInCall && amadeusApp.pipEnabled
+        applyCallPipParams(autoEnter = shouldAuto)
+    }
+
     internal fun syncCallPipState(enterNow: Boolean) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !amadeusApp.isPipSupported()) return
+        if (!amadeusApp.isPipSupported()) return
         val shouldAuto = amadeusApp.pipInCall && amadeusApp.pipEnabled
         val params = buildCallPipParams(autoEnter = shouldAuto)
-        runCatching { setPictureInPictureParams(params) }
-        if (enterNow && shouldAuto && !isInPictureInPictureMode && !isFinishing && !isDestroyed) {
+        applyCallPipParams(autoEnter = shouldAuto)
+        if (enterNow && amadeusApp.pipInCall && !isInPictureInPictureMode && !isFinishing && !isDestroyed) {
             runCatching { enterPictureInPictureMode(params) }
         } else if (!amadeusApp.pipInCall && isInPictureInPictureMode) {
             // The call ended while in PiP; dismiss PiP cleanly without killing the engine.
@@ -111,7 +167,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.O)
+    private fun applyCallPipParams(autoEnter: Boolean) {
+        applyingCallPipParams = true
+        try {
+            runCatching { super.setPictureInPictureParams(buildCallPipParams(autoEnter = autoEnter)) }
+        } finally {
+            applyingCallPipParams = false
+        }
+    }
+
     private fun buildCallPipParams(autoEnter: Boolean): PictureInPictureParams {
         // 9:14 portrait ratio stays comfortably inside Android's [1/2.39, 2.39] PiP bounds
         // while keeping Kurisu's portrait framed nicely in the PiP window.
@@ -128,17 +192,9 @@ class MainActivity : AppCompatActivity() {
         if (intent == null) return
         val dataUri: Uri? = intent.data
         if (dataUri != null && dataUri.scheme.equals("amadeus", ignoreCase = true)) {
+            // Single dispatch via openLink (carries source/alarmId/message in amadeus://call query)
+            // to avoid double-delivering incoming calls alongside NsgoView.send("amadeusIncomingCall").
             nsgoView.openLink(dataUri.toString())
-            if (dataUri.host.equals("call", ignoreCase = true)) {
-                nsgoView.send(
-                    "amadeusIncomingCall",
-                    mapOf(
-                        "source" to (dataUri.getQueryParameter("source") ?: ""),
-                        "alarmId" to (dataUri.getQueryParameter("alarmId") ?: ""),
-                        "message" to (dataUri.getQueryParameter("message") ?: ""),
-                    ),
-                )
-            }
             return
         }
 
@@ -155,10 +211,6 @@ class MainActivity : AppCompatActivity() {
                 .build()
                 .toString()
             nsgoView.openLink(deepLink)
-            nsgoView.send(
-                "amadeusIncomingCall",
-                mapOf("source" to source, "alarmId" to alarmId, "message" to message),
-            )
         }
     }
 }

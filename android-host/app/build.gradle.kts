@@ -9,7 +9,7 @@ android {
 
     defaultConfig {
         applicationId = "com.amadeus.system"
-        minSdk = 26
+        minSdk = 28
         targetSdk = 35
         versionCode = 200
         versionName = "2.0.0"
