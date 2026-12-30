@@ -67,15 +67,15 @@ jobs:
         run: |
           set -euo pipefail
 
-          yaml_version=$(sed -n 's/^version:[[:space:]]*\([^[:space:]#]*\).*/\1/p' cmd/amadeus-nsgo/nsgo.yaml | head -1)
-          yaml_build=$(sed -n 's/^build_number:[[:space:]]*\([0-9]*\).*/\1/p' cmd/amadeus-nsgo/nsgo.yaml | head -1)
+          yaml_version=$(sed -n 's/^version:[[:space:]]*\([^[:space:]#]*\).*/\1/p' cmd/amadeus-nsgo/nsgo.yaml | sed -n '1p')
+          yaml_build=$(sed -n 's/^build_number:[[:space:]]*\([0-9]*\).*/\1/p' cmd/amadeus-nsgo/nsgo.yaml | sed -n '1p')
           yaml_key=$(awk '/^updates:/{in_u=1;next} /^[^[:space:]]/{in_u=0} in_u && /^[[:space:]]+key:/{print $2; exit}' cmd/amadeus-nsgo/nsgo.yaml)
 
-          go_version=$(sed -n 's/^[[:space:]]*appVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' cmd/amadeus-nsgo/main.go | head -1)
-          go_build=$(sed -n 's/^[[:space:]]*appBuild[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' cmd/amadeus-nsgo/main.go | head -1)
+          go_version=$(sed -n 's/^[[:space:]]*appVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' cmd/amadeus-nsgo/main.go | sed -n '1p')
+          go_build=$(sed -n 's/^[[:space:]]*appBuild[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' cmd/amadeus-nsgo/main.go | sed -n '1p')
 
-          gradle_version=$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' android-host/app/build.gradle.kts | head -1)
-          gradle_build=$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' android-host/app/build.gradle.kts | head -1)
+          gradle_version=$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' android-host/app/build.gradle.kts | sed -n '1p')
+          gradle_build=$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' android-host/app/build.gradle.kts | sed -n '1p')
 
           if [ -z "$yaml_version" ] || [ -z "$yaml_build" ]; then
             echo "::error::cmd/amadeus-nsgo/nsgo.yaml must define version and build_number"
@@ -209,12 +209,12 @@ jobs:
           fi
 
           if [ ! -s "$notes_file" ]; then
-            prev_tag=$(git tag --list 'v*' --sort=-v:refname | grep -Fxv "$TAG" | head -1 || true)
+            prev_tag=$(git tag --list 'v*' --sort=-v:refname | grep -Fxv "$TAG" | sed -n '1p' || true)
             {
               echo "### Amadeus v${VERSION}"
               echo ""
               if [ -n "$prev_tag" ]; then
-                git log "${prev_tag}..HEAD" --pretty=format:'- %s (%h)' --no-merges | head -n 40
+                git log "${prev_tag}..HEAD" --pretty=format:'- %s (%h)' --no-merges | sed -n '1,40p'
               else
                 git log -n 20 --pretty=format:'- %s (%h)' --no-merges
               fi
@@ -838,7 +838,7 @@ jobs:
           cp android-host/app/build/outputs/bundle/release/app-release.aab "$aab_out"
 
           if [ "$HAS_ANDROID_SIGN" = "true" ]; then
-            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk_out" | head -n 20
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk_out" | sed -n '1,20p'
           fi
 
           listing=$(unzip -Z1 "$apk_out")
@@ -965,7 +965,7 @@ jobs:
           fi
 
           go tool nsgo build "${args[@]}"
-          ipa=$(find dist -maxdepth 3 -name '*.ipa' | head -1)
+          ipa=$(find dist -maxdepth 3 -name '*.ipa' | sed -n '1p')
           test -n "$ipa"
           cp "$ipa" "${GITHUB_WORKSPACE}/dist-ios/amadeus-${VERSION}-ios.ipa"
           (
@@ -1105,7 +1105,7 @@ jobs:
 
           # Carry up to 5 previous published releases in the feed so multi-version upgrades show full notes
           prev_tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 10 --json tagName,isPrerelease \
-            --jq '.[] | select(.isPrerelease == false) | .tagName' 2>/dev/null | grep -Fxv "$TAG" | head -1 || true)
+            --jq '.[] | select(.isPrerelease == false) | .tagName' 2>/dev/null | grep -Fxv "$TAG" | sed -n '1p' || true)
           if [ -n "$prev_tag" ]; then
             mkdir -p "${RUNNER_TEMP}/prev-feed"
             if gh release download "$prev_tag" --repo "$GITHUB_REPOSITORY" -p nsgo-update.yaml -D "${RUNNER_TEMP}/prev-feed" 2>/dev/null; then
