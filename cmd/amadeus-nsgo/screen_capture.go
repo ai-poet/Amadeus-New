@@ -20,6 +20,15 @@ func platformScreenCaptureSupported(cx *core.Scope) bool {
 	return screencapture.Supported(cx)
 }
 
+func startPlatformScreenCapture(
+	_ *ScopeHost,
+	cx *core.Scope,
+	req host.ScreenCaptureRequest,
+	onDone func(host.ScreenCaptureResult, error),
+) (cancel func()) {
+	return startDesktopScreenCapture(cx, req, onDone)
+}
+
 type desktopCaptureTask struct {
 	mu        sync.Mutex
 	finished  bool

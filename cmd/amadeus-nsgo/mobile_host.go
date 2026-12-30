@@ -3,16 +3,20 @@
 package main
 
 import (
+	"context"
 	"log"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 
+	"github.com/ai-poet/amadeus-system-new/core/appserver"
 	"github.com/ai-poet/amadeus-system-new/core/config"
 	"github.com/ai-poet/amadeus-system-new/core/host"
+	"github.com/ai-poet/amadeus-system-new/internal/platform"
 )
 
 func platformWindowOptions() []nsgo.Option {
@@ -151,5 +155,131 @@ func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub
 		rt.sysHost.petBubbleState = sched.Snapshot
 		rt.sysHost.addOnFunChanged(sched.ReloadConfig)
 		go sched.Start()
+	}
+
+	// 3. Android L0 UsageStats short-video duration watcher + L1 MediaProjection commentary.
+	var nb *platform.NativeBridge
+	if rt.scopeHost != nil {
+		nb = rt.scopeHost.getNativeBridge()
+	}
+	hasAndroidHost := nb != nil && nb.HasEmbeddedHost()
+	var hostCaller androidHostCaller
+	if nb != nil {
+		hostCaller = nb.CallHostJSONTimeout
+	}
+
+	videoWatchCtrl := newMobileVideoWatchController(mobileVideoWatchOptions{
+		Supported: hasAndroidHost,
+		Config: func() config.VideoWatchConfig {
+			if rt.sysHost != nil {
+				return rt.sysHost.currentCaps().Fun.VideoWatch
+			}
+			return config.DefaultSystemCapabilities().Fun.VideoWatch
+		},
+		CallHost:         hostCaller,
+		IsOverlayVisible: overlayCtrl.IsVisible,
+		IsOverlayMuted:   overlayCtrl.IsMuted,
+		IsBusy: func() bool {
+			return hub != nil && hub.Snapshot().IsBusyForProactive()
+		},
+		ShowOverlayAlert: func(text, emotion, clipID string, dur time.Duration) {
+			overlayCtrl.ShowAlertBubble(text, emotion, clipID, dur, false, "/chat")
+		},
+		Notify: func(req host.NotifyRequest) (bool, error) {
+			if rt.scopeHost == nil {
+				return false, nil
+			}
+			return rt.scopeHost.Notify(req)
+		},
+		EmitEvent: emitEvent,
+		OnLog:     log.Printf,
+	})
+
+	mobileScreenCtrl := newMobileScreenCommentaryController(mobileScreenCommentaryOptions{
+		Scope: cx,
+		Supported: func() bool {
+			return rt.scopeHost != nil && rt.scopeHost.ScreenCaptureSupported()
+		},
+		Enabled: func() bool {
+			return rt.sysHost != nil && rt.sysHost.currentCaps().ScreenCapture.Enabled
+		},
+		CaptureConfig: func() config.ScreenCaptureConfig {
+			if rt.sysHost != nil {
+				return rt.sysHost.currentCaps().ScreenCapture
+			}
+			return config.DefaultSystemCapabilities().ScreenCapture
+		},
+		CaptureScreen: func(ctx context.Context, req host.ScreenCaptureRequest) (host.ScreenCaptureResult, error) {
+			return rt.scopeHost.CaptureScreen(ctx, req)
+		},
+		CallHost: hostCaller,
+		IsLocalBackend: func() bool {
+			if rt.srv == nil {
+				return false
+			}
+			return rt.srv.ActiveBackendEvent().Mode == appserver.BackendModeLocal
+		},
+		SupportsTTS: func() bool {
+			if rt.srv == nil {
+				return false
+			}
+			return rt.srv.ActiveBackendEvent().SupportsTTS
+		},
+		DirectCommentary: func(ctx context.Context, dataURL, prompt string, wantTTS bool) (directCommentaryResult, error) {
+			var provider config.UserConfigProvider
+			if rt.providers != nil {
+				provider = rt.providers
+			} else if rt.sysHost != nil {
+				provider = rt.sysHost.provider
+			}
+			return runDirectGoVisionCommentary(ctx, provider, dataURL, prompt, wantTTS)
+		},
+		IsOverlayMuted: overlayCtrl.IsMuted,
+		ShowOverlayBubble: func(text, emotion, clipID string, dur time.Duration, force bool, tapRoute string) {
+			overlayCtrl.ShowAlertBubble(text, emotion, clipID, dur, force, tapRoute)
+		},
+		SetOverlayBusy: overlayCtrl.SetLookBusy,
+		SetOverlayProj: overlayCtrl.SetProjectionActive,
+		SyncStageSubtitle: func(text, emotion string) {
+			if hub == nil {
+				return
+			}
+			sub := strings.TrimSpace(text)
+			hub.ApplyPatch(host.StageStatePayload{
+				Expression: emotion,
+				Subtitle:   &sub,
+			})
+		},
+		EmitEvent: emitEvent,
+		OnLog:     log.Printf,
+	})
+
+	overlayCtrl.SetLookHandlers(
+		func() {
+			mobileScreenCtrl.TriggerLookOnceAsync(host.MobileScreenLookRequest{Source: "overlay"})
+		},
+		func() {
+			go func() {
+				_ = mobileScreenCtrl.StopSession()
+			}()
+		},
+	)
+
+	if rt.scopeHost != nil {
+		rt.scopeHost.SetVideoWatchController(videoWatchCtrl)
+		rt.scopeHost.SetMobileScreenController(mobileScreenCtrl)
+	}
+	if rt.sysHost != nil {
+		rt.sysHost.videoWatchFn = videoWatchCtrl.CapabilitySnapshot
+		rt.sysHost.addOnFunChanged(videoWatchCtrl.SyncConfig)
+	}
+	if nb != nil {
+		nb.OnUsageStatsUpdate(videoWatchCtrl.HandleUsageUpdate)
+		nb.OnUsageStatsThreshold(func(ev platform.UsageStatsThresholdEvent) {
+			videoWatchCtrl.HandleUsageThreshold(ev)
+		})
+		nb.OnScreenSessionEnded(mobileScreenCtrl.HandleSessionEnded)
+		// Sync initial VideoWatch config so UsageStatsWatcher starts (or destroys itself if disabled).
+		videoWatchCtrl.SyncConfig()
 	}
 }

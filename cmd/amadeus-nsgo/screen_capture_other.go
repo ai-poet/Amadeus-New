@@ -1,4 +1,4 @@
-//go:build !((darwin && !ios) || windows || (linux && !android))
+//go:build !((darwin && !ios) || windows || (linux && !android) || android)
 
 package main
 
@@ -12,6 +12,15 @@ import (
 
 func platformScreenCaptureSupported(_ *core.Scope) bool {
 	return false
+}
+
+func startPlatformScreenCapture(
+	_ *ScopeHost,
+	cx *core.Scope,
+	req host.ScreenCaptureRequest,
+	onDone func(host.ScreenCaptureResult, error),
+) (cancel func()) {
+	return startDesktopScreenCapture(cx, req, onDone)
 }
 
 func startDesktopScreenCapture(

@@ -33,7 +33,7 @@ const (
 	mobileOverlayPhoneH = core.Points(194)
 
 	mobileOverlayMenuW = core.Points(156)
-	mobileOverlayMenuH = core.Points(214)
+	mobileOverlayMenuH = core.Points(252)
 
 	mobileOverlayEdgeMargin   = core.Points(8)
 	mobileOverlayTopMargin    = core.Points(48)
@@ -149,40 +149,47 @@ func mobileOverlayEndMessage(reason core.OverlayEnd) string {
 }
 
 type mobileOverlayControllerOptions struct {
-	Scope          *core.Scope
-	WebFS          fs.FS
-	Sprites        *petSpriteLibrary
-	Hub            *StageStateHub
-	ShowMain       func()
-	NavigateTo     func(string)
-	EmitEvent      func(string, any)
-	OnActiveChange func(active bool)
-	OnCapsChanged  func()
-	Now            func() time.Time
+	Scope            *core.Scope
+	WebFS            fs.FS
+	Sprites          *petSpriteLibrary
+	Hub              *StageStateHub
+	ShowMain         func()
+	NavigateTo       func(string)
+	EmitEvent        func(string, any)
+	OnActiveChange   func(active bool)
+	OnCapsChanged    func()
+	OnLookOnce       func()
+	OnStopProjection func()
+	Now              func() time.Time
 }
 
 // mobilePetOverlayController manages the Android floating companion overlay
 // (NSGo mobile.OpenOverlay), reusing petSpriteLibrary and StageStateHub.
 type mobilePetOverlayController struct {
-	cx             *core.Scope
-	sprites        *petSpriteLibrary
-	hub            *StageStateHub
-	showMain       func()
-	navigateTo     func(string)
-	emitEvent      func(string, any)
-	onActiveChange func(bool)
-	onCapsChanged  func()
-	nowFn          func() time.Time
+	cx               *core.Scope
+	sprites          *petSpriteLibrary
+	hub              *StageStateHub
+	showMain         func()
+	navigateTo       func(string)
+	emitEvent        func(string, any)
+	onActiveChange   func(bool)
+	onCapsChanged    func()
+	onLookOnce       func()
+	onStopProjection func()
+	nowFn            func() time.Time
 
-	styleSig        *core.Signal[string]
-	mutedSig        *core.Signal[bool]
-	passiveSig      *core.Signal[bool]
-	skinOverrideSig *core.Signal[string]
-	menuOpenSig     *core.Signal[bool]
-	localBubbleSig  *core.Signal[string]
-	localEmotionSig *core.Signal[string]
-	localBubbleAt   *core.Signal[time.Time]
-	bubbleExpireSig *core.Signal[time.Time]
+	styleSig            *core.Signal[string]
+	mutedSig            *core.Signal[bool]
+	passiveSig          *core.Signal[bool]
+	skinOverrideSig     *core.Signal[string]
+	menuOpenSig         *core.Signal[bool]
+	lookBusySig         *core.Signal[bool]
+	projectionActiveSig *core.Signal[bool]
+	bubbleTapRouteSig   *core.Signal[string]
+	localBubbleSig      *core.Signal[string]
+	localEmotionSig     *core.Signal[string]
+	localBubbleAt       *core.Signal[time.Time]
+	bubbleExpireSig     *core.Signal[time.Time]
 
 	mu            sync.RWMutex
 	prefs         mobileOverlayPrefs
@@ -208,26 +215,31 @@ func newMobilePetOverlayController(opts mobileOverlayControllerOptions) *mobileP
 	}
 	prefs := loadMobileOverlayPrefs(cx)
 	c := &mobilePetOverlayController{
-		cx:              cx,
-		sprites:         sprites,
-		hub:             opts.Hub,
-		showMain:        opts.ShowMain,
-		navigateTo:      opts.NavigateTo,
-		emitEvent:       opts.EmitEvent,
-		onActiveChange:  opts.OnActiveChange,
-		onCapsChanged:   opts.OnCapsChanged,
-		nowFn:           nowFn,
-		prefs:           prefs,
-		permCache:       core.OverlayUnavailable,
-		styleSig:        core.NewSignal(cx, prefs.Style),
-		mutedSig:        core.NewSignal(cx, prefs.Muted),
-		passiveSig:      core.NewSignal(cx, prefs.Passive),
-		skinOverrideSig: core.NewSignal(cx, prefs.Skin),
-		menuOpenSig:     core.NewSignal(cx, false),
-		localBubbleSig:  core.NewSignal(cx, ""),
-		localEmotionSig: core.NewSignal(cx, ""),
-		localBubbleAt:   core.NewSignal(cx, time.Time{}),
-		bubbleExpireSig: core.NewSignal(cx, time.Time{}),
+		cx:                  cx,
+		sprites:             sprites,
+		hub:                 opts.Hub,
+		showMain:            opts.ShowMain,
+		navigateTo:          opts.NavigateTo,
+		emitEvent:           opts.EmitEvent,
+		onActiveChange:      opts.OnActiveChange,
+		onCapsChanged:       opts.OnCapsChanged,
+		onLookOnce:          opts.OnLookOnce,
+		onStopProjection:    opts.OnStopProjection,
+		nowFn:               nowFn,
+		prefs:               prefs,
+		permCache:           core.OverlayUnavailable,
+		styleSig:            core.NewSignal(cx, prefs.Style),
+		mutedSig:            core.NewSignal(cx, prefs.Muted),
+		passiveSig:          core.NewSignal(cx, prefs.Passive),
+		skinOverrideSig:     core.NewSignal(cx, prefs.Skin),
+		menuOpenSig:         core.NewSignal(cx, false),
+		lookBusySig:         core.NewSignal(cx, false),
+		projectionActiveSig: core.NewSignal(cx, false),
+		bubbleTapRouteSig:   core.NewSignal(cx, "/chat"),
+		localBubbleSig:      core.NewSignal(cx, ""),
+		localEmotionSig:     core.NewSignal(cx, ""),
+		localBubbleAt:       core.NewSignal(cx, time.Time{}),
+		bubbleExpireSig:     core.NewSignal(cx, time.Time{}),
 	}
 
 	cx.Cleanup(func() {
@@ -574,6 +586,95 @@ func (c *mobilePetOverlayController) CapabilitySnapshot() *host.PetCap {
 	}
 }
 
+func (c *mobilePetOverlayController) SetLookHandlers(onLookOnce func(), onStopProjection func()) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.onLookOnce = onLookOnce
+	c.onStopProjection = onStopProjection
+	c.mu.Unlock()
+}
+
+func (c *mobilePetOverlayController) IsVisible() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.RLock()
+	w := c.win
+	c.mu.RUnlock()
+	return w != nil && !w.Closed() && w.Visible()
+}
+
+func (c *mobilePetOverlayController) IsMuted() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.RLock()
+	muted := c.prefs.Muted
+	c.mu.RUnlock()
+	return muted
+}
+
+func (c *mobilePetOverlayController) SetLookBusy(busy bool) {
+	if c == nil || c.cx == nil || c.cx.Disposed() {
+		return
+	}
+	c.cx.Post(func() {
+		if !c.cx.Disposed() {
+			c.lookBusySig.Set(busy)
+		}
+	})
+}
+
+func (c *mobilePetOverlayController) SetProjectionActive(active bool) {
+	if c == nil || c.cx == nil || c.cx.Disposed() {
+		return
+	}
+	c.cx.Post(func() {
+		if !c.cx.Disposed() {
+			c.projectionActiveSig.Set(active)
+		}
+	})
+}
+
+// ShowAlertBubble displays an L0/L1 bubble with optional emotion, clip, and tap route.
+// Missing clips silently fall back to the static layered expression.
+func (c *mobilePetOverlayController) ShowAlertBubble(text, emotion, clipID string, d time.Duration, force bool, tapRoute string) {
+	if c == nil || c.cx == nil || c.cx.Disposed() {
+		return
+	}
+	c.cx.Post(func() {
+		if c.cx.Disposed() {
+			return
+		}
+		if !force {
+			c.mu.RLock()
+			open := c.win != nil && !c.win.Closed() && c.win.Visible()
+			muted := c.prefs.Muted
+			c.mu.RUnlock()
+			if !open || muted {
+				return
+			}
+		}
+		route := strings.TrimSpace(tapRoute)
+		if route == "" {
+			route = "/chat"
+		}
+		c.bubbleTapRouteSig.Set(route)
+		c.showLocalBubbleOnEngine(text, emotion, d, force)
+		if clipID = strings.TrimSpace(clipID); clipID != "" && c.hub != nil && c.sprites != nil {
+			snap := c.hub.Snapshot()
+			if !snap.Speaking && !snap.Recording && !snap.InCall {
+				skin := c.activeSkinOnEngine()
+				if skin == "default" && !c.sprites.ClipFrame(skin, clipID, 0).Done {
+					c.hub.ApplyPatch(host.StageStatePayload{Clip: clipID})
+				}
+			}
+		}
+	})
+}
+
 func (c *mobilePetOverlayController) showLocalBubbleOnEngine(text, emotion string, d time.Duration, force bool) {
 	if c == nil {
 		return
@@ -847,13 +948,51 @@ func (c *mobilePetOverlayController) Control(req host.PetControlRequest) (host.P
 	}
 }
 
-func (c *mobilePetOverlayController) openMainChatOnEngine() {
+func (c *mobilePetOverlayController) openMainRouteOnEngine(path string) {
 	c.menuOpenSig.Set(false)
+	target := strings.TrimSpace(path)
+	if target == "" {
+		target = "/chat"
+	}
 	if c.showMain != nil {
 		c.showMain()
 	}
 	if c.navigateTo != nil {
-		c.navigateTo("/chat")
+		c.navigateTo(target)
+	}
+}
+
+func (c *mobilePetOverlayController) openMainChatOnEngine() {
+	c.openMainRouteOnEngine("/chat")
+}
+
+func (c *mobilePetOverlayController) triggerLookOnceOnEngine() {
+	c.menuOpenSig.Set(false)
+	c.mu.RLock()
+	win := c.win
+	fn := c.onLookOnce
+	c.mu.RUnlock()
+	if win != nil && !win.Closed() {
+		c.applyOverlaySizeOnEngine(win, false)
+	}
+	if fn != nil {
+		fn()
+		return
+	}
+	c.showLocalBubbleOnEngine("当前环境暂未启用「看看这条」看屏功能。", "shy", 4*time.Second, true)
+}
+
+func (c *mobilePetOverlayController) triggerStopProjectionOnEngine() {
+	c.menuOpenSig.Set(false)
+	c.mu.RLock()
+	win := c.win
+	fn := c.onStopProjection
+	c.mu.RUnlock()
+	if win != nil && !win.Closed() {
+		c.applyOverlaySizeOnEngine(win, false)
+	}
+	if fn != nil {
+		fn()
 	}
 }
 
@@ -1295,7 +1434,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 			return core.View{
 				TestID: "mobile-pet-bubble",
 				OnPress: func(core.PressEvent) {
-					c.openMainChatOnEngine()
+					c.openMainRouteOnEngine(c.bubbleTapRouteSig.GetUntracked())
 				},
 				Style: core.Style{
 					Position:     core.Absolute,
@@ -1313,7 +1452,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 					core.Text{
 						TestID:      "mobile-pet-bubble-text",
 						ContentFunc: bubbleText.Get,
-						MaxLines:    2,
+						MaxLines:    3,
 						Style: core.Style{
 							Color:        core.RGB(0xF6F0E2),
 							FontSize:     10,
@@ -1381,6 +1520,22 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 					CornerRadius:   14,
 				},
 				Children: []core.Node{
+					menuBtn("mobile-pet-menu-look", func() string {
+						if c.lookBusySig.Get() {
+							return "正在看画面…"
+						}
+						return "看看这条"
+					}, false, func() {
+						c.triggerLookOnceOnEngine()
+					}),
+					core.Show{
+						When: c.projectionActiveSig.Get,
+						Then: func(*core.Scope) core.Node {
+							return menuBtn("mobile-pet-menu-stop-proj", func() string { return "结束投屏" }, true, func() {
+								c.triggerStopProjectionOnEngine()
+							})
+						},
+					},
 					menuBtn("mobile-pet-menu-chat", func() string { return "打开对话" }, false, func() {
 						c.openMainChatOnEngine()
 					}),
@@ -1438,22 +1593,54 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 				Children: []core.Node{
 					bubbleNode,
 					renderSpriteBox(108),
-					// Bottom micro-capsule (dark-gold pill: tap left to open chat, tap right "⋯" for menu).
+					// Bottom micro-capsule (dark-gold pill:「看看」L1 look-once,「对话」,「⋯」menu).
 					core.View{
 						TestID: "mobile-pet-capsule",
 						Style: core.Style{
-							Width:          core.Pt(104),
+							Width:          core.Pt(108),
 							Height:         core.Pt(26),
 							Direction:      core.Row,
 							AlignItems:     core.AlignCenter,
 							JustifyContent: core.JustifySpaceBetween,
-							Padding:        core.Symmetric(0, 8),
+							Padding:        core.Symmetric(0, 6),
 							Background:     core.RGBA(0x14111B, 0.92),
 							BorderWidth:    1,
 							BorderColor:    core.RGBA(0xFFD700, 0.48),
 							CornerRadius:   13,
 						},
 						Children: []core.Node{
+							core.View{
+								TestID: "mobile-pet-look-btn",
+								Role:   core.RoleButton,
+								OnPress: func(core.PressEvent) {
+									c.triggerLookOnceOnEngine()
+								},
+								StyleFunc: func() core.Style {
+									bg := core.RGBA(0xFFD700, 0.16)
+									if c.lookBusySig.Get() {
+										bg = core.RGBA(0x03D5B7, 0.24)
+									}
+									return core.Style{
+										Padding:      core.Symmetric(2, 5),
+										CornerRadius: 9,
+										Background:   bg,
+									}
+								},
+								Children: []core.Node{
+									core.Text{
+										ContentFunc: func() string {
+											if c.lookBusySig.Get() {
+												return "看中"
+											}
+											return "看看"
+										},
+										Style: core.Style{
+											Color:    core.RGB(0xFFD700),
+											FontSize: 9.5,
+										},
+									},
+								},
+							},
 							core.View{
 								TestID: "mobile-pet-open-chat",
 								Role:   core.RoleButton,
@@ -1463,7 +1650,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 								Style: core.Style{
 									Direction:  core.Row,
 									AlignItems: core.AlignCenter,
-									Gap:        5,
+									Gap:        4,
 								},
 								Children: []core.Node{
 									core.View{
@@ -1478,9 +1665,9 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 												}
 											}
 											return core.Style{
-												Width:        core.Pt(6),
-												Height:       core.Pt(6),
-												CornerRadius: 3,
+												Width:        core.Pt(5),
+												Height:       core.Pt(5),
+												CornerRadius: 2.5,
 												Background:   dot,
 											}
 										},
@@ -1489,7 +1676,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 										ContentFunc: capsuleLabel.Get,
 										Style: core.Style{
 											Color:    core.RGB(0xF6F0E2),
-											FontSize: 10,
+											FontSize: 9.5,
 										},
 									},
 								},
@@ -1501,7 +1688,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 									c.toggleMenuOnEngine()
 								},
 								Style: core.Style{
-									Padding: core.Symmetric(2, 4),
+									Padding: core.Symmetric(2, 3),
 								},
 								Children: []core.Node{
 									core.Text{

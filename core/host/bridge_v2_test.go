@@ -250,3 +250,129 @@ func TestBridgeMobileOverlayWidgetAndPipOps(t *testing.T) {
 		t.Fatalf("pet.control mobile overlay fields lost: %+v", sh.lastPet)
 	}
 }
+
+type stubVideoWatchAndScreenHost struct {
+	stubMobileCompanionHost
+	openedUsage    bool
+	lastLookReq    MobileScreenLookRequest
+	stoppedSession bool
+	lastAck        MobileScreenLookAck
+	lastPrefs      MobileScreenSessionPrefsRequest
+}
+
+func (s *stubVideoWatchAndScreenHost) VideoWatchStatus() (VideoWatchStatusResult, error) {
+	return VideoWatchStatusResult{
+		Supported:         true,
+		Enabled:           true,
+		Permission:        "granted",
+		Running:           true,
+		CurrentPackage:    "com.ss.android.ugc.aweme",
+		CurrentAppName:    "抖音",
+		IsVideoApp:        true,
+		ContinuousSeconds: 360,
+		TodayVideoSeconds: 1200,
+		Thresholds:        []int{5, 15, 30},
+	}, nil
+}
+func (s *stubVideoWatchAndScreenHost) OpenUsageStatsSettings() (bool, error) {
+	s.openedUsage = true
+	return true, nil
+}
+func (s *stubVideoWatchAndScreenHost) SensitiveBlacklist() (SensitiveBlacklistResult, error) {
+	return SensitiveBlacklistResult{
+		Message: "这个页面不方便看哦",
+		Total:   1,
+		Entries: []SensitiveAppEntry{{PackageName: "com.tencent.mm", Category: "payment_im", Label: "微信"}},
+	}, nil
+}
+func (s *stubVideoWatchAndScreenHost) MobileScreenStatus() (MobileScreenStatusResult, error) {
+	return MobileScreenStatusResult{Supported: true, Enabled: true, SessionTTLSec: 180}, nil
+}
+func (s *stubVideoWatchAndScreenHost) TriggerMobileLookOnce(req MobileScreenLookRequest) (MobileLookLastResult, error) {
+	s.lastLookReq = req
+	return MobileLookLastResult{Status: "ok", Commentary: "这条视频还挺有意思的嘛。", Mode: "direct-go"}, nil
+}
+func (s *stubVideoWatchAndScreenHost) StopMobileScreenSession() (MobileScreenStatusResult, error) {
+	s.stoppedSession = true
+	return MobileScreenStatusResult{Supported: true, Enabled: true, SessionActive: false}, nil
+}
+func (s *stubVideoWatchAndScreenHost) AckMobileScreenLook(ack MobileScreenLookAck) error {
+	s.lastAck = ack
+	return nil
+}
+func (s *stubVideoWatchAndScreenHost) ConsumePendingLookFrame() (PendingLookFrame, error) {
+	return PendingLookFrame{Pending: true, RequestID: "req-1", ImageBase64: "AAAA"}, nil
+}
+func (s *stubVideoWatchAndScreenHost) SetMobileScreenSessionPrefs(req MobileScreenSessionPrefsRequest) (MobileScreenStatusResult, error) {
+	s.lastPrefs = req
+	return MobileScreenStatusResult{Supported: true, Enabled: true, KeepSession: req.KeepSession, SessionTTLSec: req.SessionTTLSec}, nil
+}
+
+func TestBridgeVideoWatchAndMobileScreenOps(t *testing.T) {
+	ops := SupportedBridgeOps()
+	for _, want := range []string{
+		"videoWatch.status",
+		"videoWatch.openUsageSettings",
+		"videoWatch.blacklist",
+		"screen.mobileStatus",
+		"screen.lookOnce",
+		"screen.stopSession",
+		"screen.lookAck",
+		"screen.consumePendingLook",
+		"screen.setSessionPrefs",
+	} {
+		found := false
+		for _, got := range ops {
+			if got == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("SupportedBridgeOps missing %q", want)
+		}
+	}
+
+	sh := &stubVideoWatchAndScreenHost{}
+	b := NewBridge(BridgeOptions{Host: sh})
+	origin := "http://127.0.0.1:39200"
+
+	checkOK := func(payload string) Response {
+		t.Helper()
+		raw, ok := b.HandleMessage(origin, payload)
+		if !ok {
+			t.Fatalf("HandleMessage(%s) returned ok=false", payload)
+		}
+		var resp Response
+		if err := json.Unmarshal(raw, &resp); err != nil || !resp.OK {
+			t.Fatalf("HandleMessage(%s) invalid reply: err=%v resp=%+v", payload, err, resp)
+		}
+		return resp
+	}
+
+	checkOK(`{"id":"v1","op":"permission.status","args":{"name":"usageStats"}}`)
+	checkOK(`{"id":"v2","op":"videoWatch.status","args":{}}`)
+	checkOK(`{"id":"v3","op":"videoWatch.openUsageSettings","args":{}}`)
+	if !sh.openedUsage {
+		t.Fatal("videoWatch.openUsageSettings did not invoke OpenUsageStatsSettings")
+	}
+	checkOK(`{"id":"v4","op":"videoWatch.blacklist","args":{}}`)
+	checkOK(`{"id":"v5","op":"screen.mobileStatus","args":{}}`)
+	checkOK(`{"id":"v6","op":"screen.lookOnce","args":{"source":"overlay"}}`)
+	if sh.lastLookReq.Source != "overlay" {
+		t.Fatalf("screen.lookOnce source = %q, want overlay", sh.lastLookReq.Source)
+	}
+	checkOK(`{"id":"v7","op":"screen.stopSession","args":{}}`)
+	if !sh.stoppedSession {
+		t.Fatal("screen.stopSession did not invoke StopMobileScreenSession")
+	}
+	checkOK(`{"id":"v8","op":"screen.lookAck","args":{"requestId":"req-1","status":"reply","text":"挺好玩的","emotion":"happy"}}`)
+	if sh.lastAck.RequestID != "req-1" || sh.lastAck.Status != "reply" || sh.lastAck.Text != "挺好玩的" {
+		t.Fatalf("screen.lookAck lost fields: %+v", sh.lastAck)
+	}
+	checkOK(`{"id":"v9","op":"screen.consumePendingLook","args":{}}`)
+	checkOK(`{"id":"v10","op":"screen.setSessionPrefs","args":{"keepSession":true,"sessionTtlSec":180}}`)
+	if !sh.lastPrefs.KeepSession || sh.lastPrefs.SessionTTLSec != 180 {
+		t.Fatalf("screen.setSessionPrefs lost fields: %+v", sh.lastPrefs)
+	}
+}

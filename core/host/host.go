@@ -358,6 +358,130 @@ type PipBackend interface {
 	SetPipState(req PipStateRequest) (PipStatusResult, error)
 }
 
+// VideoWatchTrackedApp describes one tracked short-video app for UI display.
+type VideoWatchTrackedApp struct {
+	PackageName string `json:"packageName"`
+	DisplayName string `json:"displayName"`
+}
+
+// VideoWatchStatusResult reports L0 UsageStats status & today's short-video stats.
+type VideoWatchStatusResult struct {
+	Supported         bool                   `json:"supported"`
+	Enabled           bool                   `json:"enabled"`
+	Permission        string                 `json:"permission"` // "granted" | "denied" | "unavailable"
+	Running           bool                   `json:"running"`
+	CurrentPackage    string                 `json:"currentPackage,omitempty"`
+	CurrentAppName    string                 `json:"currentAppName,omitempty"`
+	IsVideoApp        bool                   `json:"isVideoApp"`
+	ContinuousSeconds int64                  `json:"continuousSeconds"`
+	TodayVideoSeconds int64                  `json:"todayVideoSeconds"`
+	TodayPerApp       map[string]int64       `json:"todayPerApp,omitempty"`
+	Thresholds        []int                  `json:"thresholds,omitempty"`
+	TrackedApps       []VideoWatchTrackedApp `json:"trackedApps,omitempty"`
+	LastAlertText     string                 `json:"lastAlertText,omitempty"`
+	LastAlertApp      string                 `json:"lastAlertApp,omitempty"`
+	LastAlertMinutes  int                    `json:"lastAlertMinutes,omitempty"`
+	LastAlertAt       string                 `json:"lastAlertAt,omitempty"`
+	BlacklistCount    int                    `json:"blacklistCount,omitempty"`
+	Reason            string                 `json:"reason,omitempty"`
+}
+
+// SensitiveAppEntry describes one hardcoded sensitive-app blacklist item for settings inspection.
+type SensitiveAppEntry struct {
+	PackageName string `json:"packageName"`
+	Category    string `json:"category"`
+	Label       string `json:"label"`
+}
+
+// SensitiveBlacklistResult returns the read-only sensitive-app blacklist categories & entries.
+type SensitiveBlacklistResult struct {
+	Message string              `json:"message"`
+	Total   int                 `json:"total"`
+	Entries []SensitiveAppEntry `json:"entries"`
+}
+
+// VideoWatchBackend is an optional Backend extension managing Android L0 UsageStats awareness.
+type VideoWatchBackend interface {
+	VideoWatchStatus() (VideoWatchStatusResult, error)
+	OpenUsageStatsSettings() (bool, error)
+	SensitiveBlacklist() (SensitiveBlacklistResult, error)
+}
+
+// MobileLookLastResult records the latest L1 single-frame capture / commentary outcome.
+type MobileLookLastResult struct {
+	Status     string `json:"status,omitempty"` // "ok" | "pending_foreground" | "blocked_sensitive" | "black_screen" | "cancelled" | "denied" | "timeout" | "disabled" | "error"
+	Code       string `json:"code,omitempty"`
+	Message    string `json:"message,omitempty"`
+	Commentary string `json:"commentary,omitempty"`
+	Emotion    string `json:"emotion,omitempty"`
+	AppName    string `json:"appName,omitempty"`
+	Package    string `json:"packageName,omitempty"`
+	CapturedAt string `json:"capturedAt,omitempty"`
+	Mode       string `json:"mode,omitempty"` // "direct-go" | "webview" | ""
+	TTSPlayed  bool   `json:"ttsPlayed,omitempty"`
+}
+
+// MobileScreenStatusResult reports Android L1 MediaProjection status, session state, and last result.
+type MobileScreenStatusResult struct {
+	Supported        bool                  `json:"supported"`
+	Enabled          bool                  `json:"enabled"`
+	Busy             bool                  `json:"busy"`
+	SessionActive    bool                  `json:"sessionActive"`
+	SessionExpiresAt string                `json:"sessionExpiresAt,omitempty"`
+	KeepSession      bool                  `json:"keepSession"`
+	SessionTTLSec    int                   `json:"sessionTtlSec"`
+	HasPendingFrame  bool                  `json:"hasPendingFrame"`
+	LastResult       *MobileLookLastResult `json:"lastResult,omitempty"`
+	Reason           string                `json:"reason,omitempty"`
+}
+
+// MobileScreenLookRequest triggers one L1 single-frame look-and-commentary run.
+type MobileScreenLookRequest struct {
+	Source        string `json:"source,omitempty"` // "overlay" | "system" | "stage"
+	KeepSession   *bool  `json:"keepSession,omitempty"`
+	SessionTTLSec *int   `json:"sessionTtlSec,omitempty"`
+}
+
+// MobileScreenLookAck carries WebView acknowledgement / completion for a screen.lookFrame event.
+type MobileScreenLookAck struct {
+	RequestID string `json:"requestId"`
+	Status    string `json:"status"` // "accepted" | "reply" | "error"
+	Text      string `json:"text,omitempty"`
+	Emotion   string `json:"emotion,omitempty"`
+	Message   string `json:"message,omitempty"`
+}
+
+// PendingLookFrame holds a RAM-only captured frame awaiting foreground WebView commentary.
+type PendingLookFrame struct {
+	Pending           bool   `json:"pending"`
+	RequestID         string `json:"requestId,omitempty"`
+	ImageBase64       string `json:"imageBase64,omitempty"`
+	MIME              string `json:"mime,omitempty"`
+	Width             int    `json:"width,omitempty"`
+	Height            int    `json:"height,omitempty"`
+	Bytes             int    `json:"bytes,omitempty"`
+	Prompt            string `json:"prompt,omitempty"`
+	ForegroundPackage string `json:"foregroundPackage,omitempty"`
+	ForegroundAppName string `json:"foregroundAppName,omitempty"`
+	CapturedAt        string `json:"capturedAt,omitempty"`
+}
+
+// MobileScreenSessionPrefsRequest updates single-shot vs short-session capture preference.
+type MobileScreenSessionPrefsRequest struct {
+	KeepSession   bool `json:"keepSession"`
+	SessionTTLSec int  `json:"sessionTtlSec,omitempty"`
+}
+
+// MobileScreenBackend is an optional Backend extension managing Android L1 single-frame look-and-commentary.
+type MobileScreenBackend interface {
+	MobileScreenStatus() (MobileScreenStatusResult, error)
+	TriggerMobileLookOnce(req MobileScreenLookRequest) (MobileLookLastResult, error)
+	StopMobileScreenSession() (MobileScreenStatusResult, error)
+	AckMobileScreenLook(ack MobileScreenLookAck) error
+	ConsumePendingLookFrame() (PendingLookFrame, error)
+	SetMobileScreenSessionPrefs(req MobileScreenSessionPrefsRequest) (MobileScreenStatusResult, error)
+}
+
 // PetControlBackend is an optional Backend extension controlling the desktop pet.
 type PetControlBackend interface {
 	ControlPet(req PetControlRequest) (PetStatus, error)
@@ -557,7 +681,10 @@ func isStickyEvent(event string) bool {
 
 func isQueueableEvent(event string) bool {
 	switch event {
-	case "amadeusIncomingCall", "reminder.deliveryFailed", "reminder.stageNotice", "file.dropped", "pet.quickAction", "pet.overlayEnded", "dialog.focusInput", "pip.modeChanged":
+	case "amadeusIncomingCall", "reminder.deliveryFailed", "reminder.stageNotice",
+		"file.dropped", "pet.quickAction", "pet.overlayEnded", "dialog.focusInput",
+		"pip.modeChanged", "videoWatch.update", "videoWatch.threshold",
+		"screen.lookFrame", "screen.lookResult", "screen.sessionEnded":
 		return true
 	default:
 		return false
@@ -1131,6 +1258,116 @@ func (b *Bridge) dispatch(req Request) Response {
 			return errResp("invalid_args", err.Error())
 		}
 		res, err := pb.SetPipState(args)
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: res}
+
+	case "videoWatch.status":
+		vw, ok := b.host.(VideoWatchBackend)
+		if !ok {
+			return Response{OK: true, Result: VideoWatchStatusResult{Supported: false, Permission: "unavailable", Reason: "仅 Android 端支持刷视频时长感知"}}
+		}
+		res, err := vw.VideoWatchStatus()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: res}
+
+	case "videoWatch.openUsageSettings":
+		vw, ok := b.host.(VideoWatchBackend)
+		if !ok {
+			return Response{OK: true, Result: map[string]any{"opened": false}}
+		}
+		opened, err := vw.OpenUsageStatsSettings()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: map[string]any{"opened": opened}}
+
+	case "videoWatch.blacklist":
+		vw, ok := b.host.(VideoWatchBackend)
+		if !ok {
+			return Response{OK: true, Result: SensitiveBlacklistResult{Message: "这个页面不方便看哦", Entries: []SensitiveAppEntry{}}}
+		}
+		res, err := vw.SensitiveBlacklist()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: res}
+
+	case "screen.mobileStatus":
+		ms, ok := b.host.(MobileScreenBackend)
+		if !ok {
+			return Response{OK: true, Result: MobileScreenStatusResult{Supported: false, Reason: "仅 Android 端支持按需单帧看屏点评"}}
+		}
+		res, err := ms.MobileScreenStatus()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: res}
+
+	case "screen.lookOnce":
+		ms, ok := b.host.(MobileScreenBackend)
+		if !ok {
+			return Response{OK: true, Result: MobileLookLastResult{Status: "error", Code: ScreenCaptureErrUnsupported, Message: "仅 Android 端支持按需单帧看屏点评"}}
+		}
+		var args MobileScreenLookRequest
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		res, err := ms.TriggerMobileLookOnce(args)
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: res}
+
+	case "screen.stopSession":
+		ms, ok := b.host.(MobileScreenBackend)
+		if !ok {
+			return Response{OK: true, Result: MobileScreenStatusResult{Supported: false}}
+		}
+		res, err := ms.StopMobileScreenSession()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: res}
+
+	case "screen.lookAck":
+		ms, ok := b.host.(MobileScreenBackend)
+		if !ok {
+			return Response{OK: true, Result: map[string]any{"ok": true}}
+		}
+		var args MobileScreenLookAck
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		if err := ms.AckMobileScreenLook(args); err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: map[string]any{"ok": true}}
+
+	case "screen.consumePendingLook":
+		ms, ok := b.host.(MobileScreenBackend)
+		if !ok {
+			return Response{OK: true, Result: PendingLookFrame{Pending: false}}
+		}
+		res, err := ms.ConsumePendingLookFrame()
+		if err != nil {
+			return errResp("failed", err.Error())
+		}
+		return Response{OK: true, Result: res}
+
+	case "screen.setSessionPrefs":
+		ms, ok := b.host.(MobileScreenBackend)
+		if !ok {
+			return Response{OK: true, Result: MobileScreenStatusResult{Supported: false}}
+		}
+		var args MobileScreenSessionPrefsRequest
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		res, err := ms.SetMobileScreenSessionPrefs(args)
 		if err != nil {
 			return errResp("failed", err.Error())
 		}

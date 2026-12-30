@@ -349,10 +349,13 @@ func opsFromScopeFor(cx *core.Scope, scopeHost *ScopeHost, trayVisible func() bo
 			return cx.CacheDir()
 		},
 		screenCaptureSupported: func() bool {
+			if runtime.GOOS == "android" && scopeHost != nil {
+				return scopeHost.HasAndroidHost() || platformScreenCaptureSupported(cx)
+			}
 			return platformScreenCaptureSupported(cx)
 		},
 		captureScreen: func(req host.ScreenCaptureRequest, done func(host.ScreenCaptureResult, error)) (cancel func()) {
-			return startDesktopScreenCapture(cx, req, done)
+			return startPlatformScreenCapture(scopeHost, cx, req, done)
 		},
 	}
 }
@@ -371,23 +374,27 @@ type ScopeHost struct {
 	stageHub     *StageStateHub
 	petControlFn func(host.PetControlRequest) (host.PetStatus, error)
 	petHandFn    func(host.PetHandRequest) (host.PetHandResult, error)
-	hotKeyFn     func(host.HotKeyUpdateRequest) ([]host.HotKeyCap, error)
-	widgetCtrl   *mobileWidgetController
+	hotKeyFn         func(host.HotKeyUpdateRequest) ([]host.HotKeyCap, error)
+	widgetCtrl       *mobileWidgetController
+	videoWatchCtrl   *mobileVideoWatchController
+	mobileScreenCtrl *mobileScreenCommentaryController
 }
 
 var (
-	_ host.Backend            = (*ScopeHost)(nil)
-	_ host.DeviceBackend      = (*ScopeHost)(nil)
-	_ host.MediaPickerBackend = (*ScopeHost)(nil)
-	_ host.AppUpdateBackend   = (*ScopeHost)(nil)
-	_ host.AndroidHostBackend = (*ScopeHost)(nil)
-	_ host.StageSyncBackend   = (*ScopeHost)(nil)
-	_ host.PetControlBackend  = (*ScopeHost)(nil)
-	_ host.PetHandBackend     = (*ScopeHost)(nil)
-	_ host.HotKeyBackend      = (*ScopeHost)(nil)
-	_ host.OverlayBackend     = (*ScopeHost)(nil)
-	_ host.WidgetBackend      = (*ScopeHost)(nil)
-	_ host.PipBackend         = (*ScopeHost)(nil)
+	_ host.Backend             = (*ScopeHost)(nil)
+	_ host.DeviceBackend       = (*ScopeHost)(nil)
+	_ host.MediaPickerBackend  = (*ScopeHost)(nil)
+	_ host.AppUpdateBackend    = (*ScopeHost)(nil)
+	_ host.AndroidHostBackend  = (*ScopeHost)(nil)
+	_ host.StageSyncBackend    = (*ScopeHost)(nil)
+	_ host.PetControlBackend   = (*ScopeHost)(nil)
+	_ host.PetHandBackend      = (*ScopeHost)(nil)
+	_ host.HotKeyBackend       = (*ScopeHost)(nil)
+	_ host.OverlayBackend      = (*ScopeHost)(nil)
+	_ host.WidgetBackend       = (*ScopeHost)(nil)
+	_ host.PipBackend          = (*ScopeHost)(nil)
+	_ host.VideoWatchBackend   = (*ScopeHost)(nil)
+	_ host.MobileScreenBackend = (*ScopeHost)(nil)
 )
 
 func newScopeHost(capsFn func() host.CapabilitiesSnapshot) *ScopeHost {
@@ -468,6 +475,18 @@ func (h *ScopeHost) SetHotKeyController(fn func(host.HotKeyUpdateRequest) ([]hos
 func (h *ScopeHost) SetWidgetController(ctrl *mobileWidgetController) {
 	h.mu.Lock()
 	h.widgetCtrl = ctrl
+	h.mu.Unlock()
+}
+
+func (h *ScopeHost) SetVideoWatchController(ctrl *mobileVideoWatchController) {
+	h.mu.Lock()
+	h.videoWatchCtrl = ctrl
+	h.mu.Unlock()
+}
+
+func (h *ScopeHost) SetMobileScreenController(ctrl *mobileScreenCommentaryController) {
+	h.mu.Lock()
+	h.mobileScreenCtrl = ctrl
 	h.mu.Unlock()
 }
 
@@ -715,6 +734,14 @@ func (h *ScopeHost) PermissionStatus(name string) (string, error) {
 		h.setCachedPerm("overlay", res.Status)
 		return res.Status, nil
 	}
+	if name == "usageStats" {
+		res, err := h.VideoWatchStatus()
+		if err != nil {
+			return "unknown", err
+		}
+		h.setCachedPerm("usageStats", res.Permission)
+		return res.Permission, nil
+	}
 	perm, ok := mapPermissionName(name)
 	if !ok {
 		return "unknown", fmt.Errorf("unknown permission: %s", name)
@@ -782,6 +809,9 @@ func (h *ScopeHost) RequestPermission(name string) (string, error) {
 func (h *ScopeHost) OpenPermissionSettings(name string) (bool, error) {
 	if name == "overlay" {
 		return h.OpenOverlaySettings(false)
+	}
+	if name == "usageStats" {
+		return h.OpenUsageStatsSettings()
 	}
 	perm, ok := mapPermissionName(name)
 	if !ok {
@@ -1827,6 +1857,114 @@ func (h *ScopeHost) SetPipState(req host.PipStateRequest) (host.PipStatusResult,
 	return out, nil
 }
 
+// --- VideoWatchBackend (L0 UsageStats) ---
+
+func (h *ScopeHost) VideoWatchStatus() (host.VideoWatchStatusResult, error) {
+	h.mu.RLock()
+	ctrl := h.videoWatchCtrl
+	h.mu.RUnlock()
+	if ctrl == nil {
+		return host.VideoWatchStatusResult{
+			Supported:      false,
+			Permission:     "unavailable",
+			BlacklistCount: len(sensitiveAppBlacklist),
+			Reason:         "仅 Android 端支持屏幕使用时长感知（UsageStats）",
+		}, nil
+	}
+	return ctrl.Status(), nil
+}
+
+func (h *ScopeHost) OpenUsageStatsSettings() (bool, error) {
+	h.mu.RLock()
+	ctrl := h.videoWatchCtrl
+	h.mu.RUnlock()
+	if ctrl != nil {
+		return ctrl.OpenUsageSettings()
+	}
+	if h.HasAndroidHost() {
+		var out struct {
+			Opened bool `json:"opened"`
+		}
+		if err := h.callAndroidHost("usageStats.openSettings", nil, &out); err == nil {
+			return out.Opened, nil
+		}
+	}
+	return false, nil
+}
+
+func (h *ScopeHost) SensitiveBlacklist() (host.SensitiveBlacklistResult, error) {
+	return sensitiveBlacklistSnapshot(), nil
+}
+
+// --- MobileScreenBackend (L1 MediaProjection Commentary) ---
+
+func (h *ScopeHost) MobileScreenStatus() (host.MobileScreenStatusResult, error) {
+	h.mu.RLock()
+	ctrl := h.mobileScreenCtrl
+	h.mu.RUnlock()
+	if ctrl == nil {
+		return host.MobileScreenStatusResult{
+			Supported: false,
+			Reason:    "仅 Android 端支持「看看这条」按需单帧截屏点评",
+		}, nil
+	}
+	return ctrl.Status(), nil
+}
+
+func (h *ScopeHost) TriggerMobileLookOnce(req host.MobileScreenLookRequest) (host.MobileLookLastResult, error) {
+	h.mu.RLock()
+	ctrl := h.mobileScreenCtrl
+	h.mu.RUnlock()
+	if ctrl == nil {
+		return host.MobileLookLastResult{
+			Status:  "error",
+			Code:    host.ScreenCaptureErrUnsupported,
+			Message: "仅 Android 端支持「看看这条」按需单帧截屏点评",
+		}, nil
+	}
+	return ctrl.TriggerLookOnce(req), nil
+}
+
+func (h *ScopeHost) StopMobileScreenSession() (host.MobileScreenStatusResult, error) {
+	h.mu.RLock()
+	ctrl := h.mobileScreenCtrl
+	h.mu.RUnlock()
+	if ctrl == nil {
+		return host.MobileScreenStatusResult{Supported: false}, nil
+	}
+	return ctrl.StopSession(), nil
+}
+
+func (h *ScopeHost) AckMobileScreenLook(ack host.MobileScreenLookAck) error {
+	h.mu.RLock()
+	ctrl := h.mobileScreenCtrl
+	h.mu.RUnlock()
+	if ctrl == nil {
+		return nil
+	}
+	return ctrl.AckLook(ack)
+}
+
+func (h *ScopeHost) ConsumePendingLookFrame() (host.PendingLookFrame, error) {
+	h.mu.RLock()
+	ctrl := h.mobileScreenCtrl
+	h.mu.RUnlock()
+	if ctrl == nil {
+		return host.PendingLookFrame{Pending: false}, nil
+	}
+	return ctrl.ConsumePendingLook(), nil
+}
+
+func (h *ScopeHost) SetMobileScreenSessionPrefs(req host.MobileScreenSessionPrefsRequest) (host.MobileScreenStatusResult, error) {
+	h.mu.RLock()
+	ctrl := h.mobileScreenCtrl
+	h.mu.RUnlock()
+	if ctrl == nil {
+		return host.MobileScreenStatusResult{Supported: false}, nil
+	}
+	return ctrl.SetSessionPrefs(req), nil
+}
+
 func (h *ScopeHost) ScreenCaptureSupported() bool {
 	if h == nil {
 		return false
@@ -1836,6 +1974,9 @@ func (h *ScopeHost) ScreenCaptureSupported() bool {
 	h.mu.RUnlock()
 	if ops != nil && ops.screenCaptureSupported != nil {
 		return ops.screenCaptureSupported()
+	}
+	if runtime.GOOS == "android" && h.HasAndroidHost() {
+		return true
 	}
 	return cachedPlatformScreenCap.Load()
 }
@@ -1852,8 +1993,12 @@ func (h *ScopeHost) CaptureScreen(ctx context.Context, req host.ScreenCaptureReq
 		ctx = context.Background()
 	}
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		t := screenCaptureTimeout
+		if runtime.GOOS == "android" && androidScreenCaptureTimeout > t {
+			t = androidScreenCaptureTimeout
+		}
 		var cancelCtx context.CancelFunc
-		ctx, cancelCtx = context.WithTimeout(ctx, screenCaptureTimeout)
+		ctx, cancelCtx = context.WithTimeout(ctx, t)
 		defer cancelCtx()
 	}
 	ops, err := h.getOps()
@@ -2051,6 +2196,12 @@ func buildCapabilitiesSnapshot(
 				PetTouch: host.PetTouchCap{
 					Enabled: sc.Fun.PetTouch.Enabled,
 				},
+				VideoWatch: &host.VideoWatchCap{
+					Enabled:    sc.Fun.VideoWatch.Enabled,
+					Supported:  strings.EqualFold(platformName, "android"),
+					Thresholds: append([]int(nil), sc.Fun.VideoWatch.Thresholds...),
+					Packages:   append([]string(nil), sc.Fun.VideoWatch.Packages...),
+				},
 			},
 		},
 		Permissions: pCopy,
@@ -2173,6 +2324,7 @@ type shellSystemHost struct {
 
 	petStatusFn    func() *host.PetCap
 	widgetStatusFn func() *host.WidgetCap
+	videoWatchFn   func() *host.VideoWatchCap
 	hotkeysFn      func() []host.HotKeyCap
 	screenCapFn    func(platformName, screenPerm string) screenCaptureCapability
 	petBubbleState  func() petBubbleRuntimeStatus
@@ -2285,6 +2437,9 @@ func (s *shellSystemHost) Capabilities() host.CapabilitiesSnapshot {
 		snap.Capabilities.Fun.CallMe.NextAt = st.NextAt
 		snap.Capabilities.Fun.CallMe.LastFired = st.LastFired
 		snap.Capabilities.Fun.CallMe.FiredToday = st.FiredToday
+	}
+	if s.videoWatchFn != nil && snap.Capabilities.Fun != nil {
+		snap.Capabilities.Fun.VideoWatch = s.videoWatchFn()
 	}
 	return snap
 }

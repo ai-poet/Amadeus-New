@@ -70,7 +70,7 @@ func resolveScreenCaptureCapability(platformName, screenPerm string, supported b
 		case "ios":
 			reason = "当前平台不支持跨应用屏幕捕获（iOS 系统限制）"
 		case "android":
-			reason = "当前平台暂未接入屏幕捕获（仅桌面端支持）"
+			reason = "当前安装包未接入 Android 屏幕查看宿主"
 		}
 		return screenCaptureCapability{
 			Supported: false,

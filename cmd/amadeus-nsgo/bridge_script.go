@@ -91,7 +91,8 @@ func NativeBridgeScript(opts BridgeScriptOptions) string {
 			"mobileOverlay": platform == "android" && opts.PetSupported,
 			"appWidgets":    platform == "android" || platform == "ios",
 			"callPip":       platform == "android" && opts.AndroidHost,
-			"screenCapture": isDesktop && opts.ScreenCaptureSupported,
+			"videoWatch":    platform == "android" && opts.AndroidHost,
+			"screenCapture": (isDesktop || platform == "android") && opts.ScreenCaptureSupported,
 			"inputControl":  false,
 			"reminders":     true,
 			"location":      true,
@@ -150,7 +151,7 @@ meta.call=function(op,args){
       return;
     }
     var id="nsgo-"+(++seq);
-    var timeoutMs=(op==="file.pickImages"||op==="file.pickFiles"||op==="camera.takePhoto"||op==="appUpdate.downloadAndInstall")?300000:20000;
+    var timeoutMs=(op==="file.pickImages"||op==="file.pickFiles"||op==="camera.takePhoto"||op==="appUpdate.downloadAndInstall")?300000:(op==="screen.lookOnce"?75000:20000);
     var timer=setTimeout(function(){
       if(pending[id]){delete pending[id];reject(new Error("bridge timeout: "+op));}
     },timeoutMs);

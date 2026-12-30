@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -57,7 +58,8 @@ type MCPConfig struct {
 
 // FunConfig controls playful companion features (time-aware desktop pet bubbles,
 // persona-voiced reminder notifications, pet gestures, her incoming call,
-// lightweight screen awareness, and camera hand-to-pet touch).
+// lightweight screen awareness, camera hand-to-pet touch, and Android L0
+// short-video watching duration awareness).
 type FunConfig struct {
 	PetBubbles  PetBubblesConfig  `json:"petBubbles,omitempty"`
 	NotifyVoice NotifyVoiceConfig `json:"notifyVoice,omitempty"`
@@ -65,6 +67,17 @@ type FunConfig struct {
 	CallMe      CallMeConfig      `json:"callMe,omitempty"`      // 2-1 她主动来电
 	ScreenAware ScreenAwareConfig `json:"screenAware,omitempty"` // 2-2 看屏轻量版
 	PetTouch    PetTouchConfig    `json:"petTouch,omitempty"`    // E2 摄像头摸立绘
+	VideoWatch  VideoWatchConfig  `json:"videoWatch,omitempty"`  // M2 L0 刷短视频时长感知
+}
+
+// VideoWatchConfig controls Android L0 short-video watching reminders
+// (UsageStats package name & dwell duration only; no screenshots or content).
+// Enabled defaults to true, and only activates after the user explicitly grants
+// Usage Access permission (PACKAGE_USAGE_STATS).
+type VideoWatchConfig struct {
+	Enabled    bool     `json:"enabled"`
+	Thresholds []int    `json:"thresholds,omitempty"` // continuous minutes, default [5, 15, 30]
+	Packages   []string `json:"packages,omitempty"`   // optional custom list; empty uses built-in short-video list
 }
 
 // PetTouchConfig controls E2 camera hand-to-pet tracking (摄像头摸立绘).
@@ -198,6 +211,10 @@ func DefaultSystemCapabilities() SystemCapabilities {
 			PetTouch: PetTouchConfig{
 				Enabled: false,
 			},
+			VideoWatch: VideoWatchConfig{
+				Enabled:    true,
+				Thresholds: []int{5, 15, 30},
+			},
 		},
 	}
 }
@@ -325,5 +342,63 @@ func (sc SystemCapabilities) Normalized() SystemCapabilities {
 		sc.Fun.CallMe.MinGapHours = def.Fun.CallMe.MinGapHours
 	}
 
+	sc.Fun.VideoWatch.Thresholds = NormalizeVideoWatchThresholds(sc.Fun.VideoWatch.Thresholds)
+	sc.Fun.VideoWatch.Packages = NormalizeVideoWatchPackages(sc.Fun.VideoWatch.Packages)
+
 	return sc
+}
+
+// NormalizeVideoWatchThresholds deduplicates, clamps to [1, 240], and sorts
+// continuous-watching minute thresholds, falling back to [5, 15, 30] when empty.
+func NormalizeVideoWatchThresholds(in []int) []int {
+	if len(in) == 0 {
+		return []int{5, 15, 30}
+	}
+	seen := make(map[int]struct{}, len(in))
+	out := make([]int, 0, len(in))
+	for _, v := range in {
+		if v < 1 || v > 240 {
+			continue
+		}
+		if _, dup := seen[v]; dup {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+		if len(out) >= 8 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return []int{5, 15, 30}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// NormalizeVideoWatchPackages trims, lowercases, and deduplicates Android package names.
+func NormalizeVideoWatchPackages(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		p := strings.ToLower(strings.TrimSpace(raw))
+		if p == "" {
+			continue
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+		if len(out) >= 50 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

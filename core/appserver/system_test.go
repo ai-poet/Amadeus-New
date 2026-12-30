@@ -372,6 +372,11 @@ func TestFunCapabilitiesPatchValidation(t *testing.T) {
 			},
 			"screenAware": map[string]any{"enabled": true},
 			"petTouch":    map[string]any{"enabled": true},
+			"videoWatch": map[string]any{
+				"enabled":    false,
+				"thresholds": []any{3, 10, 20},
+				"packages":   []any{"com.ss.android.ugc.aweme", "tv.danmaku.bili"},
+			},
 		},
 	})
 	if err != nil {
@@ -379,7 +384,8 @@ func TestFunCapabilitiesPatchValidation(t *testing.T) {
 	}
 	if p2.Fun.PetGestures.Enabled || !p2.Fun.CallMe.Enabled || p2.Fun.CallMe.WakingHours != "09:30-22:00" ||
 		p2.Fun.CallMe.MaxPerDay != 2 || p2.Fun.CallMe.MinGapHours != 8 || !p2.Fun.ScreenAware.Enabled ||
-		!p2.Fun.PetTouch.Enabled {
+		!p2.Fun.PetTouch.Enabled || p2.Fun.VideoWatch.Enabled || len(p2.Fun.VideoWatch.Thresholds) != 3 ||
+		p2.Fun.VideoWatch.Thresholds[0] != 3 || len(p2.Fun.VideoWatch.Packages) != 2 {
 		t.Fatalf("unexpected phase-2 fun patch: %+v", p2.Fun)
 	}
 	// Defaults: petGestures on, callMe off (10:00-21:00, 1/day, 6h gap), screenAware off, petTouch off.
@@ -411,6 +417,11 @@ func TestFunCapabilitiesPatchValidation(t *testing.T) {
 		"unknown screenAware": {"fun": map[string]any{"screenAware": map[string]any{"screenshots": true}}},
 		"bad petTouch":        {"fun": map[string]any{"petTouch": map[string]any{"enabled": "yes"}}},
 		"unknown petTouch":    {"fun": map[string]any{"petTouch": map[string]any{"fps": 30}}},
+		"bad vw enabled":      {"fun": map[string]any{"videoWatch": map[string]any{"enabled": "yes"}}},
+		"empty vw thresholds": {"fun": map[string]any{"videoWatch": map[string]any{"thresholds": []any{}}}},
+		"bad vw threshold":    {"fun": map[string]any{"videoWatch": map[string]any{"thresholds": []any{0}}}},
+		"bad vw package":      {"fun": map[string]any{"videoWatch": map[string]any{"packages": []any{""}}}},
+		"unknown vw field":    {"fun": map[string]any{"videoWatch": map[string]any{"screenshots": true}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ApplyCapabilitiesPatch(cur, patch); err == nil {
@@ -533,6 +544,8 @@ func TestSystemScreenRoutesAndCapabilityGating(t *testing.T) {
 		status int
 	}{
 		{host.ScreenCaptureErrDenied, http.StatusForbidden},
+		{host.ScreenCaptureErrBlockedSensitive, http.StatusForbidden},
+		{host.ScreenCaptureErrBlackScreen, http.StatusUnprocessableEntity},
 		{host.ScreenCaptureErrCancelled, http.StatusBadRequest},
 		{host.ScreenCaptureErrTimeout, http.StatusGatewayTimeout},
 		{host.ScreenCaptureErrUnsupported, http.StatusNotImplemented},

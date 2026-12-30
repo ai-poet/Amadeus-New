@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -233,7 +234,7 @@ func TestSystemCapabilitiesDefaultsReadAndSave(t *testing.T) {
 		t.Fatalf("read legacy config: %v", err)
 	}
 	def := DefaultSystemCapabilities()
-	if cfg.SystemCapabilities != def {
+	if !reflect.DeepEqual(cfg.SystemCapabilities, def) {
 		t.Fatalf("legacy config SystemCapabilities = %+v, want %+v", cfg.SystemCapabilities, def)
 	}
 
@@ -283,7 +284,7 @@ func TestSystemCapabilitiesDefaultsReadAndSave(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read after SaveSystemCapabilities: %v", err)
 	}
-	if cfg.SystemCapabilities != updated {
+	if !reflect.DeepEqual(cfg.SystemCapabilities, updated) {
 		t.Fatalf("after SaveSystemCapabilities = %+v, want %+v", cfg.SystemCapabilities, updated)
 	}
 	if cfg.RoleName != "红莉栖" || cfg.Llm.Config["api_key"] != "fake-key" {
@@ -508,7 +509,7 @@ func TestFunCapabilitiesDefaultsNormalizationAndUnknownFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read after save: %v", err)
 	}
-	if cfg.SystemCapabilities.Fun != updated.Fun {
+	if !reflect.DeepEqual(cfg.SystemCapabilities.Fun, updated.Fun) {
 		t.Fatalf("saved Fun = %+v, want %+v", cfg.SystemCapabilities.Fun, updated.Fun)
 	}
 

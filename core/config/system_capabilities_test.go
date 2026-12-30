@@ -79,3 +79,52 @@ func TestPetTouchConfigDefaultAndNormalized(t *testing.T) {
 		t.Fatal("expected error for unknown field under fun.petTouch")
 	}
 }
+
+func TestVideoWatchConfigDefaultNormalizedAndStrictJSON(t *testing.T) {
+	def := DefaultSystemCapabilities()
+	if !def.Fun.VideoWatch.Enabled {
+		t.Fatal("Fun.VideoWatch.Enabled must default to true (effective after UsageStats grant)")
+	}
+	if len(def.Fun.VideoWatch.Thresholds) != 3 ||
+		def.Fun.VideoWatch.Thresholds[0] != 5 ||
+		def.Fun.VideoWatch.Thresholds[1] != 15 ||
+		def.Fun.VideoWatch.Thresholds[2] != 30 {
+		t.Fatalf("default VideoWatch.Thresholds = %v, want [5 15 30]", def.Fun.VideoWatch.Thresholds)
+	}
+
+	// Normalized sorts, deduplicates, clamps invalid entries, and falls back to [5,15,30].
+	sc := def
+	sc.Fun.VideoWatch.Thresholds = []int{30, 0, 5, 15, 5, 999}
+	sc.Fun.VideoWatch.Packages = []string{" Com.SS.Android.UGC.Aweme ", "", "com.ss.android.ugc.aweme", "tv.danmaku.bili"}
+	norm := sc.Normalized()
+	if len(norm.Fun.VideoWatch.Thresholds) != 3 || norm.Fun.VideoWatch.Thresholds[0] != 5 || norm.Fun.VideoWatch.Thresholds[1] != 15 || norm.Fun.VideoWatch.Thresholds[2] != 30 {
+		t.Fatalf("normalized thresholds = %v, want [5 15 30]", norm.Fun.VideoWatch.Thresholds)
+	}
+	if len(norm.Fun.VideoWatch.Packages) != 2 || norm.Fun.VideoWatch.Packages[0] != "com.ss.android.ugc.aweme" || norm.Fun.VideoWatch.Packages[1] != "tv.danmaku.bili" {
+		t.Fatalf("normalized packages = %v", norm.Fun.VideoWatch.Packages)
+	}
+
+	// Omitting videoWatch in JSON preserves Enabled=true default.
+	var omitted SystemCapabilities
+	if err := json.Unmarshal([]byte(`{"fun":{"petTouch":{"enabled":false}}}`), &omitted); err != nil {
+		t.Fatalf("unmarshal omitted videoWatch: %v", err)
+	}
+	if !omitted.Fun.VideoWatch.Enabled {
+		t.Fatal("omitted fun.videoWatch must preserve Enabled=true default")
+	}
+
+	// Explicit enabled=false is respected.
+	var disabled SystemCapabilities
+	if err := json.Unmarshal([]byte(`{"fun":{"videoWatch":{"enabled":false,"thresholds":[10,20]}}}`), &disabled); err != nil {
+		t.Fatalf("unmarshal disabled videoWatch: %v", err)
+	}
+	if disabled.Normalized().Fun.VideoWatch.Enabled {
+		t.Fatal("explicit fun.videoWatch.enabled=false must stay false")
+	}
+
+	// Misspelled key under fun.videoWatch fails strict decoding.
+	var bad SystemCapabilities
+	if err := json.Unmarshal([]byte(`{"fun":{"videoWatch":{"threshlds":[5]}}}`), &bad); err == nil {
+		t.Fatal("expected strict decode error for unknown videoWatch field")
+	}
+}

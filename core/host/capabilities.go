@@ -36,6 +36,26 @@ type FunCap struct {
 	CallMe      CallMeCap      `json:"callMe"`
 	ScreenAware ScreenAwareCap `json:"screenAware"`
 	PetTouch    PetTouchCap    `json:"petTouch"`
+	VideoWatch  *VideoWatchCap `json:"videoWatch,omitempty"`
+}
+
+// VideoWatchCap reports Android L0 short-video watching duration awareness
+// configuration and live stats (UsageStats only; no screenshots or content).
+type VideoWatchCap struct {
+	Enabled           bool             `json:"enabled"`
+	Supported         bool             `json:"supported"`
+	Permission        string           `json:"permission,omitempty"` // "granted" | "denied" | "unavailable"
+	Running           bool             `json:"running,omitempty"`
+	Thresholds        []int            `json:"thresholds,omitempty"`
+	Packages          []string         `json:"packages,omitempty"`
+	CurrentPackage    string           `json:"currentPackage,omitempty"`
+	CurrentAppName    string           `json:"currentAppName,omitempty"`
+	IsVideoApp        bool             `json:"isVideoApp,omitempty"`
+	ContinuousSeconds int64            `json:"continuousSeconds,omitempty"`
+	TodayVideoSeconds int64            `json:"todayVideoSeconds,omitempty"`
+	TodayPerApp       map[string]int64 `json:"todayPerApp,omitempty"`
+	LastAlertText     string           `json:"lastAlertText,omitempty"`
+	LastAlertAt       string           `json:"lastAlertAt,omitempty"`
 }
 
 // PetTouchCap reports whether camera hand-to-pet tracking (摄像头摸立绘) is enabled.
@@ -280,9 +300,18 @@ func SupportedBridgeOps() []string {
 		"pet.hand",
 		"pip.setState",
 		"pip.status",
+		"screen.consumePendingLook",
+		"screen.lookAck",
+		"screen.lookOnce",
+		"screen.mobileStatus",
+		"screen.setSessionPrefs",
+		"screen.stopSession",
 		"stage.syncState",
 		"statusBar.set",
 		"system.capabilities",
+		"videoWatch.blacklist",
+		"videoWatch.openUsageSettings",
+		"videoWatch.status",
 		"widget.pin",
 		"widget.refresh",
 		"widget.status",

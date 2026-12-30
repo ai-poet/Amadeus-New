@@ -391,6 +391,9 @@ func bootEmbeddedRuntime(
 	androidHost := false
 	if nativeBridge != nil {
 		androidHost = nativeBridge.WaitEmbeddedHost(150 * time.Millisecond)
+		if runtime.GOOS == "android" && androidHost {
+			cachedPlatformScreenCap.Store(true)
+		}
 	}
 
 	bridgeJS := NativeBridgeScript(BridgeScriptOptions{

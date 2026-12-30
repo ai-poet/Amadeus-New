@@ -340,8 +340,10 @@ func writeScreenCaptureError(w http.ResponseWriter, err error) {
 	if errors.As(err, &scErr) {
 		status := http.StatusInternalServerError
 		switch scErr.Code {
-		case host.ScreenCaptureErrDisabled, host.ScreenCaptureErrDenied:
+		case host.ScreenCaptureErrDisabled, host.ScreenCaptureErrDenied, host.ScreenCaptureErrBlockedSensitive:
 			status = http.StatusForbidden
+		case host.ScreenCaptureErrBlackScreen:
+			status = http.StatusUnprocessableEntity
 		case host.ScreenCaptureErrUnsupported:
 			status = http.StatusNotImplemented
 		case host.ScreenCaptureErrTimeout:
@@ -672,6 +674,47 @@ func ApplyCapabilitiesPatch(cur config.SystemCapabilities, patch map[string]any)
 							next.Fun.PetTouch.Enabled = b
 						default:
 							return cur, system.ValidationError{Msg: fmt.Sprintf("unknown field fun.petTouch.%s", pk)}
+						}
+					}
+				case "videoWatch":
+					for vk, vv := range subObj {
+						switch vk {
+						case "enabled":
+							b, ok := vv.(bool)
+							if !ok {
+								return cur, system.ValidationError{Msg: "fun.videoWatch.enabled must be boolean"}
+							}
+							next.Fun.VideoWatch.Enabled = b
+						case "thresholds":
+							arr, ok := vv.([]any)
+							if !ok || len(arr) == 0 || len(arr) > 8 {
+								return cur, system.ValidationError{Msg: "fun.videoWatch.thresholds must be an array of 1 to 8 integers (1-240)"}
+							}
+							parsed := make([]int, 0, len(arr))
+							for _, elem := range arr {
+								n, err := asInt(elem)
+								if err != nil || n < 1 || n > 240 {
+									return cur, system.ValidationError{Msg: "fun.videoWatch.thresholds entries must be integers between 1 and 240"}
+								}
+								parsed = append(parsed, n)
+							}
+							next.Fun.VideoWatch.Thresholds = parsed
+						case "packages":
+							arr, ok := vv.([]any)
+							if !ok || len(arr) > 50 {
+								return cur, system.ValidationError{Msg: "fun.videoWatch.packages must be an array of at most 50 package names"}
+							}
+							parsed := make([]string, 0, len(arr))
+							for _, elem := range arr {
+								s, ok := elem.(string)
+								if !ok || strings.TrimSpace(s) == "" {
+									return cur, system.ValidationError{Msg: "fun.videoWatch.packages entries must be non-empty strings"}
+								}
+								parsed = append(parsed, strings.TrimSpace(s))
+							}
+							next.Fun.VideoWatch.Packages = parsed
+						default:
+							return cur, system.ValidationError{Msg: fmt.Sprintf("unknown field fun.videoWatch.%s", vk)}
 						}
 					}
 				default:

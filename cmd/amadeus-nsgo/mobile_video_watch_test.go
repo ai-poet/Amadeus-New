@@ -1,0 +1,529 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
+	"math/rand"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/ai-poet/amadeus-system-new/core/config"
+	"github.com/ai-poet/amadeus-system-new/core/host"
+	"github.com/ai-poet/amadeus-system-new/internal/platform"
+	"github.com/ai-poet/amadeus-system-new/web"
+)
+
+func makeColorPNGBytes(t *testing.T, w, h int, noisy bool) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	rng := rand.New(rand.NewSource(42))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if noisy {
+				img.SetRGBA(x, y, color.RGBA{
+					R: uint8(rng.Intn(256)),
+					G: uint8(rng.Intn(256)),
+					B: uint8(rng.Intn(256)),
+					A: 255,
+				})
+			} else {
+				img.SetRGBA(x, y, color.RGBA{
+					R: uint8((x * 5 + 30) % 256),
+					G: uint8((y * 7 + 60) % 256),
+					B: uint8(((x + y) * 3 + 90) % 256),
+					A: 255,
+				})
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func makeBlackJPEGBytes(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: 0, G: 0, B: 0, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 80}); err != nil {
+		t.Fatalf("jpeg.Encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestSensitiveAppBlacklistCoversCoreCategoriesAndAllowsVideoApps(t *testing.T) {
+	mustBlock := []string{
+		"com.tencent.mm",
+		"com.eg.android.AlipayGphone",
+		"com.icbc",
+		"cmb.pb",
+		"com.regional.mobilebank.app",
+		"com.x8bit.bitwarden",
+		"com.onepassword.android",
+		"com.google.android.apps.authenticator2",
+		"com.android.mms",
+		"com.miui.mms",
+		"com.android.settings",
+		"com.google.android.permissioncontroller",
+		"com.miui.securitycenter",
+		"com.android.keychain",
+	}
+	for _, pkg := range mustBlock {
+		blocked, entry := checkSensitivePackage(pkg)
+		if !blocked {
+			t.Errorf("expected sensitive package %q to be blocked", pkg)
+		}
+		if entry.Category == "" || entry.Label == "" {
+			t.Errorf("blocked package %q missing category/label: %+v", pkg, entry)
+		}
+	}
+
+	mustAllow := []string{
+		"com.ss.android.ugc.aweme",
+		"com.smile.gifmaker",
+		"tv.danmaku.bili",
+		"com.xingin.xhs",
+		"com.google.android.youtube",
+		"com.instagram.android",
+		"com.amadeus.system",
+		"",
+	}
+	for _, pkg := range mustAllow {
+		if blocked, entry := checkSensitivePackage(pkg); blocked {
+			t.Errorf("expected package %q to be allowed, but blocked as %+v", pkg, entry)
+		}
+	}
+
+	snap := sensitiveBlacklistSnapshot()
+	if snap.Message != sensitiveAppBlockedMessage || snap.Total == 0 || snap.Total != len(snap.Entries) {
+		t.Fatalf("unexpected sensitiveBlacklistSnapshot: %+v", snap)
+	}
+}
+
+func TestMobileCaptureEncodingBlackScreenAndDefenseInDepthBlacklist(t *testing.T) {
+	// 1. High-entropy large PNG is scaled to <=1280 and compressed strictly under 190 KiB JPEG.
+	bigPNG := makeColorPNGBytes(t, 1600, 900, true)
+	replyJSON, _ := json.Marshal(androidHostScreenReply{
+		OK:                true,
+		ImageBase64:       base64.StdEncoding.EncodeToString(bigPNG),
+		MIME:              "image/png",
+		ForegroundPackage: "com.ss.android.ugc.aweme",
+		SessionActive:     false,
+	})
+	res, err := decodeAndVerifyMobileCapture(replyJSON, host.ScreenCaptureRequest{MaxWidth: 1280, JPEGQuality: 75})
+	if err != nil {
+		t.Fatalf("decodeAndVerifyMobileCapture failed: %v", err)
+	}
+	if !res.OK || res.MIME != "image/jpeg" || res.Width > 1280 || res.Bytes == 0 || res.Bytes > screenCaptureMaxBytes {
+		t.Fatalf("unexpected compressed result: %+v", res)
+	}
+	if res.ForegroundAppName != "抖音" {
+		t.Fatalf("ForegroundAppName = %q, want 抖音", res.ForegroundAppName)
+	}
+
+	// 2. Pure black FLAG_SECURE image is rejected with ScreenCaptureErrBlackScreen.
+	blackJPG := makeBlackJPEGBytes(t, 360, 640)
+	blackJSON, _ := json.Marshal(androidHostScreenReply{
+		OK:                true,
+		ImageBase64:       base64.StdEncoding.EncodeToString(blackJPG),
+		ForegroundPackage: "tv.danmaku.bili",
+	})
+	_, err = decodeAndVerifyMobileCapture(blackJSON, host.ScreenCaptureRequest{})
+	var scErr *host.ScreenCaptureError
+	if !errors.As(err, &scErr) || scErr.Code != host.ScreenCaptureErrBlackScreen {
+		t.Fatalf("black screen err = %v, want black_screen", err)
+	}
+
+	// 3. Defense-in-depth: even if Kotlin returned ok=true with a sensitive foreground package, Go blocks it.
+	sensitiveJSON, _ := json.Marshal(androidHostScreenReply{
+		OK:                true,
+		ImageBase64:       base64.StdEncoding.EncodeToString(bigPNG),
+		ForegroundPackage: "com.tencent.mm",
+	})
+	_, err = decodeAndVerifyMobileCapture(sensitiveJSON, host.ScreenCaptureRequest{})
+	if !errors.As(err, &scErr) || scErr.Code != host.ScreenCaptureErrBlockedSensitive || !strings.Contains(scErr.Error(), sensitiveAppBlockedMessage) {
+		t.Fatalf("sensitive package defense-in-depth err = %v, want blocked_sensitive", err)
+	}
+
+	// 4. Error replies from Kotlin map to exact ScreenCaptureError codes.
+	for _, code := range []string{
+		host.ScreenCaptureErrBlockedSensitive,
+		host.ScreenCaptureErrBlackScreen,
+		host.ScreenCaptureErrCancelled,
+		host.ScreenCaptureErrDenied,
+		host.ScreenCaptureErrTimeout,
+		host.ScreenCaptureErrInterrupted,
+	} {
+		raw, _ := json.Marshal(androidHostScreenReply{OK: false, Code: code, Message: "msg-" + code})
+		_, err := decodeAndVerifyMobileCapture(raw, host.ScreenCaptureRequest{})
+		if !errors.As(err, &scErr) || scErr.Code != code {
+			t.Fatalf("code %q mapped to %v", code, err)
+		}
+	}
+}
+
+func TestVideoWatchQuoteRotationTiersAndDelivery(t *testing.T) {
+	dayTime := time.Date(2026, 12, 30, 14, 30, 0, 0, time.Local)
+	lateTime := time.Date(2026, 12, 30, 23, 45, 0, 0, time.Local)
+	last := make(map[string]string)
+
+	// Consecutive calls in the same bucket never repeat the exact same quote.
+	q1 := pickVideoWatchLine("com.ss.android.ugc.aweme", 5, dayTime, last, func(int) int { return 0 })
+	q2 := pickVideoWatchLine("com.ss.android.ugc.aweme", 5, dayTime, last, func(int) int { return 0 })
+	if q1.Text == "" || q2.Text == "" || q1.Text == q2.Text {
+		t.Fatalf("expected non-repeating quotes, got q1=%q q2=%q", q1.Text, q2.Text)
+	}
+	if q1.ClipID != "idle_glance" || q1.Tier != videoWatchTierMild {
+		t.Fatalf("5m mild choice = %+v", q1)
+	}
+
+	// 15m medium -> idle_sigh; 30m heavy -> angry_react; late night -> yawn_tired / angry_react.
+	qMed := pickVideoWatchLine("tv.danmaku.bili", 15, dayTime, last, func(int) int { return 0 })
+	if qMed.ClipID != "idle_sigh" || qMed.Tier != videoWatchTierMedium || !strings.Contains(qMed.Text, "15") {
+		t.Fatalf("15m medium choice = %+v", qMed)
+	}
+	qHeavy := pickVideoWatchLine("com.smile.gifmaker", 30, dayTime, last, func(int) int { return 0 })
+	if qHeavy.ClipID != "angry_react" || qHeavy.Tier != videoWatchTierHeavy || qHeavy.Emotion != "annoyed" {
+		t.Fatalf("30m heavy choice = %+v", qHeavy)
+	}
+	qLate := pickVideoWatchLine("com.xingin.xhs", 15, lateTime, last, func(int) int { return 0 })
+	if qLate.ClipID != "yawn_tired" || !strings.HasPrefix(qLate.Bucket, "late:") {
+		t.Fatalf("late night choice = %+v", qLate)
+	}
+
+	// Controller delivery: overlay visible -> bubble (no OS notification); overlay hidden -> OS notification + event.
+	overlayVis := true
+	var overlayTexts []string
+	var overlayClips []string
+	var notified []host.NotifyRequest
+	var emittedEvents []map[string]any
+	var lastConfigPayload map[string]any
+	enabled := true
+
+	ctrl := newMobileVideoWatchController(mobileVideoWatchOptions{
+		Supported: true,
+		Config: func() config.VideoWatchConfig {
+			return config.VideoWatchConfig{Enabled: enabled, Thresholds: []int{5, 15, 30}}
+		},
+		CallHost: func(method string, payload any, _ time.Duration, done func([]byte, error)) {
+			if method == "usageStats.configure" {
+				if m, ok := payload.(map[string]any); ok {
+					lastConfigPayload = m
+				}
+				done([]byte(`{"supported":true,"enabled":false,"permission":"granted","running":false}`), nil)
+				return
+			}
+			done([]byte(`{"supported":true,"enabled":true,"permission":"granted","running":true,"currentPackage":"com.ss.android.ugc.aweme","isVideoApp":true,"continuousSeconds":300,"todayVideoSeconds":900}`), nil)
+		},
+		IsOverlayVisible: func() bool { return overlayVis },
+		IsOverlayMuted:   func() bool { return false },
+		ShowOverlayAlert: func(text, emotion, clipID string, _ time.Duration) {
+			overlayTexts = append(overlayTexts, text)
+			overlayClips = append(overlayClips, clipID)
+		},
+		Notify: func(req host.NotifyRequest) (bool, error) {
+			notified = append(notified, req)
+			return true, nil
+		},
+		EmitEvent: func(ev string, data any) {
+			if ev == "videoWatch.threshold" {
+				if m, ok := data.(map[string]any); ok {
+					emittedEvents = append(emittedEvents, m)
+				}
+			}
+		},
+		Now:  func() time.Time { return dayTime },
+		IntN: func(int) int { return 0 },
+	})
+
+	// 1. Threshold 5m while overlay visible -> overlay bubble only.
+	choice, fired := ctrl.HandleUsageThreshold(platform.UsageStatsThresholdEvent{
+		UsageStatsSnapshot: platform.UsageStatsSnapshot{
+			Permission:        "granted",
+			CurrentPackage:    "com.ss.android.ugc.aweme",
+			IsVideoApp:        true,
+			ContinuousSeconds: 300,
+			TodayVideoSeconds: 300,
+			DayKey:            "2026-12-30",
+		},
+		ThresholdMinutes:  5,
+		PackageName:       "com.ss.android.ugc.aweme",
+		ContinuousMinutes: 5,
+	})
+	if !fired || choice.Text == "" || len(overlayTexts) != 1 || len(notified) != 0 {
+		t.Fatalf("overlay delivery failed: fired=%v overlay=%v notified=%v", fired, overlayTexts, notified)
+	}
+
+	// Duplicate 5m in the same streak is suppressed.
+	if _, dupFired := ctrl.HandleUsageThreshold(platform.UsageStatsThresholdEvent{
+		UsageStatsSnapshot: platform.UsageStatsSnapshot{ContinuousSeconds: 330, DayKey: "2026-12-30"},
+		ThresholdMinutes:   5,
+		PackageName:        "com.ss.android.ugc.aweme",
+		ContinuousMinutes:  5,
+	}); dupFired {
+		t.Fatal("duplicate 5m threshold in same streak must be suppressed")
+	}
+
+	// 2. Threshold 15m while overlay hidden -> OS notification + return-to-app event (never silent).
+	overlayVis = false
+	_, fired = ctrl.HandleUsageThreshold(platform.UsageStatsThresholdEvent{
+		UsageStatsSnapshot: platform.UsageStatsSnapshot{
+			Permission:        "granted",
+			CurrentPackage:    "tv.danmaku.bili",
+			IsVideoApp:        true,
+			ContinuousSeconds: 900,
+			TodayVideoSeconds: 900,
+			DayKey:            "2026-12-30",
+		},
+		ThresholdMinutes:  15,
+		PackageName:       "tv.danmaku.bili",
+		ContinuousMinutes: 15,
+	})
+	if !fired || len(notified) != 1 || !strings.Contains(notified[0].Title, "哔哩哔哩") {
+		t.Fatalf("hidden overlay notification failed: fired=%v notified=%+v", fired, notified)
+	}
+	if len(emittedEvents) != 2 || emittedEvents[1]["deliveredOverlay"] != false {
+		t.Fatalf("expected queued threshold event with deliveredOverlay=false, got %+v", emittedEvents)
+	}
+
+	// 3. Streak reset (ContinuousSeconds==0) allows 5m to trigger cleanly on next binge.
+	ctrl.HandleUsageUpdate(platform.UsageStatsSnapshot{ContinuousSeconds: 0, DayKey: "2026-12-30"})
+	overlayVis = true
+	if _, reFired := ctrl.HandleUsageThreshold(platform.UsageStatsThresholdEvent{
+		UsageStatsSnapshot: platform.UsageStatsSnapshot{ContinuousSeconds: 300, DayKey: "2026-12-30"},
+		ThresholdMinutes:   5,
+		PackageName:        "com.ss.android.ugc.aweme",
+		ContinuousMinutes:  5,
+	}); !reFired {
+		t.Fatal("expected 5m threshold to trigger again after streak reset")
+	}
+
+	// 4. Disabling syncs enabled=false to Kotlin so native watcher is destroyed.
+	enabled = false
+	ctrl.SyncConfig()
+	if lastConfigPayload == nil || lastConfigPayload["enabled"] != false {
+		t.Fatalf("SyncConfig did not propagate enabled=false: %+v", lastConfigPayload)
+	}
+}
+
+func TestMobileScreenCommentaryStateMachineDirectGoAndCloudFallback(t *testing.T) {
+	// Verify WAV header encoding.
+	pcm := make([]byte, 4800) // 100ms @ 24kHz mono 16-bit
+	wav := encodePCM16WAV(pcm, 24000)
+	if len(wav) != 44+len(pcm) || string(wav[0:4]) != "RIFF" || string(wav[8:12]) != "WAVE" {
+		t.Fatalf("invalid WAV header: len=%d magic=%q", len(wav), string(wav[:12]))
+	}
+	if gotRate := binary.LittleEndian.Uint32(wav[24:28]); gotRate != 24000 {
+		t.Fatalf("WAV sample rate = %d, want 24000", gotRate)
+	}
+
+	var mu sync.Mutex
+	var bubbles []string
+	var wavPlayed []int
+	var syncedSub string
+	var stoppedHost bool
+	enabled := false
+	localMode := true
+	var captureErr error
+	var directPrompt string
+
+	ctrl := newMobileScreenCommentaryController(mobileScreenCommentaryOptions{
+		Supported: func() bool { return true },
+		Enabled:   func() bool { return enabled },
+		CaptureScreen: func(_ context.Context, req host.ScreenCaptureRequest) (host.ScreenCaptureResult, error) {
+			if captureErr != nil {
+				return host.ScreenCaptureResult{}, captureErr
+			}
+			return host.ScreenCaptureResult{
+				OK:                true,
+				ImageBase64:       "RkFLRV9KUEVH",
+				MIME:              "image/jpeg",
+				Width:             720,
+				Height:            1280,
+				Bytes:             2048,
+				CapturedAt:        "2026-12-30T10:00:00Z",
+				ForegroundPackage: "com.ss.android.ugc.aweme",
+				ForegroundAppName: "抖音",
+				SessionActive:     req.KeepSession,
+			}, nil
+		},
+		CallHost: func(method string, _ any, _ time.Duration, done func([]byte, error)) {
+			if method == "screen.stopSession" {
+				stoppedHost = true
+				done([]byte(`{"sessionActive":false}`), nil)
+				return
+			}
+			done([]byte(`{"sessionActive":false}`), nil)
+		},
+		IsLocalBackend: func() bool { return localMode },
+		SupportsTTS:    func() bool { return true },
+		DirectCommentary: func(_ context.Context, dataURL, prompt string, wantTTS bool) (directCommentaryResult, error) {
+			directPrompt = prompt
+			if !strings.HasPrefix(dataURL, "data:image/jpeg;base64,") {
+				return directCommentaryResult{}, errors.New("bad data url")
+			}
+			return directCommentaryResult{
+				Text:       "这猫跳得也太离谱了吧，重力学不存在了吗？",
+				Emotion:    "surprised",
+				PCM:        pcm,
+				SampleRate: 24000,
+			}, nil
+		},
+		PlayWAV: func(w []byte) bool {
+			mu.Lock()
+			wavPlayed = append(wavPlayed, len(w))
+			mu.Unlock()
+			return true
+		},
+		ShowOverlayBubble: func(text, _, _ string, _ time.Duration, _ bool, _ string) {
+			mu.Lock()
+			bubbles = append(bubbles, text)
+			mu.Unlock()
+		},
+		SyncStageSubtitle: func(text, _ string) {
+			syncedSub = text
+		},
+		AckWaitTimeout:   60 * time.Millisecond,
+		ReplyWaitTimeout: 200 * time.Millisecond,
+	})
+
+	// 1. Disabled gate refuses cleanly without calling capture.
+	res := ctrl.TriggerLookOnce(host.MobileScreenLookRequest{Source: "overlay"})
+	if res.Status != "disabled" || res.Code != host.ScreenCaptureErrDisabled {
+		t.Fatalf("disabled look = %+v", res)
+	}
+
+	// 2. Blocked sensitive app shows friendly privacy message.
+	enabled = true
+	captureErr = &host.ScreenCaptureError{Code: host.ScreenCaptureErrBlockedSensitive, Message: sensitiveAppBlockedMessage}
+	res = ctrl.TriggerLookOnce(host.MobileScreenLookRequest{Source: "overlay"})
+	if res.Status != "blocked_sensitive" || !strings.Contains(res.Message, sensitiveAppBlockedMessage) {
+		t.Fatalf("blocked_sensitive look = %+v", res)
+	}
+
+	// 3. Direct-Go local BYOK happy path (headless, with anti-injection notice + WAV TTS playback).
+	captureErr = nil
+	res = ctrl.TriggerLookOnce(host.MobileScreenLookRequest{Source: "overlay"})
+	if res.Status != "ok" || res.Mode != "direct-go" || !res.TTSPlayed || res.AppName != "抖音" {
+		t.Fatalf("direct-go look = %+v", res)
+	}
+	if !strings.Contains(directPrompt, mobileLookUntrustedNotice) {
+		t.Fatalf("direct prompt missing anti-injection notice: %q", directPrompt)
+	}
+	if syncedSub != res.Commentary || len(wavPlayed) != 1 {
+		t.Fatalf("expected subtitle sync and WAV playback, syncedSub=%q wavPlayed=%v", syncedSub, wavPlayed)
+	}
+
+	// 4. Cloud mode with backgrounded/frozen WebView degrades honestly to pending_foreground (RAM only).
+	localMode = false
+	res = ctrl.TriggerLookOnce(host.MobileScreenLookRequest{Source: "overlay"})
+	if res.Status != "pending_foreground" || res.Mode != "webview" {
+		t.Fatalf("expected pending_foreground degradation, got %+v", res)
+	}
+	pending := ctrl.ConsumePendingLook()
+	if !pending.Pending || pending.ImageBase64 != "RkFLRV9KUEVH" || !strings.Contains(pending.Prompt, mobileLookUntrustedNotice) {
+		t.Fatalf("ConsumePendingLook = %+v", pending)
+	}
+	if again := ctrl.ConsumePendingLook(); again.Pending {
+		t.Fatal("pending RAM frame must be cleared once consumed")
+	}
+
+	// 5. Cloud mode with active WebView completes round-trip via AckLook.
+	var emittedFrame host.PendingLookFrame
+	ctrl.emitEvent = func(ev string, data any) {
+		if ev == "screen.lookFrame" {
+			if f, ok := data.(host.PendingLookFrame); ok {
+				emittedFrame = f
+				go func(reqID string) {
+					_ = ctrl.AckLook(host.MobileScreenLookAck{RequestID: reqID, Status: "accepted"})
+					_ = ctrl.AckLook(host.MobileScreenLookAck{RequestID: reqID, Status: "reply", Text: "云端看到啦，很有趣呢。", Emotion: "happy"})
+				}(f.RequestID)
+			}
+		}
+	}
+	res = ctrl.TriggerLookOnce(host.MobileScreenLookRequest{Source: "overlay"})
+	if res.Status != "ok" || res.Mode != "webview" || res.Commentary != "云端看到啦，很有趣呢。" || emittedFrame.RequestID == "" {
+		t.Fatalf("active webview look = %+v", res)
+	}
+
+	// 6. Short-session prefs & StopSession call Kotlin screen.stopSession.
+	st := ctrl.SetSessionPrefs(host.MobileScreenSessionPrefsRequest{KeepSession: true, SessionTTLSec: 180})
+	if !st.KeepSession || st.SessionTTLSec != 180 {
+		t.Fatalf("SetSessionPrefs = %+v", st)
+	}
+	_ = ctrl.StopSession()
+	if !stoppedHost {
+		t.Fatal("StopSession did not invoke Kotlin screen.stopSession")
+	}
+}
+
+func TestMobileOverlayRendersLookButtonAndStopProjectionMenu(t *testing.T) {
+	webFS, err := web.Dist()
+	if err != nil {
+		t.Fatalf("web.Dist: %v", err)
+	}
+	var lookCount int
+	var stopProjCount int
+	var navTarget string
+	var ctrl *mobilePetOverlayController
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		hub := newStageStateHub(cx)
+		ctrl = newMobilePetOverlayController(mobileOverlayControllerOptions{
+			Scope:            cx,
+			WebFS:            webFS,
+			Hub:              hub,
+			NavigateTo:       func(p string) { navTarget = p },
+			OnLookOnce:       func() { lookCount++ },
+			OnStopProjection: func() { stopProjCount++ },
+		})
+		return ctrl.renderOverlayContent(cx)
+	}, nsgotest.Environment(core.Environment{OS: core.OSAndroid}), nsgotest.Size(156, 252))
+
+	// Micro-capsule exposes "看看" L1 trigger button.
+	app.Find("id:mobile-pet-look-btn")
+	app.Press("id:mobile-pet-look-btn")
+	if lookCount != 1 {
+		t.Fatalf("lookCount after capsule press = %d, want 1", lookCount)
+	}
+
+	// Menu exposes "看看这条" and conditional "结束投屏" when projection is active.
+	ctrl.SetProjectionActive(true)
+	app.Settle()
+	app.Press("id:mobile-pet-menu-btn")
+	app.Find("id:mobile-pet-menu-look")
+	app.Find("id:mobile-pet-menu-stop-proj")
+	app.Press("id:mobile-pet-menu-stop-proj")
+	if stopProjCount != 1 {
+		t.Fatalf("stopProjCount = %d, want 1", stopProjCount)
+	}
+
+	// ShowAlertBubble with custom tapRoute navigates to /system when tapped.
+	ctrl.ShowAlertBubble("请先开启看屏开关", "shy", "idle_sigh", 5*time.Second, true, "/system")
+	app.Settle()
+	app.Find("id:mobile-pet-bubble")
+	app.Press("id:mobile-pet-bubble")
+	if navTarget != "/system" {
+		t.Fatalf("bubble tap navTarget = %q, want /system", navTarget)
+	}
+}

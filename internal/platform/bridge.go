@@ -64,21 +64,50 @@ type PipStatus struct {
 	Active    bool `json:"active"`
 }
 
+// UsageStatsSnapshot mirrors Android UsageStatsWatcher status/update events.
+type UsageStatsSnapshot struct {
+	Supported         bool             `json:"supported"`
+	Enabled           bool             `json:"enabled"`
+	Permission        string           `json:"permission"`
+	PermissionGranted bool             `json:"permissionGranted"`
+	Running           bool             `json:"running"`
+	CurrentPackage    string           `json:"currentPackage"`
+	CurrentAppName    string           `json:"currentAppName"`
+	IsVideoApp        bool             `json:"isVideoApp"`
+	ContinuousSeconds int64            `json:"continuousSeconds"`
+	TodayVideoSeconds int64            `json:"todayVideoSeconds"`
+	TodayPerApp       map[string]int64 `json:"todayPerAppSeconds,omitempty"`
+	Thresholds        []int            `json:"thresholds,omitempty"`
+	DayKey            string           `json:"dayKey,omitempty"`
+}
+
+// UsageStatsThresholdEvent mirrors Android UsageStatsWatcher threshold notifications.
+type UsageStatsThresholdEvent struct {
+	UsageStatsSnapshot
+	ThresholdMinutes  int    `json:"thresholdMinutes"`
+	PackageName       string `json:"packageName"`
+	AppName           string `json:"appName"`
+	ContinuousMinutes int    `json:"continuousMinutes"`
+}
+
 // NativeBridge unifies standalone NSGo services and Android embedded Gradle host
 // (NsgoView CallHost / OnHostEvent / openLink) capabilities.
 type NativeBridge struct {
-	mu              sync.Mutex
-	cx              *core.Scope
-	pendingCall     *IncomingCall
-	pendingDeepLink string
-	callHandlers    []func(IncomingCall)
-	linkHandlers    []func(string)
-	pipHandlers     []func(bool)
-	pcmHandlers     []func(PcmFramePayload)
-	errHandlers     []func(string)
-	keepAwakeRel    func()
-	hostPresent     bool
-	hostCheckedCh   chan struct{}
+	mu                   sync.Mutex
+	cx                   *core.Scope
+	pendingCall          *IncomingCall
+	pendingDeepLink      string
+	callHandlers         []func(IncomingCall)
+	linkHandlers         []func(string)
+	pipHandlers          []func(bool)
+	pcmHandlers          []func(PcmFramePayload)
+	errHandlers          []func(string)
+	usageUpdateHandlers  []func(UsageStatsSnapshot)
+	usageThreshHandlers  []func(UsageStatsThresholdEvent)
+	screenEndHandlers    []func(string)
+	keepAwakeRel         func()
+	hostPresent          bool
+	hostCheckedCh        chan struct{}
 }
 
 // NewNativeBridge binds to an NSGo scope (cx may be nil in headless unit tests).
@@ -164,6 +193,50 @@ func NewNativeBridge(cx *core.Scope) *NativeBridge {
 		b.mu.Unlock()
 		for _, fn := range handlers {
 			fn(active)
+		}
+	})
+	cx.OnHostEvent("usageStats.update", func(data any) {
+		raw, err := json.Marshal(data)
+		if err != nil {
+			return
+		}
+		var snap UsageStatsSnapshot
+		if json.Unmarshal(raw, &snap) == nil {
+			b.mu.Lock()
+			handlers := append([]func(UsageStatsSnapshot){}, b.usageUpdateHandlers...)
+			b.mu.Unlock()
+			for _, fn := range handlers {
+				fn(snap)
+			}
+		}
+	})
+	cx.OnHostEvent("usageStats.threshold", func(data any) {
+		raw, err := json.Marshal(data)
+		if err != nil {
+			return
+		}
+		var ev UsageStatsThresholdEvent
+		if json.Unmarshal(raw, &ev) == nil {
+			b.mu.Lock()
+			handlers := append([]func(UsageStatsThresholdEvent){}, b.usageThreshHandlers...)
+			b.mu.Unlock()
+			for _, fn := range handlers {
+				fn(ev)
+			}
+		}
+	})
+	cx.OnHostEvent("screen.sessionEnded", func(data any) {
+		reason := ""
+		if m, ok := data.(map[string]any); ok {
+			if s, ok := m["reason"].(string); ok {
+				reason = s
+			}
+		}
+		b.mu.Lock()
+		handlers := append([]func(string){}, b.screenEndHandlers...)
+		b.mu.Unlock()
+		for _, fn := range handlers {
+			fn(reason)
 		}
 	})
 
@@ -299,6 +372,27 @@ func (b *NativeBridge) OnDeepLink(fn func(string)) {
 func (b *NativeBridge) OnPipModeChanged(fn func(bool)) {
 	b.mu.Lock()
 	b.pipHandlers = append(b.pipHandlers, fn)
+	b.mu.Unlock()
+}
+
+// OnUsageStatsUpdate subscribes to L0 UsageStatsWatcher state snapshots.
+func (b *NativeBridge) OnUsageStatsUpdate(fn func(UsageStatsSnapshot)) {
+	b.mu.Lock()
+	b.usageUpdateHandlers = append(b.usageUpdateHandlers, fn)
+	b.mu.Unlock()
+}
+
+// OnUsageStatsThreshold subscribes to L0 UsageStatsWatcher continuous-watch threshold hits.
+func (b *NativeBridge) OnUsageStatsThreshold(fn func(UsageStatsThresholdEvent)) {
+	b.mu.Lock()
+	b.usageThreshHandlers = append(b.usageThreshHandlers, fn)
+	b.mu.Unlock()
+}
+
+// OnScreenSessionEnded subscribes to L1 ScreenProjectionService termination notices.
+func (b *NativeBridge) OnScreenSessionEnded(fn func(string)) {
+	b.mu.Lock()
+	b.screenEndHandlers = append(b.screenEndHandlers, fn)
 	b.mu.Unlock()
 }
 
@@ -514,8 +608,14 @@ func (b *NativeBridge) OpenBackgroundPopupSettings() {
 	b.callHostVoid("audioBg.openPopupSettings", nil)
 }
 
-// CallHostJSON invokes a named embedded-host handler and decodes the reply into dst.
+// CallHostJSON invokes a named embedded-host handler and returns the JSON-encoded reply.
 func (b *NativeBridge) CallHostJSON(method string, payload any, done func(raw []byte, err error)) {
+	b.CallHostJSONTimeout(method, payload, 0, done)
+}
+
+// CallHostJSONTimeout invokes a named embedded-host handler with an explicit timeout
+// (when timeout <= 0, uses NSGo's default HostCallTimeout).
+func (b *NativeBridge) CallHostJSONTimeout(method string, payload any, timeout time.Duration, done func(raw []byte, err error)) {
 	if b.cx == nil || b.cx.Disposed() {
 		if done != nil {
 			done(nil, nil)
@@ -523,7 +623,7 @@ func (b *NativeBridge) CallHostJSON(method string, payload any, done func(raw []
 		return
 	}
 	b.cx.Post(func() {
-		b.cx.CallHost(method, payload, func(res any, err error) {
+		handleReply := func(res any, err error) {
 			if err != nil {
 				if done != nil {
 					done(nil, err)
@@ -534,7 +634,12 @@ func (b *NativeBridge) CallHostJSON(method string, payload any, done func(raw []
 			if done != nil {
 				done(raw, mErr)
 			}
-		})
+		}
+		if timeout > 0 {
+			b.cx.CallHostTimeout(method, payload, timeout, handleReply)
+		} else {
+			b.cx.CallHost(method, payload, handleReply)
+		}
 	})
 }
 

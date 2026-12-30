@@ -4,35 +4,43 @@ import "fmt"
 
 // ScreenCaptureError codes reported by desktop/mobile screen capture backends.
 const (
-	ScreenCaptureErrDisabled    = "disabled"
-	ScreenCaptureErrUnsupported = "unsupported"
-	ScreenCaptureErrDenied      = "denied"
-	ScreenCaptureErrCancelled   = "cancelled"
-	ScreenCaptureErrTimeout     = "timeout"
-	ScreenCaptureErrNotFound    = "not_found"
-	ScreenCaptureErrInterrupted = "interrupted"
-	ScreenCaptureErrInvalid     = "invalid_args"
-	ScreenCaptureErrInternal    = "internal"
+	ScreenCaptureErrDisabled         = "disabled"
+	ScreenCaptureErrUnsupported      = "unsupported"
+	ScreenCaptureErrDenied           = "denied"
+	ScreenCaptureErrCancelled        = "cancelled"
+	ScreenCaptureErrTimeout          = "timeout"
+	ScreenCaptureErrNotFound         = "not_found"
+	ScreenCaptureErrInterrupted      = "interrupted"
+	ScreenCaptureErrInvalid          = "invalid_args"
+	ScreenCaptureErrBlockedSensitive = "blocked_sensitive"
+	ScreenCaptureErrBlackScreen      = "black_screen"
+	ScreenCaptureErrInternal         = "internal"
 )
 
 // ScreenCaptureRequest configures a one-shot screen capture.
 type ScreenCaptureRequest struct {
-	Display     string `json:"display,omitempty"`
-	MaxWidth    int    `json:"maxWidth,omitempty"`
-	JPEGQuality int    `json:"jpegQuality,omitempty"`
-	UsePicker   bool   `json:"usePicker,omitempty"`
+	Display       string `json:"display,omitempty"`
+	MaxWidth      int    `json:"maxWidth,omitempty"`
+	JPEGQuality   int    `json:"jpegQuality,omitempty"`
+	UsePicker     bool   `json:"usePicker,omitempty"`
+	KeepSession   bool   `json:"keepSession,omitempty"`
+	SessionTTLSec int    `json:"sessionTtlSec,omitempty"`
 }
 
 // ScreenCaptureResult is the JPEG payload returned by one-shot screen capture.
 type ScreenCaptureResult struct {
-	OK          bool   `json:"ok"`
-	ImageBase64 string `json:"imageBase64"`
-	MIME        string `json:"mime"`
-	Width       int    `json:"width"`
-	Height      int    `json:"height"`
-	Bytes       int    `json:"bytes"`
-	CapturedAt  string `json:"capturedAt"`
-	Display     string `json:"display,omitempty"`
+	OK                bool   `json:"ok"`
+	ImageBase64       string `json:"imageBase64"`
+	MIME              string `json:"mime"`
+	Width             int    `json:"width"`
+	Height            int    `json:"height"`
+	Bytes             int    `json:"bytes"`
+	CapturedAt        string `json:"capturedAt"`
+	Display           string `json:"display,omitempty"`
+	ForegroundPackage string `json:"foregroundPackage,omitempty"`
+	ForegroundAppName string `json:"foregroundAppName,omitempty"`
+	SessionActive     bool   `json:"sessionActive,omitempty"`
+	SessionExpiresAt  string `json:"sessionExpiresAt,omitempty"`
 }
 
 // ScreenCaptureStatus matches GET /api/system/screen/status response data.

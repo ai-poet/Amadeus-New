@@ -73,7 +73,7 @@ type Host interface {
 func ValidPermissionName(name string) bool {
 	switch name {
 	case "microphone", "camera", "notifications", "location",
-		"screenRecording", "accessibility", "inputMonitoring", "overlay":
+		"screenRecording", "accessibility", "inputMonitoring", "overlay", "usageStats":
 		return true
 	default:
 		return false
