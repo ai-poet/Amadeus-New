@@ -17,9 +17,44 @@ type petSpriteManifest struct {
 	Backgrounds map[string]map[string]string `json:"backgrounds"`
 	Clips       map[string]petClipSpec       `json:"clips"`
 	Transitions map[string]petClipSpec       `json:"transitions"`
+	Content     petSpriteContent             `json:"content"`
 	Fallback    struct {
 		Expression string `json:"expression"`
 	} `json:"fallback"`
+}
+
+// petSpriteContent mirrors the manifest's content bounding box. The artwork
+// canvas is square (1024x1024) with transparent margins around the character;
+// mobile overlay windows use these ratios to fit the visible character (not
+// the transparent canvas) proportionally and centered inside the window.
+type petSpriteContent struct {
+	WidthRatio   float64 `json:"widthRatio"`
+	HeightRatio  float64 `json:"heightRatio"`
+	CenterXRatio float64 `json:"centerXRatio"`
+	TopYRatio    float64 `json:"topYRatio"`
+	BottomYRatio float64 `json:"bottomYRatio"`
+}
+
+func (c petSpriteContent) normalized() petSpriteContent {
+	if c.WidthRatio <= 0 {
+		c.WidthRatio = 0.577
+	}
+	if c.HeightRatio <= 0 {
+		c.HeightRatio = 0.956
+	}
+	if c.CenterXRatio <= 0 {
+		c.CenterXRatio = 0.501
+	}
+	if c.TopYRatio <= 0 {
+		c.TopYRatio = 0.013
+	}
+	if c.BottomYRatio <= 0 {
+		c.BottomYRatio = 0.969
+	}
+	if c.BottomYRatio <= c.TopYRatio {
+		c.BottomYRatio = c.TopYRatio + 0.956
+	}
+	return c
 }
 
 type petClipEndpoint struct {
@@ -264,6 +299,29 @@ func (l *petSpriteLibrary) BackgroundFor(skin, place, timeOfDay string) core.Ima
 		}
 	}
 	return core.ImageSource{}
+}
+
+// ContentForSkin returns the normalized content bounding box of the skin's
+// sprite canvas, falling back to the default pack and built-in ratios.
+func (l *petSpriteLibrary) ContentForSkin(skin string) petSpriteContent {
+	if l == nil {
+		return petSpriteContent{}.normalized()
+	}
+	skin = strings.ToLower(strings.TrimSpace(skin))
+	if skin != "christmas" {
+		skin = "default"
+	}
+	l.mu.RLock()
+	primary := l.packs[skin]
+	fallback := l.packs["default"]
+	l.mu.RUnlock()
+	if primary != nil {
+		return primary.manifest.Content.normalized()
+	}
+	if fallback != nil {
+		return fallback.manifest.Content.normalized()
+	}
+	return petSpriteContent{}.normalized()
 }
 
 // ResolveFrame maps (skin, emotion/expression, blinking, mouthLevel) to cached

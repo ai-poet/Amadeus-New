@@ -257,6 +257,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		suppressPressUntil time.Time
 		hasPressDown       bool
 		pressDownPage      core.Point
+		lastAvatarTapAt    time.Time
 	)
 
 	panActivation := core.PanActivation{
@@ -311,6 +312,15 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 			}
 		}
 		return false
+	}
+
+	avatarTapAllowed := func() bool {
+		now := c.nowFn()
+		if !lastAvatarTapAt.IsZero() && now.Sub(lastAvatarTapAt) < mobileOverlayTapCooldown {
+			return false
+		}
+		lastAvatarTapAt = now
+		return true
 	}
 
 	// Free drag-to-move with real-time safe-bounds clamping and restrained edge snap
@@ -577,6 +587,20 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		return "有什么想跟红莉栖说的？直接打字、实时通话或截屏给我看看吧。"
 	})
 
+	activeContent := func() petSpriteContent {
+		if c.sprites == nil {
+			return petSpriteContent{}.normalized()
+		}
+		return c.sprites.ContentForSkin(c.activeSkinOnEngine())
+	}
+
+	spriteCanvasSide := func(boxW, boxH core.Points) core.Points {
+		ct := activeContent()
+		sw := float64(boxW) / ct.WidthRatio
+		sh := float64(boxH) / ct.HeightRatio
+		return core.Points(math.Min(sw, sh))
+	}
+
 	spriteLayer := func(getSrc func() core.ImageSource, offsetFn func() core.Transform) core.Node {
 		return core.Image{
 			SourceFunc: getSrc,
@@ -598,73 +622,97 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		}
 	}
 
-	renderSpriteBox := func(side core.Points) core.Node {
+	// renderSpriteBox fits the visible character content (manifest.content
+	// bounding box) into a boxW x boxH viewport: centered horizontally on
+	// content.centerXRatio and bottom-aligned on content.bottomYRatio. The
+	// square artwork canvas extends symmetrically outside the viewport only in
+	// its transparent margins, so the character itself is never clipped.
+	renderSpriteBox := func(boxW, boxH core.Points) core.Node {
 		return core.View{
 			TestID: "mobile-pet-sprite",
 			StyleFunc: func() core.Style {
 				return core.Style{
 					Position: core.Relative,
-					Width:    core.Pt(side),
-					Height:   core.Pt(side),
+					Width:    core.Pt(boxW),
+					Height:   core.Pt(boxH),
+					Overflow: core.Hidden,
 					Transform: core.Transform{
 						TranslateY: anim.breathY.Get(),
 					},
 				}
 			},
 			Children: []core.Node{
-				core.Show{
-					When: func() bool { return !anim.clipActiveSig.Get() },
-					Then: func(*core.Scope) core.Node {
-						return core.View{
-							TestID: "mobile-pet-layered",
-							Style: core.Style{
-								Position: core.Absolute,
-								Top:      core.Pt(0),
-								Left:     core.Pt(0),
-								Width:    core.Pct(100),
-								Height:   core.Pct(100),
-							},
-							Children: []core.Node{
-								spriteLayer(func() core.ImageSource { return activeFrame.Get().Underlay }, nil),
-								spriteLayer(func() core.ImageSource { return activeFrame.Get().Body }, nil),
-								spriteLayer(func() core.ImageSource { return activeFrame.Get().Head }, nil),
-								spriteLayer(
-									func() core.ImageSource { return activeFrame.Get().Mouth },
-									func() core.Transform {
-										fr := activeFrame.Get()
-										if fr.MouthOffsetX == 0 && fr.MouthOffsetY == 0 {
-											return core.Transform{}
-										}
-										s := float32(side)
-										return core.Transform{
-											TranslateX: core.Points(fr.MouthOffsetX * s),
-											TranslateY: core.Points(fr.MouthOffsetY * s),
-										}
-									},
-								),
-							},
+				core.View{
+					TestID: "mobile-pet-sprite-canvas",
+					StyleFunc: func() core.Style {
+						ct := activeContent()
+						side := spriteCanvasSide(boxW, boxH)
+						left := float64(boxW)/2 - float64(side)*ct.CenterXRatio
+						top := float64(boxH) - float64(side)*ct.BottomYRatio
+						return core.Style{
+							Position: core.Absolute,
+							Left:     core.Pt(core.Points(math.Round(left))),
+							Top:      core.Pt(core.Points(math.Round(top))),
+							Width:    core.Pt(side),
+							Height:   core.Pt(side),
 						}
 					},
-				},
-				core.Show{
-					When: anim.clipActiveSig.Get,
-					Then: func(*core.Scope) core.Node {
-						return core.Image{
-							TestID: "mobile-pet-clip",
-							SourceFunc: func() core.ImageSource {
-								_ = anim.clipRevSig.Get()
-								return anim.clipImage
+					Children: []core.Node{
+						core.Show{
+							When: func() bool { return !anim.clipActiveSig.Get() },
+							Then: func(*core.Scope) core.Node {
+								return core.View{
+									TestID: "mobile-pet-layered",
+									Style: core.Style{
+										Position: core.Absolute,
+										Top:      core.Pt(0),
+										Left:     core.Pt(0),
+										Width:    core.Pct(100),
+										Height:   core.Pct(100),
+									},
+									Children: []core.Node{
+										spriteLayer(func() core.ImageSource { return activeFrame.Get().Underlay }, nil),
+										spriteLayer(func() core.ImageSource { return activeFrame.Get().Body }, nil),
+										spriteLayer(func() core.ImageSource { return activeFrame.Get().Head }, nil),
+										spriteLayer(
+											func() core.ImageSource { return activeFrame.Get().Mouth },
+											func() core.Transform {
+												fr := activeFrame.Get()
+												if fr.MouthOffsetX == 0 && fr.MouthOffsetY == 0 {
+													return core.Transform{}
+												}
+												s := float32(spriteCanvasSide(boxW, boxH))
+												return core.Transform{
+													TranslateX: core.Points(fr.MouthOffsetX * s),
+													TranslateY: core.Points(fr.MouthOffsetY * s),
+												}
+											},
+										),
+									},
+								}
 							},
-							ResizeMode: core.Contain,
-							Style: core.Style{
-								Position:      core.Absolute,
-								Top:           core.Pt(0),
-								Left:          core.Pt(0),
-								Width:         core.Pct(100),
-								Height:        core.Pct(100),
-								PointerEvents: core.PointerEventsNone,
+						},
+						core.Show{
+							When: anim.clipActiveSig.Get,
+							Then: func(*core.Scope) core.Node {
+								return core.Image{
+									TestID: "mobile-pet-clip",
+									SourceFunc: func() core.ImageSource {
+										_ = anim.clipRevSig.Get()
+										return anim.clipImage
+									},
+									ResizeMode: core.Contain,
+									Style: core.Style{
+										Position:      core.Absolute,
+										Top:           core.Pt(0),
+										Left:          core.Pt(0),
+										Width:         core.Pct(100),
+										Height:        core.Pct(100),
+										PointerEvents: core.PointerEventsNone,
+									},
+								}
 							},
-						}
+						},
 					},
 				},
 			},
@@ -840,7 +888,16 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 				},
 				Children: []core.Node{
 					bubbleNode,
-					renderSpriteBox(108),
+					core.View{
+						Style: core.Style{
+							Position: core.Absolute,
+							Left:     core.Pt((mobileOverlayFramelessW - 106) / 2),
+							Top:      core.Pt(mobileOverlayFramelessH - 4 - 26 - 2 - 130),
+							Width:    core.Pt(106),
+							Height:   core.Pt(130),
+						},
+						Children: []core.Node{renderSpriteBox(106, 130)},
+					},
 					// Bottom micro-capsule (dark-gold pill:「看看」L1 look-once,「对话」,「⋯」menu).
 					core.View{
 						TestID: "mobile-pet-capsule",
@@ -1030,7 +1087,16 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 								},
 							},
 							bubbleNode,
-							renderSpriteBox(scrW - 4),
+							core.View{
+								Style: core.Style{
+									Position: core.Absolute,
+									Left:     core.Pt(2),
+									Bottom:   core.Pt(4),
+									Width:    core.Pt(scrW - 4),
+									Height:   core.Pt(scrH - 32),
+								},
+								Children: []core.Node{renderSpriteBox(scrW-4, scrH-32)},
+							},
 						},
 					},
 					core.Image{
@@ -1235,6 +1301,9 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 													if consumePressSuppressed(ev) {
 														return
 													}
+													if !avatarTapAllowed() {
+														return
+													}
 													c.triggerTapReactionOnEngine()
 												},
 												Style: core.Style{
@@ -1250,7 +1319,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 													JustifyContent: core.JustifyCenter,
 												},
 												Children: []core.Node{
-													renderSpriteBox(32),
+													renderSpriteBox(32, 32),
 												},
 											},
 											core.View{
@@ -1693,6 +1762,9 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		OnPressDown:   onPressDownGuard,
 		OnPress: func(ev core.PressEvent) {
 			if consumePressSuppressed(ev) {
+				return
+			}
+			if !avatarTapAllowed() {
 				return
 			}
 			if c.panelOpenSig.GetUntracked() {

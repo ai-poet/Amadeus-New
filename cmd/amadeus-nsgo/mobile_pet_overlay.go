@@ -43,14 +43,17 @@ const (
 	mobileOverlayTopMargin         = core.Points(48)
 	mobileOverlayBottomMargin      = core.Points(64)
 	mobileOverlayEdgeSnapThreshold = core.Points(32)
-	mobileOverlayDragSlop          = core.Points(8)
+	mobileOverlayDragSlop          = core.Points(14)
 	mobileOverlayDragCooldown      = 200 * time.Millisecond
 
 	// ~15fps tick keeps 12fps pre-rendered WebP clips, breathing, blinking, and lip-sync fluid
 	// while remaining battery-friendly on mobile.
 	mobileOverlayAnimTick     = 66 * time.Millisecond
 	mobileOverlayBubbleExpiry = 5 * time.Second
-	mobileOverlaySendTimeout  = 15 * time.Second
+	// Avatar touch de-bounce: after a tap action, ignore further avatar taps
+	// for a short cooldown so an accidental double touch does not fire twice.
+	mobileOverlayTapCooldown = 450 * time.Millisecond
+	mobileOverlaySendTimeout = 15 * time.Second
 )
 
 var mobileOverlayTapQuips = []string{
