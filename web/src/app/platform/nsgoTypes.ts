@@ -405,7 +405,7 @@ export interface SystemCapabilitiesSnapshot {
       allWorkspaces: boolean;
       clickThroughLocked: boolean;
       mode?: 'desktop' | 'overlay' | string;
-      style?: 'frameless' | 'phone' | string;
+      style?: 'phone' | string;
       muted?: boolean;
       permission?: string;
       reason?: string;

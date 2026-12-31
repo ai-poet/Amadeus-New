@@ -135,18 +135,17 @@ describe('手机端功能与权限入口前置（StageView / ProfileView / Setti
   const settingsSfc = readFileSync(new URL('../account/SettingsView.vue', import.meta.url), 'utf8');
   const systemSfc = readFileSync(new URL('../tools/SystemView.vue', import.meta.url), 'utf8');
 
-  it('StageView 在移动端和桌面均展示权限入口，且不因 watch 注册时读取未初始化状态而丢失首屏', () => {
+  it('StageView 首页不再常驻权限按钮（入口收进设置），且不因 watch 注册时读取未初始化状态而丢失首屏', () => {
     const dockBlock =
       stageSfc.match(/data-testid="stage-focus-dock"[\s\S]*?<div class="stage__dock-right">/)?.[0] ?? '';
     expect(dockBlock).not.toContain('v-if="caps.isMobile"');
     const watchStart = stageSfc.indexOf('() => screenLookPhase.value,');
     expect(watchStart).toBeGreaterThan(stageSfc.indexOf('const screenLookPhase = ref'));
     expect(watchStart).toBeGreaterThan(stageSfc.indexOf('const screenWatchState = ref'));
-    expect(dockBlock).toContain('data-testid="stage-mobile-features-btn"');
-    expect(dockBlock).toContain("router.push({ name: 'permissions' })");
-    expect(dockBlock).toContain("caps.isMobile ? '手机功能与权限' : '功能与权限'");
-    expect(dockBlock).toContain(':title="permissionEntryTitle"');
-    expect(dockBlock).toContain(':aria-label="permissionEntryTitle"');
+    // 用户要求：手机权限控制按钮不要放在首页，统一放到设置/我的里。
+    expect(stageSfc).not.toContain('data-testid="stage-mobile-features-btn"');
+    expect(stageSfc).not.toContain('手机功能与权限');
+    expect(dockBlock).not.toContain("router.push({ name: 'permissions' })");
 
     const desktopCaps = resolvePlatformCapabilities({ platform: 'macos', inNsgo: true });
     const webCaps = resolvePlatformCapabilities({ platform: '', inNsgo: false });

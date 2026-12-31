@@ -44,9 +44,9 @@ const SCENE_SWITCH_ENTRY: WindowTransitionEntry = {
   src: 'transition/scene_switch.webm',
   width: 3840,
   height: 2160,
-  fps: 16,
+  fps: 8,
   durationMs: 1000,
-  frames: 16,
+  frames: 8,
   alpha: true,
   swapAtMs: 550,
 };
@@ -56,9 +56,9 @@ const FOCUS_ENTER_ENTRY: WindowTransitionEntry = {
   src: 'transition/focus_enter.webm',
   width: 3840,
   height: 2160,
-  fps: 16,
-  durationMs: 813,
-  frames: 13,
+  fps: 8,
+  durationMs: 750,
+  frames: 6,
   alpha: true,
 };
 
@@ -113,9 +113,9 @@ describe('manifest windowTransitions 归一与 build-sprites 校验', () => {
         src: 'transition/day_night.webm',
         width: 3840,
         height: 2160,
-        fps: 16,
-        durationMs: 938,
-        frames: 15,
+        fps: 8,
+        durationMs: 875,
+        frames: 7,
         alpha: true,
         swapAtMs: 450,
       },
@@ -124,9 +124,9 @@ describe('manifest windowTransitions 归一与 build-sprites 校验', () => {
         src: 'transition/skin_switch.webm',
         width: 3840,
         height: 2160,
-        fps: 16,
-        durationMs: 813,
-        frames: 13,
+        fps: 8,
+        durationMs: 750,
+        frames: 6,
         alpha: true,
         swapAtMs: 400,
       },
@@ -135,9 +135,9 @@ describe('manifest windowTransitions 归一与 build-sprites 校验', () => {
         src: 'transition/focus_exit.webm',
         width: 3840,
         height: 2160,
-        fps: 16,
-        durationMs: 813,
-        frames: 13,
+        fps: 8,
+        durationMs: 750,
+        frames: 6,
         alpha: true,
       },
     });
@@ -164,9 +164,9 @@ describe('manifest windowTransitions 归一与 build-sprites 校验', () => {
         src: ' transition/scene_switch.webm ',
         width: 3840,
         height: 2160,
-        fps: 16,
+        fps: 8,
         durationMs: 1000,
-        frames: 16,
+        frames: 8,
         alpha: true,
         swapAtMs: 550,
       },
@@ -317,14 +317,14 @@ describe('useWindowTransition 全局转场状态机（纯状态 + fake timers，
 
     const onSwap = vi.fn();
     const promise = playWindowTransition('focus_enter', { onSwap });
-    const defaultSwap = Math.round(813 * 0.55); // 447ms
+    const defaultSwap = Math.round(FOCUS_ENTER_ENTRY.durationMs * 0.55);
 
     vi.advanceTimersByTime(defaultSwap - 1);
     expect(onSwap).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(onSwap).toHaveBeenCalledTimes(1);
 
-    vi.advanceTimersByTime(813 - defaultSwap);
+    vi.advanceTimersByTime(FOCUS_ENTER_ENTRY.durationMs - defaultSwap);
     expect(await promise).toBe('completed');
     expect(windowTransitionState.activeId).toBeNull();
   });

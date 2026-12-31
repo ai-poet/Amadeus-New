@@ -6,6 +6,8 @@ import {
   isInteractiveTapTarget,
   resolveStageTapHotzone,
   STAGE_LONER_HOLD_MS,
+  STAGE_MOBILE_TAP_COUNT,
+  STAGE_MOBILE_TAP_WINDOW_MS,
   STAGE_TAP_COOLDOWN_MS,
   STAGE_TAP_MAX_DISTANCE_PX,
   STAGE_TAP_MAX_DURATION_MS,
@@ -154,6 +156,71 @@ describe('全端立绘轻点热区与场景快切（stageTapTouch）', () => {
     ctrl.dispose();
   });
 
+  it('移动端需要短时间连续轻点两次才触发反应，拖动不计入，超时重置；桌面保持单击', () => {
+    const hits: StageTapEvent[] = [];
+    const ctrl = createStageTapTouchController({
+      getRect: () => MOBILE_RECT,
+      isTapEnabled: () => true,
+      onHotzoneHit: (hit) => hits.push(hit),
+      onLongPress: () => {},
+      requireMultiTap: () => true,
+      now: () => Date.now(),
+    });
+    const tapAt = (id: number, x: number, y: number, advance = 60) => {
+      ctrl.onPointerDown({ pointerId: id, button: 0, clientX: x, clientY: y, pointerType: 'touch' });
+      vi.advanceTimersByTime(advance);
+      return ctrl.onPointerUp({ pointerId: id, clientX: x, clientY: y, pointerType: 'touch' });
+    };
+
+    // 1. 单击不触发
+    expect(tapAt(1, 195, 160)).toBeNull();
+    expect(hits).toHaveLength(0);
+
+    // 2. 窗口内第二次轻点触发一次
+    vi.advanceTimersByTime(100);
+    expect(tapAt(2, 195, 160)?.gesture).toBe('pet');
+    expect(hits).toHaveLength(1);
+
+    // 3. 触发后计数清空，下一次单击又不触发
+    vi.advanceTimersByTime(100);
+    expect(tapAt(3, 195, 420)).toBeNull();
+    expect(hits).toHaveLength(1);
+
+    // 4. 超过窗口的两下不触发
+    vi.advanceTimersByTime(STAGE_MOBILE_TAP_WINDOW_MS + 50);
+    expect(tapAt(4, 195, 420)).toBeNull();
+    vi.advanceTimersByTime(STAGE_MOBILE_TAP_WINDOW_MS + 50);
+    expect(tapAt(5, 195, 420)).toBeNull();
+    expect(hits).toHaveLength(1);
+
+    // 5. 拖动会清空已累计的点击数
+    vi.advanceTimersByTime(STAGE_MOBILE_TAP_WINDOW_MS + 50);
+    expect(tapAt(6, 195, 420)).toBeNull();
+    ctrl.onPointerDown({ pointerId: 7, button: 0, clientX: 195, clientY: 420, pointerType: 'touch' });
+    ctrl.onPointerMove({ pointerId: 7, clientX: 195, clientY: 420 + STAGE_TAP_MAX_DISTANCE_PX + 4 });
+    ctrl.onPointerUp({ pointerId: 7, clientX: 195, clientY: 420 + STAGE_TAP_MAX_DISTANCE_PX + 4, pointerType: 'touch' });
+    vi.advanceTimersByTime(60);
+    expect(tapAt(8, 195, 420)).toBeNull();
+    expect(hits).toHaveLength(1);
+
+    // 6. 桌面（不要求多点）保持单击触发
+    const desktopHits: StageTapEvent[] = [];
+    const desktop = createStageTapTouchController({
+      getRect: () => DESKTOP_RECT,
+      isTapEnabled: () => true,
+      onHotzoneHit: (hit) => desktopHits.push(hit),
+      onLongPress: () => {},
+      now: () => Date.now(),
+    });
+    desktop.onPointerDown({ pointerId: 1, button: 0, clientX: 640, clientY: 140, pointerType: 'mouse' });
+    vi.advanceTimersByTime(50);
+    expect(desktop.onPointerUp({ pointerId: 1, clientX: 640, clientY: 140, pointerType: 'mouse' })?.gesture).toBe('pet');
+    expect(desktopHits).toHaveLength(1);
+    expect(STAGE_MOBILE_TAP_COUNT).toBeGreaterThanOrEqual(2);
+    ctrl.dispose();
+    desktop.dispose();
+  });
+
   it('场景快切逻辑：书桌 ↔ 休息角互切，且 StageView 与 StageSettingsView 正确接线', () => {
     expect(getNextScenePlace('desk')).toBe('lounge');
     expect(getNextScenePlace('lounge')).toBe('desk');
@@ -163,6 +230,7 @@ describe('全端立绘轻点热区与场景快切（stageTapTouch）', () => {
     const stageSfc = readFileSync(new URL('./StageView.vue', import.meta.url), 'utf8');
     const settingsSfc = readFileSync(new URL('../tools/StageSettingsView.vue', import.meta.url), 'utf8');
     expect(stageSfc).toContain('createStageTapTouchController');
+    expect(stageSfc).toContain('requireMultiTap');
     expect(stageSfc).toContain('data-testid="stage-scene-toggle"');
     expect(stageSfc).toContain('stageBus.setScene(nextPlace, scene.value.time)');
     expect(stageSfc).toContain('tapFeedback');

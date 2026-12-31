@@ -19,14 +19,8 @@ import (
 const (
 	mobileOverlayPrefsStorageKey = "mobile.pet.overlay.prefs.v1"
 
-	// Two overlay styles:
-	// - "frameless" (default): borderless translucent portrait + compact bottom micro-capsule (~112dp wide)
-	// - "phone": classic Steins;Gate mini red phone bezel (112x194dp)
-	mobileOverlayStyleFrameless = "frameless"
-	mobileOverlayStylePhone     = "phone"
-
-	mobileOverlayFramelessW = core.Points(114)
-	mobileOverlayFramelessH = core.Points(172)
+	// The red phone frame is the only floating overlay style.
+	mobileOverlayStylePhone = "phone"
 
 	mobileOverlayPhoneW = core.Points(112)
 	mobileOverlayPhoneH = core.Points(194)
@@ -34,10 +28,11 @@ const (
 	mobileOverlayMenuW = core.Points(156)
 	mobileOverlayMenuH = core.Points(252)
 
-	// Expanded interactive panel dimensions (~240x380pt) placed near top/side
-	// so Android's soft keyboard does not cover the input row.
-	mobileOverlayPanelW = core.Points(240)
-	mobileOverlayPanelH = core.Points(380)
+	// Expanded interactive panel dimensions: portrait above, home-style chat
+	// thread plus input below, placed near the top/side so Android's soft
+	// keyboard does not cover the input row.
+	mobileOverlayPanelW = core.Points(272)
+	mobileOverlayPanelH = core.Points(452)
 
 	mobileOverlayEdgeMargin        = core.Points(8)
 	mobileOverlayTopMargin         = core.Points(48)
@@ -50,10 +45,16 @@ const (
 	// while remaining battery-friendly on mobile.
 	mobileOverlayAnimTick     = 66 * time.Millisecond
 	mobileOverlayBubbleExpiry = 5 * time.Second
-	// Avatar touch de-bounce: after a tap action, ignore further avatar taps
-	// for a short cooldown so an accidental double touch does not fire twice.
+	// Avatar reaction de-bounce: after a tap reaction fires, ignore further
+	// taps for a short cooldown so an accidental extra touch does not fire again.
 	mobileOverlayTapCooldown = 450 * time.Millisecond
 	mobileOverlaySendTimeout = 15 * time.Second
+
+	// On mobile a single tap on the portrait must not trigger a reaction bubble
+	// (too easy to fire while scrolling or reaching for the phone). Require a
+	// short multi-tap burst instead; desktop keeps the single-click semantics.
+	mobileTapMultiClickCount  = 2
+	mobileTapMultiClickWindow = 600 * time.Millisecond
 )
 
 var mobileOverlayTapQuips = []string{
@@ -77,27 +78,22 @@ type mobileOverlayPrefs struct {
 func defaultMobileOverlayPrefs() mobileOverlayPrefs {
 	return mobileOverlayPrefs{
 		Enabled: false,
-		Style:   mobileOverlayStyleFrameless,
+		Style:   mobileOverlayStylePhone,
 		Muted:   false,
 		Passive: false,
 		Skin:    "default",
 	}
 }
 
+// normalizeMobileOverlayStyle migrates every stored style (including the
+// retired "frameless" and any empty/unknown value) to the red phone frame,
+// which is now the only floating overlay style.
 func normalizeMobileOverlayStyle(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case mobileOverlayStylePhone:
-		return mobileOverlayStylePhone
-	default:
-		return mobileOverlayStyleFrameless
-	}
+	return mobileOverlayStylePhone
 }
 
 func mobileOverlayBaseSize(style string) (core.Points, core.Points) {
-	if normalizeMobileOverlayStyle(style) == mobileOverlayStylePhone {
-		return mobileOverlayPhoneW, mobileOverlayPhoneH
-	}
-	return mobileOverlayFramelessW, mobileOverlayFramelessH
+	return mobileOverlayPhoneW, mobileOverlayPhoneH
 }
 
 func clampMobileOverlayX(x, width, screenWidth, margin core.Points) core.Points {
@@ -289,6 +285,7 @@ type mobilePetOverlayController struct {
 	subtitleAtSend     string
 	subtitleTimeAtSend time.Time
 	sendTimerStop      func() bool
+	reopenRetryStop    func() bool
 
 	// isAndroidOS is captured once on the engine goroutine at construction so
 	// Status()/IsVisible() never read cx.Env() off-engine (C4).
@@ -304,6 +301,8 @@ type mobilePetOverlayController struct {
 	permKnown        bool
 	lastEndReason    string
 	lastTapIdx       int
+	tapBurstCount    int
+	tapBurstAt       time.Time
 	unsubHub         func()
 }
 
@@ -422,6 +421,10 @@ func newMobilePetOverlayController(opts mobileOverlayControllerOptions) *mobileP
 
 	cx.Cleanup(func() {
 		c.clearSendWaitOnEngine()
+		if c.reopenRetryStop != nil {
+			c.reopenRetryStop()
+			c.reopenRetryStop = nil
+		}
 		c.mu.Lock()
 		w := c.win
 		c.win = nil
@@ -881,21 +884,63 @@ func (c *mobilePetOverlayController) reopenOverlayOnEngine() bool {
 	if c.openOverlayOnEngine() {
 		return true
 	}
-	// If reopening as focusable failed (e.g. platform rejected), try falling back
-	// to the collapsed non-focusable overlay before notifying inactive.
-	if c.panelOpenSig.GetUntracked() {
-		c.panelOpenSig.Set(false)
-		c.mu.Lock()
-		c.panelOpenMirror = false
-		c.mu.Unlock()
-		if c.openOverlayOnEngine() {
-			return false
+	// Android may still be tearing down the previous overlay window when the
+	// replacement is requested; OpenOverlay then returns nil for a moment.
+	// Retry on the next ticks instead of dropping the panel / interaction, and
+	// only fall back to the collapsed overlay if every retry fails.
+	c.scheduleOverlayReopenRetryOnEngine(6)
+	return c.panelOpenSig.GetUntracked()
+}
+
+// scheduleOverlayReopenRetryOnEngine retries opening the overlay after a
+// reopen race (the platform still retiring the previous window). It keeps the
+// requested panel/menu state while retrying, and falls back to the collapsed
+// red phone overlay when all retries are exhausted.
+func (c *mobilePetOverlayController) scheduleOverlayReopenRetryOnEngine(attempts int) {
+	if attempts <= 0 || c.cx == nil || c.cx.Disposed() {
+		return
+	}
+	if c.reopenRetryStop != nil {
+		c.reopenRetryStop()
+		c.reopenRetryStop = nil
+	}
+	c.cx.Run(func() {
+		if c.cx.Disposed() {
+			return
 		}
-	}
-	if c.onActiveChange != nil {
-		c.onActiveChange(false)
-	}
-	return false
+		c.reopenRetryStop = c.cx.AfterFunc(70*time.Millisecond, func() {
+			if c.cx.Disposed() {
+				return
+			}
+			c.mu.RLock()
+			live := c.win != nil && !c.win.Closed()
+			c.mu.RUnlock()
+			if live {
+				return
+			}
+			if c.openOverlayOnEngine() {
+				return
+			}
+			if attempts > 1 {
+				c.scheduleOverlayReopenRetryOnEngine(attempts - 1)
+				return
+			}
+			// Last resort: collapse interactive state and show the plain phone.
+			if c.panelOpenSig.GetUntracked() || c.menuOpenSig.GetUntracked() {
+				c.panelOpenSig.Set(false)
+				c.menuOpenSig.Set(false)
+				c.mu.Lock()
+				c.panelOpenMirror = false
+				c.mu.Unlock()
+				if c.openOverlayOnEngine() {
+					return
+				}
+			}
+			if c.onActiveChange != nil {
+				c.onActiveChange(false)
+			}
+		})
+	})
 }
 
 // captureHideWaitTimeout bounds how long TemporarilyHideForCapture waits for the
@@ -1292,17 +1337,14 @@ func (c *mobilePetOverlayController) activeSkinOnEngine() string {
 }
 
 func (c *mobilePetOverlayController) SetStyleOnEngine(style string) {
+	// The red phone frame is the only supported floating overlay style; any
+	// requested style (including legacy "frameless") migrates to "phone".
 	norm := normalizeMobileOverlayStyle(style)
 	c.mu.Lock()
-	changed := c.prefs.Style != norm
 	c.prefs.Style = norm
 	c.savePrefsLocked()
-	win := c.win
 	c.mu.Unlock()
 	c.styleSig.Set(norm)
-	if changed && win != nil && !win.Closed() && !c.panelOpenSig.GetUntracked() {
-		c.applyOverlaySizeOnEngine(win, c.menuOpenSig.GetUntracked())
-	}
 }
 
 func (c *mobilePetOverlayController) SetMutedOnEngine(muted bool) {
@@ -1706,7 +1748,35 @@ func (c *mobilePetOverlayController) triggerStopProjectionOnEngine() {
 	}
 }
 
+// triggerTapReactionOnEngine is the entry point for portrait taps. On mobile
+// (Android overlay) a single tap only counts toward a short multi-tap burst and
+// triggers nothing until the burst threshold is reached; desktop keeps the
+// original single-tap reaction.
 func (c *mobilePetOverlayController) triggerTapReactionOnEngine() {
+	if c.isAndroidOS {
+		now := c.nowFn()
+		if c.tapBurstCount == 0 || c.tapBurstAt.IsZero() || now.Sub(c.tapBurstAt) > mobileTapMultiClickWindow {
+			c.tapBurstCount = 0
+			c.tapBurstAt = now
+		}
+		c.tapBurstCount++
+		if c.tapBurstCount < mobileTapMultiClickCount {
+			return
+		}
+		c.tapBurstCount = 0
+		c.tapBurstAt = time.Time{}
+	}
+	c.fireTapReactionOnEngine()
+}
+
+// resetTapBurstOnEngine clears an in-progress multi-tap burst, e.g. after a
+// drag or long press so that stray pointer events cannot accumulate taps.
+func (c *mobilePetOverlayController) resetTapBurstOnEngine() {
+	c.tapBurstCount = 0
+	c.tapBurstAt = time.Time{}
+}
+
+func (c *mobilePetOverlayController) fireTapReactionOnEngine() {
 	if c.mutedSig.GetUntracked() {
 		return
 	}

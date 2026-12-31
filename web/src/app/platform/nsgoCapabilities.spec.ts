@@ -28,7 +28,7 @@ function installMockNsgo(opts: {
       host: 'nsgo',
       platform: opts.platform,
       token: 'tok-test',
-      info: { platform: opts.platform, os: opts.platform, version: '2.0.0-alpha-4', build: '203' },
+      info: { platform: opts.platform, os: opts.platform, version: '2.0.0-alpha-5', build: '204' },
       capabilities: {
         notify: true,
         clipboard: true,
@@ -58,7 +58,7 @@ describe('NSGo hybrid capabilities adapters', () => {
     expect(isMobileHost()).toBe(false);
     expect(isIOS()).toBe(false);
     expect(isAndroid()).toBe(false);
-    await expect(appProfile()).resolves.toEqual({ version: '2.0.0-alpha-4', build: '203' });
+    await expect(appProfile()).resolves.toEqual({ version: '2.0.0-alpha-5', build: '204' });
 
     resetNativeCache();
     installMockNsgo({ platform: 'ios', handler: () => ({}) });

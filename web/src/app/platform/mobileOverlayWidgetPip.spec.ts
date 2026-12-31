@@ -58,7 +58,7 @@ describe('移动端悬浮窗 + 桌面小组件 + 通话 PiP 桥接与界面', ()
               clickThroughLocked: Boolean(args?.passive),
               passive: Boolean(args?.passive),
               mode: 'overlay',
-              style: (args?.style as string) || 'frameless',
+              style: (args?.style as string) || 'phone',
               muted: Boolean(args?.muted),
               permission: 'granted',
               skin: (args?.skin as string) || 'default',
@@ -168,13 +168,15 @@ describe('移动端悬浮窗 + 桌面小组件 + 通话 PiP 桥接与界面', ()
     setPrefs({ callPip: true });
   });
 
-  it('SystemView 手机端提供悬浮窗形象卡（默认无框/红手机切换/权限引导/穿透/静音）、桌面小组件卡与 PiP 开关', () => {
+  it('SystemView 手机端提供悬浮窗形象卡（唯一红手机框/权限引导/穿透/静音）、桌面小组件卡与 PiP 开关', () => {
     const sfc = read('../views/tools/SystemView.vue');
     expect(sfc).toContain('data-testid="mobile-overlay-card"');
     expect(sfc).toContain('data-testid="mobile-overlay-perm-guide"');
     expect(sfc).toContain('data-testid="mobile-overlay-perm-btn"');
-    expect(sfc).toContain('无框立绘');
+    expect(sfc).not.toContain('无框立绘');
+    expect(sfc).not.toContain('MOBILE_OVERLAY_STYLE_PRESETS');
     expect(sfc).toContain('红手机框');
+    expect(sfc).toContain('data-testid="mobile-overlay-style-phone"');
     expect(sfc).toContain('触摸穿透（Passive）');
     expect(sfc).toContain('data-testid="mobile-widget-card"');
     expect(sfc).toContain('data-testid="mobile-widget-pin-btn"');

@@ -500,11 +500,6 @@ async function stopActiveMobileProjection() {
   }
 }
 
-const MOBILE_OVERLAY_STYLE_PRESETS = [
-  { label: '无框立绘', value: 'frameless' },
-  { label: '红手机框', value: 'phone' },
-] as const;
-
 const mobileOverlayPermGranted = computed(() => {
   const st = overlayPerm.value?.status || petStatus.value?.permission;
   return st === 'granted';
@@ -532,7 +527,7 @@ async function openMobileOverlayPermission() {
 
 async function updateMobileOverlay(patch: {
   action?: 'show' | 'hide' | 'toggle' | 'update';
-  style?: 'frameless' | 'phone';
+  style?: 'phone';
   muted?: boolean;
   passive?: boolean;
   skin?: string;
@@ -1657,19 +1652,9 @@ onUnmounted(() => {
                 @update:model-value="(v) => updateMobileOverlay({ action: v ? 'show' : 'hide' })"
               />
             </AmListRow>
-            <AmListRow bare stack title="悬浮窗样式" desc="默认无框半身立绘 + 微胶囊（不占屏），可选经典红手机迷你框">
+            <AmListRow bare stack title="悬浮窗样式" desc="经典红手机框（唯一悬浮窗样式，可拖动贴边、点开对话与通话）">
               <div class="pet-seg" role="group" aria-label="悬浮窗样式">
-                <button
-                  v-for="preset in MOBILE_OVERLAY_STYLE_PRESETS"
-                  :key="preset.value"
-                  type="button"
-                  class="pet-seg__btn"
-                  :class="{ 'pet-seg__btn--active': (petStatus?.style || 'frameless') === preset.value }"
-                  :disabled="petSaving"
-                  @click="updateMobileOverlay({ style: preset.value })"
-                >
-                  {{ preset.label }}
-                </button>
+                <span class="pet-seg__btn pet-seg__btn--active" data-testid="mobile-overlay-style-phone">红手机框</span>
               </div>
             </AmListRow>
             <AmListRow bare stack title="悬浮窗服装" desc="与主舞台换装同步">

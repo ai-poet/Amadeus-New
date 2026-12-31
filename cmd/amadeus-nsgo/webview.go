@@ -2,8 +2,10 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"runtime"
+	"strconv"
 	"sync"
 	"time"
 
@@ -114,6 +116,23 @@ func newRoot(url, initJS string, opts ...webviewOpt) func(*core.Scope) core.Node
 			platform = cx.Env().OS()
 		}
 		mobile := platform == core.OSAndroid || platform == core.OSIOS
+		if platform == core.OSAndroid {
+			safeTop := cx.Env().SafeArea().Top
+			if safeTop < 0 {
+				safeTop = 0
+			}
+			// WebView's injected JS runs before the page's own scripts; set the
+			// CSS variable early and again once the document element exists.
+			safeJS := fmt.Sprintf(
+				`(function(){try{var v=%q;var set=function(){var e=document.documentElement;if(e&&e.style){e.style.setProperty("--am-safe-top",v);}};set();document.addEventListener("DOMContentLoaded",set);}catch(_){}})();`,
+				strconv.FormatFloat(float64(safeTop), 'f', -1, 32)+"px",
+			)
+			if initJS != "" {
+				initJS = initJS + "\n" + safeJS
+			} else {
+				initJS = safeJS
+			}
+		}
 		wv := core.WebView{
 			TestID:                          "amadeus-webview",
 			Source:                          core.WebSrc(url),
@@ -157,14 +176,18 @@ func newRoot(url, initJS string, opts ...webviewOpt) func(*core.Scope) core.Node
 			root.Style.PaddingEnv.Bottom = core.EnvKeyboard
 		}
 		if platform == core.OSAndroid {
-			// Android WebViews don't all expose CSS safe-area insets. The IME
-			// already covers the navigation bar: reserve max(safe, IME), not
-			// their sum. EnvKeyboard still drives NSGo's layout animation.
+			// Android WebViews don't all expose CSS safe-area insets, and the
+			// activity is edge-to-edge. Reserve only the bottom inset here
+			// (max(safe, IME), not their sum) and let the WebView extend under
+			// the transparent status bar so the page background fills it
+			// instead of leaving a black band above the content. The top safe
+			// area is passed to CSS as --am-safe-top and consumed by body
+			// padding in tokens.css. EnvKeyboard still drives NSGo's layout animation.
 			base := root.Style
 			root.StyleFunc = func() core.Style {
 				style := base
-				style.Padding = core.Insets(cx)
-				style.Padding.Bottom = max(0, style.Padding.Bottom-cx.Env().KeyboardHeight())
+				insets := core.Insets(cx)
+				style.Padding = core.Edges{Bottom: max(0, insets.Bottom-cx.Env().KeyboardHeight())}
 				return style
 			}
 		}

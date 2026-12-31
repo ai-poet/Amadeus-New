@@ -652,3 +652,151 @@ func TestAndroidHostContractNegativeMutationsMustFail(t *testing.T) {
 		t.Fatal("N7: inverted forceRedraw/listener order falsely passed C9 contract")
 	}
 }
+
+// locateNsgoModuleSource finds the pinned NSGo module sources (read-only
+// reference) so overlay window flags can be checked statically. Returns "" when
+// the module cache is not available on this machine.
+func locateNsgoModuleSource(t *testing.T, rel string) string {
+	t.Helper()
+	roots := []string{}
+	if gopath := os.Getenv("GOPATH"); gopath != "" {
+		for _, part := range strings.Split(gopath, string(os.PathListSeparator)) {
+			roots = append(roots, filepath.Join(part, "pkg", "mod"))
+		}
+	}
+	if cache := os.Getenv("GOMODCACHE"); cache != "" {
+		roots = append(roots, cache)
+	}
+	roots = append(roots, "/tmp/gopath-rw/pkg/mod", filepath.Join(os.Getenv("HOME"), "go", "pkg", "mod"))
+	for _, root := range roots {
+		p := filepath.Join(root, "github.com", "nsgo-dev", "nsgo@v0.7.0", rel)
+		if raw, err := os.ReadFile(p); err == nil {
+			return string(raw)
+		}
+	}
+	return ""
+}
+
+// The red phone overlay must remain touchable (not passive) and use the NSGo
+// overlay window contract that keeps it touchable while non-focusable and
+// focusable when the interactive panel (with IME input) is open.
+func TestMobileOverlayTouchAndWindowFlagContract(t *testing.T) {
+	overlayGo, err := os.ReadFile("mobile_pet_overlay.go")
+	if err != nil {
+		t.Fatalf("read mobile_pet_overlay.go: %v", err)
+	}
+	overlayUI, err := os.ReadFile("mobile_pet_overlay_ui.go")
+	if err != nil {
+		t.Fatalf("read mobile_pet_overlay_ui.go: %v", err)
+	}
+	src := string(overlayGo)
+	ui := string(overlayUI)
+	for _, want := range []string{
+		"Focusable:  wantFocusable",
+		"Passive:    prefs.Passive",
+		"wantFocusable := wantPanel && !prefs.Passive",
+		"mobileOverlayStylePhone",
+		"scheduleOverlayReopenRetryOnEngine",
+		"mobileTapMultiClickCount",
+		"mobileTapMultiClickWindow",
+	} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("mobile_pet_overlay.go missing overlay interaction contract %q", want)
+		}
+	}
+	// Phone frame is the only overlay style: no frameless rendering or style switch UI.
+	for _, banned := range []string{
+		"mobileOverlayStyleFrameless",
+		"mobile-pet-frameless",
+		"mobile-pet-menu-style",
+		"mobile-pet-panel-style",
+		"切无框立绘",
+		"切红手机框",
+	} {
+		if strings.Contains(src, banned) || strings.Contains(ui, banned) {
+			t.Fatalf("overlay must not keep removed frameless/style-switch entry %q", banned)
+		}
+	}
+	// Always-visible phone controls + home-style panel layout.
+	for _, want := range []string{
+		`"mobile-pet-phone"`,
+		`"mobile-pet-capsule"`,
+		`"mobile-pet-open-chat"`,
+		`"mobile-pet-phone-realtime"`,
+		`"mobile-pet-panel-sprite"`,
+		`"mobile-pet-panel-messages"`,
+		`"mobile-pet-panel-input"`,
+		`"mobile-pet-panel-send"`,
+		`"mobile-pet-panel-realtime"`,
+		`"mobile-pet-panel-look"`,
+	} {
+		if !strings.Contains(ui, want) {
+			t.Fatalf("mobile_pet_overlay_ui.go missing interactive overlay TestID %s", want)
+		}
+	}
+
+	// NSGo's Android overlay window: touchable unless passive, focusable only
+	// when requested (panel/IME), never FLAG_NOT_TOUCHABLE on the default path.
+	overlaysJava := locateNsgoModuleSource(t, "internal/platform/android/java/dev/oneo/nsgo/Overlays.java")
+	if overlaysJava == "" {
+		t.Skip("nsgo module cache not available; static Android overlay flag check skipped")
+	}
+	for _, want := range []string{
+		"FLAG_NOT_TOUCH_MODAL",
+		"if (!focusable) f |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE",
+		"if (passive) f |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE",
+		"boolean focusable = Protocol.flag(flags, 3) && !passive",
+	} {
+		if !strings.Contains(overlaysJava, want) {
+			t.Fatalf("NSGo Overlays.java missing expected touch/focus window contract: %q", want)
+		}
+	}
+	if strings.Contains(overlaysJava, "FLAG_NOT_TOUCHABLE") && !strings.Contains(overlaysJava, "if (passive) f |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE") {
+		t.Fatal("NSGo overlay flags must only apply FLAG_NOT_TOUCHABLE for passive overlays")
+	}
+}
+
+// Edge-to-edge activity + WebView must not leave a black band between the
+// transparent status bar and the page: MainActivity keeps edge-to-edge and
+// transparent bars, newRoot no longer pads the WebView top by the status bar,
+// and the top inset is handed to CSS (--am-safe-top) consumed by tokens.css.
+// Keyboard resize (ADJUST_RESIZE + bottom-only padding) must stay intact.
+func TestAndroidTopBlankAndSafeAreaContract(t *testing.T) {
+	mainKt := readAndroidHostFile(t, "app/src/main/java/dev/amadeus/host/MainActivity.kt")
+	for _, want := range []string{
+		"WindowCompat.setDecorFitsSystemWindows(window, false)",
+		"window.statusBarColor = Color.TRANSPARENT",
+		"window.navigationBarColor = Color.TRANSPARENT",
+		"SOFT_INPUT_ADJUST_RESIZE",
+	} {
+		if !strings.Contains(mainKt, want) {
+			t.Fatalf("MainActivity.kt lost edge-to-edge/keyboard contract: %q", want)
+		}
+	}
+	wv, err := os.ReadFile("webview.go")
+	if err != nil {
+		t.Fatalf("read webview.go: %v", err)
+	}
+	wvSrc := string(wv)
+	for _, want := range []string{
+		"style.Padding = core.Edges{Bottom: max(0, insets.Bottom-cx.Env().KeyboardHeight())}",
+		"--am-safe-top",
+		"cx.Env().SafeArea().Top",
+		"root.Style.PaddingEnv.Bottom = core.EnvKeyboard",
+	} {
+		if !strings.Contains(wvSrc, want) {
+			t.Fatalf("webview.go missing Android safe-area/top-blank contract: %q", want)
+		}
+	}
+	if strings.Contains(wvSrc, "style.Padding = core.Insets(cx)") {
+		t.Fatal("webview.go must not pad the Android WebView with the full system insets (causes top black band)")
+	}
+	cssRaw, err := os.ReadFile(filepath.Join("..", "..", "web", "src", "app", "styles", "tokens.css"))
+	if err != nil {
+		t.Fatalf("read tokens.css: %v", err)
+	}
+	css := string(cssRaw)
+	if !strings.Contains(css, "padding-top: max(env(safe-area-inset-top, 0px), var(--am-safe-top, 0px));") {
+		t.Fatal("tokens.css must consume --am-safe-top for body top padding")
+	}
+}

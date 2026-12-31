@@ -121,7 +121,9 @@ html:where([data-am-app]),
 :where([data-am-app]) body {
   /* WebView 覆盖整屏（StatusBar.overlaysWebView），安全区在这里全局让位。
      输入区和列表底部依赖这里的 padding 避开手势条；固定浮层自行处理安全区。 */
-  padding-top: env(safe-area-inset-top);
+  /* Android NSGo 宿主把状态栏安全区通过 --am-safe-top 注入（WebView 铺到状态栏下方，
+     避免顶部出现黑色空白）；iOS/桌面仍走 env(safe-area-inset-*)。 */
+  padding-top: max(env(safe-area-inset-top, 0px), var(--am-safe-top, 0px));
   padding-bottom: env(safe-area-inset-bottom);
 }
 

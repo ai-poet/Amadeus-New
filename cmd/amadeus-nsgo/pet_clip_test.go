@@ -294,15 +294,15 @@ func TestPetTriggerGesturePetPlaysPetReactClipAndRestoresLayered(t *testing.T) {
 		t.Fatalf("web.Dist: %v", err)
 	}
 
-	// Embedded web/dist manifest exposes both wake_up and pet_react (~3.0s each).
-	// Frames are the artist's 768px / 10fps re-export (30 frames per clip).
+	// Embedded web/dist manifest exposes both wake_up and pet_react (3.0s each).
+	// Frames are the artist's 960px / 8fps q96 re-export (24 frames per clip).
 	lib := newPetSpriteLibrary(webFS)
 	for _, tc := range []struct {
 		clipID string
 		total  int
 	}{
-		{"wake_up", 30},
-		{"pet_react", 30},
+		{"wake_up", 24},
+		{"pet_react", 24},
 	} {
 		clipID := tc.clipID
 		f0 := lib.ClipFrame("default", clipID, 0)

@@ -180,7 +180,7 @@ func TestNewRootKeyboardInsetLayout(t *testing.T) {
 		}
 	})
 
-	t.Run("android IME includes navigation area", func(t *testing.T) {
+	t.Run("android IME includes navigation area and fills under status bar", func(t *testing.T) {
 		ref := &core.Ref{}
 		env := core.Environment{OS: core.OSAndroid, SafeArea: core.Edges{Top: 30, Bottom: 24, Left: 12}}
 		app := nsgotest.Start(t, newRoot("about:blank", "", withWebViewRef(ref)), nsgotest.Size(400, 800), nsgotest.Environment(env))
@@ -189,6 +189,13 @@ func TestNewRootKeyboardInsetLayout(t *testing.T) {
 		if !web.Web.BackForwardGestures {
 			t.Fatal("mobile WebView must keep navigation gestures")
 		}
+		// The top/left/right safe insets are NOT outer padding any more: the
+		// WebView extends edge-to-edge under the transparent status bar (no
+		// black band), and the top inset is handed to CSS via --am-safe-top.
+		if !strings.Contains(web.Web.InjectedJavaScriptBeforeContent, "--am-safe-top") ||
+			!strings.Contains(web.Web.InjectedJavaScriptBeforeContent, "30px") {
+			t.Fatalf("expected Android safe-top CSS bridge in injected JS, got %q", web.Web.InjectedJavaScriptBeforeContent)
+		}
 		for _, height := range []core.Points{0, 16, 300, 355, 210, 0} {
 			env.KeyboardHeight = height
 			app.SetEnvironment(env)
@@ -196,7 +203,7 @@ func TestNewRootKeyboardInsetLayout(t *testing.T) {
 			if app.Find("id:amadeus-webview").ID != web.ID {
 				t.Fatalf("IME %v recreated the WebView", height)
 			}
-			want := core.Bounds{Origin: core.Point{X: 12, Y: 30}, Size: core.Size{Width: 388, Height: 770 - max(height, 24)}}
+			want := core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 400, Height: 800 - max(height, 24)}}
 			if got := readBounds(app, ref); got != want {
 				t.Fatalf("IME %v: WebView bounds = %+v, want %+v", height, got, want)
 			}

@@ -13,8 +13,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const MIN_CLIP_FRAMES = 8;
-/** 单条 clip 帧总体积上限：0.8 MiB（838,860 字节） */
-export const MAX_CLIP_BYTES = Math.floor(0.8 * 1024 * 1024);
+/** 单条 clip 帧总体积上限：1.5 MiB（清晰度优先，960×960 q96@8fps 单条最高 ~1.27MB） */
+export const MAX_CLIP_BYTES = Math.floor(1.5 * 1024 * 1024);
 /** 单条 windowTransition 视频体积上限：1.0 MiB（1,048,576 字节） */
 export const MAX_WINDOW_TRANSITION_BYTES = 1 * 1024 * 1024;
 
@@ -162,7 +162,7 @@ function checkClipMap(skinDir, manifestPackWidth, mapName, clipMap, errors) {
     if (totalBytes > MAX_CLIP_BYTES) {
       const mb = (totalBytes / (1024 * 1024)).toFixed(2);
       errors.push(
-        `${prefix}: 单条总体积 ${mb}MB（${totalBytes} bytes）超过上限 0.8MB（${MAX_CLIP_BYTES} bytes）`,
+        `${prefix}: 单条总体积 ${mb}MB（${totalBytes} bytes）超过上限 1.5MB（${MAX_CLIP_BYTES} bytes）`,
       );
     }
   }
@@ -537,7 +537,7 @@ function main() {
         '用法: node web/scripts/build-sprites.mjs --check [--root <spritesDir>] [--manifest <path>]',
         '',
         '校验 manifest.json 中引用的立绘、背景、clips（含兼容 transitions）、gaze、windowTransitions 与 bgLoop 素材：',
-        `  - clips 帧文件全部存在、帧数 >= ${MIN_CLIP_FRAMES}、单条总体积 <= 0.8MB、帧宽与 packWidth 一致`,
+        `  - clips 帧文件全部存在、帧数 >= ${MIN_CLIP_FRAMES}、单条总体积 <= 1.5MB、帧宽与 packWidth 一致`,
         '  - gaze.left/center/right/up/down 引用文件存在',
         '  - windowTransitions.<id>.src 引用文件存在且 kind/durationMs 合法',
         '  - bgLoop.src 引用文件存在且 kind 合法',

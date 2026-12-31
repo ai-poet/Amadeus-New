@@ -249,7 +249,7 @@ describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
       expect(clip?.fps).toBeGreaterThan(0);
       expect(clip?.fps).toBeLessThanOrEqual(12);
       expect(clip?.loop).toBe(false);
-      expect(clip?.packWidth).toBe(768);
+      expect(clip?.packWidth).toBe(960);
       expect(clip?.from?.expression).toBe(expectedFrom);
       expect(clip?.to?.expression).toBe(expectedTo);
       expect(clip?.cooldownMs).toBe(20000);
@@ -263,7 +263,7 @@ describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
         expect(existsSync(abs), `缺少帧文件: ${rel}`).toBe(true);
         const buf = readFileSync(abs);
         totalBytes += buf.length;
-        expect(readWebpDimensions(buf)).toMatchObject({ width: 768, height: 768 });
+        expect(readWebpDimensions(buf)).toMatchObject({ width: 960, height: 960 });
       }
       expect(totalBytes).toBeLessThanOrEqual(MAX_CLIP_BYTES);
     }
@@ -1208,7 +1208,7 @@ describe('build-sprites.mjs --check 校验脚本（真实临时假 WebP 夹具�
     expect(stdout).toContain('clips=1, gaze=3');
   });
 
-  it('拦截缺帧、帧数 <8、总体积 >0.8MB、packWidth 不一致与 gaze 缺失', () => {
+  it('拦截缺帧、帧数 <8、总体积 >1.5MB、packWidth 不一致与 gaze 缺失', () => {
     // 1. 缺帧 + 帧数 < 8
     const shortMissing = createTempSkin((dir, m) => {
       const clipDir = path.join(dir, 'clips', 'bad');
@@ -1228,7 +1228,7 @@ describe('build-sprites.mjs --check 校验脚本（真实临时假 WebP 夹具�
     expect(r1.errors.some((e) => e.includes('帧数不足'))).toBe(true);
     expect(r1.errors.some((e) => e.includes('帧文件不存在'))).toBe(true);
 
-    // 2. 总体积 > 0.8MB
+    // 2. 总体积 > 1.5MB
     const oversized = createTempSkin((dir, m) => {
       const clipDir = path.join(dir, 'clips', 'big');
       mkdirSync(clipDir, { recursive: true });
@@ -1245,7 +1245,7 @@ describe('build-sprites.mjs --check 校验脚本（真实临时假 WebP 夹具�
     });
     const r2 = checkManifestFile(oversized.manifestPath);
     expect(r2.ok).toBe(false);
-    expect(r2.errors.some((e) => e.includes('超过上限 0.8MB'))).toBe(true);
+    expect(r2.errors.some((e) => e.includes('超过上限 1.5MB'))).toBe(true);
 
     // 3. packWidth 不一致
     const badWidth = createTempSkin((dir, m) => {

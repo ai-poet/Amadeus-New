@@ -14,6 +14,9 @@ export const STAGE_TAP_MAX_DURATION_MS = 250;
 export const STAGE_TAP_MAX_DISTANCE_PX = 10;
 export const STAGE_TAP_COOLDOWN_MS = 260;
 export const STAGE_LONER_HOLD_MS = 600;
+/** 移动端防误触：需要短时间内连续轻点多次才触发表情反应。 */
+export const STAGE_MOBILE_TAP_COUNT = 2;
+export const STAGE_MOBILE_TAP_WINDOW_MS = 600;
 
 export type StageTapGesture = 'pet' | 'poke';
 export type StageTapZone = 'head' | 'cheek';
@@ -133,6 +136,10 @@ export interface StageTapTouchOptions {
   maxTapDistancePx?: number;
   longPressMs?: number;
   tapCooldownMs?: number;
+  /** 移动端（Android/iOS）开启多点触发热区，避免单击误触。桌面/Web 保持单击。 */
+  requireMultiTap?: () => boolean;
+  multiTapCount?: number;
+  multiTapWindowMs?: number;
 }
 
 export interface StageTapTouchController {
@@ -151,6 +158,8 @@ export function createStageTapTouchController(
   const maxDistancePx = Math.max(1, opts.maxTapDistancePx ?? STAGE_TAP_MAX_DISTANCE_PX);
   const longPressMs = Math.max(250, opts.longPressMs ?? STAGE_LONER_HOLD_MS);
   const cooldownMs = Math.max(0, opts.tapCooldownMs ?? STAGE_TAP_COOLDOWN_MS);
+  const multiTapCount = Math.max(2, opts.multiTapCount ?? STAGE_MOBILE_TAP_COUNT);
+  const multiTapWindowMs = Math.max(50, opts.multiTapWindowMs ?? STAGE_MOBILE_TAP_WINDOW_MS);
 
   let activePointerId: number | null = null;
   let startX = 0;
@@ -159,7 +168,14 @@ export function createStageTapTouchController(
   let moved = false;
   let longPressFired = false;
   let lastTapAt = -Infinity;
+  let burstCount = 0;
+  let burstStartedAt = -Infinity;
   let lonerTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function resetBurst(): void {
+    burstCount = 0;
+    burstStartedAt = -Infinity;
+  }
 
   function clearLonerTimer(): void {
     if (lonerTimer !== null) {
@@ -196,6 +212,7 @@ export function createStageTapTouchController(
       lonerTimer = null;
       if (activePointerId === null || moved) return;
       longPressFired = true;
+      resetBurst();
       opts.onLongPress();
     }, longPressMs);
 
@@ -209,26 +226,45 @@ export function createStageTapTouchController(
     if (dist >= maxDistancePx) {
       moved = true;
       clearLonerTimer();
+      // 拖动/滑动不累计点击数
+      resetBurst();
     }
   }
 
   function onPointerUp(e: StagePointerLike): StageTapEvent | null {
     if (activePointerId === null || e.pointerId !== activePointerId) return null;
+    const multiTapRequired = Boolean(opts.requireMultiTap?.());
     const endDist = Math.hypot(e.clientX - startX, e.clientY - startY);
     const wasMoved = moved || endDist >= maxDistancePx;
     const wasLongPress = longPressFired;
     const elapsed = nowFn() - startAt;
     resetActive();
 
-    if (wasMoved || wasLongPress) return null;
+    if (wasMoved || wasLongPress) {
+      if (wasMoved) resetBurst();
+      return null;
+    }
     if (elapsed >= maxDurationMs) return null;
     if (!opts.isTapEnabled() || opts.isBlocked?.()) return null;
 
-    const now = nowFn();
-    if (cooldownMs > 0 && now - lastTapAt < cooldownMs) return null;
-
     const hit = resolveStageTapHotzone(e.clientX, e.clientY, opts.getRect());
     if (!hit) return null;
+
+    const now = nowFn();
+    if (multiTapRequired) {
+      // 移动端：单击只计数不触发；窗口内累计到阈值才触发一次并清空计数。
+      // 不套用单击冷却，否则第二次快速轻点会被冷却吞掉。
+      if (burstCount === 0 || now - burstStartedAt > multiTapWindowMs) {
+        burstCount = 0;
+        burstStartedAt = now;
+      }
+      burstCount++;
+      if (burstCount < multiTapCount) return null;
+      burstCount = 0;
+      burstStartedAt = -Infinity;
+    } else if (cooldownMs > 0 && now - lastTapAt < cooldownMs) {
+      return null;
+    }
 
     lastTapAt = now;
     const ev: StageTapEvent = {

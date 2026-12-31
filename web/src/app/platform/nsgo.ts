@@ -25,8 +25,8 @@ export interface NsgoPetStatus {
   passive?: boolean;
   /** 'desktop' | 'overlay' */
   mode?: 'desktop' | 'overlay' | string;
-  /** Android 悬浮窗样式：默认 'frameless'（无框立绘+微胶囊），可选 'phone'（迷你红手机框） */
-  style?: 'frameless' | 'phone' | string;
+  /** Android 悬浮窗样式：唯一 'phone'（经典红手机框） */
+  style?: 'phone' | string;
   /** Android 悬浮窗气泡静音 */
   muted?: boolean;
   /** Android 悬浮窗权限状态：'granted' | 'denied' | 'unavailable' */
@@ -44,7 +44,7 @@ export interface NsgoPetControlRequest {
   allWorkspaces?: boolean;
   clickThroughLocked?: boolean;
   passive?: boolean;
-  style?: 'frameless' | 'phone';
+  style?: 'phone';
   muted?: boolean;
   skin?: string;
   scale?: number;

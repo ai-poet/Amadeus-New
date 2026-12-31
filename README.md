@@ -105,6 +105,16 @@ go test -count=1 ./core/... ./internal/... ./cmd/...
 go vet ./...
 ```
 
+## 素材与清晰度取舍（2.0.0-alpha-5）
+
+清晰度优先于帧率，alpha5 对舞台/悬浮窗/桌宠素材做了如下取舍：
+
+- **动作 clips**：全部 23 条改用美工 960×960 原始分辨率重导（q96，`wave_hello` 为控体积降到 q95），帧率从 10–12fps 降到 **8fps**（时长不变，首尾帧保留），单条体积 0.62–1.27MB、合计 495 帧 / 21.0MB；校验脚本单条预算由 0.8MiB 放宽到 **1.5MiB**（`web/scripts/build-sprites.mjs` 的 `MAX_CLIP_BYTES`）。帧率虽降，但分辨率从 512/768 提升到 960，边缘与线稿在手机上明显更锐利。
+- **背景循环 `bg_loop.webm`**：保持 2560×1440，重编码为 **4fps / VP9 CRF14**（原 8fps/CRF20 档），约 534KB。因无更高分辨率源，画面仍来自 1280×720 生成帧的上采样（剩余源素材限制）。
+- **窗口转场 `transition/*.webm`**：保持 3840×2160 + VP9 alpha，重编码为 **8fps / CRF14**（原 16fps/CRF20 档），单条 61–268KB（均 ≤1MiB）。同样受限于 1280×720 的生成源帧上采样，无真 4K 源。
+- **静态立绘 / gaze**：rig 分层与 gaze 均为原生 1024×1024 WebP，不做下采样；PixiJS 渲染分辨率上限 DPR 3、开启抗锯齿与线性纹理过滤，保证高分屏不发糊。
+- **圣诞皮肤**：当前 manifest 未挂动作 clips，只沿用 1024 静态立绘与背景；后续如补素材可复用同一 960×960 / 单条 ≤1.5MiB 规范。
+
 ## 跨端发布与自动更新
 
 仓库内置两条 GitHub Actions 流水线，采用 **NSGo 原生签名更新器**（Ed25519 签名清单 `nsgo-update.yaml` + 安装包 SHA-256 校验），默认以 GitHub Releases（`releases/latest/download/`）作为更新源：

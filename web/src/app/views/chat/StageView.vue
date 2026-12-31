@@ -24,7 +24,6 @@ import {
   SendHorizontal,
   Shirt,
   SkipForward,
-  SlidersHorizontal,
   Sparkles,
   Square,
   X,
@@ -140,9 +139,6 @@ const eggGallery = useEasterEggGallery();
 
 const isGuest = computed(() => !auth.isLoggedIn);
 const caps = usePlatformCapabilities();
-const permissionEntryTitle = computed(() => caps.value.isMobile
-  ? '手机功能与权限：悬浮窗、截屏说话、实时通话与权限状态'
-  : '功能与权限：麦克风、摄像头、通知与能力授权');
 const mobileLookBusy = ref(false);
 const mobileLookEnabled = ref(false);
 const voiceInputSupported = computed(() => activeBackendState.supportsVoiceInput !== false);
@@ -1678,6 +1674,8 @@ const listenAriaLabel = computed(() => {
 const stageTapTouch = createStageTapTouchController({
   getRect: () => rootEl.value?.getBoundingClientRect(),
   isTapEnabled: () => display.value.tapTouch !== false,
+  // 移动端立绘需要连续轻点两次才触发摸摸头/戳一下，防误触；桌面保持单击。
+  requireMultiTap: () => caps.value.isMobile,
   isBlocked: () =>
     Boolean(
       stageContextMenu.value ||
@@ -1916,17 +1914,6 @@ function cancelLonerPress(e?: PointerEvent) {
             <span>{{ sceneToggleLabel }}</span>
           </button>
 
-          <button
-            type="button"
-            class="stage__scene-pill stage__mobile-features-pill"
-            :title="permissionEntryTitle"
-            :aria-label="permissionEntryTitle"
-            data-testid="stage-mobile-features-btn"
-            @click="router.push({ name: 'permissions' })"
-          >
-            <SlidersHorizontal :size="12" aria-hidden="true" />
-            <span>{{ caps.isMobile ? '手机功能与权限' : '功能与权限' }}</span>
-          </button>
         </div>
 
         <div class="stage__dock-right">
