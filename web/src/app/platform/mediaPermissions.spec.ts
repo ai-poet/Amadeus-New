@@ -19,10 +19,11 @@ afterEach(() => {
 });
 
 describe('首启必需权限', () => {
-  it('只在两个状态都明确 granted 时放行', () => {
+  it('两个状态都 granted，或硬件不可用（unavailable）时放行；denied/unknown 拦截', () => {
     const states: MediaGrant[] = ['granted', 'denied', 'unknown', 'unavailable'];
+    const satisfied = (state: MediaGrant) => state === 'granted' || state === 'unavailable';
     for (const mic of states) for (const camera of states) {
-      expect(requiredMediaGranted(mic, camera)).toBe(mic === 'granted' && camera === 'granted');
+      expect(requiredMediaGranted(mic, camera)).toBe(satisfied(mic) && satisfied(camera));
     }
   });
 

@@ -172,6 +172,12 @@ const canContinue = computed(() => !pending.value && requiredGranted.value);
 const requirementHint = computed(() => {
   if (starting.value) return '正在检查麦克风和摄像头权限…';
   if (!requiredGranted.value) return '麦克风和摄像头是必需权限。两项未全部授权前无法继续，其他权限可稍后再设。';
+  const unavailable = requiredItems.value
+    .filter((it) => it.state === 'unavailable')
+    .map((it) => it.label);
+  if (unavailable.length > 0) {
+    return `${unavailable.join('、')}在当前设备不可用，已自动跳过；其他必需项已满足，可以继续。`;
+  }
   return '麦克风和摄像头已授权。其他权限可按需开启，也可以稍后再设。';
 });
 const caps = usePlatformCapabilities();

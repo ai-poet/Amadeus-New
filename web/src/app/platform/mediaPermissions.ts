@@ -12,7 +12,12 @@ export function isRequiredMedia(key: string): key is RequiredMedia {
 }
 
 export function requiredMediaGranted(mic: MediaGrant, camera: MediaGrant): boolean {
-  return mic === 'granted' && camera === 'granted';
+  // A device without the hardware (desktop without a camera, VM, remote
+  // desktop, disabled mic) can never reach "granted"; treat unavailable as
+  // "cannot be granted here" so first-run onboarding never locks the user out.
+  // denied/unknown still block until the user grants or opens settings.
+  const satisfied = (state: MediaGrant) => state === 'granted' || state === 'unavailable';
+  return satisfied(mic) && satisfied(camera);
 }
 
 function permissionName(key: RequiredMedia) {
