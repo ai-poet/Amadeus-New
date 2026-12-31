@@ -58,7 +58,7 @@ function stubNsgoRuntime(opts: {
       host: 'nsgo',
       platform: opts.platform,
       token: 'tok-upd-test',
-      info: { platform: opts.platform, version: '2.0.0-alpha-1', build: '200' },
+      info: { platform: opts.platform, version: '2.0.0-alpha-2', build: '201' },
       capabilities: { nativeUpdater: true, androidHost: opts.platform === 'android' },
       call: opts.call,
     },
@@ -96,8 +96,8 @@ function makeStatus(patch: Partial<NativeUpdateStatus> = {}): NativeUpdateStatus
     loaded: 0,
     total: 0,
     percent: 0,
-    currentVersion: '2.0.0-alpha-1',
-    currentBuild: '200',
+    currentVersion: '2.0.0-alpha-2',
+    currentBuild: '201',
     ...patch,
   };
 }
@@ -125,7 +125,7 @@ describe('NSGo 原生自动更新链路（appUpdate + ota）', () => {
     const checkResult: NativeUpdateCheckResult = {
       found: true,
       app: 'Amadeus',
-      current: '2.0.0-alpha-1',
+      current: '2.0.0-alpha-2',
       version: '2.1.0',
       build: '210',
       page: 'https://github.com/ai-poet/Amadeus-New/releases/tag/v2.1.0',

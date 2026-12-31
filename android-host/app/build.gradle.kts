@@ -4,12 +4,15 @@ plugins {
 }
 
 val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.trim().orEmpty()
+val releaseKeystoreFile = releaseKeystorePath.takeIf { it.isNotEmpty() }?.let { raw ->
+    val direct = file(raw)
+    if (direct.isFile) direct else rootProject.file(raw)
+}
 val releaseStorePassword = (System.getenv("ANDROID_STORE_PASSWORD") ?: System.getenv("NSGO_KEYSTORE_PASSWORD"))?.trim().orEmpty()
 val releaseKeyAlias = (System.getenv("ANDROID_KEY_ALIAS") ?: System.getenv("NSGO_KEY_ALIAS"))?.trim().orEmpty()
 val releaseKeyPassword = (System.getenv("ANDROID_KEY_PASSWORD") ?: System.getenv("NSGO_KEY_PASSWORD") ?: releaseStorePassword).trim()
 val requireReleaseSigning = System.getenv("AMADEUS_REQUIRE_RELEASE_SIGNING") == "1"
-val hasReleaseSigning = releaseKeystorePath.isNotEmpty() &&
-    file(releaseKeystorePath).isFile &&
+val hasReleaseSigning = releaseKeystoreFile?.isFile == true &&
     releaseStorePassword.isNotEmpty() &&
     releaseKeyAlias.isNotEmpty() &&
     releaseKeyPassword.isNotEmpty()
@@ -28,8 +31,8 @@ android {
         applicationId = "com.amadeus.system"
         minSdk = 28
         targetSdk = 35
-        versionCode = 200
-        versionName = "2.0.0-alpha-1"
+        versionCode = 201
+        versionName = "2.0.0-alpha-2"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -39,7 +42,7 @@ android {
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {
-                storeFile = file(releaseKeystorePath)
+                storeFile = releaseKeystoreFile
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword

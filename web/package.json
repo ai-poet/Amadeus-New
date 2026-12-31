@@ -1,6 +1,6 @@
 {
   "name": "amadeus-webview",
-  "version": "2.0.0-alpha-1",
+  "version": "2.0.0-alpha-2",
   "private": true,
   "description": "Amadeus NSGo WebView frontend (Vue 3 + TypeScript + PixiJS 8)",
   "packageManager": "pnpm@8.15.9",
