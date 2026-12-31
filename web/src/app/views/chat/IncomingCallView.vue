@@ -856,13 +856,91 @@ function dismiss(immediate = false) {
 }
 
 @media (max-height: 500px) {
+  /* Very short viewports (landscape phones 915x412 etc.): compact everything,
+     never shrink/overlap the card with the actions, and allow vertical scroll
+     as a last-resort fallback. */
+  .call {
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+  .call__frame {
+    flex: 0 0 auto;
+    min-height: 100%;
+    padding-top: max(6px, env(safe-area-inset-top));
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+    justify-content: flex-start;
+  }
+  .call__body {
+    flex: 0 0 auto;
+    justify-content: flex-start;
+  }
+  .call__eyebrow {
+    font-size: 9px;
+  }
+  .call__emblem {
+    margin-top: 2px;
+    min-height: 78px;
+    width: min(150px, 36vw);
+  }
+  .call__mark :deep(.wordmark) {
+    width: min(132px, 30vw);
+  }
+  .call__halo-core {
+    width: 140px;
+    height: 92px;
+  }
+  .call__halo {
+    width: 112px;
+    height: 112px;
+  }
+  .call__identity {
+    margin-top: 4px;
+  }
+  .call__prompt {
+    font-size: 11px;
+  }
+  .call__name {
+    margin-top: 2px;
+    font-size: 18px;
+  }
+  .call__sub {
+    margin-top: 2px;
+    font-size: 10px;
+  }
+  .call__status {
+    margin-top: 4px;
+    padding: 2px 9px;
+    font-size: 10px;
+  }
+  .call__card {
+    margin-top: 6px;
+    padding: 8px 12px;
+  }
+  .call__msg {
+    margin-top: 4px;
+    max-height: 44px;
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .call__footer {
+    margin-top: 6px;
+  }
   .call__actions {
     flex-direction: row;
-    gap: 12px;
+    gap: 10px;
+    padding: 0 6px;
   }
   .call__pill {
-    flex: 0 1 184px;
-    max-width: 184px;
+    flex: 0 1 164px;
+    max-width: 164px;
+    max-height: 44px;
+  }
+  .call__meta {
+    margin-top: 4px;
+    gap: 2px;
+  }
+  .call__kbd-hint {
+    display: none;
   }
 }
 

@@ -818,6 +818,10 @@ const done = () => {
   display: flex;
   flex-direction: column;
 }
+/* Children are content blocks, not flex columns: without this the default
+   flex-shrink:1 collapses AmCard summary sections to 0-2px inside the
+   scroll container (same guard as SettingsView). */
+.page__body > * { flex: 0 0 auto; }
 
 .page__header {
   position: sticky;

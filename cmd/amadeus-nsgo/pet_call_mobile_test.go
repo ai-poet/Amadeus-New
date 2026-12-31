@@ -424,3 +424,64 @@ func TestPetCallSchedulerConcurrentExternalDeliveryAndStartNoOverwrite(t *testin
 		}
 	}
 }
+
+func newPetCallAcceptedTestScheduler(t *testing.T, now *time.Time) *petCallScheduler {
+	t.Helper()
+	sched := newPetCallScheduler(petCallOptions{
+		StatePath: filepath.Join(t.TempDir(), "pet-calls.json"),
+		Config: func() config.CallMeConfig {
+			cfg := config.DefaultSystemCapabilities().Fun.CallMe
+			cfg.Enabled = true
+			return cfg
+		},
+		AgentName: func() string { return "牧濑红莉栖" },
+		Now:       func() time.Time { return *now },
+		After: func(time.Duration, func()) func() {
+			return func() {}
+		},
+		IntN: func(int) int { return 0 },
+	})
+	t.Cleanup(sched.Close)
+	sched.Start()
+	return sched
+}
+
+func TestProactiveCallAnsweredDeliveryDedupesAcrossRingWindow(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	for _, offset := range []time.Duration{9 * time.Second, 30 * time.Second, 59 * time.Second} {
+		t.Run(offset.String(), func(t *testing.T) {
+			now := time.Date(2026, 12, 31, 9, 0, 0, 0, loc)
+			sched := newPetCallAcceptedTestScheduler(t, &now)
+			sched.RecordExternalDelivery("喂？方便说两句吗。")
+			before := sched.Snapshot()
+			if before.FiredToday != 1 {
+				t.Fatalf("setup FiredToday = %d, want 1", before.FiredToday)
+			}
+			now = now.Add(offset)
+			sched.RecordAnsweredDelivery("喂？方便说两句吗。")
+			after := sched.Snapshot()
+			if after.FiredToday != 1 || after.LastFired != before.LastFired || after.NextAt != before.NextAt {
+				t.Fatalf("answered at +%s double-counted: before=%+v after=%+v", offset, before, after)
+			}
+		})
+	}
+}
+
+func TestProactiveCallAnsweredOfflineBackupStillCountsOnce(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 12, 31, 9, 0, 10, 0, loc)
+	sched := newPetCallAcceptedTestScheduler(t, &now)
+	sched.RecordAnsweredDelivery("离线备份来电")
+	st := sched.Snapshot()
+	if st.FiredToday != 1 {
+		t.Fatalf("offline backup answered FiredToday = %d, want 1", st.FiredToday)
+	}
+	if st.NextAt == "" {
+		t.Fatal("offline backup answered must re-arm NextAt")
+	}
+	now = now.Add(3 * time.Second)
+	sched.RecordAnsweredDelivery("离线备份来电")
+	if got := sched.Snapshot().FiredToday; got != 1 {
+		t.Fatalf("duplicate answered delivery incremented FiredToday to %d", got)
+	}
+}

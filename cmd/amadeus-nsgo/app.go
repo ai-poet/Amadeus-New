@@ -184,7 +184,11 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			if strings.EqualFold(call.Source, proactiveCallSource) || call.AlarmID == petCallNotificationID {
 				recorded := false
 				if rt := ownedRT.Load(); rt != nil && rt.petCalls != nil {
-					rt.petCalls.RecordExternalDelivery(call.Message)
+					if call.Answered {
+						rt.petCalls.RecordAnsweredDelivery(call.Message)
+					} else {
+						rt.petCalls.RecordExternalDelivery(call.Message)
+					}
 					recorded = true
 				}
 				if !recorded {

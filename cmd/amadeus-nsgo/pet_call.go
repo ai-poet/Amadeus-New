@@ -405,6 +405,18 @@ func (s *petCallScheduler) ReloadConfig() {
 // and re-arms the next eligible slot. Calls within petCallDedupeWindow of
 // LastFired are ignored so live deliveries are never double-counted.
 func (s *petCallScheduler) RecordExternalDelivery(body string) {
+	s.recordExternalDelivery(body, petCallDedupeWindow)
+}
+
+// RecordAnsweredDelivery records a call answered on the native call screen.
+// It uses the full ringing window as dedupe so answering after >8s never
+// double-counts a delivery already recorded by the live Go scheduler, while an
+// offline backup alarm (no matching LastFired) is still counted.
+func (s *petCallScheduler) RecordAnsweredDelivery(body string) {
+	s.recordExternalDelivery(body, petCallAnsweredDedupeWindow)
+}
+
+func (s *petCallScheduler) recordExternalDelivery(body string, dedupeWindow time.Duration) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -423,7 +435,7 @@ func (s *petCallScheduler) RecordExternalDelivery(body string) {
 	now := s.nowFn()
 	if s.state.LastFired != "" {
 		if last, err := time.Parse(time.RFC3339, s.state.LastFired); err == nil {
-			if diff := now.Sub(last); diff >= -petCallDedupeWindow && diff < petCallDedupeWindow {
+			if diff := now.Sub(last); diff >= -dedupeWindow && diff < dedupeWindow {
 				s.mu.Unlock()
 				return
 			}

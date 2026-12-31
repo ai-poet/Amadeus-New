@@ -189,6 +189,17 @@ class IncomingCallActivity : AppCompatActivity() {
         }
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        // Back on the incoming-call screen acts as hang-up so the full-screen
+        // notification is cancelled instead of lingering after the activity closes.
+        if (visualState == IncomingCallVisualState.RINGING) {
+            dismissCall()
+        } else {
+            super.onBackPressed()
+        }
+    }
+
     private fun startTimers() {
         stopTimers()
         ringStartedElapsedMs = SystemClock.elapsedRealtime()

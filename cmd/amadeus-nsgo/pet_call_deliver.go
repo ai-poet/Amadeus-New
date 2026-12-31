@@ -15,6 +15,12 @@ const (
 	// petCallDedupeWindow suppresses a second delivery (notification press
 	// right after the in-app stage-only delivery) for the same call.
 	petCallDedupeWindow = 8 * time.Second
+	// petCallAnsweredDedupeWindow covers the full ringing window for an
+	// answered natively-delivered call: a live Go delivery sets LastFired when
+	// it starts ringing, and the user may answer 10-59s later (auto-dismiss is
+	// 60s). Treat any answered event inside this window as the same call; an
+	// offline AlarmManager delivery still has no matching LastFired and counts.
+	petCallAnsweredDedupeWindow = 90 * time.Second
 	// proactiveCallAndroidBackupOffset shifts the OS-level Android AlarmManager
 	// backup slightly past the live Go timer so an alive app handles foreground
 	// / busy / focus gating cleanly and overwrites the OS alarm without racing,
