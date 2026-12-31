@@ -138,7 +138,7 @@ go vet ./...
 | `NSGO_APP_STORE_KEY` / `NSGO_APP_STORE_KEY_ID` / `NSGO_APP_STORE_ISSUER`（或 `APPLE_IOS_CERTIFICATE` / `APPLE_IOS_CERTIFICATE_PASSWORD` / `APPLE_IOS_PROFILE` / `APPLE_IOS_WIDGETS_PROFILE`） | iOS（可选） | 配置后自动构建 iOS IPA；未配置时自动跳过并在 Release Notes 注明 |
 | `S3_BUCKET` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY`（可选 `S3_ENDPOINT` / `S3_REGION` / `S3_PREFIX`） | 镜像（可选） | 配置后自动同步发布产物到 S3/OSS 镜像；未配置时默认使用 GitHub Releases |
 
-> 仅在手动触发 `workflow_dispatch` 且显式勾选 `allow_unsigned=true` 时允许无签名冒烟构建（强制 Draft，不会污染正式 tag）。
+> 仅在手动触发 `workflow_dispatch` 且显式勾选 `allow_unsigned=true` 时允许冒烟构建（强制 Draft，不会污染正式 tag；此时 Android 在未配置正式 secrets 时自动使用仓库公开测试密钥 `android-host/ci/smoke.keystore` 签名以保证可安装覆盖升级，但绝不可用于正式发布）。
 
 ### 各平台自动更新行为
 

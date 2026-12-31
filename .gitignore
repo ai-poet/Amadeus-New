@@ -49,6 +49,8 @@ android-host/local.properties
 *.pfx
 *.jks
 *.keystore
+# Public, fixed CI smoke-test keystore (ONLY for allow_unsigned=true smoke builds; NEVER for production releases)
+!android-host/ci/smoke.keystore
 *.p8
 *.mobileprovision
 *.provisionprofile

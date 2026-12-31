@@ -282,6 +282,8 @@ jobs:
     if: needs.version.outputs.published != 'true'
     runs-on: macos-latest
     timeout-minutes: 60
+    outputs:
+      signed: ${{ steps.secrets.outputs.has_apple_sign }}
     env:
       CGO_ENABLED: "0"
     steps:
@@ -467,6 +469,8 @@ jobs:
     if: needs.version.outputs.published != 'true'
     runs-on: windows-latest
     timeout-minutes: 60
+    outputs:
+      signed: ${{ steps.secrets.outputs.has_win_sign }}
     env:
       CGO_ENABLED: "0"
     steps:
@@ -688,6 +692,8 @@ jobs:
     if: needs.version.outputs.published != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      signed: ${{ steps.secrets.outputs.has_android_sign }}
     env:
       CGO_ENABLED: "0"
     steps:
@@ -721,7 +727,7 @@ jobs:
           fi
 
           has_android_sign="false"
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] || [ -n "$ANDROID_STORE_PASSWORD" ] || [ -n "$ANDROID_KEY_ALIAS" ]; then
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] || [ -n "$ANDROID_STORE_PASSWORD" ] || [ -n "$ANDROID_KEY_ALIAS" ] || [ -n "$ANDROID_KEY_PASSWORD" ]; then
             for name in ANDROID_KEYSTORE_BASE64 ANDROID_STORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
               if [ -z "${!name:-}" ]; then
                 echo "::error::${name} secret is required when Android keystore signing is configured"
@@ -733,7 +739,20 @@ jobs:
             echo "::error::ANDROID_KEYSTORE_BASE64, ANDROID_STORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD are required on official releases"
             exit 1
           else
-            echo "::warning::Smoke mode (allow_unsigned=true): building unsigned Android APK/AAB"
+            # Public, fixed CI smoke keystore: ONLY for allow_unsigned=true smoke builds so APK is installable
+            # and supports overwrite-upgrades between smoke builds. NEVER used when official secrets are set or
+            # on official releases.
+            smoke_keystore="${GITHUB_WORKSPACE}/android-host/ci/smoke.keystore"
+            if [ ! -f "$smoke_keystore" ]; then
+              echo "::error::Missing public CI smoke keystore: ${smoke_keystore}"
+              exit 1
+            fi
+            echo "::warning::Smoke mode (allow_unsigned=true): signing Android APK/AAB with public CI smoke keystore (android-host/ci/smoke.keystore; NOT for production releases)"
+            echo "ANDROID_KEYSTORE_PATH=${smoke_keystore}" >> "$GITHUB_ENV"
+            echo "ANDROID_STORE_PASSWORD=amadeus-smoke" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=amadeus-smoke" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=amadeus-smoke" >> "$GITHUB_ENV"
+            echo "AMADEUS_REQUIRE_RELEASE_SIGNING=1" >> "$GITHUB_ENV"
           fi
 
           echo "has_updates_key=${has_updates_key}" >> "$GITHUB_OUTPUT"
@@ -810,11 +829,26 @@ jobs:
       - name: Run android-host unit tests & build release APK + AAB
         working-directory: android-host
         env:
-          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          HAS_ANDROID_SIGN: ${{ steps.secrets.outputs.has_android_sign }}
+          SECRET_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          SECRET_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SECRET_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -uo pipefail
+          if [ "$HAS_ANDROID_SIGN" = "true" ]; then
+            # Official release signing: always use release secrets and never the CI smoke keystore.
+            if [[ "${ANDROID_KEYSTORE_PATH:-}" == *"smoke.keystore"* ]]; then
+              echo "::error::Refusing to sign official release with CI smoke keystore"
+              exit 1
+            fi
+            export ANDROID_STORE_PASSWORD="$SECRET_ANDROID_STORE_PASSWORD"
+            export ANDROID_KEY_ALIAS="$SECRET_ANDROID_KEY_ALIAS"
+            export ANDROID_KEY_PASSWORD="$SECRET_ANDROID_KEY_PASSWORD"
+          fi
+          if [ -z "${ANDROID_KEYSTORE_PATH:-}" ] || [ ! -f "$ANDROID_KEYSTORE_PATH" ]; then
+            echo "::error::ANDROID_KEYSTORE_PATH is missing or not a file: ${ANDROID_KEYSTORE_PATH:-<empty>}"
+            exit 1
+          fi
           for attempt in 1 2 3; do
             if gradle --no-daemon testDebugUnitTest assembleRelease bundleRelease; then
               exit 0
@@ -831,21 +865,57 @@ jobs:
         env:
           VERSION: ${{ needs.version.outputs.version }}
           HAS_ANDROID_SIGN: ${{ steps.secrets.outputs.has_android_sign }}
+          ALLOW_UNSIGNED: ${{ needs.version.outputs.allow_unsigned }}
         run: |
           set -euo pipefail
           mkdir -p dist-android
           apk_out="dist-android/amadeus-${VERSION}-android-arm64.apk"
           aab_out="dist-android/amadeus-${VERSION}-android-arm64.aab"
 
-          if [ -f android-host/app/build/outputs/apk/release/app-release.apk ]; then
-            cp android-host/app/build/outputs/apk/release/app-release.apk "$apk_out"
+          signed_apk="android-host/app/build/outputs/apk/release/app-release.apk"
+          unsigned_apk="android-host/app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ -f "$signed_apk" ]; then
+            cp "$signed_apk" "$apk_out"
+          elif [ -f "$unsigned_apk" ]; then
+            echo "::error::Refusing to publish unsigned Android APK (${unsigned_apk}); signed app-release.apk is required"
+            exit 1
           else
-            cp android-host/app/build/outputs/apk/release/app-release-unsigned.apk "$apk_out"
+            echo "::error::Missing signed Android release APK (${signed_apk})"
+            exit 1
           fi
-          cp android-host/app/build/outputs/bundle/release/app-release.aab "$aab_out"
 
-          if [ "$HAS_ANDROID_SIGN" = "true" ]; then
-            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk_out" | sed -n '1,20p'
+          aab_in="android-host/app/build/outputs/bundle/release/app-release.aab"
+          if [ ! -f "$aab_in" ]; then
+            echo "::error::Missing Android release AAB (${aab_in})"
+            exit 1
+          fi
+          cp "$aab_in" "$aab_out"
+
+          # Unconditionally verify APK alignment and signature for both official and smoke builds.
+          zipalign_out=$("$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -v 4 "$apk_out")
+          printf '%s\n' "$zipalign_out" | tail -n 5
+
+          verify_out=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk_out")
+          printf '%s\n' "$verify_out"
+          if [ "$HAS_ANDROID_SIGN" = "true" ] || [ "$ALLOW_UNSIGNED" != "true" ]; then
+            if grep -qE "CN=Amadeus CI Smoke|63276b97b883383d788fa22e64099e00b459a4d65f621ff50beb4bcdcef1a7cb" <<<"$verify_out"; then
+              echo "::error::Official Android APK must never be signed with the public CI smoke keystore"
+              exit 1
+            fi
+          fi
+
+          # Unconditionally verify AAB signature as well.
+          aab_verify=$(jarsigner -verify -verbose:summary -certs "$aab_out")
+          grep -E "jar verified|Signed by|X\.509" <<<"$aab_verify" | tail -n 10 || true
+          if ! grep -q "jar verified" <<<"$aab_verify"; then
+            echo "::error::Android AAB is unsigned or failed jarsigner verification"
+            exit 1
+          fi
+          if [ "$HAS_ANDROID_SIGN" = "true" ] || [ "$ALLOW_UNSIGNED" != "true" ]; then
+            if grep -q "CN=Amadeus CI Smoke" <<<"$aab_verify"; then
+              echo "::error::Official Android AAB must never be signed with the public CI smoke keystore"
+              exit 1
+            fi
           fi
 
           listing=$(unzip -Z1 "$apk_out")
@@ -1127,6 +1197,10 @@ jobs:
       - name: Write SHA256SUMS.txt & finalize release-notes.md
         env:
           VERSION: ${{ needs.version.outputs.version }}
+          ALLOW_UNSIGNED: ${{ needs.version.outputs.allow_unsigned }}
+          MACOS_SIGNED: ${{ needs.build-macos.outputs.signed }}
+          WINDOWS_SIGNED: ${{ needs.build-windows.outputs.signed }}
+          ANDROID_SIGNED: ${{ needs.build-android.outputs.signed }}
         run: |
           set -euo pipefail
           rel="cmd/amadeus-nsgo/dist/releases"
@@ -1137,12 +1211,42 @@ jobs:
           )
 
           ios_state=$(cat release-meta/ios-status.txt 2>/dev/null || echo "skipped")
+          has_update_manifest="false"
+          if [ -f "$rel/nsgo-update.yaml" ]; then
+            has_update_manifest="true"
+          fi
           {
             echo ""
             echo "---"
             echo ""
+            if [ "$ALLOW_UNSIGNED" = "true" ]; then
+              echo "> [!WARNING]"
+              if [ "$ANDROID_SIGNED" != "true" ] && [ "$has_update_manifest" != "true" ]; then
+                echo "> **冒烟构建**：Android 使用公开 CI smoke 测试签名（可安装覆盖升级但不用于正式发布）；签名/自动更新通道未启用。"
+              elif [ "$ANDROID_SIGNED" != "true" ]; then
+                echo "> **冒烟构建**：Android 使用公开 CI smoke 测试签名（可安装覆盖升级但不用于正式发布）；本构建开启了 \`allow_unsigned=true\`，不用于正式发布。"
+              else
+                echo "> **冒烟构建（\`allow_unsigned=true\`）**：非正式发布构建；签名/自动更新通道按当前已配置 secrets 降级运行。"
+              fi
+              if [ "$MACOS_SIGNED" != "true" ]; then
+                echo "> - **macOS (arm64)**：未签名 / ad-hoc 构建（未做 Developer ID 签名与 Apple 公证），首次打开可能需在系统隐私与安全性中放行。"
+              fi
+              if [ "$WINDOWS_SIGNED" != "true" ]; then
+                echo "> - **Windows (x64)**：未签名构建（未做 Authenticode 签名），Windows SmartScreen 可能弹出安全提示。"
+              fi
+              if [ "$has_update_manifest" != "true" ]; then
+                echo "> - **Linux (x64) 及全端自动更新**：本次构建未生成签名更新清单 \`nsgo-update.yaml\`，应用内自动更新通道未启用。"
+              fi
+              echo ""
+            fi
             echo "### 平台说明与自动更新"
-            echo "- **macOS (arm64) / Windows (x64) / Linux (x64) / Android (arm64)**：内置 NSGo 签名校验自动更新（读取本 Release 附带的 \`nsgo-update.yaml\`）。"
+            if [ "$has_update_manifest" = "true" ]; then
+              echo "- **macOS (arm64) / Windows (x64) / Linux (x64) / Android (arm64)**：内置 NSGo 签名校验自动更新（读取本 Release 附带的 \`nsgo-update.yaml\`）。"
+            elif [ "$ANDROID_SIGNED" != "true" ]; then
+              echo "- **macOS (arm64) / Windows (x64) / Linux (x64) / Android (arm64)**：本次构建未启用签名/自动更新通道（未附带 \`nsgo-update.yaml\`）；Android 冒烟包使用公开 CI smoke 测试签名（可安装覆盖升级但不用于正式发布）。"
+            else
+              echo "- **macOS (arm64) / Windows (x64) / Linux (x64) / Android (arm64)**：本次构建未启用自动更新通道（未附带 \`nsgo-update.yaml\`）。"
+            fi
             if [ "$ios_state" = "built" ]; then
               echo "- **iOS**：已生成签名 IPA（通过 App Store 渠道分发与更新）。"
             else
