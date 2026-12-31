@@ -159,7 +159,7 @@ func parseHHMM(raw string) (int, bool) {
 func DefaultSystemCapabilities() SystemCapabilities {
 	return SystemCapabilities{
 		ScreenCapture: ScreenCaptureConfig{
-			Enabled:             false,
+			Enabled:             true, // available on demand, never a capture lease
 			FPS:                 2,
 			MaxWidth:            1280,
 			JPEGQuality:         70,
@@ -209,7 +209,7 @@ func DefaultSystemCapabilities() SystemCapabilities {
 				Enabled: false,
 			},
 			PetTouch: PetTouchConfig{
-				Enabled: false,
+				Enabled: false, // camera hand tracking requires an explicit task
 			},
 			VideoWatch: VideoWatchConfig{
 				Enabled:    true,

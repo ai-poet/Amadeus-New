@@ -61,7 +61,7 @@ describe('platform/nsgoSystem', () => {
   it('看屏轻量版与摄像头摸立绘与看屏隐私文案照抄产品口径', () => {
     expect(SCREEN_AWARE_PRIVACY_NOTE).toBe('只读应用名 + 是否全屏 + 空闲时长；不截屏、不读窗口标题');
     expect(PET_TOUCH_PRIVACY_NOTE).toBe('摄像头画面只在本机识别手势，不保存、不上传');
-    expect(SCREEN_CAPTURE_PRIVACY_NOTE).toBe('只截当前屏幕、由你主动触发、不常驻录屏、不自动上传');
+    expect(SCREEN_CAPTURE_PRIVACY_NOTE).toBe('每次确认后仅截取一帧，发往当前视觉服务。请先隐藏敏感信息');
     expect(SCREEN_CAPTURE_LOOK_PROMPT).toBe('（看看我的屏幕）');
   });
 

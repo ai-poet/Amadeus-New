@@ -139,8 +139,9 @@ describe('SystemView 全局快捷键与趣味设置', () => {
     expect(script).toContain('lookAtScreenOnce');
     expect(script).toContain('getScreenCaptureGateState');
     expect(template).toContain('data-testid="screen-capture-section"');
-    expect(template).toContain("toggle('screenCapture.enabled', $event)");
-    expect(template).toContain(':model-value="snapshot.capabilities.screenCapture.enabled"');
+    expect(template).toContain("toggle('screenCapture.enabled', true)");
+    expect(template).not.toContain(':model-value="snapshot.capabilities.screenCapture.enabled"');
+    expect(script).toContain("capabilityBroker.get('screen.look')?.agentPolicy");
     expect(template).toContain('SCREEN_CAPTURE_PRIVACY_NOTE');
     expect(template).toContain('data-testid="screen-capture-look-btn"');
     expect(template).toContain('让她看一次');

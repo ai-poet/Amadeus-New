@@ -332,8 +332,8 @@ func TestSystemCapabilitiesPartialBlockKeepsBoolDefaults(t *testing.T) {
 	if sc.Reminders.Sound {
 		t.Fatalf("explicit reminders.sound=false must win: %+v", sc.Reminders)
 	}
-	if !sc.MCP.Enabled || sc.ScreenCapture.Enabled || !sc.InputControl.ConfirmDangerous || sc.InputControl.Enabled {
-		t.Fatalf("omitted booleans must keep defaults (screenCapture/inputControl default false): %+v", sc)
+	if !sc.MCP.Enabled || !sc.ScreenCapture.Enabled || !sc.InputControl.ConfirmDangerous || sc.InputControl.Enabled {
+		t.Fatalf("omitted booleans must keep defaults (screenCapture available, inputControl unsupported): %+v", sc)
 	}
 	if sc.ScreenCapture.FPS != 2 || sc.MCP.ServerName != "amadeus-nsgo" {
 		t.Fatalf("omitted non-boolean fields must keep defaults: %+v", sc)

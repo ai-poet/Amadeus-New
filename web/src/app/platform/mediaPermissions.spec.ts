@@ -90,6 +90,14 @@ describe('首启必需权限', () => {
     }
   });
 
+  it('摄像头忙不能当作硬件缺失放行', async () => {
+    const getUserMedia = vi.fn().mockRejectedValue({ name: 'NotReadableError' });
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+    const camera = await requestMediaGrant('camera', web, new AbortController().signal);
+    expect(camera).toBe('unknown');
+    expect(requiredMediaGranted('granted', camera)).toBe(false);
+  });
+
   it('权限页申请不能抢占正在通话的麦克风', async () => {
     const session = new MicrophoneSession();
     await session.start(async () => {});

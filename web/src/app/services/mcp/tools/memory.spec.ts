@@ -14,6 +14,7 @@ beforeEach(async () => {
   principal = 'a';
   bindMemoryPolicy(() => principal);
   registry = new ToolRegistry();
+  registry.setConfirmResolver(async () => true);
   registry.registerAll(createMemoryTools());
 });
 

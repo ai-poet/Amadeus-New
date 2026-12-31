@@ -118,6 +118,9 @@ func platformDefaultSound() string {
 }
 
 func (h *ScopeHost) NotificationPermission() (string, error) {
+	if state, ok := h.legacyGrant("notifications", false); ok {
+		return state, nil
+	}
 	st, err := postAndWait(h, h.timeout, "notificationPermission timed out", func(ops *scopeOps, done func(string)) {
 		ops.notificationPermission(func(p core.NotificationPermission) {
 			done(mapNotificationPermission(p))
@@ -131,6 +134,9 @@ func (h *ScopeHost) NotificationPermission() (string, error) {
 }
 
 func (h *ScopeHost) RequestNotificationPermission() (string, error) {
+	if state, ok := h.legacyGrant("notifications", true); ok {
+		return state, nil
+	}
 	st, err := postAndWait(h, hostPermissionWait, "requestNotificationPermission timed out", func(ops *scopeOps, done func(string)) {
 		ops.requestNotificationPermission(func(p core.NotificationPermission) {
 			done(mapNotificationPermission(p))
@@ -144,6 +150,9 @@ func (h *ScopeHost) RequestNotificationPermission() (string, error) {
 }
 
 func (h *ScopeHost) PermissionStatus(name string) (string, error) {
+	if state, ok := h.legacyGrant(name, false); ok {
+		return state, nil
+	}
 	if name == "notifications" {
 		return h.NotificationPermission()
 	}
@@ -180,6 +189,9 @@ func (h *ScopeHost) PermissionStatus(name string) (string, error) {
 }
 
 func (h *ScopeHost) RequestPermission(name string) (string, error) {
+	if state, ok := h.legacyGrant(name, true); ok {
+		return state, nil
+	}
 	if name == "notifications" {
 		return h.RequestNotificationPermission()
 	}

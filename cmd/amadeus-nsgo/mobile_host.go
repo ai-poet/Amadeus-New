@@ -65,6 +65,24 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 	if cx == nil || rt == nil {
 		return
 	}
+	cx.OnHostEvent("permissions.revoked/v1", func(data any) {
+		if h := rt.scopeHost; h != nil {
+			go func() {
+				_, _ = h.VideoWatchLease(0)
+				_, _ = h.StopMobileScreenSession()
+				_, _ = h.broker.ProbeMany(context.Background(), []string{"usage"})
+				h.broker.Invalidate("revoked")
+			}()
+		}
+	})
+	cx.OnHostEvent("permissions.changed/v1", func(data any) {
+		if h := rt.scopeHost; h != nil {
+			select {
+			case h.permissionEvents <- host.GrantState{}:
+			default:
+			}
+		}
+	})
 	sharedSprites := newPetSpriteLibrary(rt.webFS)
 
 	// 1. Home Screen App Widget controller (Android AppWidget + iOS WidgetKit).
@@ -224,7 +242,7 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 			return rt.scopeHost != nil && rt.scopeHost.ScreenCaptureSupported()
 		},
 		Enabled: func() bool {
-			return rt.sysHost != nil && rt.sysHost.currentCaps().ScreenCapture.Enabled
+			return rt.sysHost != nil && rt.sysHost.currentCaps().ScreenCapture.Enabled && (rt.scopeHost.broker == nil || rt.scopeHost.broker.Discoverable("screen.look"))
 		},
 		CaptureConfig: func() config.ScreenCaptureConfig {
 			if rt.sysHost != nil {

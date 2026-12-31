@@ -39,11 +39,11 @@ export interface ToolDefinition {
   inputSchema: ToolInputSchema;
   /** 仅供服务端直接调用的兼容工具，不通过 tools/list 重复暴露给 LLM */
   hidden?: boolean;
-  /** 关联的权限开关；未授权时该工具不出现在 tools/list */
+  /** 兼容的本地策略键。系统权限只在任务执行时检查 */
   permission?: string;
-  /** 首次调用需用户二次确认。拨号、短信、读剪贴板这类必须开 */
+  /** 每次调用需用户确认。拨号、短信、读剪贴板这类必须开 */
   confirm?: boolean;
-  handler: (args: Record<string, unknown>) => Promise<string> | string;
+  handler: (args: Record<string, unknown>, requestId?: string) => Promise<string> | string;
 }
 
 /** 传给服务端的形态，不含 handler 与本地字段 */
@@ -97,7 +97,14 @@ type ConfirmResolver = (tool: ToolDefinition, args: Record<string, unknown>) => 
 export class ToolRegistry {
   private readonly tools = new Map<string, ToolDefinition>();
   private permissionResolver: PermissionResolver = () => true;
-  private confirmResolver: ConfirmResolver = async () => true;
+  private confirmResolver: ConfirmResolver = async () => false;
+  private discover: (tool: ToolDefinition) => boolean = () => true;
+  private prepare?: (tool: ToolDefinition, args: Record<string, unknown>, confirm: ConfirmResolver) => Promise<string>;
+
+  setBroker(discover: ToolRegistry['discover'], prepare: NonNullable<ToolRegistry['prepare']>) {
+    this.discover = discover;
+    this.prepare = prepare;
+  }
   private onChange: (() => void) | null = null;
 
   /** 权限开关拨动后要通知服务端重新拉 tools/list */
@@ -137,13 +144,13 @@ export class ToolRegistry {
     this.onChange?.();
   }
 
-  /** 只暴露已授权的工具。未授权的直接不出现，而不是报错 */
+  /** 按宿主实现和明确暂停筛选。缺少 OS 权限仍可发现 */
   list(): WireTool[] {
     const out: WireTool[] = [];
     for (const t of this.tools.values()) {
-      if (t.hidden) continue;
-      if (t.permission && !this.permissionResolver(t.permission)) continue;
-      out.push({ name: t.name, description: t.description, inputSchema: t.inputSchema });
+      if (t.hidden || !this.discover(t)) continue;
+      const description = t.name === 'self.memory.add' ? t.description.split('\n\n')[0] : t.description;
+      out.push({ name: t.name, description, inputSchema: t.inputSchema });
     }
     return out;
   }
@@ -159,11 +166,18 @@ export class ToolRegistry {
       }
       return this.fail(`用户未授权「${tool.permission}」，无法执行 ${name}`);
     }
-    if (tool.confirm && !(await this.confirmResolver(tool, args))) {
-      return this.fail(`用户拒绝了本次 ${name} 调用`);
-    }
+    if (name === 'memory_delete') return this.fail('请在本机记忆页手动清空');
+    if (!this.discover(tool)) return this.fail('当前设备不支持或已暂停此操作');
     try {
-      const text = await tool.handler(args);
+      // Freeze the displayed arguments across the asynchronous confirmation.
+      const input = JSON.parse(JSON.stringify(args)) as Record<string, unknown>;
+      const requestId = await this.prepare?.(tool, input, this.confirmResolver);
+      if (!this.prepare && (tool.confirm || /delete|clear_all|remove|replace|cancel_task|update_alarm|email.send/.test(name))
+        && !(await this.confirmResolver(tool, input))) return this.fail(`用户拒绝了本次 ${name} 调用`);
+      if (!this.discover(tool) || (tool.permission && !this.permissionResolver(tool.permission))) {
+        return this.fail('操作已撤销');
+      }
+      const text = await tool.handler(input, requestId);
       return { content: [{ type: 'text', text: text || 'ok' }], isError: false };
     } catch (err) {
       return this.fail(err instanceof Error ? err.message : String(err));

@@ -239,6 +239,18 @@ func bootEmbeddedRuntime(
 	}
 
 	mcpReg := mcp.NewRegistry()
+	scopeHost.uiProof, err = host.NewToken()
+	if err != nil {
+		return nil, err
+	}
+	scopeHost.policyDir = filepath.Dir(petCallStatePath)
+	scopeHost.setupBroker(ctx, mcpReg, func(ev string, data any) {
+		if sysHost != nil {
+			sysHost.emit(ev, data)
+		}
+	}, petSupported)
+	mcpReg.BeforeCall = scopeHost.prepareTool
+	scopeHost.registerSummary(mcpReg)
 	captureCaps := func() any {
 		if st := capsHolder.Load(); st != nil {
 			return st
@@ -256,17 +268,7 @@ func bootEmbeddedRuntime(
 		}
 		return config.DefaultSystemCapabilities()
 	}
-	mcp.RegisterReminderTools(mcpReg, reminderMCPAdapter{svc: reminderSvc}, mcp.PinningGate(func(gen any, pinned bool) bool {
-		if pinned {
-			if st, isState := gen.(*capabilitiesState); isState && st != nil {
-				return st.caps.Reminders.Enabled
-			}
-		}
-		if st := capsHolder.Load(); st != nil {
-			return st.caps.Reminders.Enabled
-		}
-		return true
-	}))
+	mcp.RegisterReminderTools(mcpReg, reminderMCPAdapter{svc: reminderSvc}, mcp.GateFunc(func() bool { return scopeHost.broker.Discoverable("reminder.local") }))
 	mcp.RegisterScreenTools(mcpReg, screenCaptureMCPAdapter{
 		scopeHost: scopeHost,
 		caps: func() config.SystemCapabilities {
@@ -275,20 +277,7 @@ func bootEmbeddedRuntime(
 			}
 			return config.DefaultSystemCapabilities()
 		},
-	}, mcp.PinningGate(func(gen any, pinned bool) bool {
-		if !scopeHost.ScreenCaptureSupported() {
-			return false
-		}
-		if pinned {
-			if st, isState := gen.(*capabilitiesState); isState && st != nil {
-				return st.caps.ScreenCapture.Enabled
-			}
-		}
-		if st := capsHolder.Load(); st != nil {
-			return st.caps.ScreenCapture.Enabled
-		}
-		return false
-	}))
+	}, mcp.GateFunc(func() bool { return scopeHost.ScreenCaptureSupported() && scopeHost.broker.Discoverable("screen.look") }))
 	mcpSrv := mcp.NewServer(mcp.ServerOptions{
 		Registry:        mcpReg,
 		ServerName:      sc.MCP.ServerName,
@@ -362,6 +351,8 @@ func bootEmbeddedRuntime(
 			if stageHub != nil {
 				stageHub.SetBackendName(ev.ProfileName)
 			}
+			scopeHost.startPermissionSession(ev.ProfileID)
+			scopeHost.broker.Invalidate("profile")
 			if onBackendChanged != nil {
 				onBackendChanged(ev)
 			}
@@ -374,6 +365,7 @@ func bootEmbeddedRuntime(
 	}
 
 	activeEv := srv.ActiveBackendEvent()
+	scopeHost.startPermissionSession(activeEv.ProfileID)
 	activeMode := activeEv.Mode
 	if stageHub != nil && activeEv.ProfileName != "" {
 		stageHub.SetBackendName(activeEv.ProfileName)
@@ -391,7 +383,7 @@ func bootEmbeddedRuntime(
 		}
 	}
 
-	bridgeJS := NativeBridgeScript(BridgeScriptOptions{
+	bridgeJS := NativeBridgeScript(BridgeScriptOptions{UIProof: scopeHost.uiProof,
 		Version:                host.FormatVersion,
 		Platform:               host.CurrentPlatform(),
 		Token:                  token,

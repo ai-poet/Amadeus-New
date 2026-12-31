@@ -17,9 +17,11 @@ const FormatVersion = 1
 
 // Request is an inbound bridge op call posted from the WebView page.
 type Request struct {
-	ID   string          `json:"id"`
-	Op   string          `json:"op"`
-	Args json.RawMessage `json:"args,omitempty"`
+	UIProof string `json:"uiProof,omitempty"`
+	localUI bool
+	ID      string          `json:"id"`
+	Op      string          `json:"op"`
+	Args    json.RawMessage `json:"args,omitempty"`
 }
 
 // Response is an outbound bridge reply or unsolicited event pushed to the page.

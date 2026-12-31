@@ -18,7 +18,7 @@ export const SCREEN_AWARE_PRIVACY_NOTE =
 
 /** M2 L0 刷短视频时长感知的隐私说明。 */
 export const VIDEO_WATCH_PRIVACY_NOTE =
-  '只识别前台应用包名与连续停留时长，不读取任何页面文字、图片或视频内容；关闭开关后立即销毁后台监听';
+  '限时任务只识别前台应用包名和停留时长，不读取页面内容。到期或手动停止后结束监听';
 
 /** M2 L1 移动端「看看这条」按需单帧截屏点评的隐私说明。 */
 export const MOBILE_SCREEN_LOOK_PRIVACY_NOTE =
@@ -30,7 +30,7 @@ export const PET_TOUCH_PRIVACY_NOTE =
 
 /** E4 看屏（截屏只读）的隐私说明。 */
 export const SCREEN_CAPTURE_PRIVACY_NOTE =
-  '只截当前屏幕、由你主动触发、不常驻录屏、不自动上传';
+  '每次确认后仅截取一帧，发往当前视觉服务。请先隐藏敏感信息';
 
 /** E4 「让她看一次」发送给红莉栖的默认附言。 */
 export const SCREEN_CAPTURE_LOOK_PROMPT = '（看看我的屏幕）';

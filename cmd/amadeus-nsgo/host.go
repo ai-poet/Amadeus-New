@@ -120,6 +120,11 @@ var allPermissionNames = []string{
 // scopeOps isolates NSGo *core.Scope calls behind plain function hooks so
 
 type ScopeHost struct {
+	broker           *host.PermissionBroker
+	uiProof          string
+	policyDir        string
+	permissionEvents chan host.GrantState
+	requestDecision  func(any)
 	mu               sync.RWMutex
 	ops              *scopeOps
 	perms            map[string]string

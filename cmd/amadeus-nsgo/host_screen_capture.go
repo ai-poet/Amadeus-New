@@ -32,6 +32,14 @@ func (h *ScopeHost) ScreenCaptureCapability(platformName, screenPerm string) scr
 // engine goroutine without blocking it, encoding the first BGRA frame to a
 // <=190 KiB JPEG, and awaiting the result with context/timeout cancellation.
 func (h *ScopeHost) CaptureScreen(ctx context.Context, req host.ScreenCaptureRequest) (host.ScreenCaptureResult, error) {
+	if h.broker != nil {
+		if !h.broker.Discoverable("screen.look") {
+			return host.ScreenCaptureResult{}, &host.ScreenCaptureError{Code: host.ScreenCaptureErrDenied, Message: "看屏已暂停"}
+		}
+		if req.KeepSession && !h.broker.Discoverable("screen.session") {
+			req.KeepSession = false
+		}
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}

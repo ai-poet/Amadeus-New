@@ -303,6 +303,8 @@ type mobileVideoWatchController struct {
 	onLog            func(format string, args ...any)
 
 	mu                sync.Mutex
+	leaseUntil        time.Time
+	leaseTimer        *time.Timer
 	snap              platform.UsageStatsSnapshot
 	lastQuoteByBucket map[string]string
 	firedInStreak     map[int]bool
@@ -377,6 +379,25 @@ func (c *mobileVideoWatchController) currentConfig() config.VideoWatchConfig {
 	return sc.Normalized().Fun.VideoWatch
 }
 
+// A lease is process-local. Neither boot nor a config refresh can create one.
+func (c *mobileVideoWatchController) setLease(d time.Duration) {
+	c.mu.Lock()
+	if c.leaseTimer != nil {
+		c.leaseTimer.Stop()
+	}
+	c.leaseUntil = c.nowFn().Add(d)
+	if d > 0 {
+		c.leaseTimer = time.AfterFunc(d, c.SyncConfig)
+	}
+	c.mu.Unlock()
+	c.SyncConfig()
+}
+func (c *mobileVideoWatchController) leased() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.nowFn().Before(c.leaseUntil)
+}
+
 // SyncConfig pushes the active VideoWatchConfig down to Kotlin UsageStatsWatcher.
 // Turning enabled=false immediately destroys the native polling thread.
 func (c *mobileVideoWatchController) SyncConfig() {
@@ -384,8 +405,15 @@ func (c *mobileVideoWatchController) SyncConfig() {
 		return
 	}
 	cfg := c.currentConfig()
+	c.mu.Lock()
+	if !cfg.Enabled {
+		c.leaseUntil = time.Time{}
+	}
+	remaining := c.leaseUntil.Sub(c.nowFn()).Milliseconds()
+	c.mu.Unlock()
 	payload := map[string]any{
-		"enabled":    cfg.Enabled,
+		"leaseMs":    max(remaining, 0),
+		"enabled":    cfg.Enabled && remaining > 0,
 		"thresholds": cfg.Thresholds,
 		"packages":   cfg.Packages,
 	}
@@ -443,7 +471,7 @@ func (c *mobileVideoWatchController) HandleUsageThreshold(ev platform.UsageStats
 		return videoWatchLineChoice{}, false
 	}
 	cfg := c.currentConfig()
-	if !cfg.Enabled {
+	if !cfg.Enabled || !c.leased() {
 		return videoWatchLineChoice{}, false
 	}
 
@@ -580,7 +608,7 @@ func (c *mobileVideoWatchController) buildStatusFromCache() host.VideoWatchStatu
 		Supported:         supported,
 		Enabled:           cfg.Enabled,
 		Permission:        perm,
-		Running:           snap.Running && cfg.Enabled && perm == "granted",
+		Running:           snap.Running && c.leased() && cfg.Enabled && perm == "granted",
 		CurrentPackage:    snap.CurrentPackage,
 		CurrentAppName:    appName,
 		IsVideoApp:        snap.IsVideoApp,

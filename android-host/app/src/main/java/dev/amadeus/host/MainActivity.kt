@@ -118,6 +118,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        amadeusApp.requests.foregroundChanged()
         // Re-assert call PiP params after NsgoView.onWindowFocusChanged triggers
         // VideoPictureInPicture.updateAutomatic() (which sets autoEnterEnabled=false
         // when no native VideoNode is playing).
@@ -150,6 +151,7 @@ class MainActivity : AppCompatActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        amadeusApp.requests.result(requestCode, grantResults)
         if (::nsgoView.isInitialized) {
             nsgoView.permissionResult(requestCode, permissions, grantResults)
         }

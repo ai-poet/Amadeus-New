@@ -578,7 +578,7 @@ func TestAndroidHostStaticReviewContractsAndBridgeOpCounts(t *testing.T) {
 	}
 
 	// M10 + N1: AmadeusApp deferred surface-0 detach grace window, liveForegroundPackageProvider,
-	// and exact Kotlin view.handle count = 33.
+	// and exact Kotlin view.handle count = 38.
 	appKt := stripKotlinComments(readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "AmadeusApp.kt")))
 	if !strings.Contains(appKt, "SURFACE_DETACH_GRACE_MS") || !strings.Contains(appKt, "scheduleDeferredDetachIfIdle()") {
 		t.Fatal("M10: AmadeusApp must defer surface-0 detach across async overlay.state races")
@@ -587,13 +587,13 @@ func TestAndroidHostStaticReviewContractsAndBridgeOpCounts(t *testing.T) {
 		t.Fatal("N1/N2: AmadeusApp must pass strict no-cache liveForegroundPackageProvider to ScreenCaptureManager")
 	}
 
-	// Bridge op count invariants (WebView SupportedBridgeOps = 66, Kotlin view.handle = 33).
-	if got := len(host.SupportedBridgeOps()); got != 66 {
-		t.Fatalf("WebView SupportedBridgeOps count = %d, want 66 (61 baseline + 5 native updater ops)", got)
+	// Bridge op count invariants (WebView SupportedBridgeOps = 75, Kotlin view.handle = 38).
+	if got := len(host.SupportedBridgeOps()); got != 75 {
+		t.Fatalf("WebView SupportedBridgeOps count = %d, want 75 (66 baseline + 9 ability ops)", got)
 	}
 	reHandle := regexp.MustCompile(`view\.handle\("([^"]+)"\)`)
-	if got := len(reHandle.FindAllStringSubmatch(appKt, -1)); got != 33 {
-		t.Fatalf("Kotlin AmadeusApp view.handle count = %d, want 33 (16 baseline + 17 new)", got)
+	if got := len(reHandle.FindAllStringSubmatch(appKt, -1)); got != 38 {
+		t.Fatalf("Kotlin AmadeusApp view.handle count = %d, want 38 (33 baseline + 5 permission and summary ops)", got)
 	}
 }
 
@@ -809,6 +809,33 @@ func TestAndroidOverlayRecoveryAndCaptureContract(t *testing.T) {
 	for _, part := range []string{"check?.packageName", "check?.label", "AudioBackgroundService.activateCapture", "AudioBackgroundService.startStandby"} {
 		if strings.Contains(controls, part) {
 			t.Errorf("overlay controls must not expose capture metadata or start audio: %s", part)
+		}
+	}
+}
+
+func TestPermissionProbeAndLeaseIsolation(t *testing.T) {
+	read := func(name string) string {
+		return stripKotlinComments(readAndroidHostFile(t, "app/src/main/java/dev/amadeus/host/"+name+".kt"))
+	}
+	probe := read("permissions/PermissionProbe")
+	queue := read("permissions/SystemRequestQueue")
+	summary := read("permissions/DeviceSummary")
+	watcher := read("UsageStatsWatcher")
+	if strings.Contains(probe, "requestPermissions(") || strings.Contains(probe, "startActivity(") ||
+		!strings.Contains(probe, `"notification.listen", "accessibility", "shizuku" -> unsupported()`) {
+		t.Fatal("passive snapshot must not request access or expose experimental drivers")
+	}
+	for _, guard := range []string{"visible() ?: return", "active != null", "Reason.NO_TURN", "Reason.TIMEOUT", "fun cancel(", "seen.add(identity)"} {
+		if !strings.Contains(queue, guard) {
+			t.Fatalf("missing queue guard %s", guard)
+		}
+	}
+	if strings.Contains(watcher, "getBoolean(KEY_ENABLED") || !strings.Contains(watcher, "elapsedRealtime() < leaseDeadline") {
+		t.Fatal("usage watcher must not restart without a live lease")
+	}
+	for _, key := range []string{"Build.MODEL", "Build.SERIAL", "ANDROID_ID", "queryEvents", "requestPermissions", "getInstalledPackages"} {
+		if strings.Contains(summary, key) {
+			t.Fatalf("summary reads forbidden field %s", key)
 		}
 	}
 }

@@ -504,6 +504,7 @@ function logout() {
                 chevron
                 @click="router.push({ name: 'permissions' })"
               />
+              <AmListRow title="她能做什么" desc="查看用途、设备状态和执行前确认方式" chevron @click="router.push({ name: 'abilities' })" />
               <AmListRow title="立绘素材" :desc="cacheSize" />
             </AmCard>
           </section>
@@ -561,6 +562,7 @@ function logout() {
             <AmSectionTitle>系统</AmSectionTitle>
             <AmCard class="group">
               <AmListRow :title="permissionEntryTitle" :desc="permissionEntryDesc" chevron @click="router.push({ name: 'permissions' })" />
+              <AmListRow title="她能做什么" desc="查看用途、设备状态和执行前确认方式" chevron @click="router.push({ name: 'abilities' })" />
               <AmListRow title="立绘素材" :desc="cacheSize" />
             </AmCard>
           </section>

@@ -170,7 +170,7 @@ export function onNsgoEvent<T = unknown>(
     return () => {};
   }
 
-  const onMessage = (e: { data?: unknown }) => {
+  const onMessage = (e: { data?: unknown; origin?: string }) => {
     let payload = e?.data;
     if (typeof payload === 'string') {
       try {
@@ -180,7 +180,9 @@ export function onNsgoEvent<T = unknown>(
       }
     }
     if (!payload || typeof payload !== 'object') return;
-    const rec = payload as { event?: string; data?: T };
+    const rec = payload as { event?: string; data?: T; source?: string };
+    if (event === 'ability.request' && (rec.source !== 'bridge' ||
+      (e.origin && e.origin !== 'null' && e.origin !== globalThis.location?.origin))) return;
     if (rec.event === event) {
       handler(rec.data as T);
     }

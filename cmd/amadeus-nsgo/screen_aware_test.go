@@ -335,19 +335,24 @@ func TestDeviceStatusCarriesScreenOnlyWhenEnabled(t *testing.T) {
 			st, err := sh.DeviceStatus()
 			done <- res{st, err}
 		}()
-		for range 400 {
+		// Advance drives virtual time only. Give the real bridge goroutine a
+		// scheduling opportunity even on a busy builder.
+		pump := time.NewTicker(time.Millisecond)
+		defer pump.Stop()
+		deadline := time.After(4 * time.Second)
+		for {
 			select {
 			case r := <-done:
 				if r.err != nil {
 					t.Fatalf("DeviceStatus: %v", r.err)
 				}
 				return r.st
-			default:
+			case <-pump.C:
 				app.Advance(10 * time.Millisecond)
+			case <-deadline:
+				t.Fatal("DeviceStatus timed out")
 			}
 		}
-		t.Fatal("DeviceStatus timed out")
-		return host.DeviceStatus{}
 	}
 
 	// Enabled: DeviceStatus.Screen filled and serialized.

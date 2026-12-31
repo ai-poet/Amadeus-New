@@ -29,7 +29,15 @@ func (h *ScopeHost) callAndroidHost(method string, payload any, dst any) error {
 		err error
 	}
 	ch := make(chan res, 1)
-	nb.CallHostJSON(method, payload, func(raw []byte, err error) {
+	timeout := h.timeout
+	if method == "permissions.request/v1" || method == "permissions.openSettings/v1" {
+		timeout = 125 * time.Second
+	}
+	hostWait := time.Duration(0)
+	if timeout != h.timeout {
+		hostWait = timeout
+	}
+	nb.CallHostJSONTimeout(method, payload, hostWait, func(raw []byte, err error) {
 		ch <- res{raw: raw, err: err}
 	})
 	select {
@@ -41,7 +49,7 @@ func (h *ScopeHost) callAndroidHost(method string, payload any, dst any) error {
 			return json.Unmarshal(r.raw, dst)
 		}
 		return nil
-	case <-time.After(h.timeout):
+	case <-time.After(timeout):
 		return fmt.Errorf("%s timed out", method)
 	}
 }

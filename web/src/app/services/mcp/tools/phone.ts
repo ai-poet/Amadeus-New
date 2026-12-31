@@ -1,4 +1,4 @@
-import { isNsgoHost, nsgoCall, type NsgoDeviceStatus } from '@/app/platform/nsgo';
+import { isNsgoHost, nsgoPlatform, nsgoCall, type NsgoDeviceStatus } from '@/app/platform/nsgo';
 import type { ToolDefinition } from '../ToolRegistry';
 import { clampInt } from './stage';
 
@@ -24,6 +24,15 @@ export interface PhoneToolContext {
   getVolume: () => number;
   setVolume: (v: number) => void;
   setBrightness?: (v: number) => Promise<boolean>;
+}
+
+// Treat likely verification codes, payment data and credentials as manual-only.
+// Never put the matched text into an error message or a log.
+function shareClipboard(text: string): string {
+  if (/验证码|密码|口令|私钥|支付码|安全码|\b(?:otp|passcode|password|verification code|cvv)\b|^\s*\d{4,8}\s*$|(?:\d[ -]?){13,19}/i.test(text)) {
+    throw Error('剪贴板可能含有敏感信息，请手动选择可分享的部分。');
+  }
+  return text.slice(0, 2000) || '剪贴板是空的';
 }
 
 export function createPhoneTools(ctx: PhoneToolContext): ToolDefinition[] {
@@ -133,10 +142,7 @@ export function createPhoneTools(ctx: PhoneToolContext): ToolDefinition[] {
           return r?.shown ? '通知已发出' : '系统通知未能显示';
         }
         if (typeof Notification === 'undefined') return '当前环境不支持通知';
-        if (Notification.permission !== 'granted') {
-          const res = await Notification.requestPermission().catch(() => 'denied');
-          if (res !== 'granted') return '用户未授予通知权限';
-        }
+        if (Notification.permission !== 'granted') throw Error('通知权限已撤销，请使用应用内提醒');
         new Notification(title, { body });
         return '通知已发出';
       },
@@ -206,7 +212,7 @@ export function createPhoneTools(ctx: PhoneToolContext): ToolDefinition[] {
       handler: async () => {
         if (isNsgoHost()) {
           const r = await nsgoCall<{ text: string }>('clipboard.read');
-          return (r?.text ?? '').slice(0, 2000) || '剪贴板是空的';
+          return shareClipboard(r?.text ?? '');
         }
         if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
           return '无法读取剪贴板，请检查权限或用 HTTPS 打开页面';
@@ -214,12 +220,13 @@ export function createPhoneTools(ctx: PhoneToolContext): ToolDefinition[] {
         const text = await navigator.clipboard.readText().catch(() => null);
         if (text === null) return '无法读取剪贴板，请检查权限或用 HTTPS 打开页面';
         if (!text) return '剪贴板是空的';
-        return text.slice(0, 2000);
+        return shareClipboard(text);
       },
     },
 
     {
       name: 'self.phone.write_clipboard',
+      confirm: true,
       description: '把一段文字写入剪贴板，方便用户粘贴。',
       inputSchema: {
         type: 'object',
@@ -243,6 +250,25 @@ export function createPhoneTools(ctx: PhoneToolContext): ToolDefinition[] {
       },
     },
 
+    {
+      name: 'self.app.open',
+      description: '仅打开地图首页，不传入地址或坐标。',
+      confirm: true,
+      inputSchema: {
+        type: 'object',
+        properties: { target: { type: 'string', enum: ['maps'] } },
+        required: ['target'],
+      },
+      handler: async (args) => {
+        if (args.target !== 'maps' || Object.keys(args).length !== 1) throw Error('仅支持地图首页');
+        const platform = nsgoPlatform();
+        if (platform !== 'android' && platform !== 'ios') throw Error('请手动打开地图');
+        const url = platform === 'ios' ? 'https://maps.apple.com/' : 'https://www.google.com/maps/';
+        const result = await nsgoCall<{opened: boolean}>('openUrl', {url});
+        if (!result?.opened) throw Error('未能打开地图，请手动打开');
+        return '已打开地图首页';
+      },
+    },
     {
       name: 'self.phone.dial',
       description: '打开系统拨号盘并填入号码。**只是跳转，不会自动拨出**，最终由用户按下通话键。',

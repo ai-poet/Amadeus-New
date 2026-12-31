@@ -68,7 +68,7 @@ describe('跨端条件渲染统一收敛到 platformCapabilities 能力矩阵', 
     // PermissionsView：按能力矩阵过滤系统权限项与能力授权项（桌面隐藏拨号盘）
     expect(permissionsSfc).toContain('usePlatformCapabilities');
     expect(permissionsSfc).toContain('supportsPermissionGuideKey');
-    expect(permissionsSfc).toContain('supportsToolPermissionKey');
+    expect(permissionsSfc).toContain('DeviceControlCard');
     expect(permissionsSfc).toContain('data-testid="permissions-hint-android"');
     expect(permissionsSfc).toContain('data-testid="permissions-hint-ios"');
     expect(permissionsSfc).toContain('data-testid="permissions-hint-desktop"');

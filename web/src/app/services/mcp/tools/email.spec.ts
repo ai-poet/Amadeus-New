@@ -13,7 +13,7 @@ const mail = { to: 'friend@example.test', title: '备忘', content: '记得带�
 const mac = '02:00:00:00:00:01';
 const key = 'am_email_tasks';
 
-beforeAll(() => registerAllTools());
+beforeAll(() => { registerAllTools(); toolRegistry.setConfirmResolver(async () => true); });
 
 beforeEach(() => {
   setActivePinia(createPinia());

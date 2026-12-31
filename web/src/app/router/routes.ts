@@ -43,6 +43,7 @@ export const appRoutes: RouteRecordRaw[] = [
   { path: '/usage', name: 'usage', component: () => import('@/app/views/account/UsageView.vue') },
   { path: '/model-pricing', name: 'model-pricing', component: () => import('@/app/views/account/ModelPricingView.vue') },
   { path: '/profile/edit', name: 'profile-edit', component: () => import('@/app/views/account/ProfileEditView.vue') },
+  { path: '/settings/abilities', name: 'abilities', component: () => import('@/app/views/tools/AbilitiesView.vue') },
   { path: '/settings', name: 'settings', component: () => import('@/app/views/account/SettingsView.vue') },
 
   { path: '/history', name: 'history', component: () => import('@/app/views/chat/HistoryView.vue') },

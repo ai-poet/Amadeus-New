@@ -8,6 +8,7 @@ import (
 
 // BridgeScriptOptions configures the window.__AMADEUS_NATIVE__ bootstrap snippet.
 type BridgeScriptOptions struct {
+	UIProof                string
 	Version                int
 	Platform               string
 	Token                  string
@@ -112,6 +113,9 @@ func NativeBridgeScript(opts BridgeScriptOptions) string {
 try{
 if(window.__AMADEUS_NATIVE__&&window.__AMADEUS_NATIVE__.host==="nsgo")return;
 var meta=%s;
+var proof=%q;
+var gestureUntil=0;
+window.addEventListener("click",function(e){if(e.isTrusted)gestureUntil=performance.now()+4000;},true);
 var seq=0;
 var pending=Object.create(null);
 window.addEventListener("message",function(e){
@@ -159,13 +163,19 @@ meta.call=function(op,args){
       return;
     }
     var id="nsgo-"+(++seq);
-    var timeoutMs=(op==="file.pickImages"||op==="file.pickFiles"||op==="camera.takePhoto"||op==="appUpdate.downloadAndInstall"||op==="appUpdate.install"||op==="overlay.requestPermission")?300000:((op==="permission.request"||op==="notification.request")?150000:(op==="screen.lookOnce"?105000:(op==="appUpdate.check"?45000:20000)));
+    var timeoutMs=(op==="file.pickImages"||op==="file.pickFiles"||op==="camera.takePhoto"||op==="appUpdate.downloadAndInstall"||op==="appUpdate.install"||op==="overlay.requestPermission")?300000:((op==="ability.resolve"||op==="permission.request"||op==="notification.request")?150000:(op==="screen.lookOnce"?105000:(op==="appUpdate.check"?45000:20000)));
     var timer=setTimeout(function(){
       if(pending[id]){delete pending[id];reject(new Error("bridge timeout: "+op));}
     },timeoutMs);
     pending[id]={resolve:resolve,reject:reject,timer:timer};
     try{
-      window.nsgo.postMessage(JSON.stringify({id:id,op:op,args:args||{}}));
+      var packet={id:id,op:op,args:args||{}};
+      if(op==="ability.resolve"||op==="ability.setPolicy"||op==="videoWatch.lease"){
+        var route=location.hash.slice(1).split("?")[0]||location.pathname;
+        if(document.hidden||performance.now()>gestureUntil||(op==="ability.setPolicy"&&route!=="/settings/abilities"&&route!=="/permissions"))throw new Error("请在本机页面点击操作");
+        packet.uiProof=proof;
+      }
+      window.nsgo.postMessage(JSON.stringify(packet));
     }catch(err){
       clearTimeout(timer);
       delete pending[id];
@@ -175,5 +185,5 @@ meta.call=function(op,args){
 };
 window.__AMADEUS_NATIVE__=meta;
 }catch(_){}
-})();`, safeMeta)
+})();`, safeMeta, opts.UIProof)
 }

@@ -603,7 +603,8 @@ class UsageStatsWatcher(
     private var pollRunnable: Runnable? = null
 
     @Volatile
-    private var enabled: Boolean = false
+    private var leaseDeadline = 0L
+    private val enabled: Boolean get() = android.os.SystemClock.elapsedRealtime() < leaseDeadline
 
     @Volatile
     private var running: Boolean = false
@@ -637,12 +638,12 @@ class UsageStatsWatcher(
 
     fun configure(
         enabled: Boolean,
+        leaseMs: Long,
         thresholds: List<Int>?,
         packages: List<String>?,
     ): Map<String, Any> {
         synchronized(lock) {
-            this.enabled = enabled
-            persistEnabled(enabled)
+            leaseDeadline = if (enabled) android.os.SystemClock.elapsedRealtime() + leaseMs else 0L
             tracker.updateConfig(packages, thresholds)
             if (!enabled) {
                 destroyLoopLocked()
@@ -672,6 +673,8 @@ class UsageStatsWatcher(
 
     fun stopAndDestroy() {
         synchronized(lock) {
+            leaseDeadline = 0L
+            clearObservedCache()
             destroyLoopLocked()
         }
     }
@@ -896,8 +899,8 @@ class UsageStatsWatcher(
 
     private fun loadPersistedState() {
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        // L6: Persist enabled preference (defaults to false until Go SyncConfig explicitly enables).
-        enabled = prefs.getBoolean(KEY_ENABLED, false)
+        // Never restore a monitoring lease across process death.
+        if (prefs.contains(KEY_ENABLED)) prefs.edit().remove(KEY_ENABLED).apply()
         val savedDay = prefs.getString(KEY_DAY, "").orEmpty()
         val today = LocalDate.now().toString()
         if (savedDay != today) return
@@ -918,13 +921,6 @@ class UsageStatsWatcher(
         synchronized(lock) {
             tracker.restoreToday(today, totalSec, perApp)
         }
-    }
-
-    private fun persistEnabled(value: Boolean) {
-        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_ENABLED, value)
-            .apply()
     }
 
     private fun persistToday(dayKey: String, totalSec: Long, perApp: Map<String, Long>) {

@@ -250,6 +250,14 @@ func TestVideoWatchQuoteRotationTiersAndDelivery(t *testing.T) {
 	})
 
 	// 1. Threshold 5m while overlay visible -> overlay bubble only.
+	ctrl.SyncConfig()
+	if lastConfigPayload["enabled"] != false {
+		t.Fatal("boot must not start polling")
+	}
+	ctrl.setLease(time.Hour)
+	if lastConfigPayload["enabled"] != true {
+		t.Fatal("explicit lease should start polling")
+	}
 	choice, fired := ctrl.HandleUsageThreshold(platform.UsageStatsThresholdEvent{
 		UsageStatsSnapshot: platform.UsageStatsSnapshot{
 			Permission:        "granted",

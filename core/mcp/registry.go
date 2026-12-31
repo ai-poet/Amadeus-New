@@ -230,10 +230,13 @@ type registeredTool struct {
 
 // Registry is a concurrency-safe MCP tool registry with dynamic gate evaluation.
 type Registry struct {
-	mu       sync.RWMutex
-	tools    map[string]registeredTool
-	lastHash string
-	onChange []func()
+	// BeforeCall optionally prepares a task after discovery, before any handler.
+	// Configure once before publishing the registry.
+	BeforeCall func(context.Context, string, json.RawMessage) (CallToolResult, bool)
+	mu         sync.RWMutex
+	tools      map[string]registeredTool
+	lastHash   string
+	onChange   []func()
 	// onMutate are notified after every successful Register and Unregister (a
 	// no-op unregister of an unknown name does not notify) and after every
 	// Refresh, whether or not the registry's own visibility hash changed. The
@@ -348,6 +351,11 @@ func (r *Registry) Call(ctx context.Context, name string, args json.RawMessage) 
 		return CallToolResult{}, &RPCError{
 			Code:    -32602,
 			Message: fmt.Sprintf("unknown tool: %s", name),
+		}
+	}
+	if r.BeforeCall != nil {
+		if result, ok := r.BeforeCall(ctx, name, args); !ok {
+			return result, nil
 		}
 	}
 	return entry.handler(ctx, args)

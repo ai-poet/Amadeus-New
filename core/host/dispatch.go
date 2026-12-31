@@ -27,6 +27,8 @@ func (b *Bridge) dispatch(req Request) Response {
 	}
 
 	switch req.Op {
+	case "ability.list", "ability.prepare", "ability.resolve", "ability.resume", "ability.cancel", "ability.setPolicy", "permission.probeMany", "device.summary", "videoWatch.lease":
+		return b.dispatchAbility(req)
 	case "notify", "notification.permission", "notification.request", "permission.status", "permission.request", "permission.openSettings", "clipboard.read", "clipboard.write", "openUrl", "keepAwake":
 		return b.dispatchCore(req)
 	case "device.status", "statusBar.set", "haptics", "keyboard.hide", "app.exit", "location.current":

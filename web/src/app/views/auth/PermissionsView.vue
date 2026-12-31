@@ -13,7 +13,7 @@ import {
 } from 'lucide-vue-next';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { onBeforeRouteLeave, useRoute, useRouter, type RouteLocationRaw } from 'vue-router';
-import { AmBadge, AmButton, AmCard, AmListRow, AmSectionTitle, AmStatusBar, AmSwitch } from '@/app/components/am';
+import { AmBadge, AmButton, AmCard, AmListRow, AmSectionTitle, AmStatusBar } from '@/app/components/am';
 import { getOemProfile } from '@/app/platform/audioBackground';
 import { toast } from '@/app/platform/feedback';
 import { MEDIA_UNAVAILABLE, mediaInputsAvailable } from '@/app/platform/media';
@@ -33,12 +33,12 @@ import {
 } from '@/app/platform/nsgo';
 import {
   supportsPermissionGuideKey,
-  supportsToolPermissionKey,
   usePlatformCapabilities,
   type PermissionGuideKey,
 } from '@/app/platform/platformCapabilities';
 import { isDirectEntry, markPermissionsSeen, permissionsNext, postAuthTarget } from '@/app/platform/onboarding';
-import { PERMISSION_CATALOG, useAmPermissionStore } from '@/app/stores/permissions';
+import DeviceControlCard from '@/app/components/permissions/DeviceControlCard.vue';
+import { useAmPermissionStore } from '@/app/stores/permissions';
 
 /**
  * 权限引导。
@@ -56,9 +56,7 @@ import { PERMISSION_CATALOG, useAmPermissionStore } from '@/app/stores/permissio
 const router = useRouter();
 const route = useRoute();
 
-// 能力授权（她的 MCP 工具开关）原来混在能力页里 —— 「系统给应用的权限」
-// 与「你给她的授权」本质是同一件事，收拢到这一页统一管理。
-// 注意：系统权限四项在 iOS 会被过滤，能力授权与平台无关，两个平台都显示。
+// 系统授权决定设备是否就绪，发起策略和显示偏好分别管理。
 const perms = useAmPermissionStore();
 
 type State = MediaGrant;
@@ -186,15 +184,14 @@ const videoWatchEnabled = ref<boolean | null>(null);
 const showAndroidGates = computed(
   () => caps.value.mobileLockScreenCall || caps.value.mobileExactAlarm || caps.value.mobileBackgroundKeepAlive,
 );
-const visiblePermissionCatalog = computed(() =>
-  PERMISSION_CATALOG.filter((p) => supportsToolPermissionKey(caps.value, p.key)),
-);
+const privacyItems = computed(() => perms.abilities.filter(a => ['location','clipboard','vision.camera'].includes(a.id)));
+const controlItems = computed(() => perms.abilities.filter(a => ['pet.overlay','video.watch','device.control'].includes(a.id)));
 
 /** 厂商自启动与 MIUI 后台弹出没有系统查询接口，不计入「缺失项」自动计数 */
 const MANUAL_ONLY_PERM_KEYS = new Set<PermissionGuideKey>(['autostart', 'popup']);
 
 const checkableItems = computed(() =>
-  items.value.filter((it) => !MANUAL_ONLY_PERM_KEYS.has(it.key)),
+  items.value.filter((it) => !MANUAL_ONLY_PERM_KEYS.has(it.key) && it.state !== 'unavailable'),
 );
 const grantedCheckableCount = computed(
   () => checkableItems.value.filter((it) => it.state === 'granted').length,
@@ -203,7 +200,7 @@ const missingCheckableItems = computed(() =>
   checkableItems.value.filter((it) => it.state !== 'granted'),
 );
 const firstMissingItem = computed<Item | null>(() => missingCheckableItems.value[0] ?? null);
-const manualCheckCount = computed(() => items.value.length - checkableItems.value.length);
+const manualCheckCount = computed(() => items.value.filter(it => MANUAL_ONLY_PERM_KEYS.has(it.key)).length);
 
 function itemStateOf(permKey: PermissionGuideKey): State {
   return items.value.find((it) => it.key === permKey)?.state ?? 'unknown';
@@ -269,19 +266,19 @@ const mobileFeatures = computed<MobileFeatureEntry[]>(() => {
   if (c.mobileScreenCaptureL1) {
     const usage = itemStateOf('usage-stats');
     const usageGranted = usage === 'granted';
-    const switchOn = mobileScreenEnabled.value === true;
-    const switchOff = mobileScreenEnabled.value === false;
+    const switchOn = mobileScreenEnabled.value === true && perms.stateLabel('screen.look') !== '已暂停';
+    const switchOff = mobileScreenEnabled.value === false || perms.stateLabel('screen.look') === '已暂停';
     list.push({
       id: 'screen-look',
       permKey: 'usage-stats',
       title: '截屏说话 / 看看这条',
-      desc: '让她看一眼当前屏幕并语音吐槽（不落盘、屏蔽敏感应用）。需要：使用情况访问权限 + 本次系统投屏授权 + 在系统能力开启开关。',
+      desc: '让她看一眼当前屏幕并语音吐槽（不落盘、屏蔽敏感应用）。需要：使用情况访问权限 + 本次系统投屏授权。',
       badgeText: !usageGranted
         ? (usage === 'denied' ? '缺使用情况权限' : '待授使用情况')
         : switchOn
-          ? '开关已开启'
+          ? '按次确认'
           : switchOff
-            ? '开关未开启'
+            ? '已暂停'
             : '权限已就绪',
       badgeTone: !usageGranted
         ? (usage === 'denied' ? 'danger' : 'amber')
@@ -295,11 +292,11 @@ const mobileFeatures = computed<MobileFeatureEntry[]>(() => {
         ? '开启使用情况权限'
         : switchOn
           ? '管理看看这条'
-          : '去开启看屏开关',
+          : '管理看屏授权',
       primaryAction: !usageGranted
         ? () => requestByPermKey('usage-stats')
         : () => goToFeature({ name: 'system', query: { section: 'mobile-screen-look' } }),
-      secondaryLabel: !usageGranted ? '查看开关位置' : undefined,
+      secondaryLabel: !usageGranted ? '查看授权设置' : undefined,
       secondaryAction: !usageGranted
         ? () => goToFeature({ name: 'system', query: { section: 'mobile-screen-look' } })
         : undefined,
@@ -329,7 +326,7 @@ const mobileFeatures = computed<MobileFeatureEntry[]>(() => {
   if (c.mobileVideoWatchL0) {
     const usage = itemStateOf('usage-stats');
     const usageGranted = usage === 'granted';
-    const enabled = videoWatchEnabled.value;
+    const enabled = perms.stateLabel('video.watch') === '已暂停' ? false : videoWatchEnabled.value;
     list.push({
       id: 'video-watch',
       permKey: 'usage-stats',
@@ -338,9 +335,9 @@ const mobileFeatures = computed<MobileFeatureEntry[]>(() => {
       badgeText: !usageGranted
         ? (usage === 'denied' ? '缺使用情况权限' : '待授使用情况')
         : enabled === true
-          ? '已开启'
+          ? '可开始限时任务'
           : enabled === false
-            ? '开关已关'
+            ? '已暂停'
             : '权限已就绪',
       badgeTone: !usageGranted
         ? (usage === 'denied' ? 'danger' : 'amber')
@@ -385,19 +382,20 @@ const mobileFeatures = computed<MobileFeatureEntry[]>(() => {
 });
 
 function mapNsgoPermState(status?: string): State {
-  if (status === 'granted' || status === 'not-gated' || status === 'limited') return 'granted';
-  if (status === 'denied') return 'denied';
+  if (status === 'granted' || status === 'not-gated') return 'granted';
+  if (status === 'denied' || status === 'blocked') return 'denied';
   return 'unknown';
 }
 
 let initializedForAndroidHost: boolean | null = null;
 let probeInFlight = false;
 let probeQueued = false;
+let requestingBoth = false;
 const lifetime = new AbortController();
 
 async function probe() {
   if (lifetime.signal.aborted) return;
-  if (probeInFlight || busy.value) {
+  if (probeInFlight || busy.value || requestingBoth) {
     probeQueued = true;
     return;
   }
@@ -500,7 +498,7 @@ async function probe() {
 }
 
 function runQueuedProbe() {
-  if (probeQueued && !busy.value && !probeInFlight) {
+  if (probeQueued && !busy.value && !probeInFlight && !requestingBoth) {
     probeQueued = false;
     void probe();
   }
@@ -580,6 +578,22 @@ function mediaHint(it: Item): string {
     : '已拒绝。请在浏览器地址栏的站点设置中允许访问，再重试。';
 }
 
+async function requestRequired() {
+  if (pending.value || requestingBoth) return;
+  // Returning from the first OS dialog can fire focus before the second turn.
+  // Recheck both together once the two explicit requests have settled.
+  requestingBoth = true;
+  try {
+    for (const it of requiredItems.value) {
+      if (lifetime.signal.aborted) break;
+      if (it.state !== 'granted' && it.state !== 'unavailable') await request(it);
+    }
+  } finally {
+    requestingBoth = false;
+    runQueuedProbe();
+  }
+}
+
 async function request(it: Item) {
   if (pending.value) return;
   // An earlier optional status request may still be returning. Recheck it
@@ -593,7 +607,7 @@ async function request(it: Item) {
         it.state = await requestMediaGrant(it.key, caps.value, lifetime.signal);
         if (it.state === 'unknown') toast('尚未授权，请重试或检查系统权限设置。', 'info');
       } catch (error) {
-        it.state = 'unavailable';
+        it.state = 'unknown';
         if (!lifetime.signal.aborted) toast(error instanceof Error ? error.message : mediaHint(it), 'error', 5000);
       }
     } else if (it.key === 'notify') {
@@ -717,6 +731,9 @@ const done = () => {
       </header>
       <p id="required-media-hint" class="page__sub" role="status">{{ requirementHint }}</p>
 
+      <AmButton v-if="!requiredGranted" size="md" variant="primary" :disabled="pending" @click="requestRequired">
+        依次申请麦克风和摄像头
+      </AmButton>
       <!-- 简洁权限状态总览：复用现有 probe 结果，无额外轮询 -->
       <AmCard
         class="summary-card"
@@ -877,22 +894,17 @@ const done = () => {
         网页端使用浏览器的麦克风、摄像头与通知权限；跨应用悬浮窗与锁屏来电仅在客户端支持。
       </AmCard>
 
-      <AmSectionTitle class="page__grants">能力授权</AmSectionTitle>
-      <div class="page__list">
-        <AmCard v-for="p in visiblePermissionCatalog" :key="p.key">
-          <div class="row">
-            <div class="row__main">
-              <div class="row__label">{{ p.label }}</div>
-              <div class="row__desc" :class="{ 'row__desc--warn': p.danger }">{{ p.desc }}</div>
-            </div>
-            <AmSwitch
-              :model-value="perms.isGranted(p.key)"
-              :label="p.label"
-              @update:model-value="perms.toggle(p.key)"
-            />
-          </div>
+      <section v-if="canContinue" class="page__list">
+        <AmSectionTitle class="page__grants">设备控制</AmSectionTitle>
+        <DeviceControlCard v-for="a in controlItems" :key="a.id" compact :ability="a" />
+        <AmSectionTitle>隐私与数据</AmSectionTitle>
+        <DeviceControlCard v-for="a in privacyItems" :key="a.id" compact :ability="a" />
+        <AmSectionTitle>Agent 行为</AmSectionTitle>
+        <AmCard>
+          <AmListRow title="她能做什么" desc="管理每次询问、暂停和恢复。删除、拨号和外发仍会逐次确认。"
+            chevron @click="goToFeature({ name: 'abilities' })" />
         </AmCard>
-      </div>
+      </section>
     </div>
   </div>
 </template>

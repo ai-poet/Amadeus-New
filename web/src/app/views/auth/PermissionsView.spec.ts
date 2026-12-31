@@ -32,7 +32,7 @@ describe('权限引导页', () => {
     expect(Number(height?.[1])).toBeGreaterThanOrEqual(44);
   });
 
-  it('保留系统权限探测、逐项申请与能力授权开关', () => {
+  it('保留系统权限探测、逐项申请与分组管理', () => {
     expect(Array.from(script.matchAll(/\bkey: '([^']+)'/g), (match) => match[1])).toEqual([
       'mic', 'camera', 'notify', 'fullscreen', 'exact-alarm', 'battery', 'autostart', 'overlay', 'usage-stats', 'popup',
     ]);
@@ -46,10 +46,14 @@ describe('权限引导页', () => {
     expect(template.indexOf('v-for="it in requiredItems"')).toBeLessThan(template.indexOf('data-testid="mobile-features-section"'));
     expect(template).toContain(':disabled="pending" @click="request(it)"');
     expect(template).toContain("it.viaSettings ? '去开启' : '授权'");
-    expect(template).toContain('v-for="p in visiblePermissionCatalog"');
-    expect(script).toContain('PERMISSION_CATALOG.filter');
-    expect(template).toContain(':model-value="perms.isGranted(p.key)"');
-    expect(template).toContain('@update:model-value="perms.toggle(p.key)"');
+    expect(template).toContain('设备控制');
+    expect(template).toContain('隐私与数据');
+    expect(template).toContain('Agent 行为');
+    expect(template).toContain('DeviceControlCard');
+    expect(template).not.toContain('perms.isGranted');
+    expect(template).toContain('@click="requestRequired"');
+    expect(script).toContain('probeInFlight || busy.value || requestingBoth');
+    expect(script).toContain("it.state !== 'granted' && it.state !== 'unavailable'");
   });
 
   it('两项都授权后才可跳过或完成，拒绝和不可用时可以重试和打开设置', () => {
@@ -102,7 +106,7 @@ describe('权限引导页', () => {
     expect(script).toContain("id: 'screen-look'");
     expect(script).toContain('if (c.mobileScreenCaptureL1)');
     expect(script).toContain("title: '截屏说话 / 看看这条'");
-    expect(script).toContain('使用情况访问权限 + 本次系统投屏授权 + 在系统能力开启开关');
+    expect(script).toContain('使用情况访问权限 + 本次系统投屏授权');
     expect(script).toContain('getMobileScreenStatus');
     expect(script).toContain("section: 'mobile-screen-look'");
 

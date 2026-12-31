@@ -229,6 +229,7 @@ class ScreenProjectionService : Service() {
         if (instance === this) {
             instance = null
         }
+        (application as? AmadeusApp)?.permissions?.dirty()
         super.onDestroy()
     }
 

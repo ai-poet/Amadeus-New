@@ -552,7 +552,7 @@ func TestSidecarCorruptBackupFailSafeNoResurrectionAndStatError(t *testing.T) {
 
 	// 2. Old sidecar must NOT resurrect if config.json is created, updated, and later removed.
 	if err := provider.SaveSystemCapabilitiesSidecar(config.SystemCapabilities{
-		ScreenCapture: config.ScreenCaptureConfig{Enabled: true},
+		ScreenCapture: config.ScreenCaptureConfig{Enabled: false},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -569,7 +569,7 @@ func TestSidecarCorruptBackupFailSafeNoResurrectionAndStatError(t *testing.T) {
 	}
 	// Even if a sidecar reappears before UpdateCapabilities against config.json, saving config.json removes it.
 	if err := provider.SaveSystemCapabilitiesSidecar(config.SystemCapabilities{
-		ScreenCapture: config.ScreenCaptureConfig{Enabled: true},
+		ScreenCapture: config.ScreenCaptureConfig{Enabled: false},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -585,7 +585,7 @@ func TestSidecarCorruptBackupFailSafeNoResurrectionAndStatError(t *testing.T) {
 	if _, err := os.Stat(sidecarPath); !os.IsNotExist(err) {
 		t.Fatalf("saving config.json must remove obsolete sidecar to prevent resurrection, stat err=%v", err)
 	}
-	// Deleting config.json now must NOT resurrect screenCapture.enabled=true.
+	// Deleting config.json now must NOT resurrect screenCapture.enabled=false.
 	if err := os.Remove(cfgPath); err != nil {
 		t.Fatal(err)
 	}
@@ -594,7 +594,7 @@ func TestSidecarCorruptBackupFailSafeNoResurrectionAndStatError(t *testing.T) {
 		defaultPersistPath: filepath.Join(dir, "reminders.json"),
 	})
 	defer bootAfterDel.service.Close()
-	if bootAfterDel.capsHolder.Load().caps.ScreenCapture.Enabled {
+	if !bootAfterDel.capsHolder.Load().caps.ScreenCapture.Enabled {
 		t.Fatal("obsolete sidecar resurrected after config.json deletion")
 	}
 

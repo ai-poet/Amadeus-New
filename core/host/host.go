@@ -10,6 +10,8 @@ import (
 
 // BridgeOptions configures a WebView message Bridge.
 type BridgeOptions struct {
+	Broker             *PermissionBroker
+	UIProof            string
 	Host               Backend
 	Capabilities       func() CapabilitiesSnapshot
 	Send               func(msg []byte)
@@ -30,6 +32,8 @@ type queuedBridgeEvent struct {
 // Bridge validates origins, decodes bridge requests, dispatches ops to Host,
 // and encodes replies with source:"bridge".
 type Bridge struct {
+	broker             *PermissionBroker
+	uiProof            string
 	host               Backend
 	capabilities       func() CapabilitiesSnapshot
 	send               func(msg []byte)
@@ -54,7 +58,7 @@ func NewBridge(opts BridgeOptions) *Bridge {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	return &Bridge{
+	return &Bridge{broker: opts.Broker, uiProof: opts.UIProof,
 		host:               opts.Host,
 		capabilities:       opts.Capabilities,
 		send:               opts.Send,
@@ -157,6 +161,7 @@ func (b *Bridge) HandleMessage(origin, data string) ([]byte, bool) {
 		return nil, false
 	}
 
+	req.localUI = localOrigin(origin) && b.uiProof != "" && req.UIProof == b.uiProof
 	resp := b.dispatch(req)
 	resp.ID = req.ID
 	resp.Source = "bridge"

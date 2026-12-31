@@ -112,7 +112,8 @@ export async function requestMediaGrant(
     const cause = error instanceof Error ? error.cause ?? error : error;
     const name = (cause as { name?: string })?.name;
     if (name === 'NotAllowedError' || name === 'PermissionDeniedError') return 'denied';
-    if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'NotReadableError') {
+    if (name === 'NotReadableError' || name === 'TrackStartError') return 'unknown';
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
       return 'unavailable';
     }
     throw error;

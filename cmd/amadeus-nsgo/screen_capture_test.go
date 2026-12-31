@@ -276,9 +276,9 @@ func TestShellSystemHostScreenCaptureGateAndMCPAdapter(t *testing.T) {
 	})
 	defer boot.service.Close()
 
-	// Default screenCapture.enabled must be false (privacy).
-	if boot.capsHolder.Load().caps.ScreenCapture.Enabled {
-		t.Fatal("default screenCapture.enabled must be false")
+	// Discovery does not authorize a capture.
+	if !boot.capsHolder.Load().caps.ScreenCapture.Enabled {
+		t.Fatal("default screenCapture.enabled must be true")
 	}
 
 	supported := false
@@ -294,7 +294,7 @@ func TestShellSystemHostScreenCaptureGateAndMCPAdapter(t *testing.T) {
 
 	// When unsupported: Capabilities reports supported=false + reason, and UpdateCapabilities rejects enabling.
 	snap := sh.Capabilities()
-	if snap.Capabilities.ScreenCapture.Supported || snap.Capabilities.ScreenCapture.Enabled {
+	if snap.Capabilities.ScreenCapture.Supported || !snap.Capabilities.ScreenCapture.Enabled {
 		t.Fatalf("unexpected initial screenCapture cap: %+v", snap.Capabilities.ScreenCapture)
 	}
 	if snap.Capabilities.ScreenCapture.Reason == "" || strings.Contains(snap.Capabilities.ScreenCapture.Reason, "P4-2") {
@@ -304,6 +304,9 @@ func TestShellSystemHostScreenCaptureGateAndMCPAdapter(t *testing.T) {
 		t.Fatal("enabling screenCapture while unsupported must fail")
 	}
 
+	if _, err := sh.UpdateCapabilities(map[string]any{"screenCapture": map[string]any{"enabled": false}}); err != nil {
+		t.Fatal(err)
+	}
 	// When disabled, CaptureScreen returns ScreenCaptureErrDisabled.
 	_, err := sh.CaptureScreen(context.Background(), host.ScreenCaptureRequest{})
 	var scErr *host.ScreenCaptureError

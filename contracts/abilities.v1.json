@@ -1,0 +1,1183 @@
+{
+  "version": 1,
+  "types": {
+    "Grant": [
+      "unknown",
+      "prompt",
+      "granted",
+      "denied",
+      "blocked",
+      "restricted",
+      "unavailable",
+      "not-gated",
+      "limited",
+      "expired"
+    ],
+    "SystemStatus": [
+      "ready",
+      "action",
+      "degraded",
+      "unavailable"
+    ],
+    "AgentPolicy": [
+      "on",
+      "ask",
+      "off"
+    ],
+    "Route": [
+      "none",
+      "request",
+      "special_settings",
+      "app_info",
+      "manual",
+      "retry",
+      "wait"
+    ],
+    "Need": {
+      "key": "string",
+      "kind": "runtime|settings|session|hardware|policy",
+      "state": "Grant",
+      "checkedAt": "unixMs",
+      "systemStatus": "SystemStatus",
+      "route": "Route",
+      "action": "request|settings|retry|none",
+      "reason": "Reason?",
+      "revision": "uint"
+    },
+    "Ability": {
+      "id": "string",
+      "title": "string",
+      "route": "string",
+      "example": "string",
+      "purpose": "string",
+      "destination": "string",
+      "fallback": "string",
+      "platforms": "string[]",
+      "supported": "boolean",
+      "agentPolicy": "AgentPolicy",
+      "policyRevision": "uint",
+      "intent": "available|paused",
+      "state": "ready|needs_action|active|busy|unsupported|paused|error",
+      "alternatives": "Need[][]",
+      "optional": "Need[]",
+      "revision": "uint",
+      "systemStatus": "SystemStatus",
+      "scene": "string",
+      "operations": "string[]",
+      "reason": "Reason?"
+    },
+    "Invocation": {
+      "requestId": "string",
+      "ability": "string",
+      "operation": "string",
+      "args": "object"
+    },
+    "Outcome": {
+      "requestId": "string",
+      "revision": "uint",
+      "state": "ready|pending_user|pending_settings|denied|unsupported|cancelled|failed",
+      "missing": "string[]",
+      "continuationId": "string?",
+      "expiresAt": "unixMs?",
+      "branch": "string[]",
+      "reason": "Reason?"
+    },
+    "ControlResult": {
+      "ok": "boolean",
+      "requestId": "string",
+      "revision": "uint",
+      "data": "DeviceData?",
+      "error": "ControlError?"
+    },
+    "ControlError": {
+      "code": "PERMISSION_DENIED|SERVICE_NOT_RUNNING|STALE_TARGET|TIMEOUT|UNSUPPORTED|CANCELLED|INVALID_ARGUMENT|SENSITIVE_CONTEXT|INTERNAL",
+      "message": "string",
+      "reason": "string",
+      "retryable": "boolean"
+    },
+    "DeviceData": {
+      "values": "Record<DeviceField, string|number|boolean|null>",
+      "missing": "DeviceField[]",
+      "checkedAt": "unixMs"
+    },
+    "DeviceField": [
+      "platform",
+      "osMajor",
+      "batteryPct",
+      "charging",
+      "freeBytes"
+    ],
+    "Reason": [
+      "os_denied",
+      "revoked",
+      "restricted",
+      "service_unbound",
+      "attach_failed",
+      "probe_failed",
+      "unavailable",
+      "manual_check",
+      "timeout",
+      "no_turn",
+      "request_failed",
+      "dialog_denied",
+      "level_not_allowed",
+      "denied_by_session_cache",
+      "wait",
+      "no_sample",
+      "cancelled",
+      "confirm",
+      "unregistered_operation",
+      "stale",
+      "manual",
+      "invalid_fields"
+    ]
+  },
+  "examples": [
+    {
+      "requestId": "r17",
+      "ability": "device.summary",
+      "operation": "read",
+      "args": {
+        "fields": [
+          "batteryPct"
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "requestId": "r17",
+      "revision": 42,
+      "data": {
+        "values": {
+          "batteryPct": null
+        },
+        "missing": [
+          "batteryPct"
+        ],
+        "checkedAt": 1800000000000
+      }
+    }
+  ],
+  "keys": {
+    "mic": {
+      "kind": "runtime",
+      "title": "麦克风",
+      "platforms": []
+    },
+    "camera": {
+      "kind": "runtime",
+      "title": "摄像头",
+      "platforms": []
+    },
+    "location": {
+      "kind": "runtime",
+      "title": "粗略位置",
+      "platforms": []
+    },
+    "notification.post": {
+      "kind": "runtime",
+      "title": "通知",
+      "platforms": []
+    },
+    "notification.channel": {
+      "kind": "settings",
+      "title": "通知渠道",
+      "platforms": [
+        "android"
+      ]
+    },
+    "notification.listen": {
+      "kind": "settings",
+      "title": "读取第三方通知",
+      "platforms": []
+    },
+    "overlay": {
+      "kind": "settings",
+      "title": "悬浮窗",
+      "platforms": [
+        "android"
+      ]
+    },
+    "usage": {
+      "kind": "settings",
+      "title": "使用情况访问",
+      "platforms": [
+        "android"
+      ]
+    },
+    "alarm.exact": {
+      "kind": "settings",
+      "title": "精确闹钟",
+      "platforms": [
+        "android"
+      ]
+    },
+    "alarm.fullScreen": {
+      "kind": "settings",
+      "title": "全屏提醒",
+      "platforms": [
+        "android"
+      ]
+    },
+    "battery.exempt": {
+      "kind": "settings",
+      "title": "电池优化豁免",
+      "platforms": [
+        "android"
+      ]
+    },
+    "oem.autostart": {
+      "kind": "settings",
+      "title": "厂商自启动",
+      "platforms": [
+        "android"
+      ]
+    },
+    "oem.backgroundActivity": {
+      "kind": "settings",
+      "title": "后台弹出",
+      "platforms": [
+        "android"
+      ]
+    },
+    "accessibility": {
+      "kind": "settings",
+      "title": "无障碍控制",
+      "platforms": []
+    },
+    "shizuku": {
+      "kind": "settings",
+      "title": "实验驱动",
+      "platforms": []
+    },
+    "screenRecording": {
+      "kind": "session",
+      "title": "本次屏幕分享",
+      "platforms": []
+    },
+    "pip": {
+      "kind": "hardware",
+      "title": "画中画",
+      "platforms": [
+        "android"
+      ]
+    },
+    "widget": {
+      "kind": "hardware",
+      "title": "桌面组件",
+      "platforms": [
+        "android"
+      ]
+    }
+  },
+  "items": [
+    {
+      "id": "chat",
+      "scene": "聊天与通话",
+      "title": "文字聊天",
+      "example": "聊一会儿",
+      "purpose": "收发消息",
+      "destination": "当前对话服务",
+      "fallback": "查看历史记录",
+      "route": "/chat",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "on",
+      "operations": [
+        "try",
+        "chat"
+      ]
+    },
+    {
+      "id": "realtime.voice",
+      "scene": "聊天与通话",
+      "title": "实时通话",
+      "example": "开始通话",
+      "purpose": "识别语音并对话",
+      "destination": "音频发往当前语音服务",
+      "fallback": "改用文字",
+      "route": "/voice",
+      "alternatives": [
+        [
+          "mic"
+        ]
+      ],
+      "optional": [
+        "battery.exempt"
+      ],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "ask",
+      "operations": [
+        "try",
+        "realtime.voice"
+      ]
+    },
+    {
+      "id": "vision.camera",
+      "scene": "聊天与通话",
+      "title": "拍照识别",
+      "example": "看看这本书",
+      "purpose": "拍摄并分析一张照片",
+      "destination": "照片发往视觉服务",
+      "fallback": "手动选图",
+      "route": "/vision",
+      "alternatives": [
+        [
+          "camera"
+        ]
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "ask",
+      "operations": [
+        "try",
+        "vision.camera",
+        "self.camera.take_photo"
+      ]
+    },
+    {
+      "id": "vision.video",
+      "scene": "聊天与通话",
+      "title": "视频通话",
+      "example": "一起看风景",
+      "purpose": "边看边聊",
+      "destination": "音视频发往通话服务",
+      "fallback": "发一张照片",
+      "route": "/voice",
+      "alternatives": [
+        [
+          "camera",
+          "mic"
+        ]
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "ask",
+      "operations": [
+        "try",
+        "vision.video"
+      ]
+    },
+    {
+      "id": "pet.overlay",
+      "scene": "桌宠与陪伴",
+      "title": "悬浮桌宠",
+      "example": "让她浮在其他应用上",
+      "purpose": "跨应用显示桌宠",
+      "destination": "本机",
+      "fallback": "使用应用内舞台",
+      "route": "/system",
+      "alternatives": [
+        [
+          "overlay"
+        ]
+      ],
+      "optional": [
+        "battery.exempt",
+        "oem.autostart"
+      ],
+      "platforms": [
+        "android",
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "agentPolicy": "on",
+      "operations": [
+        "try",
+        "pet.overlay"
+      ]
+    },
+    {
+      "id": "pet.touch",
+      "scene": "桌宠与陪伴",
+      "title": "桌宠互动",
+      "example": "摸摸头",
+      "purpose": "响应触摸手势",
+      "destination": "本机",
+      "fallback": "在舞台互动",
+      "route": "/system",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "agentPolicy": "on",
+      "operations": [
+        "try",
+        "pet.touch"
+      ]
+    },
+    {
+      "id": "widget.home",
+      "scene": "桌宠与陪伴",
+      "title": "桌面组件",
+      "example": "放到桌面",
+      "purpose": "显示陪伴状态",
+      "destination": "系统桌面",
+      "fallback": "打开应用",
+      "route": "/system",
+      "alternatives": [
+        [
+          "widget"
+        ]
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "agentPolicy": "on",
+      "operations": [
+        "try",
+        "widget.home"
+      ]
+    },
+    {
+      "id": "pip.video",
+      "scene": "桌宠与陪伴",
+      "title": "画中画",
+      "example": "缩成小窗",
+      "purpose": "保留通话画面",
+      "destination": "系统小窗",
+      "fallback": "保持应用前台",
+      "route": "/voice",
+      "alternatives": [
+        [
+          "pip"
+        ]
+      ],
+      "optional": [],
+      "platforms": [
+        "android"
+      ],
+      "agentPolicy": "on",
+      "operations": [
+        "try",
+        "pip.video"
+      ]
+    },
+    {
+      "id": "screen.look",
+      "scene": "桌宠与陪伴",
+      "title": "看一眼屏幕",
+      "example": "看看这条视频",
+      "purpose": "按次分享一帧",
+      "destination": "画面发往视觉服务",
+      "fallback": "手动分享图片",
+      "route": "/system",
+      "alternatives": [
+        [
+          "usage",
+          "screenRecording"
+        ]
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "agentPolicy": "ask",
+      "operations": [
+        "try",
+        "screen.look",
+        "capture"
+      ]
+    },
+    {
+      "id": "screen.session",
+      "scene": "桌宠与陪伴",
+      "title": "限时看屏",
+      "example": "陪我看这段视频",
+      "purpose": "短时分享屏幕，可停止",
+      "destination": "选取的帧发往视觉服务",
+      "fallback": "手动分享图片",
+      "route": "/system",
+      "alternatives": [
+        [
+          "usage",
+          "screenRecording"
+        ]
+      ],
+      "optional": [],
+      "platforms": [
+        "android"
+      ],
+      "agentPolicy": "ask",
+      "operations": [
+        "try",
+        "screen.session"
+      ]
+    },
+    {
+      "id": "video.watch",
+      "scene": "桌宠与陪伴",
+      "title": "刷视频提醒",
+      "example": "刷到 15 分钟提醒我",
+      "purpose": "限时统计指定视频应用的使用时长，不采集画面",
+      "destination": "包名和时长留在本机",
+      "fallback": "改用倒计时",
+      "route": "/system",
+      "alternatives": [
+        [
+          "usage"
+        ]
+      ],
+      "optional": [
+        "notification.post",
+        "notification.channel",
+        "battery.exempt"
+      ],
+      "platforms": [
+        "android"
+      ],
+      "agentPolicy": "ask",
+      "operations": [
+        "try",
+        "video.watch"
+      ]
+    },
+    {
+      "id": "notify.send",
+      "scene": "提醒与通知",
+      "title": "系统通知",
+      "example": "下班时提醒我",
+      "purpose": "显示一条通知",
+      "destination": "系统通知栏",
+      "fallback": "使用页内提醒",
+      "route": "/reminders",
+      "alternatives": [
+        [
+          "notification.post",
+          "notification.channel"
+        ]
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "on",
+      "operations": [
+        "try",
+        "notify.send",
+        "self.phone.notify"
+      ]
+    },
+    {
+      "id": "notify.voice",
+      "scene": "提醒与通知",
+      "title": "语音提醒",
+      "example": "把提醒读给我听",
+      "purpose": "朗读提醒",
+      "destination": "语音服务与本机扬声器",
+      "fallback": "查看文字提醒",
+      "route": "/system",
+      "alternatives": [
+        [
+          "notification.post",
+          "notification.channel"
+        ]
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "agentPolicy": "on",
+      "operations": [
+        "try",
+        "notify.voice"
+      ]
+    },
+    {
+      "id": "alarm.schedule",
+      "scene": "提醒与通知",
+      "title": "闹钟",
+      "example": "七点叫醒我",
+      "purpose": "管理闹钟",
+      "destination": "当前账户服务和本机",
+      "fallback": "改为本地提醒，可能延迟",
+      "route": "/alarms",
+      "alternatives": [
+        []
+      ],
+      "optional": [
+        "alarm.exact",
+        "alarm.fullScreen",
+        "notification.post",
+        "notification.channel"
+      ],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "on",
+      "operations": [
+        "try",
+        "alarm.schedule",
+        "self.alarm.list_alarms",
+        "self.alarm.add_alarm",
+        "self.alarm.update_alarm",
+        "self.alarm.delete_alarm",
+        "self.alarm.clear_all_alarms"
+      ]
+    },
+    {
+      "id": "call.incoming",
+      "scene": "提醒与通知",
+      "title": "陪伴来电",
+      "example": "下午叫我休息",
+      "purpose": "按约定发起来电提醒",
+      "destination": "本机与通话服务",
+      "fallback": "普通通知或页内提示",
+      "route": "/system",
+      "alternatives": [
+        []
+      ],
+      "optional": [
+        "alarm.fullScreen",
+        "notification.post",
+        "oem.backgroundActivity"
+      ],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "agentPolicy": "ask",
+      "operations": [
+        "try",
+        "call.incoming"
+      ]
+    },
+    {
+      "id": "reminder.local",
+      "scene": "提醒与通知",
+      "title": "本地提醒",
+      "example": "半小时后喝水",
+      "purpose": "保存提醒，后台送达需通知",
+      "destination": "本机",
+      "fallback": "前台查看提醒",
+      "route": "/reminders",
+      "alternatives": [
+        []
+      ],
+      "optional": [
+        "notification.post",
+        "notification.channel",
+        "battery.exempt"
+      ],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "agentPolicy": "on",
+      "operations": [
+        "try",
+        "reminder.local",
+        "create",
+        "list",
+        "delete"
+      ]
+    },
+    {
+      "id": "memory.local",
+      "scene": "记忆与日常",
+      "title": "本地记忆",
+      "example": "记住我不喝咖啡",
+      "purpose": "记录个人偏好",
+      "destination": "本机保存，相关内容可能用于模型上下文",
+      "fallback": "只在当前对话提及",
+      "route": "/memory",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "on",
+      "operations": [
+        "try",
+        "memory.local",
+        "self.memory.add",
+        "self.memory.replace",
+        "self.memory.remove",
+        "memory_add",
+        "memory_delete",
+        "memory_search",
+        "append",
+        "delete",
+        "replace"
+      ]
+    },
+    {
+      "id": "session.search",
+      "scene": "记忆与日常",
+      "title": "会话检索",
+      "example": "上次聊到哪儿",
+      "purpose": "搜索历史会话",
+      "destination": "匹配内容返回当前模型",
+      "fallback": "仅使用当前对话",
+      "route": "/history",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "ask",
+      "operations": [
+        "try",
+        "session.search",
+        "self.memory.search_sessions"
+      ]
+    },
+    {
+      "id": "music.play",
+      "scene": "记忆与日常",
+      "title": "播放音乐",
+      "example": "播放我的歌单",
+      "purpose": "播放已选曲目",
+      "destination": "本机与音乐服务",
+      "fallback": "手动选曲",
+      "route": "/music",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "on",
+      "operations": [
+        "try",
+        "music.play"
+      ]
+    },
+    {
+      "id": "stage.scene",
+      "scene": "记忆与日常",
+      "title": "舞台场景",
+      "example": "换成夜晚",
+      "purpose": "切换背景、表情和动作",
+      "destination": "本机",
+      "fallback": "使用默认舞台",
+      "route": "/stage-settings",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "on",
+      "operations": [
+        "try",
+        "stage.scene",
+        "self.stage.play_motion",
+        "self.screen.set_theme",
+        "self.stage.set_scene"
+      ]
+    },
+    {
+      "id": "focus",
+      "scene": "记忆与日常",
+      "title": "专注计时",
+      "example": "陪我专注",
+      "purpose": "开始专注时段",
+      "destination": "本机",
+      "fallback": "手动计时",
+      "route": "/chat",
+      "alternatives": [
+        []
+      ],
+      "optional": [
+        "notification.post"
+      ],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "on",
+      "operations": [
+        "try",
+        "focus"
+      ]
+    },
+    {
+      "id": "device.summary",
+      "scene": "设备与应用",
+      "title": "电量与空间",
+      "example": "还剩多少电？空间够下载高清包吗？",
+      "purpose": "按需检查电量、充电状态、系统大版本和可用空间",
+      "destination": "本页本机显示，工具仅返回所问字段",
+      "fallback": "查看系统设置",
+      "route": "/chat",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "on",
+      "operations": [
+        "try",
+        "device.summary",
+        "read",
+        "self.device.summary"
+      ]
+    },
+    {
+      "id": "device.status",
+      "scene": "设备与应用",
+      "title": "设备状态",
+      "example": "现在音量多大",
+      "purpose": "查看连接和播放状态",
+      "destination": "返回当前模型",
+      "fallback": "查看应用设置",
+      "route": "/settings",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "on",
+      "operations": [
+        "try",
+        "device.status",
+        "self.get_device_status"
+      ]
+    },
+    {
+      "id": "volume",
+      "scene": "设备与应用",
+      "title": "播放音量",
+      "example": "音量调低一点",
+      "purpose": "调整应用音量",
+      "destination": "本机",
+      "fallback": "手动调节",
+      "route": "/music",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "on",
+      "operations": [
+        "try",
+        "volume",
+        "self.audio_speaker.set_volume"
+      ]
+    },
+    {
+      "id": "vibrate",
+      "scene": "设备与应用",
+      "title": "轻触反馈",
+      "example": "震动一下",
+      "purpose": "提供触觉提示",
+      "destination": "本机",
+      "fallback": "使用文字提示",
+      "route": "/chat",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "web"
+      ],
+      "agentPolicy": "on",
+      "operations": [
+        "try",
+        "vibrate",
+        "self.phone.vibrate"
+      ]
+    },
+    {
+      "id": "location",
+      "scene": "设备与应用",
+      "title": "粗略位置",
+      "example": "附近天气如何",
+      "purpose": "仅本次查询位置",
+      "destination": "坐标返回当前模型",
+      "fallback": "手动输入城市",
+      "route": "/chat",
+      "alternatives": [
+        [
+          "location"
+        ]
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "ask",
+      "operations": [
+        "try",
+        "location",
+        "self.phone.location"
+      ]
+    },
+    {
+      "id": "clipboard",
+      "scene": "设备与应用",
+      "title": "剪贴板",
+      "example": "读一下我复制的内容",
+      "purpose": "单次读写剪贴板",
+      "destination": "读出的内容返回当前模型",
+      "fallback": "手动粘贴",
+      "route": "/chat",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "ask",
+      "operations": [
+        "try",
+        "clipboard",
+        "self.phone.read_clipboard",
+        "self.phone.write_clipboard"
+      ]
+    },
+    {
+      "id": "dial",
+      "scene": "设备与应用",
+      "title": "打开拨号盘",
+      "example": "帮我填入号码",
+      "purpose": "预填号码，由你拨出",
+      "destination": "系统拨号盘",
+      "fallback": "复制号码",
+      "route": "/chat",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "agentPolicy": "ask",
+      "operations": [
+        "try",
+        "dial",
+        "self.phone.dial"
+      ]
+    },
+    {
+      "id": "email",
+      "scene": "设备与应用",
+      "title": "邮件",
+      "example": "帮我发一封邮件",
+      "purpose": "核对收件人和正文后发送",
+      "destination": "账户邮件服务和收件人",
+      "fallback": "保留草稿",
+      "route": "/chat",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "ask",
+      "operations": [
+        "try",
+        "email",
+        "self.email.send",
+        "self.email.list_tasks",
+        "self.email.cancel_task"
+      ]
+    },
+    {
+      "id": "app.open",
+      "scene": "设备与应用",
+      "title": "打开应用",
+      "example": "打开地图",
+      "purpose": "仅打开地图首页，不读取位置或填写目的地",
+      "destination": "系统地图应用或地图网站",
+      "fallback": "手动打开",
+      "route": "/chat",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios"
+      ],
+      "agentPolicy": "ask",
+      "operations": [
+        "try",
+        "app.open",
+        "self.app.open"
+      ]
+    },
+    {
+      "id": "device.control",
+      "scene": "设备与应用",
+      "title": "跨应用代操作",
+      "example": "帮我找到收藏页",
+      "purpose": "本版本仅提供操作指导",
+      "destination": "不采集界面",
+      "fallback": "请她分步讲解",
+      "route": "/chat",
+      "alternatives": [
+        [
+          "accessibility"
+        ],
+        [
+          "shizuku"
+        ]
+      ],
+      "optional": [],
+      "platforms": [],
+      "agentPolicy": "on",
+      "operations": [
+        "try",
+        "device.control"
+      ]
+    },
+    {
+      "id": "notification.read",
+      "scene": "设备与应用",
+      "title": "读取其他应用通知",
+      "example": "查看其他消息",
+      "purpose": "本版本没有通知读取服务",
+      "destination": "不读取通知",
+      "fallback": "手动粘贴内容",
+      "route": "/chat",
+      "alternatives": [
+        [
+          "notification.listen"
+        ]
+      ],
+      "optional": [],
+      "platforms": [],
+      "agentPolicy": "on",
+      "operations": [
+        "try",
+        "notification.read"
+      ]
+    }
+  ]
+}

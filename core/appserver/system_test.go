@@ -290,6 +290,9 @@ func TestSystemCapabilitiesRemindersAndToken(t *testing.T) {
 	if rec := do(http.MethodPost, "/api/system/screen/capture", `{}`, false); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("screen/capture without token = %d, want 401", rec.Code)
 	}
+	if rec := do(http.MethodPut, "/api/system/capabilities", `{"screenCapture":{"enabled":false}}`, true); rec.Code != http.StatusOK {
+		t.Fatalf("explicitly disable screen capture = %d", rec.Code)
+	}
 	if rec := do(http.MethodPost, "/api/system/screen/capture", `{}`, true); rec.Code != http.StatusForbidden {
 		t.Fatalf("screen/capture while disabled = %d, want 403", rec.Code)
 	}
@@ -458,7 +461,7 @@ func TestSystemScreenRoutesAndCapabilityGating(t *testing.T) {
 		return rec
 	}
 
-	// 1. Default status: supported=false, enabled=false, carries reason & platform.
+	// 1. Default status: supported=false, enabled on demand, carries reason & platform.
 	rec := do(http.MethodGet, "/api/system/screen/status", "", false)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /screen/status = %d %s", rec.Code, rec.Body.String())
@@ -470,7 +473,7 @@ func TestSystemScreenRoutesAndCapabilityGating(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &statusResp); err != nil {
 		t.Fatal(err)
 	}
-	if statusResp.Data.Supported || statusResp.Data.Enabled || statusResp.Data.Reason == "" || statusResp.Data.Platform != "linux" {
+	if statusResp.Data.Supported || !statusResp.Data.Enabled || statusResp.Data.Reason == "" || statusResp.Data.Platform != "linux" {
 		t.Fatalf("unexpected default screen status: %+v", statusResp.Data)
 	}
 

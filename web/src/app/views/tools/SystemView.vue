@@ -13,6 +13,7 @@ import {
   AmStatusBar,
   AmSwitch,
 } from '@/app/components/am';
+import { capabilityBroker, statusLabel } from '@/app/platform/capabilityBroker';
 import { toast } from '@/app/platform/feedback';
 import { onAppStateChange } from '@/app/platform/native';
 import { NativeAlarm, type AlarmCapabilities } from '@/app/platform/nativeAlarm';
@@ -243,9 +244,13 @@ const screenAwareLaunchMissing = computed(() => {
   return Boolean(sa) && sa?.launchEnabled !== true;
 });
 
-const screenCaptureGate = computed(() =>
-  getScreenCaptureGateState(snapshot.value?.capabilities.screenCapture),
-);
+const screenPaused = computed(() => capabilityBroker.get('screen.look')?.agentPolicy === 'off');
+const screenCaptureGate = computed(() => {
+  const gate = getScreenCaptureGateState(snapshot.value?.capabilities.screenCapture);
+  if (!screenPaused.value) return gate;
+  const desc = '看屏已暂停，请在「她能做什么」中恢复。';
+  return { ...gate, canLookOnce:false, badgeText:'已暂停', badgeTone:'neutral' as const, desc, disabledReason:desc };
+});
 
 async function lookOnceAtScreen() {
   if (!caps.value.desktopScreenCapture || screenCapturing.value) return;
@@ -381,7 +386,7 @@ const mobileScreenSupported = computed(() => {
 });
 
 const mobileScreenEnabled = computed(() =>
-  Boolean(snapshot.value?.capabilities.screenCapture.enabled),
+  !screenPaused.value && Boolean(snapshot.value?.capabilities.screenCapture.enabled),
 );
 
 const mobileScreenOutcome = computed(() =>
@@ -798,6 +803,17 @@ async function saveCallMeSettings() {
   }
 }
 
+async function videoTask() {
+  if (videoWatchSaving.value) return;
+  videoWatchSaving.value = true;
+  const minutes = videoWatchStatus.value?.running ? 0 : 60;
+  try {
+    videoWatchStatus.value = await nsgoCall<NsgoVideoWatchStatus>('videoWatch.lease',{minutes});
+    if (minutes && !videoWatchStatus.value.running) toast('尚未开始，请核对使用情况访问权限', 'info');
+  } catch { toast('任务未更新，请检查权限或重试', 'error'); }
+  finally { videoWatchSaving.value = false; }
+}
+
 const permissionRows = computed(() => {
   const perms = snapshot.value?.permissions ?? {};
   return caps.value.systemPermissionKeys.map((name) => ({
@@ -805,7 +821,7 @@ const permissionRows = computed(() => {
     label: permissionNameLabel(name),
     status: perms[name] ?? 'unknown',
     statusText: permissionLabel(perms[name]),
-  }));
+  })).filter(row => !['accessibility','inputMonitoring'].includes(row.name));
 });
 
 /** 上一轮加载时桌宠开关是否可用，用于捕获「首次报告受限」（受限期点开关无反应，直接弹原因）。 */
@@ -1518,17 +1534,10 @@ onUnmounted(() => {
             <span class="meta__label">看屏（Screen Capture）</span>
             <AmBadge :tone="screenCaptureGate.badgeTone">{{ screenCaptureGate.badgeText }}</AmBadge>
           </div>
-          <AmListRow
-            bare
-            title="允许主动看屏"
-            :desc="screenCaptureGate.desc"
-          >
-            <AmSwitch
-              :model-value="snapshot.capabilities.screenCapture.enabled"
-              label="看屏开关"
-              :disabled="saving || (!snapshot.capabilities.screenCapture.supported && !snapshot.capabilities.screenCapture.enabled)"
-              @update:model-value="toggle('screenCapture.enabled', $event)"
-            />
+          <AmListRow bare title="单次看屏" :desc="screenCaptureGate.desc">
+            <AmButton v-if="!snapshot.capabilities.screenCapture.enabled && snapshot.capabilities.screenCapture.supported"
+              size="sm" :disabled="saving" @click="toggle('screenCapture.enabled', true)">恢复旧版已关闭的看屏</AmButton>
+            <AmButton v-else size="sm" variant="ghost" @click="router.push('/settings/abilities')">管理授权</AmButton>
           </AmListRow>
           <p class="meta-sub" style="margin-top: 2px">
             隐私说明：{{ SCREEN_CAPTURE_PRIVACY_NOTE }}。
@@ -1771,7 +1780,7 @@ onUnmounted(() => {
               data-testid="mobile-usage-perm-guide"
             >
               <span class="pet-restricted__lead">需要「使用情况访问权限」：</span>
-              开关默认开启，但需你主动在系统设置授予「使用情况访问权限」后才会生效；仅识别抖音/快手/B 站/小红书/YouTube 等短视频包名与停留时长。
+              授权后由你开始限时任务，空闲时不监听；仅识别抖音/快手/B 站/小红书/YouTube 等短视频包名与停留时长。
               <div class="screen-capture-acts" style="margin-top: 8px">
                 <AmButton
                   size="sm"
@@ -1783,18 +1792,17 @@ onUnmounted(() => {
                 </AmButton>
               </div>
             </div>
-            <AmListRow
-              bare
-              title="刷视频提醒"
-              desc="连续刷短视频达到阈值时通过悬浮窗吐槽（无悬浮窗时发通知 + 回主窗汇总）；关闭即销毁监听"
-            >
-              <AmSwitch
-                :model-value="videoWatchEnabled"
-                label="刷视频提醒开关"
-                :disabled="saving"
-                @update:model-value="toggle('fun.videoWatch.enabled', $event)"
-              />
+            <AmListRow v-if="!videoWatchEnabled" bare title="此前已关闭刷视频提醒" desc="恢复后仍需手动开始限时任务">
+              <AmButton size="sm" :disabled="saving" @click="toggle('fun.videoWatch.enabled', true)">恢复</AmButton>
             </AmListRow>
+            <p v-if="capabilityBroker.get('video.watch')?.agentPolicy === 'off'" class="meta-sub">
+              已暂停，请在「她能做什么」中恢复。
+            </p>
+            <AmButton v-if="capabilityBroker.supports('videoWatch.lease')" size="sm"
+              :disabled="videoWatchSaving || (!videoWatchStatus?.running && (!videoWatchPermGranted || !videoWatchEnabled || capabilityBroker.get('video.watch')?.agentPolicy === 'off'))"
+              @click="videoTask">
+              {{ videoWatchStatus?.running ? '停止本次监听' : '按下方阈值提醒我 · 监听 1 小时' }}
+            </AmButton>
             <p class="meta-sub" style="margin-top: 2px" data-testid="mobile-video-watch-privacy">
               隐私说明：{{ VIDEO_WATCH_PRIVACY_NOTE }}。
             </p>
@@ -1900,17 +1908,10 @@ onUnmounted(() => {
             按需跨应用单帧截屏（MediaProjection）仅支持 Android 原生宿主安装包（iOS 系统禁止跨应用截屏）。
           </p>
           <template v-else>
-            <AmListRow
-              bare
-              title="允许「看看这条」单帧看屏"
-              desc="开启后可在悬浮窗点「看看」或在下方触发：授权系统投屏抓 1 帧，由红莉栖气泡/语音吐槽"
-            >
-              <AmSwitch
-                :model-value="mobileScreenEnabled"
-                label="允许看看这条单帧看屏"
-                :disabled="saving || !snapshot.capabilities.screenCapture.supported"
-                @update:model-value="toggle('screenCapture.enabled', $event)"
-              />
+            <AmListRow bare title="看看这条" :desc="screenPaused ? '已暂停' : '每次点击时申请系统投屏，仅向视觉服务分享一帧。'">
+              <AmButton v-if="!snapshot.capabilities.screenCapture.enabled" size="sm"
+                :disabled="saving" @click="toggle('screenCapture.enabled', true)">恢复旧版已关闭的看屏</AmButton>
+              <AmButton v-else size="sm" variant="ghost" @click="router.push('/settings/abilities')">管理授权</AmButton>
             </AmListRow>
             <p class="meta-sub" style="margin-top: 2px" data-testid="mobile-screen-look-privacy">
               隐私边界：{{ MOBILE_SCREEN_LOOK_PRIVACY_NOTE }}。
@@ -2045,6 +2046,7 @@ onUnmounted(() => {
 
         <AmCard class="card">
           <h2 class="section__title">系统权限</h2>
+          <AmListRow bare chevron title="她能做什么" :desc="'看屏 · ' + statusLabel(capabilityBroker.get('screen.look'))" @click="router.push('/settings/abilities')" />
           <div v-for="p in permissionRows" :key="p.name" class="perm-item">
             <div class="perm-item__info">
               <span class="perm-item__name">{{ p.label }}</span>

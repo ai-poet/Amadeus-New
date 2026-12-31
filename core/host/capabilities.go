@@ -256,6 +256,7 @@ func CurrentPlatform() string {
 // SupportedBridgeOps returns the bridge operations supported by Bridge.
 func SupportedBridgeOps() []string {
 	return []string{
+		"ability.list", "ability.prepare", "ability.resolve", "ability.resume", "ability.cancel", "ability.setPolicy", "permission.probeMany", "device.summary", "videoWatch.lease",
 		"alarm.capabilities",
 		"alarm.openExactSettings",
 		"alarm.openFullScreenSettings",

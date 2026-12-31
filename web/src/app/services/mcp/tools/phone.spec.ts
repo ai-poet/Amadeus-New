@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ToolRegistry } from '../ToolRegistry';
 import { createPhoneTools } from './phone';
 
 const noopCtx = { getVolume: () => 0.5, setVolume: () => {} };
@@ -107,4 +108,39 @@ describe('self.get_device_status 的 2-2 screen 字段', () => {
     expect('screen' in out).toBe(false);
     spy.mockRestore();
   });
+});
+
+function setup() {
+  const call = vi.fn().mockResolvedValue({ opened: true });
+  vi.stubGlobal('__AMADEUS_NATIVE__', { host: 'nsgo', platform: 'android', call });
+  const registry = new ToolRegistry();
+  registry.registerAll(createPhoneTools({ getVolume: () => 0, setVolume: () => {} }));
+  return { call, registry };
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+it('打开地图只允许固定目标，拒绝和任意地址不触发宿主', async () => {
+  const { call, registry } = setup();
+  expect((await registry.call('self.app.open', { target:'maps' })).isError).toBe(true);
+  registry.setConfirmResolver(async () => true);
+  for (const args of [{ target:'settings' }, { target:'maps', url:'https://example.test/' }]) {
+    expect((await registry.call('self.app.open', args)).isError).toBe(true);
+  }
+  expect(call).not.toHaveBeenCalled();
+  expect((await registry.call('self.app.open', { target:'maps' })).isError).toBe(false);
+  expect(call).toHaveBeenCalledWith('openUrl', { url:'https://www.google.com/maps/' });
+});
+
+it('读取剪贴板逐次同意，明显敏感信息不能返回给模型', async () => {
+  const { call, registry } = setup();
+  const approve = vi.fn(async () => true);
+  registry.setConfirmResolver(approve);
+  for (const text of ['本次验证码为 234567', 'password: secret', '123456']) {
+    call.mockResolvedValueOnce({ text });
+    const result = await registry.call('self.phone.read_clipboard', {});
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).not.toContain(text);
+  }
+  expect(approve).toHaveBeenCalledTimes(3);
 });

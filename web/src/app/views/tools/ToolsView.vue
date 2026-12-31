@@ -96,6 +96,7 @@ export const TOOL_GROUPS: ToolGroupDef[] = [
     desc: '看电量网络、调音量，偶尔震一下提醒你。',
     descDesktop: '看电量网络与调音量，让她在需要时了解这台电脑的状态。',
     tools: {
+      'self.device.summary': '电量与空间',
       'self.get_device_status': '看设备状态',
       'self.audio_speaker.set_volume': '调音量',
       // 旧版按前缀过滤漏掉了它 —— vibrate 在 self.phone.* 下但不是敏感项
@@ -107,14 +108,15 @@ export const TOOL_GROUPS: ToolGroupDef[] = [
   {
     id: 'sensitive',
     title: '敏感动作',
-    desc: '默认关闭。开关在「权限」页；且每次调用她都会再问你一次。',
-    route: 'permissions',
-    routeLabel: '去权限页开关',
+    desc: '需要时再申请权限，每次执行前都会询问你。',
+    route: 'abilities',
+    routeLabel: '查看能力与权限',
     tools: {
       'self.phone.location': '读你的位置',
       'self.phone.read_clipboard': '读剪贴板',
       'self.phone.write_clipboard': '写剪贴板',
       'self.phone.dial': '打开拨号盘',
+      'self.app.open': '打开地图',
     },
   },
   {
@@ -133,12 +135,13 @@ export const TOOL_GROUPS: ToolGroupDef[] = [
   },
 ];
 
-/** 敏感工具 → 授权开关 key。徽章按 perms.isGranted(key) 显示状态 */
+/** 敏感工具对应单目录 ID */
 export const SENSITIVE_TOOL_PERMISSION: Record<string, string> = {
   'self.phone.location': 'location',
   'self.phone.read_clipboard': 'clipboard',
   'self.phone.write_clipboard': 'clipboard',
   'self.phone.dial': 'dial',
+  'self.app.open': 'app.open',
 };
 
 /** 一个工具名属于哪个组；映射外返回 null（落「其它」兜底） */
@@ -166,8 +169,6 @@ const chat = useAmChatStore();
 const device = useAmDeviceStore();
 const caps = usePlatformCapabilities();
 
-// list() 只回已授权的工具，敏感组默认关就会整组消失 —— 所以分组 chip
-// 用 has()（不看授权，注册了就算），只有「其它」兜底用 list() 的可见集
 const exposed = ref<string[]>([]);
 const registered = ref<Set<string>>(new Set());
 
@@ -189,7 +190,7 @@ const groups = computed(() => {
           ? Object.entries(g.tools).map(([name, label]) => ({ name, label }))
           : []
         : Object.entries(g.tools)
-            .filter(([name]) => registered.value.has(name) && supportsToolInView(c, name))
+            .filter(([name]) => registered.value.has(name) && supportsToolInView(c, name) && (name !== 'self.app.open' || c.isMobile))
             .map(([name, label]) => ({ name, label })),
   })).filter((g) => g.chips.length > 0);
 });
@@ -232,8 +233,8 @@ function go(route?: string) {
               <div v-for="c in g.chips" :key="c.name" class="srow">
                 <span class="srow__label" :title="c.name">{{ c.label }}</span>
                 <span class="srow__name num">{{ c.name }}</span>
-                <AmBadge :tone="perms.isGranted(SENSITIVE_TOOL_PERMISSION[c.name]) ? 'success' : 'neutral'">
-                  {{ perms.isGranted(SENSITIVE_TOOL_PERMISSION[c.name]) ? '已允许' : '未开启' }}
+                <AmBadge :tone="perms.stateLabel(SENSITIVE_TOOL_PERMISSION[c.name]) === '可发起' ? 'success' : 'neutral'">
+                  {{ perms.stateLabel(SENSITIVE_TOOL_PERMISSION[c.name]) }}
                 </AmBadge>
               </div>
             </div>

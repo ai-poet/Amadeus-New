@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -485,7 +486,11 @@ func (s *shellSystemHost) UpdateCapabilities(patch map[string]any) (host.Capabil
 	publish.Finish()
 	s.notifyFunChanged()
 	snap := s.Capabilities()
-	s.emit("system.capabilities", map[string]any{"changed": true})
+	if s.scopeHost != nil && s.scopeHost.broker != nil {
+		s.scopeHost.broker.Invalidate("configuration")
+	} else {
+		s.emit("system.capabilities", map[string]any{"changed": true})
+	}
 	return snap, nil
 }
 
@@ -587,7 +592,7 @@ func (s *shellSystemHost) RequestPermission(name string) (string, error) {
 
 func (s *shellSystemHost) CaptureScreen(ctx context.Context, req host.ScreenCaptureRequest) (host.ScreenCaptureResult, error) {
 	sc := s.currentCaps()
-	if !sc.ScreenCapture.Enabled {
+	if !sc.ScreenCapture.Enabled || (s.scopeHost != nil && s.scopeHost.broker != nil && !s.scopeHost.broker.Discoverable("screen.look")) {
 		return host.ScreenCaptureResult{}, &host.ScreenCaptureError{
 			Code:    host.ScreenCaptureErrDisabled,
 			Message: "看屏功能未开启，请先在「系统能力」中打开「看屏」开关",
@@ -615,6 +620,17 @@ func (s *shellSystemHost) CaptureScreen(ctx context.Context, req host.ScreenCapt
 	}
 	if req.JPEGQuality <= 0 {
 		req.JPEGQuality = sc.ScreenCapture.JPEGQuality
+	}
+	// HTTP callers have a transport token, but still need consent for each frame.
+	if s.scopeHost.broker != nil {
+		req.KeepSession = false
+		args, err := json.Marshal(req)
+		if err != nil {
+			return host.ScreenCaptureResult{}, err
+		}
+		if _, allowed := s.scopeHost.prepareTool(ctx, "self.screen.capture", args); !allowed {
+			return host.ScreenCaptureResult{}, &host.ScreenCaptureError{Code: host.ScreenCaptureErrDenied, Message: "此次看屏未获同意，请在本机核对授权"}
+		}
 	}
 	return s.scopeHost.CaptureScreen(ctx, req)
 }

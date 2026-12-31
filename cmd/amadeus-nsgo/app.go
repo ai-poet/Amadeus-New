@@ -302,7 +302,8 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			}
 
 			b := host.NewBridge(host.BridgeOptions{
-				Host:               scopeHost,
+				Host:   scopeHost,
+				Broker: scopeHost.broker, UIProof: scopeHost.uiProof,
 				Capabilities:       capsFn,
 				AllowedOrigins:     allowedOrigins,
 				EnableReplayBuffer: true,

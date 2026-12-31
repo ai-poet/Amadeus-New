@@ -1,3 +1,4 @@
+import { abilityForTool, capabilityBroker as broker, needsConfirmation, nextNeed, requestId, type DeviceField, type Outcome } from '@/app/platform/capabilityBroker';
 import { toolRegistry } from './ToolRegistry';
 import { mcpEndpoint } from './McpEndpoint';
 import { requestToolConfirm } from './toolConfirm';
@@ -10,9 +11,35 @@ import { audioBus } from '@/app/services/audio/bus';
 import { bindMemoryPolicy, resetMemoryPolicy } from '@/app/services/memory/modelContext';
 import { registerSessionReset } from '@/app/stores/sessionReset';
 import { activeBackendState } from '@/app/platform/nsgoProviders';
+import { onNsgoEvent, nsgoCall } from '@/app/platform/nsgoCore';
+import { wsManager } from '@/app/services/websocket';
 import { stageBus } from '@/app/stage/bus';
 import { useAmAuthStore } from '@/app/stores/auth';
 import { useAmDeviceStore } from '@/app/stores/device';
+
+let offTask: (() => void) | undefined;
+const taskPrompts: Record<string,string> = {
+  'self.device.summary':'向当前模型提供下列设备摘要字段',
+  'self.screen.capture':'仅截取一帧屏幕并发往当前模型，请先隐藏敏感信息',
+  'self.reminder.cancel':'删除这条本地提醒',
+  'self.reminder.create':'在本机添加提醒',
+  'self.reminder.list':'向当前模型提供本地提醒列表',
+};
+
+async function reviewNativeTask(task: {operation:string;target:string;outcome:Outcome}) {
+  const o = task?.outcome;
+  if (!o?.continuationId || !broker.supports('ability.resume') ||
+      !Object.prototype.hasOwnProperty.call(taskPrompts,task.operation)) return;
+  const current = await nsgoCall<Outcome>('ability.resume',{continuationId:o.continuationId});
+  if (current.requestId !== o.requestId || current.state !== 'pending_user' || current.reason !== 'confirm') return;
+  const session = wsManager.currentSessionId;
+  const user = useAmAuthStore().userId;
+  const allowed = !document.hidden && await requestToolConfirm({
+    name:task.operation, description:taskPrompts[task.operation], inputSchema:{type:'object',properties:{}}, handler:()=>'',
+  }, task.target ? {目标:task.target} : {});
+  if (!allowed || document.hidden || user !== useAmAuthStore().userId || session !== wsManager.currentSessionId) return broker.cancel(o);
+  await nsgoCall('ability.resolve',{requestId:o.requestId,action:'confirm',key:''});
+}
 
 /**
  * 把全部工具装进注册表。
@@ -24,6 +51,55 @@ export function registerAllTools(): void {
   // confirm:true 的工具（拨号/剪贴板/定位/删闹钟）执行前弹窗问用户，
   // 兑现授权面板「每次调用都会再问你一次」的承诺
   toolRegistry.setConfirmResolver(requestToolConfirm);
+  offTask?.();
+  offTask = onNsgoEvent<Parameters<typeof reviewNativeTask>[0]>('ability.request', task => {
+    void reviewNativeTask(task).catch(() => {});
+  });
+  toolRegistry.setBroker(tool => {
+    const a = broker.get(abilityForTool(tool.name) ?? '');
+    return !!a?.supported && a.agentPolicy !== 'off';
+  }, async (tool, args, confirm) => {
+    const id = abilityForTool(tool.name)!;
+    const summary = id === 'device.summary';
+    if (tool.name === 'self.email.send' && (args.to == null || (typeof args.to === 'string' && !args.to.trim()))) {
+      args.to = useAmAuthStore().user?.email ?? '';
+    }
+    const input = { requestId: requestId(), ability:id, operation:summary ? 'read' : tool.name,
+      args:summary ? {fields:args.fields} : args };
+    const user = useAmAuthStore().userId;
+    const deviceId = device()?.activeMac;
+    const session = wsManager.currentSessionId;
+    let outcome = await broker.prepare(input);
+    const a = broker.get(id)!;
+    const visible = () => !globalThis.document?.hidden && useAmAuthStore().userId === user && device()?.activeMac === deviceId && session === wsManager.currentSessionId;
+    if (outcome.state === 'pending_user' && outcome.missing.length && visible()) {
+      const need = nextNeed(a);
+      if (need && (need.action === 'request' || need.action === 'settings') && outcome.missing.includes(need.key)) {
+        const allowed = await confirm({...tool,description:`${a.title}需要系统权限，${a.destination}`},args);
+        if (!allowed || !visible()) { await broker.cancel(outcome); throw Error(`已取消。可${a.fallback}`); }
+        outcome = await broker.resolve({requestId:input.requestId,key:need.key,action:need.action});
+      }
+    }
+    if (outcome.state === 'pending_settings') outcome = await broker.resume(outcome);
+    const ask = outcome.reason === 'confirm' || tool.confirm || needsConfirmation(id,tool.name) || a.agentPolicy === 'ask';
+    if (ask && !outcome.missing.length && ['ready','pending_user'].includes(outcome.state)) {
+      if (!visible() || !(await confirm({...tool, description:`${a.title}（${a.destination}）`},args)) || !visible()) {
+        await broker.cancel(outcome);
+        throw Error('本次操作未获同意，已取消');
+      }
+      if (outcome.state === 'pending_user') outcome = await broker.resolve({requestId:input.requestId,key:'',action:'confirm'});
+    }
+    if (outcome.state !== 'ready' || (ask && !visible()) || device()?.activeMac !== deviceId || session !== wsManager.currentSessionId || user !== useAmAuthStore().userId || a.policyRevision !== broker.get(id)?.policyRevision) {
+      throw Error(`${a.title}尚未执行，请在「她能做什么」核对。可${a.fallback}`);
+    }
+    return input.requestId;
+  });
+  toolRegistry.register({
+    name:'self.device.summary', description:'按需查看电量、充电状态、可用空间、平台或系统大版本，仅选择需要的字段。',
+    inputSchema:{type:'object',properties:{fields:{type:'array',items:{type:'string'},
+      description:'1 到 5 个互异字段，可选 platform、osMajor、batteryPct、charging、freeBytes'}},required:['fields']},
+    handler:async (args,id) => JSON.stringify(await broker.summary(args.fields as DeviceField[],id)),
+  });
 
   const device = () => {
     try {

@@ -303,7 +303,9 @@ describe('Android 一起刷视频 L0（UsageStats）+ L1（看看这条）前端
     expect(sys).toContain('data-testid="mobile-usage-perm-guide"');
     expect(sys).toContain('data-testid="mobile-usage-perm-btn"');
     expect(sys).toContain('data-testid="mobile-video-watch-stats"');
-    expect(sys).toContain("toggle('fun.videoWatch.enabled', $event)");
+    expect(sys).toContain("toggle('fun.videoWatch.enabled', true)");
+    expect(sys).toContain("nsgoCall<NsgoVideoWatchStatus>('videoWatch.lease',{minutes})");
+    expect(sys).not.toContain('刷视频提醒开关');
     expect(sys).toContain('data-testid="mobile-screen-look-card"');
     expect(sys).toContain('data-testid="mobile-screen-look-btn"');
     expect(sys).toContain('data-testid="mobile-screen-stop-btn"');

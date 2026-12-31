@@ -1,5 +1,8 @@
 package dev.amadeus.host
 
+import dev.amadeus.host.permissions.DeviceSummary
+import dev.amadeus.host.permissions.PermissionProbe
+import dev.amadeus.host.permissions.SystemRequestQueue
 import android.app.Application
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
@@ -65,6 +68,23 @@ class AmadeusApp : Application() {
 
     @Volatile
     private var activityForeground: Boolean = false
+
+    val permissions by lazy {
+        PermissionProbe(this) { revision ->
+            primaryView?.send("permissions.changed/v1", mapOf("revision" to revision))
+        }
+    }
+    val requests by lazy {
+        SystemRequestQueue(permissions) {
+            currentActivity()?.takeIf { activityForeground && it.hasWindowFocus() && !it.isInPictureInPictureMode }
+        }
+    }
+
+    fun usageRevoked() {
+        usageWatcher?.stopAndDestroy()
+        if (ScreenProjectionService.isSessionActive()) ScreenCaptureManager.stopSession(applicationContext)
+        primaryView?.send("permissions.revoked/v1", mapOf("key" to "usage"))
+    }
 
     fun currentActivity(): MainActivity? {
         val act = activeActivity?.get() ?: return null
@@ -145,9 +165,11 @@ class AmadeusApp : Application() {
 
     fun onActivityForegroundChanged(foreground: Boolean) {
         activityForeground = foreground
+        requests.foregroundChanged()
     }
 
     fun onActivityResumed() {
+        requests.foregroundChanged()
         usageWatcher?.reconcile()
     }
 
@@ -204,6 +226,7 @@ class AmadeusApp : Application() {
             setParams(
                 mapOf(
                     "host" to "android-host",
+                    "permissionsV1" to true,
                     "sdkInt" to Build.VERSION.SDK_INT,
                     "manufacturer" to Build.MANUFACTURER,
                 ),
@@ -225,6 +248,7 @@ class AmadeusApp : Application() {
             foregroundPackageProvider = { watcher.currentForegroundPackage(allowCachedFallback = true) },
             usagePermissionProvider = { UsageStatsWatcher.hasUsageStatsPermission(applicationContext) },
             onSessionEnded = { reason ->
+                permissions.dirty()
                 view.send("screen.sessionEnded", mapOf("reason" to reason))
             },
             liveForegroundPackageProvider = { watcher.currentForegroundPackage(allowCachedFallback = false) },
@@ -283,11 +307,38 @@ class AmadeusApp : Application() {
 
     private fun registerBridgeHandlers(view: NsgoView) {
         overlayControls.bind(view)
+        view.handle("permissions.probe/v1") { data, reply ->
+            val keys = ((data as? Map<*, *>)?.get("keys") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            val items = if (keys.size in 1..32) permissions.snapshot(keys.toSet()) else emptyList()
+            reply.resolve(mapOf("items" to items.map { it.wire() }))
+        }
+        view.handle("permissions.request/v1") { data, reply ->
+            val m = data as? Map<*, *>
+            requests.submit(m?.get("key") as? String ?: "", m?.get("requestId") as? String ?: "", false) { state, _ ->
+                reply.resolve(state.wire())
+            }
+        }
+        view.handle("permissions.cancel/v1") { data, reply ->
+            val m = data as? Map<*, *>
+            requests.cancel(m?.get("key") as? String ?: "", m?.get("requestId") as? String ?: "")
+            reply.resolve(mapOf("ok" to true))
+        }
+        view.handle("permissions.openSettings/v1") { data, reply ->
+            val m = data as? Map<*, *>
+            requests.submit(m?.get("key") as? String ?: "", m?.get("requestId") as? String ?: "", true) { state, opened ->
+                reply.resolve(state.wire() + ("opened" to opened))
+            }
+        }
+        view.handle("device.summary/v1") { data, reply ->
+            val fields = (data as? Map<*, *>)?.get("fields") as? List<*> ?: emptyList<String>()
+            reply.resolve(DeviceSummary.read(this, fields))
+        }
         view.handle("amadeus.ping") { _, reply ->
             reply.resolve(
                 mapOf(
                     "ok" to true,
                     "host" to "android-host",
+                    "permissionsV1" to true,
                     "sdk" to Build.VERSION.SDK_INT,
                     "pipSupported" to isPipSupported(),
                 ),
@@ -336,13 +387,14 @@ class AmadeusApp : Application() {
 
         view.handle("usageStats.configure") { data, reply ->
             val m = data as? Map<*, *>
-            val enabled = (m?.get("enabled") as? Boolean) ?: true
+            val leaseMs = (m?.get("leaseMs") as? Number)?.toLong() ?: 0L
+            val enabled = m?.get("enabled") == true && leaseMs in 1L..7_200_000L
             val thresholds = (m?.get("thresholds") as? List<*>)
                 ?.mapNotNull { (it as? Number)?.toInt() }
             val packages = (m?.get("packages") as? List<*>)
                 ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
             val watcher = ensureUsageWatcher()
-            reply.resolve(watcher.configure(enabled = enabled, thresholds = thresholds, packages = packages))
+            reply.resolve(watcher.configure(enabled = enabled, leaseMs = leaseMs, thresholds = thresholds, packages = packages))
         }
 
         view.handle("usageStats.openSettings") { _, reply ->

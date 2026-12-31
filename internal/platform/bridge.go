@@ -76,6 +76,7 @@ type NativeBridge struct {
 	screenEndHandlers     []func(string)
 	hostReadyHandlers     []func()
 	hostPresent           bool
+	hostPermissionsV1     bool
 	hostPipSupported      bool
 	hostPipSupportedKnown bool
 	hostCheckedCh         chan struct{}
@@ -253,9 +254,11 @@ func NewNativeBridge(cx *core.Scope) *NativeBridge {
 	cx.CallHost("amadeus.ping", nil, func(res any, err error) {
 		var readyCallbacks []func()
 		if err == nil {
+			permissionsV1 := false
 			pipKnown := false
 			pipSupported := false
 			if m, ok := res.(map[string]any); ok {
+				permissionsV1, _ = m["permissionsV1"].(bool)
 				if v, ok := m["pipSupported"].(bool); ok {
 					pipKnown = true
 					pipSupported = v
@@ -263,6 +266,7 @@ func NewNativeBridge(cx *core.Scope) *NativeBridge {
 			}
 			b.mu.Lock()
 			b.hostPresent = true
+			b.hostPermissionsV1 = permissionsV1
 			if pipKnown {
 				b.hostPipSupported = pipSupported
 				b.hostPipSupportedKnown = true
@@ -299,6 +303,14 @@ func (b *NativeBridge) HasEmbeddedHost() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.hostPresent
+}
+
+// HostPermissionsV1 is advertised explicitly to avoid retrying unknown
+// interactive handlers against older embedded hosts.
+func (b *NativeBridge) HostPermissionsV1() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.hostPermissionsV1
 }
 
 // HostPipSupported returns the PiP hardware support bit reported by android-host

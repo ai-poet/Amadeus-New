@@ -183,6 +183,7 @@ class AudioBackgroundService : Service() {
             running.set(false)
             if (interrupted) errorListener?.invoke("后台录音服务已停止")
         }
+        (application as? AmadeusApp)?.permissions?.dirty()
         super.onDestroy()
     }
 

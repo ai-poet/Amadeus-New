@@ -496,6 +496,7 @@ func TestL1StopSessionOnTimeoutBlacklistCancelMasterSwitchAndMutedL0(t *testing.
 			return true, nil
 		},
 	})
+	vwCtrl.setLease(time.Hour)
 	_, fired := vwCtrl.HandleUsageThreshold(platform.UsageStatsThresholdEvent{
 		UsageStatsSnapshot: platform.UsageStatsSnapshot{
 			Permission:        "granted",
@@ -553,6 +554,7 @@ func TestMobileVideoWatchNotifyAsyncNoEngineDeadlockAndActivePendingFrameTTL(t *
 	})
 
 	start := time.Now()
+	vwCtrl.setLease(time.Hour)
 	_, fired := vwCtrl.HandleUsageThreshold(platform.UsageStatsThresholdEvent{
 		UsageStatsSnapshot: platform.UsageStatsSnapshot{
 			Permission:        "granted",
@@ -820,6 +822,7 @@ func TestL0UnifiedMuteSemanticsAndLateReplyIdempotencyAndN1ToctouGoGuard(t *test
 			}
 		},
 	})
+	vwMutedHidden.setLease(time.Hour)
 	_, fired := vwMutedHidden.HandleUsageThreshold(platform.UsageStatsThresholdEvent{
 		UsageStatsSnapshot: platform.UsageStatsSnapshot{
 			Permission:        "granted",
@@ -851,6 +854,7 @@ func TestL0UnifiedMuteSemanticsAndLateReplyIdempotencyAndN1ToctouGoGuard(t *test
 			return true, nil
 		},
 	})
+	vwUnmutedHidden.setLease(time.Hour)
 	_, fired = vwUnmutedHidden.HandleUsageThreshold(platform.UsageStatsThresholdEvent{
 		UsageStatsSnapshot: platform.UsageStatsSnapshot{
 			Permission:        "granted",
