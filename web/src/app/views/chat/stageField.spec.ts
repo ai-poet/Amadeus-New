@@ -23,7 +23,7 @@ describe('StageView 多行输入框（textarea + 自动增高）', () => {
   it('Enter 发送走 send()、Shift+Enter 换行、输入法组字中 Enter 不发送', () => {
     const input = template.match(/<textarea\b[^>]*class="stage__field"[^>]*\/>/)?.[0] ?? '';
     // 只拦「回车且无修饰键」：Shift/Ctrl/Alt+Enter 交给默认行为（换行/不发送）
-    expect(input).toMatch(/@keydown\.enter\.exact\.prevent="onFieldEnter"/);
+    expect(input).toMatch(/@keydown\.enter\.exact="onFieldEnter"/);
     expect(input).not.toMatch(/@keydown\.enter="/);
     expect(input).toContain('@input="autoGrow"');
 

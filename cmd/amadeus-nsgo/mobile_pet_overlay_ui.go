@@ -84,9 +84,9 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 			return s
 		},
 		tickInterval:   mobileOverlayAnimTick,
-		phaseStep:      0.165,
-		breathAmp:      1.8,
-		focusBreathAmp: 1.0,
+		phaseStep:      0.095,
+		breathAmp:      1.1,
+		focusBreathAmp: 0.6,
 		blinkJitterMs:  3200,
 		nowFn:          c.nowFn,
 	})

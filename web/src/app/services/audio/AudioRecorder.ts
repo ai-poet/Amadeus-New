@@ -1,4 +1,4 @@
-import { openMicrophone } from '@/app/platform/media';
+import { MicrophoneSession } from '@/app/platform/microphone';
 import { OpusEncoder } from './OpusEncoder';
 import { concatFloat32 } from './pcm';
 
@@ -25,12 +25,13 @@ export interface RecorderOptions {
 
 export class AudioRecorder {
   private ctx: AudioContext | null = null;
-  private stream: MediaStream | null = null;
+  private closingContext?: Promise<void>;
   private source: MediaStreamAudioSourceNode | null = null;
   private worklet: AudioWorkletNode | null = null;
   private processor: ScriptProcessorNode | null = null;
   private sink: GainNode | null = null;
   private encoder: OpusEncoder | null = null;
+  private readonly session = new MicrophoneSession(() => this.teardown());
   private recording = false;
   private muted = false;
 
@@ -54,25 +55,22 @@ export class AudioRecorder {
 
   async start(): Promise<void> {
     if (this.recording) return;
-    try {
-      await this.startInner();
-    } catch (e) {
-      // getUserMedia 之后任一步失败（libopus 拉不到、worklet 404、
-      // AudioContext 不支持 16k）都必须收干净：不然 MediaStream 的 track
-      // 没人 stop，系统麦克风指示灯常亮、下次 getUserMedia 可能直接失败
-      this.teardown();
-      throw e;
-    }
+    await this.session.start(() => this.startInner());
   }
 
   private async startInner(): Promise<void> {
-    this.stream = await openMicrophone({
+    const stream = await this.session.openStream({
       echoCancellation: true,
       noiseSuppression: true,
       autoGainControl: true,
       channelCount: 1,
       sampleRate: this.targetRate,
     });
+
+    this.session.check();
+    for (const track of stream.getTracks()) {
+      track.addEventListener?.('ended', () => this.fail(new Error('麦克风连接已中断')), { once: true });
+    }
 
     const AudioCtx =
       globalThis.AudioContext ||
@@ -83,30 +81,37 @@ export class AudioRecorder {
 
     // Firefox 在 MediaStream 采样率（通常 48k）与指定 16k AudioContext 不一致时，
     // createMediaStreamSource 会抛 NotSupportedError；统一回退到原生采样率再线性重采样。
-    let ctx: AudioContext | null = null;
-    let source: MediaStreamAudioSourceNode | null = null;
+    let source: MediaStreamAudioSourceNode;
     try {
-      ctx = new AudioCtx({ sampleRate: this.targetRate });
-      source = ctx.createMediaStreamSource(this.stream);
+      this.ctx = new AudioCtx({ sampleRate: this.targetRate });
+      source = this.ctx.createMediaStreamSource(stream);
     } catch {
-      void ctx?.close().catch(() => {});
-      ctx = new AudioCtx();
-      source = ctx.createMediaStreamSource(this.stream);
+      await this.closeContext();
+      this.session.check();
+      this.ctx = new AudioCtx();
+      source = this.ctx.createMediaStreamSource(stream);
     }
-    this.ctx = ctx;
+    const ctx = this.ctx;
     this.source = source;
 
     // iOS/部分 Android 上 AudioContext 初始是 suspended，必须显式 resume
     if (ctx.state === 'suspended') await ctx.resume();
+    this.session.check();
 
     this.resampleRatio = ctx.sampleRate / this.targetRate;
 
-    this.encoder = new OpusEncoder({
+    const encoder = new OpusEncoder({
       sampleRate: this.targetRate,
       channels: 1,
       frameDuration: this.frameDuration,
     });
-    await this.encoder.init();
+    await encoder.init().catch((err) => {
+      encoder.destroy();
+      throw err;
+    });
+    if (this.session.cancelled) encoder.destroy();
+    this.session.check();
+    this.encoder = encoder;
 
     // WebKit/部分浏览器按 destination 拉取音频图：必须接到静音 GainNode → destination，
     // 否则 0 输出的孤立节点不会被调度执行 process()
@@ -123,11 +128,13 @@ export class AudioRecorder {
     if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
       try {
         await ctx.audioWorklet.addModule(workletUrl);
+        this.session.check();
         this.worklet = new AudioWorkletNode(ctx, 'pcm-capture', {
           numberOfInputs: 1,
           numberOfOutputs: 1,
           processorOptions: { frameSize: workletFrameSize },
         });
+        this.worklet.onprocessorerror = () => this.fail(new Error('麦克风音频处理失败'));
         this.worklet.port.onmessage = (e: MessageEvent<Float32Array>) => this.onPcm(e.data);
         source.connect(this.worklet);
         this.worklet.connect(sink);
@@ -138,6 +145,7 @@ export class AudioRecorder {
       }
     }
 
+    this.session.check();
     if (!workletReady) {
       if (typeof ctx.createScriptProcessor !== 'function') {
         throw new Error('当前浏览器不支持音频处理，请用 HTTPS 或 localhost 打开，或更换浏览器。');
@@ -154,7 +162,21 @@ export class AudioRecorder {
     this.recording = true;
   }
 
+  private fail(error: Error): void {
+    if (this.session.cancelled) return;
+    void this.destroy().catch(() => {});
+    this.opts.onError?.(error);
+  }
+
   private onPcm(raw: Float32Array): void {
+    try {
+      this.encodePcm(raw);
+    } catch (err) {
+      this.fail(err instanceof Error ? err : new Error('音频编码失败'));
+    }
+  }
+
+  private encodePcm(raw: Float32Array): void {
     const encoder = this.encoder;
     if (!encoder || !this.recording) return;
 
@@ -208,9 +230,16 @@ export class AudioRecorder {
 
   /** 停止并补静音尾帧 */
   async stop(): Promise<void> {
-    if (!this.recording) return;
+    if (!this.recording) return this.destroy();
     this.recording = false;
+    try {
+      this.flushTail();
+    } finally {
+      await this.destroy();
+    }
+  }
 
+  private flushTail(): void {
     const encoder = this.encoder;
     if (encoder) {
       // 把不足一帧的残留补零凑满，别丢掉最后那点音节
@@ -225,9 +254,13 @@ export class AudioRecorder {
         if (silence) this.opts.onFrame(silence);
       }
     }
+  }
 
+  destroy(): Promise<void> {
+    this.recording = false;
+    this.muted = false;
     this.residual = new Float32Array(0);
-    this.teardown();
+    return this.session.close();
   }
 
   setMuted(muted: boolean): void {
@@ -235,7 +268,15 @@ export class AudioRecorder {
     if (muted) this.opts.onLevel?.(0);
   }
 
-  private teardown(): void {
+  private closeContext(): Promise<void> | undefined {
+    if (this.ctx) {
+      this.closingContext = this.ctx.close().catch(() => {});
+      this.ctx = null;
+    }
+    return this.closingContext;
+  }
+
+  private async teardown(): Promise<void> {
     try {
       if (this.worklet) this.worklet.port.onmessage = null;
       if (this.processor) this.processor.onaudioprocess = null;
@@ -251,20 +292,11 @@ export class AudioRecorder {
     this.sink = null;
     this.source = null;
 
-    this.stream?.getTracks().forEach((t) => t.stop());
-    this.stream = null;
-
-    void this.ctx?.close().catch(() => {});
-    this.ctx = null;
-
-    this.encoder?.destroy();
-    this.encoder = null;
-  }
-
-  destroy(): void {
-    this.recording = false;
-    this.muted = false;
-    this.residual = new Float32Array(0);
-    this.teardown();
+    try {
+      this.encoder?.destroy();
+      this.encoder = null;
+    } finally {
+      await this.closeContext();
+    }
   }
 }

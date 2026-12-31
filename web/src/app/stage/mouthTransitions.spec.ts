@@ -193,9 +193,10 @@ describe('StageEngine 嘴部与叠层过渡时序', () => {
     engine['mouthState'] = 'open';
     await engine['refreshMouth']();
 
+    const scale = manifest.packWidth / 768;
     const sadOpen = mouthOffsetFor(manifest, 'sad', 'open');
-    expect(sadOpen.x).toBeCloseTo(0.6144, 4);
-    expect(sadOpen.y).toBeCloseTo(10.9056, 4);
+    expect(sadOpen.x).toBeCloseTo(0.6144 * scale, 4);
+    expect(sadOpen.y).toBeCloseTo(10.9056 * scale, 4);
     expect(engine['mouth'].position.set).toHaveBeenLastCalledWith(sadOpen.x, sadOpen.y);
 
     // 切到 normal：mouth 参与交叉淡入，容器切到 (0, 0)，back 相对偏移补偿回 sad open 位置
@@ -204,8 +205,8 @@ describe('StageEngine 嘴部与叠层过渡时序', () => {
     expect(engine['mouth'].position.set).toHaveBeenLastCalledWith(0, 0);
     const backCalls = vi.mocked(engine['mouth'].back.position.set).mock.calls;
     const [bx, by] = backCalls[backCalls.length - 1];
-    expect(bx).toBeCloseTo(0.6144, 4);
-    expect(by).toBeCloseTo(10.9056, 4);
+    expect(bx).toBeCloseTo(0.6144 * scale, 4);
+    expect(by).toBeCloseTo(10.9056 * scale, 4);
 
     // 淡入结束后 back.position 归零，再次 positionMouth 也保持归零
     engine['commitFade']();

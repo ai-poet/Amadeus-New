@@ -30,13 +30,14 @@ const manifest: SpriteManifest = JSON.parse(
 );
 
 describe('mouthOffsetFor', () => {
+  const texScale = manifest.packWidth / 768;
   it.each([
     ['open', 0.6144, 10.9056],
     ['small', 0, 6.8352],
   ] as const)('按实际纹理尺寸补偿 sad 的 %s 口型', (state, x, y) => {
     const offset = mouthOffsetFor(manifest, 'sad', state);
-    expect(Math.abs(offset.x - x)).toBeLessThan(0.01);
-    expect(Math.abs(offset.y - y)).toBeLessThan(0.01);
+    expect(Math.abs(offset.x - x * texScale)).toBeLessThan(0.01);
+    expect(Math.abs(offset.y - y * texScale)).toBeLessThan(0.01);
   });
 
   it('闭嘴、未知表情或未配置偏移时不移动嘴部', () => {
@@ -45,7 +46,8 @@ describe('mouthOffsetFor', () => {
     expect(mouthOffsetFor(manifest, 'normal', 'small')).toEqual({ x: 0, y: 0 });
   });
 
-  // 768px 原图上闭嘴与说话态唇色包围盒的中心差；共用校准取 rig 和三个姿势的中位数。
+  // 768px 原图上闭嘴与说话态唇色包围盒的中心差；共用校准取 rig 和三个姿势的中位数，
+  // 这里按 manifest.packWidth / 768 换算到当前贴图尺寸（已升采样到 1024）。
   it.each([
     ['sided_thinking', null, [-0.75, -1.5], [-2, -2]],
     ['sided_blush', null, [0, 0], [0, 0]],
@@ -60,9 +62,9 @@ describe('mouthOffsetFor', () => {
     for (const state of ['small', 'open'] as const) {
       const [x, y] = state === 'small' ? small : open;
       const offset = mouthOffsetFor(manifest, expression, state, pose);
-      // 归一化保留四位小数，每轴舍入误差最多 0.0384px。
-      expect(Math.abs(offset.x - x)).toBeLessThan(0.04);
-      expect(Math.abs(offset.y - y)).toBeLessThan(0.04);
+      // 768 基准换算到当前贴图尺寸，保留四位小数带来的误差同步缩放。
+      expect(Math.abs(offset.x - x * texScale)).toBeLessThan(0.04 * texScale);
+      expect(Math.abs(offset.y - y * texScale)).toBeLessThan(0.04 * texScale);
     }
     expect(mouthOffsetFor(manifest, expression, 'closed', pose)).toEqual({ x: 0, y: 0 });
   });
@@ -97,7 +99,7 @@ describe('StageEngine 口型定位', () => {
     engine['pose'] = pose;
     engine['mouthState'] = state;
     await engine['refreshMouth']();
-    expect(engine['mouth'].position.set).toHaveBeenCalledWith(x * 768, y * 768);
+    expect(engine['mouth'].position.set).toHaveBeenCalledWith(x * manifest.packWidth, y * manifest.packWidth);
     await engine.destroy();
   });
 

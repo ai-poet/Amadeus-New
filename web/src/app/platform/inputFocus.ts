@@ -1,3 +1,5 @@
+import { detectWebCoarsePointer, getPlatformCapabilities } from './platformCapabilities';
+
 /**
  * Pointer → text-input focus helpers.
  *
@@ -239,11 +241,21 @@ function clickedInteractiveControl(start: HTMLElement | null, box: HTMLElement):
   return false;
 }
 
+// Focusing during touch pointerdown can move the field under the finger
+// before the browser dispatches its click. Let the mobile IME handle both.
+export function shouldRepairFieldFocus(event: Event): boolean {
+  const pointer = event as PointerEvent;
+  if (pointer.pointerType && pointer.pointerType !== 'mouse') return false;
+  if (typeof pointer.button === 'number' && pointer.button !== 0) return false;
+  const caps = getPlatformCapabilities();
+  return !caps.isMobile && !(caps.isWeb && detectWebCoarsePointer());
+}
+
 export function attachFieldFocusRepair(root: HTMLElement | null | undefined): () => void {
-  if (!root) return () => {};
+  if (!root || getPlatformCapabilities().isMobile) return () => {};
   const repair = (event: Event) => {
     const mouse = event as MouseEvent;
-    if (typeof mouse.button === 'number' && mouse.button !== 0) return;
+    if (!shouldRepairFieldFocus(event)) return;
     const target = event.target as HTMLElement | null;
     // Direct hit on the field (or an element inside a fieldset-like wrapper).
     if (focusTextField(event.target)) return;

@@ -187,3 +187,39 @@ describe('AudioRecorder 采集、重采样与静音链路', () => {
     recorder.destroy();
   });
 });
+
+describe('AudioRecorder 失败和取消', () => {
+  it('两次创建 source 都失败时，释放 track 并等待两个 context 关闭', async () => {
+    const stop = vi.fn();
+    openMicrophone.mockResolvedValue({ getTracks: () => [{ stop }] });
+    let finish!: () => void;
+    const close = vi.fn().mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    vi.stubGlobal('AudioContext', vi.fn(() => ({
+      close, createMediaStreamSource() { throw new Error('no source'); },
+    })));
+    const recorder = new AudioRecorder({ onFrame: vi.fn() });
+    const starting = recorder.start();
+    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(2));
+    expect(stop).toHaveBeenCalledOnce();
+    finish();
+    await expect(starting).rejects.toThrow('no source');
+    await Promise.all([recorder.destroy(), recorder.stop()]);
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it('取消授权中的录音后，迟到的流立即停止', async () => {
+    const stop = vi.fn();
+    let grant!: () => void;
+    openMicrophone.mockReturnValue(new Promise(resolve => {
+      grant = () => resolve({ getTracks: () => [{ stop }] });
+    }));
+    const recorder = new AudioRecorder({ onFrame: vi.fn() });
+    const result = expect(recorder.start()).rejects.toThrow('取消');
+    await recorder.destroy();
+    await result;
+    grant();
+    await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+    expect(recorder.isRecording).toBe(false);
+  });
+});

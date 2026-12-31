@@ -1,11 +1,11 @@
 {
- "version": 2,
+ "version": 3,
  "note": "christmas skin pack: 17 expressions (xmas_<default expression>), 21 emotions mapped in emotionMap; poses complete (48 pose entries across 17 expressions / 22 poses, 183 pose files, layered) and motionMap enabled (22 motions, reset has pose null) -> motions stay on the christmas pack",
  "canvas": {
   "width": 1024,
   "height": 1024
  },
- "packWidth": 768,
+ "packWidth": 1024,
  "layerOrder": [
   "underlay",
   "body",

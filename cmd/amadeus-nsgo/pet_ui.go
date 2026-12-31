@@ -75,9 +75,9 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 		hub:            c.hub,
 		skinOverride:   c.skinOverrideSig,
 		tickInterval:   petAnimTickInterval,
-		phaseStep:      0.105,
-		breathAmp:      2.5,
-		focusBreathAmp: 1.4,
+		phaseStep:      0.062,
+		breathAmp:      1.6,
+		focusBreathAmp: 0.8,
 		blinkJitterMs:  3600,
 		hoverLiftFn: func() core.Points {
 			if hovered.GetUntracked() {

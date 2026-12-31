@@ -193,7 +193,10 @@ func (a *petAnimState) step() time.Time {
 		if a.cfg.hub != nil && a.cfg.hub.Snapshot().Focus {
 			amp = a.cfg.focusBreathAmp
 		}
-		offset := core.Points(math.Sin(a.phase) * amp)
+		// A single slow sine bob was the most mechanical-looking part of the
+		// float sprite; slightly asymmetric double-frequency breathing reads
+		// more naturally while keeping the same peak amplitude budget.
+		offset := core.Points((math.Sin(a.phase)+0.16*math.Sin(2*a.phase)) / 1.16 * amp)
 		if a.cfg.hoverLiftFn != nil {
 			offset += a.cfg.hoverLiftFn()
 		}

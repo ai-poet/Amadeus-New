@@ -133,4 +133,24 @@ describe('Android overlay pet.quickAction (sendText & startRealtime)', () => {
       expect.objectContaining({ emotion: 'error' }),
     );
   });
+
+  it('等待悬浮窗重连时已经挂断离开，不能在舞台后台重新开麦', async () => {
+    let route = 'voice';
+    const deps = makeRealtimeDeps({
+      currentRouteName: () => route,
+      isConnected: () => route !== 'voice',
+      ensureSession: async () => { route = 'chat'; },
+    });
+    await runPetStartRealtime(deps);
+    expect(deps.startRealtimeCall).not.toHaveBeenCalled();
+  });
+
+  it('切页或隐藏只取消普通录音，销毁页面和登出才结束通话，保活变化交给 store 切换', () => {
+    expect(appShell).toContain('if (previous) void chat.cancelRecording()');
+    expect(appShell).toContain("if (document.visibilityState === 'hidden') void chat.cancelRecording()");
+    expect(appShell).toContain("window.addEventListener('pagehide', releasePage)");
+    expect(appShell.match(/if \(chat\.realtimeCall\) void chat\.stopRealtimeCall\(\)/g)).toHaveLength(2);
+    expect(appShell).toContain('void chat.onKeepAliveChanged()');
+    expect(appShell).toContain('chat.realtimeCall || route.fullPath !== sourceRoute');
+  });
 });

@@ -1,3 +1,4 @@
+import { MicrophoneSession } from '@/app/platform/microphone';
 import { AudioBackground, decodePcmFrame } from '@/app/platform/audioBackground';
 import { getPrefs } from '@/app/platform/prefs';
 import { OpusEncoder } from './OpusEncoder';
@@ -26,6 +27,7 @@ export interface NativeRecorderOptions {
 
 export class NativeAudioRecorder {
   private encoder: OpusEncoder | null = null;
+  private readonly session = new MicrophoneSession(() => this.teardown());
   private recording = false;
   private muted = false;
   private residual: Float32Array = new Float32Array(0);
@@ -51,40 +53,55 @@ export class NativeAudioRecorder {
       // 原生 AudioRecord 固定 16k，采样率对不上宁可报错也不静默送错格式
       throw new Error(`原生采集固定 16kHz，无法提供 ${this.targetRate}Hz`);
     }
-    try {
-      await this.startInner();
-    } catch (e) {
-      // activateCapture 等中途失败时已注册的 pcmFrame/captureError 监听
-      // 必须摘掉：重试会叠加监听器，每帧被处理多次
-      await this.teardown(false);
-      throw e;
-    }
+    await this.session.start(() => this.startInner());
   }
 
   private async startInner(): Promise<void> {
-    this.encoder = new OpusEncoder({
+    const encoder = new OpusEncoder({
       sampleRate: this.targetRate,
       channels: 1,
       frameDuration: this.frameDuration,
     });
-    await this.encoder.init();
+    await encoder.init().catch((err) => {
+      encoder.destroy();
+      throw err;
+    });
+    if (this.session.cancelled) encoder.destroy();
+    this.session.check();
+    this.encoder = encoder;
 
     const pcm = await AudioBackground.addListener('pcmFrame', (e) => {
-      this.onPcm(decodePcmFrame(e.data));
+      if (!this.recording) return;
+      try {
+        this.onPcm(decodePcmFrame(e.data));
+      } catch (error) {
+        this.fail(error instanceof Error ? error : new Error('音频编码失败'));
+      }
     });
-    const err = await AudioBackground.addListener('captureError', (e) => {
-      this.opts.onError?.(new Error(e.message));
-    });
-    this.removeListeners = [pcm.remove, err.remove];
+    if (this.session.cancelled) await pcm.remove();
+    this.session.check();
+    this.removeListeners.push(pcm.remove);
+    const err = await AudioBackground.addListener('captureError', (e) => this.fail(new Error(e.message)));
+    if (this.session.cancelled) await err.remove();
+    this.session.check();
+    this.removeListeners.push(err.remove);
 
-    // 两段式：standby 起服务（含权限请求），activate 才真正开麦。
-    // Android 15 要求两步都发生在 App 可见时 —— start() 只会从前台交互触发。
+    // Standby/activation resolve only after the host reports the actual state.
     const status = await AudioBackground.startBackground();
-    if (!status.running) {
-      throw new Error('后台采集服务未能启动');
-    }
-    await AudioBackground.activateCapture();
+    this.session.check();
+    if (!status.running) throw new Error('后台采集服务未能启动');
+    const active = await AudioBackground.activateCapture();
+    this.session.check();
+    if (!active.capturing) throw new Error('后台麦克风未能启动');
     this.recording = true;
+  }
+
+  private fail(error: Error): void {
+    if (this.session.cancelled) return;
+    const started = this.recording;
+    void this.destroy().catch(() => {});
+    // Startup errors reject start() and allow fallback instead.
+    if (started) this.opts.onError?.(error);
   }
 
   private onPcm(raw: Float32Array): void {
@@ -113,9 +130,16 @@ export class NativeAudioRecorder {
 
   /** 停止采集并补静音尾帧。服务是否退到 standby 由「常驻通知」偏好决定 */
   async stop(): Promise<void> {
-    if (!this.recording) return;
+    if (!this.recording) return this.destroy();
     this.recording = false;
+    try {
+      this.flushTail();
+    } finally {
+      await this.destroy();
+    }
+  }
 
+  private flushTail(): void {
     const encoder = this.encoder;
     if (encoder) {
       if (this.residual.length > 0) {
@@ -129,38 +153,41 @@ export class NativeAudioRecorder {
         if (silence) this.opts.onFrame(silence);
       }
     }
+  }
 
+  destroy(): Promise<void> {
+    this.recording = false;
+    this.muted = false;
     this.residual = new Float32Array(0);
-    await this.teardown(true);
+    return this.session.close();
   }
 
   setMuted(muted: boolean): void {
     this.muted = muted;
   }
 
-  destroy(): void {
-    this.recording = false;
-    this.residual = new Float32Array(0);
-    void this.teardown(true);
+  private async teardown(): Promise<void> {
+    const removals = this.removeListeners.splice(0).map(async (remove) => {
+      try { await remove(); } catch { /* already detached */ }
+    });
+    try {
+      this.encoder?.destroy();
+      this.encoder = null;
+    } finally {
+      // Initiate native release immediately, including on pagehide and
+      // startup failure. Listener disposal must not delay this command.
+      await Promise.all([...removals, this.releaseService()]);
+    }
   }
 
-  private async teardown(stopService: boolean): Promise<void> {
-    for (const remove of this.removeListeners) {
-      await remove().catch(() => {});
-    }
-    this.removeListeners = [];
-    this.encoder?.destroy();
-    this.encoder = null;
-
-    if (!stopService) return;
+  private async releaseService(): Promise<void> {
     try {
-      await AudioBackground.deactivateCapture();
-      // 常驻通知开着就停在 standby（图标保留）；关着就整个撤掉
-      if (!getPrefs().persistentNotification) {
-        await AudioBackground.stopBackground();
-      }
+      const status = await AudioBackground.deactivateCapture();
+      if (status.capturing) throw new Error('麦克风仍在录音');
     } catch {
-      // 服务已不在就无所谓
+      await AudioBackground.stopBackground();
+      return;
     }
+    if (!getPrefs().persistentNotification) await AudioBackground.stopBackground();
   }
 }

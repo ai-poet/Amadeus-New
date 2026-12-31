@@ -15,15 +15,20 @@ export function mediaEntryDisabled(connected: boolean): boolean {
 }
 
 /** HTTP 上 permissions.query 可能直接返回 denied，并不代表用户拒绝过。 */
-export async function microphonePermission(): Promise<'granted' | 'denied' | 'unknown'> {
+export async function browserMediaPermission(name: 'microphone' | 'camera'): Promise<PermissionState | 'unknown'> {
   if (!getMediaDevices()) return 'unknown';
   try {
-    const permission = await navigator.permissions?.query?.({ name: 'microphone' as PermissionName });
-    if (permission?.state === 'granted' || permission?.state === 'denied') return permission.state;
+    const permission = await navigator.permissions?.query?.({ name: name as PermissionName });
+    if (permission?.state) return permission.state;
   } catch {
-    // 部分浏览器不支持查询 microphone，仍允许点击授权。
+    // 部分浏览器不支持查询麦克风或摄像头，仍允许点击授权。
   }
   return 'unknown';
+}
+
+export async function microphonePermission(): Promise<'granted' | 'denied' | 'unknown'> {
+  const status = await browserMediaPermission('microphone');
+  return status === 'prompt' ? 'unknown' : status;
 }
 
 export async function openMicrophone(audio: MediaTrackConstraints | true = true): Promise<MediaStream> {

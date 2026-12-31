@@ -2,6 +2,7 @@ import type { App } from 'vue';
 import type { RouteRecordRaw } from 'vue-router';
 import { createRouter, createWebHashHistory } from 'vue-router';
 import AppShell from '@/app/AppShell.vue';
+import { onboardingRedirect } from '@/app/platform/onboarding';
 import { onBackButton } from '@/app/platform/navigation';
 import { handlePageBack } from '@/app/router/backButton';
 import { resolveAuthGuard } from '@/app/router/authGuard';
@@ -31,6 +32,8 @@ if (import.meta.hot) {
 }
 
 router.beforeEach((to) => {
+  const onboarding = onboardingRedirect(to);
+  if (onboarding) return onboarding;
   const auth = useAmAuthStore();
   return resolveAuthGuard(to, auth.isLoggedIn);
 });

@@ -58,7 +58,7 @@ import {
 } from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
 import { confirmFeedback, tapFeedback, toast } from '@/app/platform/feedback';
-import { attachFieldFocusRepair, focusTextField, resolveClickTarget } from '@/app/platform/inputFocus';
+import { attachFieldFocusRepair, shouldRepairFieldFocus, focusTextField, resolveClickTarget } from '@/app/platform/inputFocus';
 import { prepareChatImage } from '@/app/platform/image';
 import { MEDIA_UNAVAILABLE, mediaEntryDisabled, mediaInputsAvailable } from '@/app/platform/media';
 import { onBackButton } from '@/app/platform/navigation';
@@ -140,7 +140,9 @@ const eggGallery = useEasterEggGallery();
 
 const isGuest = computed(() => !auth.isLoggedIn);
 const caps = usePlatformCapabilities();
-const MOBILE_FEATURES_ENTRY_TITLE = '手机功能与权限：悬浮窗、截屏说话、实时通话与权限状态';
+const permissionEntryTitle = computed(() => caps.value.isMobile
+  ? '手机功能与权限：悬浮窗、截屏说话、实时通话与权限状态'
+  : '功能与权限：麦克风、摄像头、通知与能力授权');
 const mobileLookBusy = ref(false);
 const mobileLookEnabled = ref(false);
 const voiceInputSupported = computed(() => activeBackendState.supportsVoiceInput !== false);
@@ -683,6 +685,21 @@ const voicePresence = createStageVoicePresenceController({
   getEmotion: () => chat.emotion,
 });
 
+// watch() 在注册时就会读取这些值，必须先于闲时调度器初始化。
+const screenLookPhase = ref<StageLookPhase>('idle');
+const screenWatchState = ref<ScreenWatchState>({
+  active: false,
+  capturing: false,
+  startedAt: null,
+  endsAt: null,
+  remainingSeconds: Math.ceil(SCREEN_WATCH_DURATION_MS / 1000),
+  durationSeconds: Math.ceil(SCREEN_WATCH_DURATION_MS / 1000),
+  framesSent: 0,
+  framesSkipped: 0,
+  maxFrames: SCREEN_WATCH_MAX_FRAMES,
+  lastDiff: null,
+});
+
 // Phase 1 闲时行为调度器（三层节律：微视线漫游 + 姿态轮换协同 + 闲时 AI 片段）
 const idleAmbient = createStageIdleAmbientController({
   getEngine: () => stageBus.engine ?? stageEngine,
@@ -1041,24 +1058,10 @@ watch(focusPanelOpen, (open) => {
 
 // E5 看屏陪玩（M4b）：单次「看看我在干嘛」+ 2 分钟陪看会话状态机与舞台反馈
 const screenStatus = ref<SystemScreenStatus | null>(null);
-const screenLookPhase = ref<StageLookPhase>('idle');
 const screenReplyPending = ref(false);
 let screenReplyBaselineId = '';
 let screenStatusSeq = 0;
 let offScreenCaps: (() => void) | null = null;
-
-const screenWatchState = ref<ScreenWatchState>({
-  active: false,
-  capturing: false,
-  startedAt: null,
-  endsAt: null,
-  remainingSeconds: Math.ceil(SCREEN_WATCH_DURATION_MS / 1000),
-  durationSeconds: Math.ceil(SCREEN_WATCH_DURATION_MS / 1000),
-  framesSent: 0,
-  framesSkipped: 0,
-  maxFrames: SCREEN_WATCH_MAX_FRAMES,
-  lastDiff: null,
-});
 
 const screenPlayVisual = createStageScreenPlayVisualHandler({
   getEngine: () => stageBus.engine ?? stageEngine,
@@ -1450,6 +1453,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  void chat.cancelRecording();
   if (reminderHideTimer !== null) {
     clearTimeout(reminderHideTimer);
     reminderHideTimer = null;
@@ -1562,7 +1566,7 @@ function onFieldPointerDown(e: Event) {
   const mouse = e as MouseEvent;
   if (typeof mouse.button === 'number' && mouse.button !== 0) return;
   idleAmbient.recordInteraction({ interrupt: true });
-  focusTextField(e.currentTarget);
+  if (shouldRepairFieldFocus(e)) focusTextField(e.currentTarget);
 }
 
 /**
@@ -1571,8 +1575,8 @@ function onFieldPointerDown(e: Event) {
  * 「只有里面能点、边框点不中」。右键、点在按钮/访客栅栏上都不处理。
  */
 function onInputStripPointerDown(e: PointerEvent) {
+  if (!shouldRepairFieldFocus(e)) return;
   const mouse = e;
-  if (typeof mouse.button === 'number' && mouse.button !== 0) return;
   const target = e.target as HTMLElement | null;
   if (target && target.closest && target.closest('button, input, textarea')) {
     // 按钮自身会聚焦/处理；textarea 已由 onFieldPointerDown 聚焦
@@ -1635,7 +1639,11 @@ async function toggleListen() {
     toast('当前为纯文本模型，可直接打字或在「连接与模型」中配置语音转写', 'info', 4000);
     return;
   }
-  if (listenToggling) return;
+  if (listenToggling) {
+    // A second tap can cancel even while waiting for microphone permission.
+    await chat.cancelRecording();
+    return;
+  }
   listenToggling = true;
   try {
     idleAmbient.recordInteraction({ interrupt: true });
@@ -1908,18 +1916,16 @@ function cancelLonerPress(e?: PointerEvent) {
             <span>{{ sceneToggleLabel }}</span>
           </button>
 
-          <!-- 移动端功能与权限紧凑入口（仅移动端展示，桌面端不渲染） -->
           <button
-            v-if="caps.isMobile"
             type="button"
             class="stage__scene-pill stage__mobile-features-pill"
-            :title="MOBILE_FEATURES_ENTRY_TITLE"
-            :aria-label="MOBILE_FEATURES_ENTRY_TITLE"
+            :title="permissionEntryTitle"
+            :aria-label="permissionEntryTitle"
             data-testid="stage-mobile-features-btn"
             @click="router.push({ name: 'permissions' })"
           >
             <SlidersHorizontal :size="12" aria-hidden="true" />
-            <span>手机功能</span>
+            <span>{{ caps.isMobile ? '手机功能与权限' : '功能与权限' }}</span>
           </button>
         </div>
 
@@ -2482,7 +2488,7 @@ function cancelLonerPress(e?: PointerEvent) {
         @pointerdown="onFieldPointerDown"
         @click="onFieldPointerDown"
         @input="autoGrow"
-        @keydown.enter.exact.prevent="onFieldEnter"
+        @keydown.enter.exact="onFieldEnter"
       />
       <input
         ref="fileInput"
@@ -3125,6 +3131,15 @@ function cancelLonerPress(e?: PointerEvent) {
     color: var(--gold);
     background: rgba(255, 215, 0, 0.1);
   }
+}
+.stage__mobile-features-pill {
+  min-height: 34px;
+  color: var(--gold);
+  border-color: var(--gold-dim);
+  font-size: 12px;
+}
+@media (pointer: coarse) {
+  .stage__mobile-features-pill { min-height: 44px; }
 }
 .stage__scene-pill:active {
   filter: brightness(0.86);

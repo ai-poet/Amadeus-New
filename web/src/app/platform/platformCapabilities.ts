@@ -123,21 +123,21 @@ export const MOBILE_SYSTEM_PERMISSION_KEYS: readonly SystemPermissionKey[] = Obj
 
 export const BASIC_PERMISSION_GUIDE_KEYS: readonly PermissionGuideKey[] = Object.freeze([
   'mic',
-  'notify',
   'camera',
+  'notify',
 ]);
 
 export const ANDROID_STANDALONE_PERMISSION_GUIDE_KEYS: readonly PermissionGuideKey[] = Object.freeze([
   'mic',
-  'notify',
   'camera',
+  'notify',
   'overlay',
 ]);
 
 export const ANDROID_HOST_PERMISSION_GUIDE_KEYS: readonly PermissionGuideKey[] = Object.freeze([
   'mic',
-  'notify',
   'camera',
+  'notify',
   'fullscreen',
   'exact-alarm',
   'battery',
@@ -343,7 +343,7 @@ export function resolvePlatformKind(rawPlatform?: string): PlatformKind {
   }
 }
 
-function detectWebCoarsePointer(): boolean {
+export function detectWebCoarsePointer(): boolean {
   if (typeof navigator !== 'undefined' && /android|iphone|ipad|ipod/i.test(navigator.userAgent)) {
     return true;
   }

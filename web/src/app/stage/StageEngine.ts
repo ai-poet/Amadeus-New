@@ -255,7 +255,7 @@ export class StageEngine {
   private gazeVersion = 0;
 
   /**
-   * 画布空间 → 贴图像素空间的换算比（canvas.width / packWidth，当前 1024/768）。
+   * 画布空间 → 贴图像素空间的换算比（canvas.width / packWidth，当前 1024/1024）。
    *
    * 贴图是按 packWidth 打包的，而引擎里所有的数都在画布空间。以前没有这一层，
    * 于是 pivot 写着 1024 却作用在 768 的贴图上 —— 锚点落到图外 1.33 倍高处，
@@ -464,8 +464,10 @@ export class StageEngine {
     await app.init({
       canvas,
       backgroundAlpha: 0,
-      antialias: false,
-      resolution: Math.min(globalThis.devicePixelRatio || 1, 2),
+      antialias: true,
+      // Render at up to DPR 3 (flagship phones report 3–3.5): capping at 2
+      // left the whole stage visibly soft on mobile.
+      resolution: Math.min(Math.max(globalThis.devicePixelRatio || 1, 1), 3),
       autoDensity: true,
       resizeTo: canvas.parentElement ?? undefined,
     });
@@ -480,7 +482,7 @@ export class StageEngine {
     for (const node of [this.underlay, this.body, this.face]) node.scale.set(this.unit);
 
     // 层序固定，加入顺序即绘制顺序
-    // face 容器把 head + mouth 包在一起，呼吸时整体摇摆/点头
+    // face 容器把 head + mouth 包在一起，呼吸时整体轻微摇摆
     this.face.addChild(this.head, this.mouth);
     this.root.addChild(this.underlay, this.body, this.face, this.gazeContainer, this.clipContainer);
     app.stage.addChild(this.root);
@@ -1262,13 +1264,13 @@ export class StageEngine {
     this.elapsed += deltaMs;
     const seconds = this.elapsed / 1000;
 
-    // ---- 呼吸：三通道叠加（对齐 sprite-demo.html 的 renderLoop） ----
+    // ---- 呼吸：只保留呼吸缩放 + 缓慢横摆，不做周期性点头 ----
+    // 之前叠加的 nod 双正弦会让头部按固定节拍上下点，像机器人一样机械；
+    // 现在纵向位移完全跟随 4.1s 的呼吸曲线，横向与旋转只由低频 sway 驱动。
     // inhale: 呼吸主周期 ~4.1s，驱动身体缩放
     const inhale = (Math.sin(seconds * 1.52 - Math.PI / 2) + 1) * 0.5;
     // sway: 横向摇摆，两个不同频率的 sin 叠加，避免机械感
     const sway = Math.sin(seconds * 0.48 + 0.35) * 0.72 + Math.sin(seconds * 0.91 + 1.6) * 0.28;
-    // nod: 上下点头，同样双频叠加
-    const nod = Math.sin(seconds * 0.67 + 2.1) * 0.75 + Math.sin(seconds * 1.37) * 0.25;
 
     const scaleX = 1 + inhale * 0.006;
     const scaleY = 1 + inhale * 0.018;
@@ -1289,14 +1291,14 @@ export class StageEngine {
         node.rotation = rotation;
       }
     } else {
-      // rig 模式：身体与头是两个独立部件，头本来就该相对身体轻微点动。
-      // body 的 pivot 在左上角，所以纵向缩放要用位移把**人物底边**钉回原处 ——
-      // 用画布高算的话底边会随呼吸上下飘（这正是加 unit 之前的老 bug）
+      // rig 模式：身体与头是两个独立部件，头部只随呼吸缩放做极轻微的起伏，
+      // 不再额外叠加周期性点头。body 的 pivot 在左上角，所以纵向缩放要用位移
+      // 把**人物底边**钉回原处 —— 用画布高算的话底边会随呼吸上下飘（这正是加 unit 之前的老 bug）
       this.body.scale.set(u * scaleX, u * scaleY);
       this.body.y = bottomPx * (1 - scaleY);
       this.face.scale.set(u * (1 + inhale * 0.0015));
-      this.face.position.set(cw / 2 + sway * 4.5, ch * FACE_PIVOT_Y_RATIO - inhale * 5 - nod * 1.2);
-      this.face.rotation = sway * 0.0055 + nod * 0.0015;
+      this.face.position.set(cw / 2 + sway * 4.5, ch * FACE_PIVOT_Y_RATIO - inhale * 4);
+      this.face.rotation = sway * 0.0055;
     }
 
     // ---- 说话摇摆：口型开着时整体轻微摆动 ----

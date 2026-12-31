@@ -21,13 +21,45 @@ import (
 	"github.com/ai-poet/amadeus-system-new/internal/platform"
 )
 
+func TestAudioCommandsKeepBridgeDeliveryOrder(t *testing.T) {
+	if isAudioCommand(`{"op":"notify","args":{"body":"audioBg.activateCapture"}}`) {
+		t.Fatal("unrelated bridge traffic must stay independent")
+	}
+	var commands audioCommandQueue
+	start := make(chan struct{})
+	calls := make(chan string, 5)
+	ops := []string{"startBackground", "activateCapture", "deactivateCapture", "stopBackground", "getStatus"}
+	for _, op := range ops {
+		if !isAudioCommand(`{"id":"1","op":"audioBg.` + op + `","args":{}}`) {
+			t.Fatalf("missing ordered command %q", op)
+		}
+		commands.enqueue(func() {
+			if op == "activateCapture" {
+				<-start
+			}
+			calls <- op
+		})
+	}
+	close(start)
+	for _, want := range ops {
+		select {
+		case got := <-calls:
+			if got != want {
+				t.Fatalf("audio command = %q, want %q", got, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("blocked waiting for %q", want)
+		}
+	}
+}
+
 func TestNativeBridgeScriptCapabilities(t *testing.T) {
 	desktopJS := NativeBridgeScript(BridgeScriptOptions{
 		Version:     1,
 		Platform:    "macos",
 		Token:       "tok123",
 		OS:          "darwin",
-		AppVersion:  "2.0.0-alpha-3",
+		AppVersion:  "2.0.0-alpha-4",
 		AppBuild:    "201",
 		DeviceID:    "amadeus-nsgo",
 		BackendMode: "cloud",
@@ -54,7 +86,7 @@ func TestNativeBridgeScriptCapabilities(t *testing.T) {
 		Platform:    "android",
 		Token:       "tok456",
 		OS:          "android",
-		AppVersion:  "2.0.0-alpha-3",
+		AppVersion:  "2.0.0-alpha-4",
 		AppBuild:    "201",
 		BackendMode: "cloud",
 		AndroidHost: true,

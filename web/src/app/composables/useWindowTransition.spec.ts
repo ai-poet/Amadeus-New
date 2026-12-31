@@ -42,11 +42,11 @@ const christmasManifest: SpriteManifest = JSON.parse(
 const SCENE_SWITCH_ENTRY: WindowTransitionEntry = {
   kind: 'video',
   src: 'transition/scene_switch.webm',
-  width: 2560,
-  height: 1440,
-  fps: 24,
+  width: 3840,
+  height: 2160,
+  fps: 16,
   durationMs: 1000,
-  frames: 24,
+  frames: 16,
   alpha: true,
   swapAtMs: 550,
 };
@@ -54,11 +54,11 @@ const SCENE_SWITCH_ENTRY: WindowTransitionEntry = {
 const FOCUS_ENTER_ENTRY: WindowTransitionEntry = {
   kind: 'video',
   src: 'transition/focus_enter.webm',
-  width: 2560,
-  height: 1440,
-  fps: 24,
-  durationMs: 833,
-  frames: 20,
+  width: 3840,
+  height: 2160,
+  fps: 16,
+  durationMs: 813,
+  frames: 13,
   alpha: true,
 };
 
@@ -111,33 +111,33 @@ describe('manifest windowTransitions 归一与 build-sprites 校验', () => {
       day_night: {
         kind: 'video',
         src: 'transition/day_night.webm',
-        width: 2560,
-        height: 1440,
-        fps: 24,
-        durationMs: 917,
-        frames: 22,
+        width: 3840,
+        height: 2160,
+        fps: 16,
+        durationMs: 938,
+        frames: 15,
         alpha: true,
         swapAtMs: 450,
       },
       skin_switch: {
         kind: 'video',
         src: 'transition/skin_switch.webm',
-        width: 2560,
-        height: 1440,
-        fps: 24,
-        durationMs: 792,
-        frames: 19,
+        width: 3840,
+        height: 2160,
+        fps: 16,
+        durationMs: 813,
+        frames: 13,
         alpha: true,
         swapAtMs: 400,
       },
       focus_exit: {
         kind: 'video',
         src: 'transition/focus_exit.webm',
-        width: 2560,
-        height: 1440,
-        fps: 24,
-        durationMs: 833,
-        frames: 20,
+        width: 3840,
+        height: 2160,
+        fps: 16,
+        durationMs: 813,
+        frames: 13,
         alpha: true,
       },
     });
@@ -162,11 +162,11 @@ describe('manifest windowTransitions 归一与 build-sprites 校验', () => {
       ok_video: {
         kind: 'video',
         src: ' transition/scene_switch.webm ',
-        width: 2560,
-        height: 1440,
-        fps: 24,
+        width: 3840,
+        height: 2160,
+        fps: 16,
         durationMs: 1000,
-        frames: 24,
+        frames: 16,
         alpha: true,
         swapAtMs: 550,
       },
@@ -317,14 +317,14 @@ describe('useWindowTransition 全局转场状态机（纯状态 + fake timers，
 
     const onSwap = vi.fn();
     const promise = playWindowTransition('focus_enter', { onSwap });
-    const defaultSwap = Math.round(833 * 0.55); // 458ms
+    const defaultSwap = Math.round(813 * 0.55); // 447ms
 
     vi.advanceTimersByTime(defaultSwap - 1);
     expect(onSwap).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(onSwap).toHaveBeenCalledTimes(1);
 
-    vi.advanceTimersByTime(833 - defaultSwap);
+    vi.advanceTimersByTime(813 - defaultSwap);
     expect(await promise).toBe('completed');
     expect(windowTransitionState.activeId).toBeNull();
   });

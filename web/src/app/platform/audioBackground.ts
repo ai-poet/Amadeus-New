@@ -1,3 +1,4 @@
+import { microphoneInUse } from './microphone';
 import { nsgoCall, onNsgoEvent } from './nsgo';
 import { getPlatformCapabilities } from './platformCapabilities';
 
@@ -7,6 +8,7 @@ import { getPlatformCapabilities } from './platformCapabilities';
 
 export interface AudioBackgroundStatus {
   running: boolean;
+  capturing?: boolean;
   batteryOptimizationExempt: boolean;
   manufacturer: string;
 }
@@ -118,8 +120,8 @@ export async function syncStandbyService(enabled: boolean): Promise<void> {
     if (enabled) {
       await AudioBackground.startBackground();
     } else {
-      const { running } = await AudioBackground.getStatus();
-      if (running) await AudioBackground.stopBackground();
+      const { running, capturing } = await AudioBackground.getStatus();
+      if (running && !capturing && !microphoneInUse()) await AudioBackground.stopBackground();
     }
   } catch (e) {
     console.warn('[audioBackground] 同步 standby 服务失败', e);

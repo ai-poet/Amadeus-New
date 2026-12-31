@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { attachFieldFocusRepair, focusTextField, pointInside, resolveClickTarget } from './inputFocus';
 
 /**
@@ -48,10 +48,11 @@ class FakeElement {
     const list = this.listeners.get(type) ?? [];
     this.listeners.set(type, list.filter((f) => f !== fn));
   }
-  dispatch(type: string, init: { button?: number; target?: FakeElement; clientX?: number; clientY?: number } = {}): void {
+  dispatch(type: string, init: { pointerType?: string; button?: number; target?: FakeElement; clientX?: number; clientY?: number } = {}): void {
     const ev = {
       type,
       target: init.target ?? this,
+      pointerType: init.pointerType,
       button: init.button ?? 0,
       clientX: init.clientX,
       clientY: init.clientY,
@@ -72,7 +73,7 @@ function field(tag: 'input' | 'textarea', opts: { disabled?: boolean; readOnly?:
 }
 
 afterEach(() => {
-  // each test builds its own document; nothing global to reset
+  vi.unstubAllGlobals();
 });
 
 describe('inputFocus (P1-1 鼠标点输入框聚焦修复)', () => {
@@ -132,6 +133,27 @@ describe('inputFocus (P1-1 鼠标点输入框聚焦修复)', () => {
     other.blur();
     root.dispatch('pointerdown', { button: 0, target: input });
     expect(doc.activeElement).not.toBe(input);
+  });
+
+  it('leaves touch pointerdown and click to the browser IME', () => {
+    const root = new FakeElement('div');
+    const input = field('textarea');
+    const off = attachFieldFocusRepair(root as unknown as HTMLElement);
+    for (const type of ['pointerdown', 'click']) {
+      root.dispatch(type, { target: input, pointerType: 'touch' });
+      expect(input.focused).toBe(false);
+    }
+    off();
+  });
+
+  it.each(['android', 'ios'])('%s ignores synthesized mouse clicks too', platform => {
+    vi.stubGlobal('__AMADEUS_NATIVE__', { host: 'nsgo', platform });
+    const root = new FakeElement('div');
+    const input = field('input');
+    const off = attachFieldFocusRepair(root as unknown as HTMLElement);
+    root.dispatch('click', { target: input });
+    expect(input.focused).toBe(false);
+    off();
   });
 
   it('attachFieldFocusRepair tolerates a missing root', () => {

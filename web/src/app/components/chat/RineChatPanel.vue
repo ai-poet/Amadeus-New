@@ -10,7 +10,7 @@ import RineBubble from '@/app/components/chat/RineBubble.vue';
 import SessionSheet from '@/app/components/chat/SessionSheet.vue';
 import { useRineChat } from '@/app/composables/useRineChat';
 import { clockOf, dayOf } from '@/app/platform/format';
-import { attachFieldFocusRepair, focusTextField } from '@/app/platform/inputFocus';
+import { attachFieldFocusRepair, shouldRepairFieldFocus, focusTextField } from '@/app/platform/inputFocus';
 import { dialogFocusSeq } from '@/app/platform/nsgoDesktopBridge';
 import { backOrChat } from '@/app/router/backButton';
 import { isLegacySession } from '@/app/services/chat/legacyChatMigration';
@@ -88,8 +88,7 @@ defineExpose({ setPendingImage, focusInput });
 
 /** P1-1：显式聚焦（WebKitGTK 默认 mousedown 聚焦可能不生效）。 */
 function onInputPointer(e: Event) {
-  const mouse = e as MouseEvent;
-  if (typeof mouse.button === 'number' && mouse.button !== 0) return;
+  if (!shouldRepairFieldFocus(e)) return;
   focusTextField(e.currentTarget);
 }
 

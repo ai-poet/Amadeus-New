@@ -533,23 +533,19 @@ class AmadeusApp : Application() {
 
         // Background audio capture & OEM keep-alive
         view.handle("audioBg.startBackground") { _, reply ->
-            AudioBackgroundService.startStandby(applicationContext)
-            reply.resolve(AudioBackgroundService.statusMap(applicationContext))
+            AudioBackgroundService.startStandby(applicationContext, reply)
         }
 
         view.handle("audioBg.stopBackground") { _, reply ->
-            AudioBackgroundService.stop(applicationContext)
-            reply.resolve(AudioBackgroundService.statusMap(applicationContext))
+            AudioBackgroundService.deactivateCapture(applicationContext, reply, stop = true)
         }
 
         view.handle("audioBg.activateCapture") { _, reply ->
-            AudioBackgroundService.activateCapture(applicationContext)
-            reply.resolve(AudioBackgroundService.statusMap(applicationContext))
+            AudioBackgroundService.activateCapture(reply)
         }
 
         view.handle("audioBg.deactivateCapture") { _, reply ->
-            AudioBackgroundService.deactivateCapture(applicationContext)
-            reply.resolve(AudioBackgroundService.statusMap(applicationContext))
+            AudioBackgroundService.deactivateCapture(applicationContext, reply)
         }
 
         view.handle("audioBg.getStatus") { _, reply ->

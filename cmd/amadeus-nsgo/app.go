@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"log"
 	"net/url"
@@ -18,6 +19,38 @@ import (
 	"github.com/ai-poet/amadeus-system-new/internal/platform"
 )
 
+// JS can cancel an activation before its reply arrives. Queue these RPCs on
+// the engine goroutine in delivery order, but never block the engine waiting
+// for Android (it also has to deliver the replies).
+type audioCommandQueue struct{ tail <-chan struct{} }
+
+func (q *audioCommandQueue) enqueue(command func()) {
+	prev, done := q.tail, make(chan struct{})
+	q.tail = done
+	go func() {
+		defer close(done)
+		if prev != nil {
+			<-prev
+		}
+		command()
+	}()
+}
+
+func isAudioCommand(data string) bool {
+	if !strings.Contains(data, "audioBg.") {
+		return false
+	}
+	var req host.Request
+	if json.Unmarshal([]byte(data), &req) != nil {
+		return false
+	}
+	switch req.Op {
+	case "audioBg.startBackground", "audioBg.activateCapture", "audioBg.deactivateCapture", "audioBg.stopBackground", "audioBg.getStatus":
+		return true
+	}
+	return false
+}
+
 // makeApp builds the five-platform NSGo App callback mounting the embedded Vue
 // frontend inside core.WebView with full native capability bridging.
 func makeApp(opts appOptions) func(cx *core.Scope) {
@@ -26,6 +59,7 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 		nav := newNavDispatcher()
 		stageHub := newStageStateHub(cx)
 		recovery := newWebProcessRecovery()
+		var audioCommands audioCommandQueue
 		var trayOK atomic.Bool
 		trayVisible := func() bool { return trayOK.Load() }
 
@@ -296,6 +330,10 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 					if nav.handleMessage(msg.Data) {
 						return
 					}
+					if isAudioCommand(msg.Data) {
+						audioCommands.enqueue(func() { b.HandleMessage(msg.Origin, msg.Data) })
+						return
+					}
 					go b.HandleMessage(msg.Origin, msg.Data)
 				}),
 				withWebViewOnLoad(func(_ core.WebNavigation) {
@@ -304,6 +342,10 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 				withWebViewOnError(func(err error) {
 					if !errors.Is(err, core.ErrWebProcessGone) {
 						return
+					}
+					// A crashed JS context can't run its microphone teardown.
+					if scopeHost != nil && scopeHost.HasAndroidHost() {
+						audioCommands.enqueue(func() { _, _ = scopeHost.AudioBgDeactivateCapture() })
 					}
 					delay, ok := recovery.nextDelay()
 					if !ok {

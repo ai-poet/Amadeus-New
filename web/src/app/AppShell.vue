@@ -18,7 +18,7 @@ import {
   wasNativeVersionNotified,
   type NativeVersion,
 } from '@/app/platform/ota';
-import { getPrefs } from '@/app/platform/prefs';
+import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
 import { stageBus } from '@/app/stage/bus';
 import { toast } from '@/app/platform/feedback';
 import { ackNativeNavigate, navigateToPath, onNativeNavigate } from '@/app/platform/nsgoNavigate';
@@ -145,7 +145,7 @@ async function confirmStartupUpdate() {
 }
 
 const isWideViewport = ref(typeof window !== 'undefined' ? window.innerWidth >= 860 : false);
-const HIDE_RAIL_ROUTES = new Set(['login', 'register', 'retrieve-password', 'call', 'voice', 'vision', 'lock', 'pet-chat']);
+const HIDE_RAIL_ROUTES = new Set(['login', 'register', 'retrieve-password', 'permissions', 'call', 'voice', 'vision', 'lock', 'pet-chat']);
 const showDesktopRail = computed(
   () => isWideViewport.value && !HIDE_RAIL_ROUTES.has(String(route.name ?? '')),
 );
@@ -159,13 +159,16 @@ watch(() => auth.isLoggedIn, (loggedIn, prevLoggedIn) => {
     if (prevLoggedIn === false) markFreshLoginEntry();
     void skin.load();
   } else {
+    if (chat.realtimeCall) void chat.stopRealtimeCall();
+    else void chat.cancelRecording();
     skin.resetToDefault();
   }
 });
 
 watch(
   () => String(route.name ?? ''),
-  (name) => {
+  (name, previous) => {
+    if (previous) void chat.cancelRecording();
     setHandTrackingRoute(name);
   },
   { immediate: true },
@@ -408,7 +411,9 @@ onMounted(() => {
               toast('当前为纯文本模型，请用快捷输入框打字或切换实时语音模型', 'info', 4000);
               return;
             }
+            const sourceRoute = route.fullPath;
             if (!chat.isConnected) await chat.ensureSession().catch(() => {});
+            if (!auth.isLoggedIn || chat.realtimeCall || route.fullPath !== sourceRoute) return;
             if (chat.recording) await chat.stopRecording();
             else await chat.startRecording();
           })();
@@ -509,7 +514,25 @@ onMounted(() => {
   cleanups.push(() => stageBus.stopAutoTick());
 
   if (auth.isLoggedIn) void skin.load();
+  let keepAlive = getPrefs().keepAlive;
+  cleanups.push(onPrefsChange((prefs) => {
+    if (prefs.keepAlive === keepAlive) return;
+    keepAlive = prefs.keepAlive;
+    void chat.onKeepAliveChanged();
+  }));
+  // Page destruction (not PiP / temporary concealment) ends the call too.
+  const releasePage = () => {
+    if (chat.realtimeCall) void chat.stopRealtimeCall();
+    else void chat.cancelRecording();
+  };
+  window.addEventListener('pagehide', releasePage);
+  cleanups.push(() => {
+    window.removeEventListener('pagehide', releasePage);
+    releasePage();
+  });
+
   const onVisibilityChange = () => {
+    if (document.visibilityState === 'hidden') void chat.cancelRecording();
     if (document.visibilityState === 'visible' && auth.isLoggedIn) {
       void skin.load();
     }
@@ -520,7 +543,10 @@ onMounted(() => {
   cleanups.push(
     onAppStateChange((active) => {
       if (active) stageBus.startAutoTick();
-      else stageBus.stopAutoTick();
+      else {
+        stageBus.stopAutoTick();
+        if (chat.recording) void chat.cancelRecording();
+      }
       if (active && stageBus.scene.mode === 'auto') stageBus.useAutoTime();
       if (active && auth.isLoggedIn) void skin.load();
       if (active && getPrefs().persistentNotification) void syncStandbyService(true);

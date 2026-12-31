@@ -183,7 +183,7 @@ func (p *wsMCPPeer) request(ctx context.Context, method string, params any) (jso
 	}
 }
 
-const appServerMCPVersion = "2.0.0-alpha-3"
+const appServerMCPVersion = "2.0.0-alpha-4"
 
 func (p *wsMCPPeer) Initialize(ctx context.Context) error {
 	if !p.isEnabled() {

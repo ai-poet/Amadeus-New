@@ -99,12 +99,8 @@ func (r *webProcessRecovery) nextDelay() (time.Duration, bool) {
 	return delay, true
 }
 
-// newRoot builds the root WebView component for NSGo v0.7.0 across all five
-// platforms (macOS, Windows, Linux, iOS, Android). The root core.View applies
-// PaddingEnv Bottom=EnvKeyboard so that on Android 15 edge-to-edge (and iOS),
-// where windowSoftInputMode="adjustResize" no longer shrinks the root view,
-// the child WebView shrinks above the soft keyboard while remaining unchanged
-// on desktop (KeyboardHeight == 0).
+// Only mobile surfaces need keyboard layout. Desktop file drop requires
+// a View for its callbacks, but otherwise the WebView is the root.
 func newRoot(url, initJS string, opts ...webviewOpt) func(*core.Scope) core.Node {
 	var cfg webviewConfig
 	for _, fn := range opts {
@@ -112,12 +108,18 @@ func newRoot(url, initJS string, opts ...webviewOpt) func(*core.Scope) core.Node
 			fn(&cfg)
 		}
 	}
-	return func(*core.Scope) core.Node {
+	return func(cx *core.Scope) core.Node {
+		var platform core.OS
+		if cx != nil {
+			platform = cx.Env().OS()
+		}
+		mobile := platform == core.OSAndroid || platform == core.OSIOS
 		wv := core.WebView{
+			TestID:                          "amadeus-webview",
 			Source:                          core.WebSrc(url),
 			InjectedJavaScriptBeforeContent: initJS,
 			Media:                           core.WebMicrophone | core.WebCamera,
-			BackForwardGestures:             isMobileOS(),
+			BackForwardGestures:             mobile,
 			PreserveState:                   true,
 			Style: core.Style{
 				Width:  core.Pct(100),
@@ -140,16 +142,32 @@ func newRoot(url, initJS string, opts ...webviewOpt) func(*core.Scope) core.Node
 				}
 			},
 		}
-		return core.View{
-			Style: core.Style{
-				Width:      core.Pct(100),
-				Height:     core.Pct(100),
-				PaddingEnv: core.EnvEdges{Bottom: core.EnvKeyboard},
-			},
+		if !mobile && cfg.OnFileDrop == nil && cfg.OnFileDragEnter == nil && cfg.OnFileDragLeave == nil {
+			return wv
+		}
+		root := core.View{
+			Style:           wv.Style,
 			OnFileDrop:      cfg.OnFileDrop,
 			OnFileDragEnter: cfg.OnFileDragEnter,
 			OnFileDragLeave: cfg.OnFileDragLeave,
 			Children:        []core.Node{wv},
 		}
+
+		if mobile {
+			root.Style.PaddingEnv.Bottom = core.EnvKeyboard
+		}
+		if platform == core.OSAndroid {
+			// Android WebViews don't all expose CSS safe-area insets. The IME
+			// already covers the navigation bar: reserve max(safe, IME), not
+			// their sum. EnvKeyboard still drives NSGo's layout animation.
+			base := root.Style
+			root.StyleFunc = func() core.Style {
+				style := base
+				style.Padding = core.Insets(cx)
+				style.Padding.Bottom = max(0, style.Padding.Bottom-cx.Env().KeyboardHeight())
+				return style
+			}
+		}
+		return root
 	}
 }

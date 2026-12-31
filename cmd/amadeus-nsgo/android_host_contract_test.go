@@ -299,6 +299,53 @@ func TestAndroidManifestXMLAndScreenCaptureTaskAffinity(t *testing.T) {
 	}
 }
 
+func TestAndroidHostKeyboardInsets(t *testing.T) {
+	src := stripKotlinComments(readAndroidHostFile(t, "app/src/main/java/dev/amadeus/host/MainActivity.kt"))
+	if !regexp.MustCompile(`configureNsgoWindow\(\)\s+nsgoView = amadeusApp.attachPrimaryView`).MatchString(src) {
+		t.Fatal("configure the full window before attaching the primary NsgoView")
+	}
+	for _, needle := range []string{
+		"WindowCompat.setDecorFitsSystemWindows(window, false)",
+		"LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES",
+		"SOFT_INPUT_ADJUST_RESIZE",
+		"window.statusBarColor = Color.TRANSPARENT",
+		"window.navigationBarColor = Color.TRANSPARENT",
+	} {
+		if !strings.Contains(src, needle) {
+			t.Errorf("missing NsgoActivity window contract %q", needle)
+		}
+	}
+	if strings.Contains(src, "setOnApplyWindowInsetsListener") {
+		t.Error("must not replace NsgoView's own IME inset listener")
+	}
+}
+
+func TestAndroidAudioRecordReleaseBarrier(t *testing.T) {
+	const dir = "app/src/main/java/dev/amadeus/host/"
+	svc := stripKotlinComments(readAndroidHostFile(t, dir+"AudioBackgroundService.kt"))
+	for _, part := range []string{
+		"Executors.newSingleThreadExecutor", "old?.cancelled?.set(true)",
+		"AudioRecord.READ_NON_BLOCKING", "check(read >= 0)",
+		"AudioRecord.RECORDSTATE_RECORDING", "if (capture === session)",
+		"runCatching { recorder?.stop() }", "runCatching { recorder?.release() }",
+		"audioWorker.execute { main.post { reply.resolve(statusMap(context)) } }",
+	} {
+		if !strings.Contains(svc, part) {
+			t.Errorf("missing AudioRecord lifetime contract %q", part)
+		}
+	}
+	if strings.Count(svc, "AudioRecord(") != 1 ||
+		!regexp.MustCompile(`(?s)private fun startCaptureLoop.*?audioWorker.execute.*?AudioRecord\(.*?recorder.startRecording\(\).*?capturing.set\(true\).*?finally.*?recorder\?\.release\(\).*?capturing.set\(false\).*?restoreStandby`).MatchString(svc) {
+		t.Fatal("recording and release must stay on the single worker; failures must demote the FGS")
+	}
+	app := stripKotlinComments(readAndroidHostFile(t, dir+"AmadeusApp.kt"))
+	for _, part := range []string{"startStandby(applicationContext, reply)", "activateCapture(reply)", "deactivateCapture(applicationContext, reply)", "deactivateCapture(applicationContext, reply, stop = true)"} {
+		if !strings.Contains(app, "AudioBackgroundService."+part) {
+			t.Errorf("bridge must wait for service completion: %s", part)
+		}
+	}
+}
+
 func TestAndroidHostMinSdk28AndKotlinContracts(t *testing.T) {
 	// C1 + namespace/package invariants across Gradle and all Kotlin sources.
 	gradle := readAndroidHostFile(t, filepath.Join("app", "build.gradle.kts"))

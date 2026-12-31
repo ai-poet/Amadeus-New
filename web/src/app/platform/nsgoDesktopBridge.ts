@@ -126,6 +126,9 @@ export async function runPetStartRealtime(
     if (deps.currentRouteName() === 'voice') {
       if (!deps.isConnected()) {
         await deps.ensureSession().catch(() => {});
+        // Hanging up or logging out while reconnecting invalidates this tap.
+        if (!deps.isLoggedIn()) return 'unauthenticated';
+        if (deps.currentRouteName() !== 'voice') return 'error';
       }
       if (!deps.isConnected()) {
         const msg = deps.getChatError()?.trim() || '实时通话会话尚未连接，请检查网络或模型配置';

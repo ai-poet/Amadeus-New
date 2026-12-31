@@ -294,17 +294,26 @@ func TestPetTriggerGesturePetPlaysPetReactClipAndRestoresLayered(t *testing.T) {
 		t.Fatalf("web.Dist: %v", err)
 	}
 
-	// Embedded web/dist manifest must expose both wake_up and pet_react with 36 frames (3.0s @ 12fps) each.
+	// Embedded web/dist manifest exposes both wake_up and pet_react (~3.0s each).
+	// Frames were upscaled to 1024px and thinned slightly (9-10fps) to stay in
+	// the per-clip size budget, so read the exact totals from the embedded pack.
 	lib := newPetSpriteLibrary(webFS)
-	for _, clipID := range []string{"wake_up", "pet_react"} {
+	for _, tc := range []struct {
+		clipID string
+		total  int
+	}{
+		{"wake_up", 29},
+		{"pet_react", 28},
+	} {
+		clipID := tc.clipID
 		f0 := lib.ClipFrame("default", clipID, 0)
-		if f0.Done || f0.Image.Empty() || f0.Total != 36 {
-			t.Fatalf("embedded clip %q frame 0 invalid: done=%v empty=%v total=%d",
-				clipID, f0.Done, f0.Image.Empty(), f0.Total)
+		if f0.Done || f0.Image.Empty() || f0.Total != tc.total {
+			t.Fatalf("embedded clip %q frame 0 invalid: done=%v empty=%v total=%d want %d",
+				clipID, f0.Done, f0.Image.Empty(), f0.Total, tc.total)
 		}
 		fLast := lib.ClipFrame("default", clipID, 2950*time.Millisecond)
-		if fLast.Done || fLast.Image.Empty() || fLast.FrameIndex != 35 {
-			t.Fatalf("embedded clip %q last frame invalid: done=%v idx=%d", clipID, fLast.Done, fLast.FrameIndex)
+		if fLast.Done || fLast.Image.Empty() || fLast.FrameIndex != tc.total-1 {
+			t.Fatalf("embedded clip %q last frame invalid: done=%v idx=%d want %d", clipID, fLast.Done, fLast.FrameIndex, tc.total-1)
 		}
 		if fEnd := lib.ClipFrame("default", clipID, 3050*time.Millisecond); !fEnd.Done {
 			t.Fatalf("embedded clip %q expected Done at 3050ms", clipID)

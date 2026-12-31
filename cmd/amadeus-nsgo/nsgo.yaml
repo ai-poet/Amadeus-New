@@ -1,7 +1,7 @@
 name: Amadeus
 id: io.cyberspirit.amadeus
-version: 2.0.0-alpha-3
-build_number: 202
+version: 2.0.0-alpha-4
+build_number: 203
 
 icon:
   png: assets/Icon.png

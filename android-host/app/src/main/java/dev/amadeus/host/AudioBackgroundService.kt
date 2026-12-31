@@ -14,21 +14,23 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import dev.oneo.nsgo.NsgoView
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Android 15 compliant two-step background audio keep-alive foreground service
- * with 16kHz / 60ms mono PCM16 AudioRecord capture pushed to the NSGo WebView bridge:
- *   1. ACTION_START_STANDBY      -> mediaPlayback FGS (persistent standby icon, no microphone)
- *   2. ACTION_ACTIVATE_CAPTURE   -> promotes to microphone|mediaPlayback FGS and streams 16kHz PCM
- *   3. ACTION_DEACTIVATE_CAPTURE -> stops AudioRecord and drops back to standby
- *   4. ACTION_STOP               -> stops foreground service cleanly
+ * Start a mediaPlayback FGS before promoting it to microphone capture. NSGo
+ * host calls and service lifecycle run on main. Only the serial worker owns
+ * AudioRecord; a bridge stop reply is a release barrier, not an intent receipt.
  */
 class AudioBackgroundService : Service() {
 
@@ -39,9 +41,12 @@ class AudioBackgroundService : Service() {
         private const val KEY_EXPECTED_RUNNING = "expected_running"
 
         private const val ACTION_START_STANDBY = "dev.amadeus.host.ACTION_START_STANDBY"
-        private const val ACTION_ACTIVATE_CAPTURE = "dev.amadeus.host.ACTION_ACTIVATE_CAPTURE"
-        private const val ACTION_DEACTIVATE_CAPTURE = "dev.amadeus.host.ACTION_DEACTIVATE_CAPTURE"
-        private const val ACTION_STOP = "dev.amadeus.host.ACTION_STOP"
+
+        private val main = Handler(Looper.getMainLooper())
+        // Process-wide, including a service destroyed/recreated during a read.
+        private val audioWorker = Executors.newSingleThreadExecutor { Thread(it, "amadeus-audio-capture") }
+        private var service: AudioBackgroundService? = null
+        private val standbyReplies = mutableListOf<NsgoView.HostReply>()
 
         private const val SAMPLE_RATE = 16000
         private const val FRAME_SAMPLES = 960 // 60ms @ 16kHz
@@ -64,50 +69,54 @@ class AudioBackgroundService : Service() {
             errorListener = onError
         }
 
-        fun startStandby(context: Context) {
-            val intent = Intent(context, AudioBackgroundService::class.java).apply {
-                action = ACTION_START_STANDBY
+        fun startStandby(context: Context, reply: NsgoView.HostReply) {
+            // Foreground/resume notifications are idempotent, never demote a call.
+            if (running.get()) {
+                reply.resolve(statusMap(context))
+                return
             }
+            standbyReplies.add(reply)
+            if (standbyReplies.size > 1) return
             try {
+                val intent = Intent(context, AudioBackgroundService::class.java).apply {
+                    action = ACTION_START_STANDBY
+                }
                 ContextCompat.startForegroundService(context, intent)
-                markExpectedRunning(context, true)
             } catch (e: Exception) {
+                finishStandby(context, "无法启动后台语音保活服务：${e.message}")
+            }
+        }
+
+        private fun finishStandby(context: Context, error: String? = null) {
+            val replies = standbyReplies.toList()
+            standbyReplies.clear()
+            for (reply in replies) {
+                if (error == null) reply.resolve(statusMap(context)) else reply.reject(error)
+            }
+        }
+
+        fun activateCapture(reply: NsgoView.HostReply) {
+            val current = service
+            if (current == null || !running.get()) {
+                reply.reject("后台语音服务未启动")
+                return
+            }
+            current.activate(reply)
+        }
+
+        fun deactivateCapture(context: Context, reply: NsgoView.HostReply, stop: Boolean = false) {
+            val current = service
+            if (stop) {
+                finishStandby(context, "后台语音服务已停止")
                 markExpectedRunning(context, false)
-                errorListener?.invoke("无法启动后台语音保活服务：${e.message}")
-                throw e
+                if (current != null) current.shutdown()
+                else runCatching { context.stopService(Intent(context, AudioBackgroundService::class.java)) }
+            } else if (current?.capture != null) {
+                current.stopCaptureLoop()
+                current.restoreStandby()
             }
-        }
-
-        fun activateCapture(context: Context) {
-            val intent = Intent(context, AudioBackgroundService::class.java).apply {
-                action = ACTION_ACTIVATE_CAPTURE
-            }
-            try {
-                ContextCompat.startForegroundService(context, intent)
-                markExpectedRunning(context, true)
-            } catch (e: Exception) {
-                markExpectedRunning(context, false)
-                errorListener?.invoke("无法启动后台录音前台服务：${e.message}")
-                throw e
-            }
-        }
-
-        fun deactivateCapture(context: Context) {
-            if (!running.get()) return
-            val intent = Intent(context, AudioBackgroundService::class.java).apply {
-                action = ACTION_DEACTIVATE_CAPTURE
-            }
-            context.startService(intent)
-        }
-
-        fun stop(context: Context) {
-            markExpectedRunning(context, false)
-            val intent = Intent(context, AudioBackgroundService::class.java).apply {
-                action = ACTION_STOP
-            }
-            runCatching { context.stopService(intent) }
-            running.set(false)
-            capturing.set(false)
+            // This runs after even a dying service's recorder.stop()/release().
+            audioWorker.execute { main.post { reply.resolve(statusMap(context)) } }
         }
 
         fun isRunning(): Boolean = running.get()
@@ -140,169 +149,151 @@ class AudioBackgroundService : Service() {
         }
     }
 
-    private var captureThread: Thread? = null
-    @Volatile
-    private var stopCaptureFlag = false
+    private class Capture(val reply: NsgoView.HostReply) {
+        val cancelled = AtomicBoolean(false)
+        var started = false // main thread only
+    }
+
+    private var capture: Capture? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ensureChannel()
-        when (intent?.action) {
-            ACTION_STOP -> {
-                stopCaptureLoop()
-                running.set(false)
-                capturing.set(false)
-                markExpectedRunning(applicationContext, false)
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+        // START_STICKY recovery can only restore standby, never reopen a mic.
+        service = this
+        if (!running.get()) {
+            if (!promoteForeground(withMic = false)) {
+                finishStandby(this, "无法启动后台语音服务")
+                shutdown()
                 return START_NOT_STICKY
             }
-            ACTION_ACTIVATE_CAPTURE -> {
-                // H2: Only mark capturing=true and start AudioRecord after microphone FGS promotion succeeds.
-                if (promoteForeground(withMic = true)) {
-                    running.set(true)
-                    capturing.set(true)
-                    startCaptureLoop()
-                } else {
-                    stopCaptureLoop()
-                    capturing.set(false)
-                    // Gracefully degrade to mediaPlayback standby FGS if allowed; otherwise stop cleanly.
-                    if (promoteForeground(withMic = false)) {
-                        running.set(true)
-                    } else {
-                        running.set(false)
-                        markExpectedRunning(applicationContext, false)
-                        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-                        stopSelf()
-                        return START_NOT_STICKY
-                    }
-                }
-            }
-            ACTION_DEACTIVATE_CAPTURE -> {
-                stopCaptureLoop()
-                capturing.set(false)
-                if (promoteForeground(withMic = false)) {
-                    running.set(true)
-                } else {
-                    running.set(false)
-                    markExpectedRunning(applicationContext, false)
-                    runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
-            }
-            else -> {
-                stopCaptureLoop()
-                capturing.set(false)
-                if (promoteForeground(withMic = false)) {
-                    running.set(true)
-                } else {
-                    running.set(false)
-                    markExpectedRunning(applicationContext, false)
-                    runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
-            }
+            running.set(true)
+            markExpectedRunning(this, true)
         }
+        finishStandby(this)
         return START_STICKY
     }
 
     override fun onDestroy() {
-        stopCaptureLoop()
-        running.set(false)
-        capturing.set(false)
+        if (service === this) {
+            val interrupted = capture != null
+            stopCaptureLoop()
+            service = null
+            running.set(false)
+            if (interrupted) errorListener?.invoke("后台录音服务已停止")
+        }
         super.onDestroy()
     }
 
-    private fun startCaptureLoop() {
-        if (captureThread?.isAlive == true) return
+    private fun shutdown() {
+        stopCaptureLoop()
+        running.set(false)
+        markExpectedRunning(this, false)
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        stopSelf()
+    }
+
+    private fun restoreStandby() {
+        if (!promoteForeground(withMic = false)) shutdown()
+    }
+
+    private fun activate(reply: NsgoView.HostReply) {
+        if (capture != null) {
+            reply.reject("录音已启动")
+            return
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) {
-            capturing.set(false)
-            errorListener?.invoke("缺少麦克风权限，无法启动后台录音")
+            reply.reject("缺少麦克风权限，无法启动后台录音")
             return
         }
+        if (promoteForeground(withMic = true)) {
+            startCaptureLoop(Capture(reply))
+        } else {
+            restoreStandby()
+            reply.reject("无法启动麦克风前台服务")
+        }
+    }
 
-        stopCaptureFlag = false
-        val worker = Thread({
-            val minBuf = AudioRecord.getMinBufferSize(
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-            )
-            if (minBuf <= 0) {
-                capturing.set(false)
-                errorListener?.invoke("设备不支持 16kHz PCM16 录音")
-                return@Thread
-            }
-            val bufSize = maxOf(minBuf * 2, FRAME_BYTES * 4)
-            val recorder = try {
-                AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                    SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    bufSize,
-                )
-            } catch (e: SecurityException) {
-                capturing.set(false)
-                errorListener?.invoke("麦克风权限受限：${e.message}")
-                return@Thread
-            }
-            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                recorder.release()
-                capturing.set(false)
-                errorListener?.invoke("AudioRecord 初始化失败")
-                return@Thread
-            }
-
-            val frame = ByteArray(FRAME_BYTES)
+    private fun startCaptureLoop(session: Capture) {
+        capture = session
+        audioWorker.execute {
+            var recorder: AudioRecord? = null
+            var error = "录音已停止"
             try {
+                if (session.cancelled.get()) return@execute
+                val minBuf = AudioRecord.getMinBufferSize(
+                    SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                )
+                check(minBuf > 0) { "设备不支持 16kHz PCM16 录音" }
+                recorder = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(minBuf * 2, FRAME_BYTES * 4),
+                )
+                check(recorder.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord 初始化失败" }
+                if (session.cancelled.get()) return@execute
                 recorder.startRecording()
-                while (!stopCaptureFlag && !Thread.currentThread().isInterrupted) {
-                    var offset = 0
-                    while (offset < FRAME_BYTES && !stopCaptureFlag) {
-                        val read = recorder.read(frame, offset, FRAME_BYTES - offset)
-                        if (read < 0) {
-                            errorListener?.invoke("录音读取异常（code=$read）")
-                            return@Thread
-                        }
-                        if (read == 0) break
-                        offset += read
+                check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "麦克风未开始录音" }
+                main.post {
+                    if (capture === session) {
+                        capturing.set(true)
+                        session.started = true
+                        session.reply.resolve(statusMap(this))
                     }
-                    if (offset == FRAME_BYTES && !stopCaptureFlag) {
-                        val b64 = Base64.encodeToString(frame, Base64.NO_WRAP)
-                        pcmListener?.invoke(b64, FRAME_SAMPLES)
+                }
+                // A blocking read cannot reliably be interrupted on every device.
+                val frame = ByteArray(FRAME_BYTES)
+                var offset = 0
+                var lastRead = SystemClock.elapsedRealtime()
+                while (!session.cancelled.get()) {
+                    val read = recorder.read(frame, offset, FRAME_BYTES - offset, AudioRecord.READ_NON_BLOCKING)
+                    check(read >= 0) { "录音读取异常（code=$read）" }
+                    if (read == 0) {
+                        check(SystemClock.elapsedRealtime() - lastRead < 5_000L) { "录音读取超时" }
+                        Thread.sleep(10)
+                        continue
+                    }
+                    lastRead = SystemClock.elapsedRealtime()
+                    offset += read
+                    if (offset == FRAME_BYTES && !session.cancelled.get()) {
+                        pcmListener?.invoke(Base64.encodeToString(frame, Base64.NO_WRAP), FRAME_SAMPLES)
+                        offset = 0
                     }
                 }
             } catch (e: Exception) {
-                if (!stopCaptureFlag) {
-                    errorListener?.invoke("后台录音中断：${e.message}")
-                }
+                error = "后台录音中断：${e.message}"
             } finally {
-                runCatching { recorder.stop() }
-                runCatching { recorder.release() }
+                runCatching { recorder?.stop() }
+                runCatching { recorder?.release() }
+                main.post {
+                    if (capture === session) {
+                        capture = null
+                        capturing.set(false)
+                        restoreStandby()
+                        if (!session.started) session.reply.reject(error)
+                        errorListener?.invoke(error)
+                    }
+                }
             }
-        }, "amadeus-audio-capture")
-        worker.isDaemon = true
-        captureThread = worker
-        worker.start()
+        }
     }
 
     private fun stopCaptureLoop() {
-        stopCaptureFlag = true
-        captureThread?.interrupt()
-        captureThread = null
+        val old = capture
+        capture = null
+        capturing.set(false)
+        old?.cancelled?.set(true)
+        if (old != null && !old.started) old.reply.reject("录音已取消")
+        // No join on the UI thread: the next start and stop reply both queue
+        // behind the old worker's finally, even if a driver is slow to close.
     }
 
     private fun promoteForeground(withMic: Boolean): Boolean {
         val text = if (withMic) "实时语音通话进行中（锁屏保活）" else "Amadeus 待机连接保持中"
-        val notif = buildNotification(text)
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (withMic) {
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (withMic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             } else {
@@ -312,7 +303,8 @@ class AudioBackgroundService : Service() {
             0
         }
         return try {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notif, type)
+            ensureChannel()
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(text), type)
             true
         } catch (e: SecurityException) {
             if (withMic) {

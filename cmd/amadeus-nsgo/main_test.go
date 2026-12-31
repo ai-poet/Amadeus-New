@@ -63,25 +63,9 @@ func TestResolveWebFS(t *testing.T) {
 func TestNewRootWebViewConfig(t *testing.T) {
 	root := newRoot("http://127.0.0.1:43210", "window.__init=1;", withWebViewMessageOrigins([]string{"http://127.0.0.1:43210"}))
 	node := root(nil)
-	container, ok := node.(core.View)
+	wv, ok := node.(core.WebView)
 	if !ok {
-		t.Fatalf("root returned %T, want core.View", node)
-	}
-	if container.Style.Width != core.Pct(100) || container.Style.Height != core.Pct(100) {
-		t.Fatalf("root container size = (%v, %v), want (100%%, 100%%)", container.Style.Width, container.Style.Height)
-	}
-	if container.Style.PaddingEnv != (core.EnvEdges{Bottom: core.EnvKeyboard}) {
-		t.Fatalf("root container PaddingEnv = %+v, want {Bottom: EnvKeyboard}", container.Style.PaddingEnv)
-	}
-	if container.OnFileDrop != nil || container.OnFileDragEnter != nil || container.OnFileDragLeave != nil {
-		t.Fatal("file drop handlers should remain nil when not configured")
-	}
-	if len(container.Children) != 1 {
-		t.Fatalf("root container children = %d, want 1", len(container.Children))
-	}
-	wv, ok := container.Children[0].(core.WebView)
-	if !ok {
-		t.Fatalf("root container child returned %T, want core.WebView", container.Children[0])
+		t.Fatalf("desktop root returned %T, want core.WebView", node)
 	}
 	if wv.Style.Width != core.Pct(100) || wv.Style.Height != core.Pct(100) {
 		t.Fatalf("WebView size = (%v, %v), want (100%%, 100%%)", wv.Style.Width, wv.Style.Height)
@@ -117,8 +101,8 @@ func TestNewRootWebViewConfig(t *testing.T) {
 		if !ok {
 			t.Fatalf("root with file drop returned %T, want core.View", dropRoot(nil))
 		}
-		if v.Style.PaddingEnv.Bottom != core.EnvKeyboard {
-			t.Fatalf("PaddingEnv.Bottom = %v, want EnvKeyboard", v.Style.PaddingEnv.Bottom)
+		if v.Style.PaddingEnv.Bottom != core.EnvNone {
+			t.Fatalf("PaddingEnv.Bottom = %v, want no desktop keyboard inset", v.Style.PaddingEnv.Bottom)
 		}
 		if v.OnFileDrop == nil || v.OnFileDragEnter == nil || v.OnFileDragLeave == nil {
 			t.Fatal("expected all file drop callbacks on root core.View")
@@ -193,6 +177,39 @@ func TestNewRootKeyboardInsetLayout(t *testing.T) {
 
 		if got := readBounds(app, ref); got != wantFull {
 			t.Fatalf("WebView bounds after keyboard dismissed = %+v, want %+v", got, wantFull)
+		}
+	})
+
+	t.Run("android IME includes navigation area", func(t *testing.T) {
+		ref := &core.Ref{}
+		env := core.Environment{OS: core.OSAndroid, SafeArea: core.Edges{Top: 30, Bottom: 24, Left: 12}}
+		app := nsgotest.Start(t, newRoot("about:blank", "", withWebViewRef(ref)), nsgotest.Size(400, 800), nsgotest.Environment(env))
+		app.Settle()
+		web := app.Find("id:amadeus-webview")
+		if !web.Web.BackForwardGestures {
+			t.Fatal("mobile WebView must keep navigation gestures")
+		}
+		for _, height := range []core.Points{0, 16, 300, 355, 210, 0} {
+			env.KeyboardHeight = height
+			app.SetEnvironment(env)
+			app.Settle()
+			if app.Find("id:amadeus-webview").ID != web.ID {
+				t.Fatalf("IME %v recreated the WebView", height)
+			}
+			want := core.Bounds{Origin: core.Point{X: 12, Y: 30}, Size: core.Size{Width: 388, Height: 770 - max(height, 24)}}
+			if got := readBounds(app, ref); got != want {
+				t.Fatalf("IME %v: WebView bounds = %+v, want %+v", height, got, want)
+			}
+		}
+	})
+
+	t.Run("ios uses keyboard inset", func(t *testing.T) {
+		ref := &core.Ref{}
+		app := nsgotest.Start(t, newRoot("about:blank", "", withWebViewRef(ref)), nsgotest.Size(400, 800),
+			nsgotest.Environment(core.Environment{OS: core.OSIOS, KeyboardHeight: 280}))
+		app.Settle()
+		if got := readBounds(app, ref); got.Size.Height != 520 {
+			t.Fatalf("WebView bounds = %+v, want height 520", got)
 		}
 	})
 

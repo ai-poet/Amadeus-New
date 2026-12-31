@@ -4,12 +4,15 @@ import android.app.PictureInPictureParams
 import android.app.PictureInPictureUiState
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.WindowManager
 import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
 import dev.oneo.nsgo.NsgoView
 
 /**
@@ -43,6 +46,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         lastHandledIntentKey = savedInstanceState?.getString(KEY_LAST_HANDLED_INTENT).orEmpty()
 
+        configureNsgoWindow()
         nsgoView = amadeusApp.attachPrimaryView(this)
         setContentView(nsgoView)
 
@@ -52,6 +56,20 @@ class MainActivity : AppCompatActivity() {
         if (savedInstanceState == null) {
             handleIncomingIntent(intent)
         }
+    }
+
+    // Match NsgoActivity: adjustResize delivers IME insets to the full-size
+    // NsgoView (including the legacy stable inset path on API 28–29). It owns
+    // the system bars and keyboard animation; don't fit or pad the decor too.
+    @Suppress("DEPRECATION")
+    private fun configureNsgoWindow() {
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        WindowCompat.setDecorFitsSystemWindows(window, false)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

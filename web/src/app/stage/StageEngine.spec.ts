@@ -11,6 +11,7 @@ import type { SpriteManifest } from './types';
 
 const pixiState = vi.hoisted(() => ({
   screen: { width: 1032, height: 713 },
+  initOptions: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock('pixi8', () => {
@@ -34,7 +35,9 @@ vi.mock('pixi8', () => {
         }),
       };
       canvas = { parentElement: null as { clientWidth: number; clientHeight: number } | null };
-      init = vi.fn(async () => {});
+      init = vi.fn(async (opts: Record<string, unknown>) => {
+        pixiState.initOptions.push(opts);
+      });
       destroy = vi.fn();
     },
     Container: class {
@@ -74,6 +77,7 @@ const manifest: SpriteManifest = JSON.parse(
 
 beforeEach(() => {
   pixiState.screen = { width: 1032, height: 713 };
+  pixiState.initOptions.length = 0;
   resetEntryMemory();
 });
 
@@ -302,5 +306,38 @@ describe('StageEngine 顶部安全区与自适应布局约束', () => {
     expect(stageView).toContain("addEventListener('fullscreenchange', syncStageTopInset)");
     expect(settingsView).toContain('<StageCanvas');
     expect(togetherView).toContain('<StageCanvas');
+  });
+});
+
+describe('StageEngine 渲染清晰度与自然呼吸', () => {
+  const fakeCanvas = {
+    parentElement: null,
+    width: 0,
+    height: 0,
+    getContext: () => ({}),
+  } as unknown as HTMLCanvasElement;
+
+  it('DPR 上限提高到 3 并开启抗锯齿，低 DPR 时保底 1', async () => {
+    for (const [dpr, expected] of [[3, 3], [3.5, 3], [2, 2], [1.25, 1.25], [0.5, 1]] as const) {
+      vi.stubGlobal('devicePixelRatio', dpr);
+      pixiState.initOptions.length = 0;
+      const engine = new StageEngine({ manifest, baseUrl: '/sprites', random: () => 0 });
+      await engine.mount(fakeCanvas);
+      expect(pixiState.initOptions[0]).toMatchObject({ antialias: true, resolution: expected });
+      await engine.destroy();
+    }
+    vi.unstubAllGlobals();
+  });
+
+  it('rig 呼吸不再叠加周期性 nod 点头，脸部只跟随呼吸与低频 sway', () => {
+    const source = readFileSync(new URL('./StageEngine.ts', import.meta.url), 'utf8');
+    const tick = source.match(/private onTick\(deltaMs: number\): void \{[\s\S]*?\n  \}/)?.[0] ?? '';
+    expect(tick).not.toMatch(/const nod\b/);
+    expect(tick).not.toMatch(/nod \*/);
+    expect(tick).toContain('this.face.position.set(cw / 2 + sway * 4.5, ch * FACE_PIVOT_Y_RATIO - inhale * 4)');
+    expect(tick).toContain('this.face.rotation = sway * 0.0055;');
+    // 呼吸缩放保留（自然轻微起伏）
+    expect(tick).toContain('const inhale =');
+    expect(tick).toContain('this.face.scale.set(u * (1 + inhale * 0.0015));');
   });
 });

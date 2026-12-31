@@ -1,12 +1,5 @@
+import type { RouteLocationNormalized, RouteLocationRaw } from 'vue-router';
 import { getStorage, setStorage } from './storage';
-
-/**
- * 首启引导的路由决策。
- *
- * 权限引导页曾经全项目零入口 —— 写得再好用户也看不到，
- * 来电/闹钟/后台保活的系统闸门无人告知。现在登录/注册成功后
- * 第一次统一先过 /permissions，看过一次就不再打扰（设置页保留入口）。
- */
 
 const SEEN_KEY = 'permissionsSeen';
 
@@ -15,5 +8,24 @@ export function postAuthTarget(): 'chat' | 'permissions' {
 }
 
 export function markPermissionsSeen(): void {
-  setStorage(SEEN_KEY, '1');
+  void setStorage(SEEN_KEY, '1');
+}
+
+// Incoming calls and the separate pet window must not be turned into a
+// permissions window. /voice still goes through normal authentication.
+export function isDirectEntry(to: Pick<RouteLocationNormalized, 'name' | 'path' | 'redirectedFrom'>): boolean {
+  return ['call', 'voice', 'pet-chat', 'lock'].includes(String(to.name))
+    || (to.name === 'login' && to.redirectedFrom?.name === 'voice')
+    || to.path.startsWith('/legacy/') || to.path.startsWith('/dev/');
+}
+
+export function onboardingRedirect(to: RouteLocationNormalized): RouteLocationRaw | undefined {
+  if (to.name === 'permissions' || isDirectEntry(to) || postAuthTarget() === 'chat') return;
+  return { name: 'permissions', query: { next: to.fullPath }, replace: true };
+}
+
+export function permissionsNext(value: unknown): string | null {
+  if (typeof value !== 'string' || !value.startsWith('/') || /^\/[\/\\]/.test(value)) return null;
+  if (/^\/permissions\/?(?:[?#]|$)/i.test(value)) return null;
+  return value;
 }

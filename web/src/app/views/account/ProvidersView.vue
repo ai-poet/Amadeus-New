@@ -37,6 +37,7 @@ import {
   AmSkeleton,
   AmStatusBar,
 } from '@/app/components/am';
+import { MicrophoneSession } from '@/app/platform/microphone';
 import { toast } from '@/app/platform/feedback';
 import { nsgoCall } from '@/app/platform/nsgo';
 import { getPlatformCapabilities } from '@/app/platform/platformCapabilities';
@@ -193,7 +194,7 @@ const cloneRegion = ref<VoiceCloneRegion>('beijing');
 const cloneInput = ref<HTMLInputElement | null>(null);
 const cloneRecording = ref(false);
 let cloneRecorder: MediaRecorder | null = null;
-let cloneRecorderChunks: Blob[] = [];
+let cloneMic: MicrophoneSession | null = null;
 const cloneStep = ref('');
 
 /** 打开编辑器时的「原始快照」：用来判断是否换了 key / 协议，以及是否已保存。 */
@@ -351,41 +352,70 @@ function onCloneFileChange(e: Event) {
   setCloneFile(file);
 }
 
-/** WebView 里 getUserMedia 录音（不可用时提示改用选择文件）。 */
+function cancelCloneRecord() {
+  const mic = cloneMic;
+  cloneMic = null;
+  void mic?.close();
+}
+
+function onCloneVisibilityChange() {
+  if (document.visibilityState === 'hidden') cancelCloneRecord();
+}
+
 async function toggleCloneRecord() {
-  if (cloneRecording.value) {
-    cloneRecorder?.stop();
+  if (cloneMic) {
+    const mic = cloneMic;
+    try {
+      if (cloneRecorder) cloneRecorder.stop();
+      else cancelCloneRecord();
+    } catch {
+      cancelCloneRecord();
+      toast('录音已中断，请重试', 'error');
+    }
+    await mic.close();
     return;
   }
-  const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
-  if (!md || typeof md.getUserMedia !== 'function' || typeof MediaRecorder === 'undefined') {
+  if (typeof MediaRecorder === 'undefined') {
     toast('当前环境不支持录音，请选择音频文件', 'error');
     return;
   }
-  try {
-    const stream = await md.getUserMedia({ audio: true });
-    const rec = new MediaRecorder(stream);
-    cloneRecorder = rec;
-    cloneRecorderChunks = [];
-    rec.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) cloneRecorderChunks.push(ev.data);
-    };
-    rec.onstop = () => {
-      stream.getTracks().forEach((t) => t.stop());
-      cloneRecording.value = false;
-      cloneRecorder = null;
-      cloneStep.value = '';
-      const blob = new Blob(cloneRecorderChunks, { type: rec.mimeType || 'audio/webm' });
-      const ext = (rec.mimeType || '').includes('mp4') ? 'm4a' : 'webm';
-      setCloneFile(new File([blob], `我的录音.${ext}`, { type: blob.type }));
-    };
-    rec.start();
-    cloneRecording.value = true;
-    cloneStep.value = '录音中…再点一次结束';
-  } catch (e) {
-    toast(e instanceof Error ? `无法录音：${e.message}` : '无法录音，请选择音频文件', 'error');
+  const mic = new MicrophoneSession(() => {
+    if (cloneRecorder?.state === 'recording') {
+      try { cloneRecorder.stop(); } catch { /* tracks already stopped */ }
+    }
     cloneRecording.value = false;
     cloneRecorder = null;
+    cloneStep.value = '';
+  });
+  cloneMic = mic;
+  try {
+    await mic.start(async () => {
+      const stream = await mic.openStream();
+      mic.check();
+      const rec = new MediaRecorder(stream);
+      const chunks: Blob[] = [];
+      cloneRecorder = rec;
+      rec.ondataavailable = (ev) => {
+        if (ev.data?.size) chunks.push(ev.data);
+      };
+      rec.onerror = () => {
+        if (cloneMic === mic) cancelCloneRecord();
+      };
+      rec.onstop = () => {
+        if (cloneMic !== mic) return;
+        cancelCloneRecord();
+        const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
+        const ext = (rec.mimeType || '').includes('mp4') ? 'm4a' : 'webm';
+        setCloneFile(new File([blob], `我的录音.${ext}`, { type: blob.type }));
+      };
+      rec.start();
+      cloneRecording.value = true;
+      cloneStep.value = '录音中…再点一次结束';
+    });
+  } catch (e) {
+    if (cloneMic !== mic) return;
+    cancelCloneRecord();
+    toast(e instanceof Error ? `无法录音：${e.message}` : '无法录音，请选择音频文件', 'error');
   }
 }
 
@@ -657,16 +687,7 @@ function resetCloneUi() {
   cloneDuration.value = 0;
   cloneFileSeq++;
   cloneStep.value = '';
-  if (cloneRecorder) {
-    try {
-      cloneRecorder.stop();
-    } catch {
-      /* ignore */
-    }
-  }
-  cloneRecording.value = false;
-  cloneRecorder = null;
-  cloneRecorderChunks = [];
+  cancelCloneRecord();
   if (cloneInput.value) cloneInput.value.value = '';
 }
 
@@ -910,10 +931,15 @@ async function load() {
 }
 
 onMounted(() => {
+  window.addEventListener('pagehide', cancelCloneRecord);
+  document.addEventListener('visibilitychange', onCloneVisibilityChange);
   void load();
 });
 
 onUnmounted(() => {
+  window.removeEventListener('pagehide', cancelCloneRecord);
+  document.removeEventListener('visibilitychange', onCloneVisibilityChange);
+  cancelCloneRecord();
   stopPresetPreview();
 });
 

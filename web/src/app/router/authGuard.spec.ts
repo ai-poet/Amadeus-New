@@ -96,6 +96,7 @@ describe('路由访客放行与登录后回跳守卫', () => {
 
   it('router/index.ts 与 LoginView/RegisterView 接入了统一守卫与登录后 redirect 处理', () => {
     const routerIndex = readFileSync(new URL('../../router/index.ts', import.meta.url), 'utf8');
+    expect(routerIndex).toMatch(/const onboarding = onboardingRedirect\(to\);\s*if \(onboarding\) return onboarding;[\s\S]*return resolveAuthGuard\(/);
     expect(routerIndex).toContain('resolveAuthGuard');
     expect(routerIndex).toContain('return resolveAuthGuard(to, auth.isLoggedIn)');
 

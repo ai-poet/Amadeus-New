@@ -10,7 +10,7 @@ import RineBubble from '@/app/components/chat/RineBubble.vue';
 import SessionSheet from '@/app/components/chat/SessionSheet.vue';
 import { useRineChat } from '@/app/composables/useRineChat';
 import { clockOf, dayOf } from '@/app/platform/format';
-import { attachFieldFocusRepair, focusTextField, resolveClickTarget } from '@/app/platform/inputFocus';
+import { attachFieldFocusRepair, shouldRepairFieldFocus, focusTextField, resolveClickTarget } from '@/app/platform/inputFocus';
 import { backOrChat } from '@/app/router/backButton';
 import { isLegacySession } from '@/app/services/chat/legacyChatMigration';
 
@@ -68,8 +68,7 @@ const {
 
 /** P1-1：显式聚焦输入框（只认左键）。 */
 function onFieldPointer(e: Event) {
-  const mouse = e as MouseEvent;
-  if (typeof mouse.button === 'number' && mouse.button !== 0) return;
+  if (!shouldRepairFieldFocus(e)) return;
   focusTextField(e.currentTarget);
 }
 
@@ -79,7 +78,7 @@ function onFieldPointer(e: Event) {
  * 按钮/图片预览/访客栅栏不处理。
  */
 function onInputStripPointerDown(e: PointerEvent) {
-  if (typeof e.button === 'number' && e.button !== 0) return;
+  if (!shouldRepairFieldFocus(e)) return;
   const target = e.target as HTMLElement | null;
   if (target && target.closest && target.closest('button, input, textarea')) return;
   const hit = resolveClickTarget(target, e.clientX, e.clientY);

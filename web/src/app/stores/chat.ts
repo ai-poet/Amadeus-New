@@ -90,6 +90,9 @@ export { BILLING_QUOTA_EXHAUSTED_TEXT, isQuotaExhaustedPrompt, listenStartFrame,
 // 响应式代理包一层，导致 WebAudio 节点行为异常
 let player: AudioPlayer | null = null;
 let recorder: AudioRecorder | NativeAudioRecorder | null = null;
+let captureMode: 'manual' | 'realtime' | null = null;
+let captureVersion = 0;
+let releasing: Promise<void> | null = null;
 let detach: Array<() => void> = [];
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
 /** ensureSession 的 in-flight 去重：多屏同时挂载只该起一次会话 */
@@ -623,7 +626,7 @@ export const useAmChatStore = defineStore('am-chat', {
       };
       this.stopIdleTimer();
       this.stopLoner();
-      if (this.realtimeCall || this.recording) {
+      if (this.realtimeCall || captureMode) {
         await this.stopRealtimeCall({ abort: false });
       }
       this.setReviewing(false);
@@ -691,12 +694,14 @@ export const useAmChatStore = defineStore('am-chat', {
             this.setAborted(false);
             // 断线也等不到回复了，别让指示气泡一直闪
             this.setAwaitingReply(false);
-            // 终态断开时释放麦克风硬件，保留 realtimeCall 以便用户点「重新连接」后自动恢复开麦
-            if ((s === 'failed' || s === 'closed') && recorder) {
-              recorder.destroy();
-              recorder = null;
-              this.recording = false;
-              this.level = 0;
+            // No capture on a dead socket, even during automatic retries.
+            // Keep the call intent; ready will open a fresh mic after release.
+            if (captureMode === 'manual') {
+              void this.cancelRecording();
+            } else if (captureMode === 'realtime') {
+              realtimeCallToken++;
+              realtimeStarting = false;
+              void this.stopActiveRecorder();
             }
           }
           // 恢复在线后旧的错误条不该继续挂着
@@ -938,6 +943,7 @@ export const useAmChatStore = defineStore('am-chat', {
         }
         case 'error': {
           const err = m as ServerError;
+          if (captureMode === 'manual') void this.cancelRecording();
           this.setReviewing(false);
           this.setAwaitingReply(false);
           this.finishAssistant();
@@ -973,6 +979,8 @@ export const useAmChatStore = defineStore('am-chat', {
           break;
         }
         case 'goodbye': {
+          if (captureMode === 'manual') void this.cancelRecording();
+          else if (captureMode) void this.stopActiveRecorder();
           this.stopPlayback();
           this.setReviewing(false);
           this.setAwaitingReply(false);
@@ -1624,6 +1632,8 @@ export const useAmChatStore = defineStore('am-chat', {
     },
 
     abort() {
+      // Interrupting a reply during realtime must not hang up the call.
+      if (captureMode === 'manual') void this.cancelRecording(false);
       if (!this.isConnected) return;
       cancelScheduledReview();
       wsManager.send({ type: 'abort' });
@@ -1642,70 +1652,126 @@ export const useAmChatStore = defineStore('am-chat', {
 
     // ---------------------------------------------------------------- 录音与实时通话
 
+    // Invalidate pending permission/handshake continuations synchronously.
+    // stop() emits its tail frames synchronously, destroy() discards them.
+    stopActiveRecorder(flush = false): Promise<void> {
+      captureVersion++;
+      captureMode = null;
+      this.recording = false;
+      this.level = 0;
+      lastMicLevel = 0;
+      const current = recorder;
+      if (!current) return releasing ?? Promise.resolve();
+      const release = async () => {
+        if (!flush) return current.destroy();
+        try {
+          await current.stop();
+        } catch (err) {
+          await current.destroy();
+          throw err;
+        }
+      };
+      const pending = release().catch((err) => {
+        this.error = personify(err instanceof Error ? err.message : '麦克风释放失败');
+      });
+      recorder = null;
+      releasing = pending;
+      return pending.finally(() => { if (releasing === pending) releasing = null; });
+    },
+
+    async onKeepAliveChanged() {
+      if (captureMode === 'manual') return this.cancelRecording();
+      if (!this.realtimeCall || !captureMode) return;
+      // Switch only the recorder. Do not hang up, unmute or reset the WS.
+      const token = ++realtimeCallToken;
+      realtimeStarting = false;
+      await this.stopActiveRecorder();
+      if (this.realtimeCall && token === realtimeCallToken && this.isConnected) {
+        await this.startRealtimeCall();
+      }
+    },
+
     /**
      * 启动本地麦克风采集器（WebView AudioRecorder 或原生前台服务 NativeAudioRecorder）。
      * 上行固定按 hello 协商的 16kHz / 60ms 裸 Opus 帧编码，绝不混用服务端下行 TTS 的 frame_duration。
      */
     async openRecorderCapture(): Promise<boolean> {
+      if (captureMode || !this.isConnected) return false;
+      const version = ++captureVersion;
+      captureMode = this.realtimeCall ? 'realtime' : 'manual';
       lastMicLevel = 0;
-      let instance: AudioRecorder | NativeAudioRecorder;
-      const recorderOpts = {
-        sampleRate: DEFAULT_AUDIO_PARAMS.sample_rate,
-        frameDuration: DEFAULT_AUDIO_PARAMS.frame_duration,
-        onFrame: (frame: Uint8Array) => {
-          if (recorder !== instance) return;
-          if (
-            this.realtimeCall &&
-            this.recording &&
-            !this.muted &&
-            this.isConnected &&
-            lastMicLevel >= REALTIME_SPEECH_LEVEL &&
-            Date.now() - lastRealtimeActivityAt >= REALTIME_IDLE_REVIVE_MS
-          ) {
-            // 服务端 30s 音频空闲看门狗会静默回收 ChatSession 且不断 WS；
-            // 长静默后用户再次开口时先补发幂等的 realtime listen:start 确保会话存活。
-            lastRealtimeActivityAt = Date.now();
-            wsManager.send(listenStartFrame('realtime'));
-          }
-          wsManager.sendAudio(frame);
-        },
-        onLevel: (v: number) => {
-          if (recorder !== instance) return;
-          lastMicLevel = v;
-          // 她正在说话时由 AudioPlayer 的 TTS 包络驱动立绘口型与波形，避免被静默麦克风归零
-          if (this.recording && !this.speaking) this.level = v;
-        },
-        onError: (e: Error) => {
-          if (recorder === instance) this.error = personify(e.message);
-        },
+      const create = (Recorder: typeof AudioRecorder | typeof NativeAudioRecorder) => {
+        const instance = new Recorder({
+          sampleRate: DEFAULT_AUDIO_PARAMS.sample_rate,
+          frameDuration: DEFAULT_AUDIO_PARAMS.frame_duration,
+          onFrame: (frame: Uint8Array) => {
+            if (recorder !== instance) return;
+            if (
+              this.realtimeCall &&
+              this.recording &&
+              !this.muted &&
+              this.isConnected &&
+              lastMicLevel >= REALTIME_SPEECH_LEVEL &&
+              Date.now() - lastRealtimeActivityAt >= REALTIME_IDLE_REVIVE_MS
+            ) {
+              // 服务端 30s 音频空闲看门狗会静默回收 ChatSession 且不断 WS；
+              // 长静默后用户再次开口时先补发幂等的 realtime listen:start 确保会话存活。
+              lastRealtimeActivityAt = Date.now();
+              wsManager.send(listenStartFrame('realtime'));
+            }
+            wsManager.sendAudio(frame);
+          },
+          onLevel: (v: number) => {
+            if (recorder !== instance) return;
+            lastMicLevel = v;
+            // 她正在说话时由 AudioPlayer 的 TTS 包络驱动立绘口型与波形，避免被静默麦克风归零
+            if (this.recording && !this.speaking) this.level = v;
+          },
+          onError: (e: Error) => {
+            if (recorder !== instance) return;
+            this.error = personify(e.message);
+            if (captureMode === 'manual') void this.cancelRecording();
+            else void this.stopActiveRecorder();
+          },
+        });
+        return instance;
       };
 
       // 「后台保活」开着且在原生环境：走前台服务采集，锁屏后麦克风不断。
       // 原生路径起不来（权限被拒、服务异常）就回落 getUserMedia，别让用户没得录
       const useNative = getPlatformCapabilities().hasAndroidHost && getPrefs().keepAlive;
-      instance = useNative ? new NativeAudioRecorder(recorderOpts) : new AudioRecorder(recorderOpts);
-      recorder = instance;
-
       try {
-        try {
-          await instance.start();
-        } catch (e) {
-          if (!useNative || recorder !== instance) throw e;
-          console.warn('[chat] 原生采集不可用，回落 WebView 录音', e);
-          instance = new AudioRecorder(recorderOpts);
-          recorder = instance;
-          await instance.start();
+        if (releasing) await releasing;
+        if (captureVersion !== version) return false;
+        if (!this.isConnected) throw new Error('会话已断开');
+        if (useNative) {
+          const native = create(NativeAudioRecorder);
+          recorder = native;
+          try {
+            await native.start();
+          } catch (error) {
+            if (recorder !== native) return false;
+            // A rejected activation may still have reached the service.
+            await native.destroy();
+            if (recorder !== native) return false;
+            recorder = null;
+            console.warn('[chat] 原生采集不可用，回落 WebView 录音', error);
+          }
         }
-        // 授权可能晚于挂断，甚至晚于下一次按住说话。只释放这次迟到的采集器。
-        if (recorder !== instance) {
-          instance.destroy();
-          return false;
+        if (captureVersion !== version) return false;
+        if (!recorder) {
+          const web = create(AudioRecorder);
+          recorder = web;
+          await web.start();
         }
+        if (captureVersion !== version) return false;
+        if (!this.isConnected) throw new Error('会话已断开');
+        recorder.setMuted(this.muted);
         return true;
       } catch (e) {
-        if (recorder !== instance) return false;
+        if (captureVersion !== version) return false;
         this.error = personify(e instanceof Error ? e.message : '无法访问麦克风');
-        recorder = null;
+        await this.stopActiveRecorder();
         return false;
       }
     },
@@ -1723,13 +1789,12 @@ export const useAmChatStore = defineStore('am-chat', {
       const needsRealtimeHello = wsManager.currentListenMode !== 'realtime' &&
         (wsManager.currentState === 'handshaking' || wsManager.currentState === 'connected');
       this.error = '';
-      this.muted = false;
+      if (!wasRealtime) this.muted = false;
       this.realtimeCall = true;
       if (!wasRealtime) this.cameraGreeted = false;
       wsManager.setListenMode('realtime');
 
       if (wasRealtime && this.recording && this.isConnected) {
-        recorder?.setMuted(false);
         return;
       }
 
@@ -1741,13 +1806,9 @@ export const useAmChatStore = defineStore('am-chat', {
 
       try {
         // 先在原连接撤销舞台屏的 manual 录音；等待收麦期间也可能已经挂断。
-        if (!wasRealtime && this.recording) {
+        if (captureMode === 'manual') {
           await this.cancelRecording();
           if (token !== realtimeCallToken || !this.realtimeCall) return;
-        } else if (!wasRealtime && recorder) {
-          // 舞台屏还在等麦克风授权，尚未进入 recording。
-          recorder.destroy();
-          recorder = null;
         }
         if (needsRealtimeHello) wsManager.reconnectNow();
         await this.ensureSession();
@@ -1762,7 +1823,7 @@ export const useAmChatStore = defineStore('am-chat', {
         if (token !== realtimeCallToken || !this.realtimeCall) return;
 
         const started = await this.openRecorderCapture();
-        if (!started || token !== realtimeCallToken || !this.realtimeCall) return;
+        if (!started || token !== realtimeCallToken || !this.realtimeCall || captureMode !== 'realtime') return;
 
         this.recording = true;
         this.resetIdleTimer();
@@ -1772,6 +1833,7 @@ export const useAmChatStore = defineStore('am-chat', {
         }
       } catch (e) {
         if (token === realtimeCallToken && this.realtimeCall) {
+          await this.stopActiveRecorder();
           this.error = personify(e instanceof Error ? e.message : '无法建立实时通话');
         }
       } finally {
@@ -1799,10 +1861,7 @@ export const useAmChatStore = defineStore('am-chat', {
       this.error = '';
       wsManager.setListenMode('manual');
 
-      if (recorder) {
-        recorder.destroy();
-        recorder = null;
-      }
+      const released = this.stopActiveRecorder();
 
       if ((wasRealtime || wasRecording) && this.isConnected) {
         wsManager.send({ type: 'listen', state: 'stop', mode: 'realtime' });
@@ -1813,10 +1872,11 @@ export const useAmChatStore = defineStore('am-chat', {
         this.stopPlayback();
         this.setAwaitingReply(false);
       }
+      await released;
     },
 
     async startRecording() {
-      if (this.realtimeCall || this.recording || !this.isConnected) return;
+      if (this.realtimeCall || captureMode || this.recording || !this.isConnected) return;
       this.unlockAudio();
       resetPlaybackFallback();
       // 她正在说话时按下麦克风 = 打断
@@ -1829,7 +1889,7 @@ export const useAmChatStore = defineStore('am-chat', {
       this.userTurnsSinceReview += 1;
 
       const started = await this.openRecorderCapture();
-      if (!started || this.realtimeCall) return;
+      if (!started || this.realtimeCall || !this.isConnected || captureMode !== 'manual') return;
 
       this.recording = true;
       this.resetIdleTimer();
@@ -1856,34 +1916,30 @@ export const useAmChatStore = defineStore('am-chat', {
      * 取消录音（按住说话上滑取消）：与 stopRecording 的区别是
      * 丢弃这次输入——停采集、撤掉气泡、abort 掉服务端可能已开始的识别。
      */
-    async cancelRecording() {
-      if (!this.recording) return;
-      this.recording = false;
-      this.level = 0;
-      const current = recorder;
-      await current?.stop().catch(() => {});
-      if (recorder !== current) return;
-      recorder = null;
-      wsManager.send({ type: 'listen', state: 'stop' });
-      wsManager.send({ type: 'abort' });
-      const last = this.messages[this.messages.length - 1];
-      if (last?.role === 'user' && last.pending) this.messages.pop();
+    async cancelRecording(sendAbort = true) {
+      if (captureMode !== 'manual') return;
+      const wasRecording = this.recording;
+      const released = this.stopActiveRecorder();
+      if (wasRecording) {
+        if (this.isConnected) {
+          wsManager.send({ type: 'listen', state: 'stop' });
+          if (sendAbort) wsManager.send({ type: 'abort' });
+        }
+        const last = this.messages[this.messages.length - 1];
+        if (last?.role === 'user' && last.pending) this.messages.pop();
+      }
+      await released;
     },
 
     async stopRecording() {
-      if (!this.recording) return;
-      if (this.realtimeCall) {
-        await this.stopRealtimeCall({ abort: false });
-        return;
-      }
+      if (captureMode !== 'manual') return;
+      if (!this.recording) return this.cancelRecording();
       this.unlockAudio();
-      this.recording = false;
-      this.level = 0;
       this.muted = false;
-      const current = recorder;
-      await current?.stop();
-      if (recorder !== current) return;
-      recorder = null;
+      const released = this.stopActiveRecorder(true);
+      // Tail frames have been sent. Close this turn before a fast restart
+      // can change the mode, while hardware teardown continues.
+      if (!this.isConnected) return released;
       wsManager.send({ type: 'listen', state: 'stop' });
       // 语音输入同样要等 ASR + LLM + TTS 一整条链，同样需要等待反馈
       this.setAwaitingReply(true);
@@ -1904,6 +1960,7 @@ export const useAmChatStore = defineStore('am-chat', {
           }
         }, 3000);
       }
+      await released;
     },
 
     // ---------------------------------------------------------------- 收尾
@@ -1940,8 +1997,8 @@ export const useAmChatStore = defineStore('am-chat', {
       this.teardownListeners();
       wsManager.setListenMode('manual');
       wsManager.disconnect();
-      recorder?.destroy();
-      recorder = null;
+      const released = this.stopActiveRecorder();
+      this.realtimeCall = false;
       // 彻底释放而不是 stop：AudioContext/WASM 解码器不该在断开后继续挂着
       await player?.destroy().catch(() => {});
       player = null;
@@ -1965,6 +2022,7 @@ export const useAmChatStore = defineStore('am-chat', {
       this.historySyncedAgentId = '';
       this.connection = 'closed';
       this.authBlocked = false;
+      await released;
     },
 
     /**

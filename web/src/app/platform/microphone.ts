@@ -1,0 +1,105 @@
+import { openMicrophone } from './media';
+
+// A single owner across chat, native service, voice cloning and permission
+// checks. Never preempt a live call. A replacement waits for teardown, not
+// just for the UI's "recording" flag to clear.
+let owner: MicrophoneSession | null = null;
+// If even the emergency service stop failed, retry release before any
+// future owner gets the mic rather than falling through to WebView.
+let retryCleanup: (() => void | Promise<void>) | undefined;
+
+export function microphoneInUse(): boolean {
+  return owner !== null;
+}
+
+export class MicrophoneSession {
+  private readonly controller = new AbortController();
+  private opening?: Promise<void>;
+  private closing?: Promise<void>;
+  private stream?: MediaStream;
+
+  constructor(private readonly cleanup: () => void | Promise<void> = () => {}) {}
+
+  get cancelled(): boolean {
+    return this.controller.signal.aborted;
+  }
+
+  check(): void {
+    if (this.cancelled) throw new Error('录音已取消');
+  }
+
+  start(setup: () => Promise<void>): Promise<void> {
+    if (this.cancelled) return Promise.reject(new Error('录音已取消'));
+    return this.opening ??= this.acquire(setup);
+  }
+
+  private async acquire(setup: () => Promise<void>): Promise<void> {
+    if (owner?.closing) await owner.closing;
+    this.check();
+    if (owner) throw new Error('请先结束当前录音或通话');
+    if (retryCleanup) {
+      const retry = retryCleanup;
+      await retry();
+      if (retryCleanup === retry) retryCleanup = undefined;
+      this.check();
+      if (owner) throw new Error('请先结束当前录音或通话');
+    }
+    owner = this;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cancelled = new Promise<never>((_, reject) => {
+      this.controller.signal.addEventListener('abort', () => reject(new Error('录音已取消')), { once: true });
+      timer = setTimeout(() => reject(new Error('麦克风启动超时，请重试')), 30_000);
+    });
+    try {
+      await Promise.race([setup(), cancelled]);
+      this.check();
+    } catch (err) {
+      await this.close();
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async openStream(audio: MediaTrackConstraints | true = true): Promise<MediaStream> {
+    const stream = await openMicrophone(audio);
+    // The browser's permission prompt cannot be aborted.
+    if (this.cancelled) {
+      stopTracks(stream);
+      this.check();
+    }
+    this.stream = stream;
+    return stream;
+  }
+
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
+    this.controller.abort();
+    if (this.stream) stopTracks(this.stream);
+    this.stream = undefined;
+    this.closing = this.release();
+    return this.closing;
+  }
+
+  private async release(): Promise<void> {
+    if (owner !== this) return;
+    try {
+      await this.cleanup();
+    } catch (err) {
+      let retrying: Promise<void> | undefined;
+      retryCleanup = () => retrying ??= Promise.resolve().then(this.cleanup).catch((error) => {
+        retrying = undefined;
+        throw error;
+      });
+      throw err;
+    } finally {
+      owner = null;
+    }
+  }
+}
+
+function stopTracks(stream: MediaStream): void {
+  for (const track of stream.getTracks()) {
+    try { track.stop(); } catch { /* still release remaining tracks and context */ }
+  }
+}

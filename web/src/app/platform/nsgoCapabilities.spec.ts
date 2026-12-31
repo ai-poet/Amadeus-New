@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AudioBackground } from './audioBackground';
+import { AudioBackground, syncStandbyService } from './audioBackground';
+import { MicrophoneSession } from './microphone';
 import { pickNsgoFile, pickNsgoImage, takeNsgoPhoto } from './filePicker';
 import { consumePendingCall, onIncomingCall } from './fullScreenCall';
 import { appProfile, isAndroid, isDesktopHost, isIOS, isMobileHost, isNativePlatform, resetNativeCache } from './native';
@@ -27,7 +28,7 @@ function installMockNsgo(opts: {
       host: 'nsgo',
       platform: opts.platform,
       token: 'tok-test',
-      info: { platform: opts.platform, os: opts.platform, version: '2.0.0-alpha-3', build: '201' },
+      info: { platform: opts.platform, os: opts.platform, version: '2.0.0-alpha-4', build: '203' },
       capabilities: {
         notify: true,
         clipboard: true,
@@ -57,7 +58,7 @@ describe('NSGo hybrid capabilities adapters', () => {
     expect(isMobileHost()).toBe(false);
     expect(isIOS()).toBe(false);
     expect(isAndroid()).toBe(false);
-    await expect(appProfile()).resolves.toEqual({ version: '2.0.0-alpha-3', build: '201' });
+    await expect(appProfile()).resolves.toEqual({ version: '2.0.0-alpha-4', build: '203' });
 
     resetNativeCache();
     installMockNsgo({ platform: 'ios', handler: () => ({}) });
@@ -107,6 +108,25 @@ describe('NSGo hybrid capabilities adapters', () => {
     const shot = await takeNsgoPhoto();
     expect(shot?.name).toBe('shot.jpg');
     expect(shot?.type).toBe('image/jpeg');
+  });
+
+  it('关闭常驻通知只停空闲服务，不打断已开麦或正在启动的采集', async () => {
+    let capturing = true;
+    const handler = vi.fn((_op: string) => ({ running: true, capturing }));
+    installMockNsgo({ platform: 'android', androidHost: true, handler });
+    await syncStandbyService(false);
+    capturing = false;
+    const session = new MicrophoneSession();
+    await session.start(async () => {});
+    try {
+      await syncStandbyService(false);
+    } finally {
+      await session.close();
+    }
+    await syncStandbyService(false);
+    expect(handler.mock.calls.map(args => args[0])).toEqual([
+      'audioBg.getStatus', 'audioBg.getStatus', 'audioBg.getStatus', 'audioBg.stopBackground',
+    ]);
   });
 
   it('bridges android-host alarms, incoming calls, and AudioBackground PCM frames', async () => {

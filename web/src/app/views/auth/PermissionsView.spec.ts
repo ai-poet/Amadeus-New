@@ -34,15 +34,17 @@ describe('权限引导页', () => {
 
   it('保留系统权限探测、逐项申请与能力授权开关', () => {
     expect(Array.from(script.matchAll(/\bkey: '([^']+)'/g), (match) => match[1])).toEqual([
-      'mic', 'notify', 'camera', 'fullscreen', 'exact-alarm', 'battery', 'autostart', 'overlay', 'usage-stats', 'popup',
+      'mic', 'camera', 'notify', 'fullscreen', 'exact-alarm', 'battery', 'autostart', 'overlay', 'usage-stats', 'popup',
     ]);
     expect(script).toContain('onMounted(probe)');
     expect(script).toContain('getOverlayPermission');
     expect(script).toContain('openOverlaySettings');
     expect(script).toContain('getVideoWatchStatus');
     expect(script).toContain('openUsageStatsSettings');
-    expect(template).toContain('v-for="it in items"');
-    expect(template).toContain(':disabled="busy === it.key" @click="request(it)"');
+    expect(template).toContain('v-for="it in requiredItems"');
+    expect(template).toContain('v-for="it in optionalItems"');
+    expect(template.indexOf('v-for="it in requiredItems"')).toBeLessThan(template.indexOf('data-testid="mobile-features-section"'));
+    expect(template).toContain(':disabled="pending" @click="request(it)"');
     expect(template).toContain("it.viaSettings ? '去开启' : '授权'");
     expect(template).toContain('v-for="p in visiblePermissionCatalog"');
     expect(script).toContain('PERMISSION_CATALOG.filter');
@@ -50,10 +52,26 @@ describe('权限引导页', () => {
     expect(template).toContain('@update:model-value="perms.toggle(p.key)"');
   });
 
-  it('done 仍记录已查看，按历史返回或进入聊天页', () => {
+  it('两项都授权后才可跳过或完成，拒绝和不可用时可以重试和打开设置', () => {
+    expect(template).toMatch(/class="page__skip"\s+:disabled="!canContinue"\s+:title="requirementHint"/);
+    expect(template.match(/:disabled="!canContinue"[\s\S]{0,110}@click="done"/g)).toHaveLength(2);
+    expect(script).toContain('两项未全部授权前无法继续');
+    expect(script).toContain("requiredMediaGranted(itemStateOf('mic'), itemStateOf('camera'))");
+    expect(script).toContain('!pending.value && requiredGranted.value');
+    expect(script).toContain('onBeforeRouteLeave');
+    expect(script).toContain('probeMediaGrant');
+    expect(script).toContain('requestMediaGrant');
+    expect(template).toContain('重新申请');
+    expect(template).toContain('goToSettings(it.key)');
+    expect(style).toMatch(/\.page__body > \*\s*\{\s*flex:\s*0 0 auto/);
+  });
+
+  it('done 在守卫后记录已查看，首启恢复原目标，再次访问按历史返回或进入聊天页', () => {
     const done = script.split('const done = () => {')[1];
-    expect(done).toContain('markPermissionsSeen()');
-    expect(done).toMatch(/if \(window\.history\.state\?\.back\)\s*\{\s*router\.back\(\);\s*return;/);
+    expect(done).toMatch(/if \(!canContinue\.value\) return;[\s\S]*markPermissionsSeen\(\)/);
+    expect(done).toContain('permissionsNext(route.query.next)');
+    expect(done).toContain('if (next) return router.replace(next)');
+    expect(done).toMatch(/if \(!firstVisit && window\.history\.state\?\.back\)\s*\{\s*router\.back\(\);\s*return;/);
     expect(done).toContain("router.replace({ name: 'chat' })");
   });
 
@@ -91,8 +109,8 @@ describe('权限引导页', () => {
     expect(script).toContain("id: 'realtime-voice'");
     expect(script).toContain('if (c.realtimeCall)');
     expect(script).toContain("title: '实时通话 / 录音'");
-    expect(script).toContain("router.push({ name: 'voice' })");
-    expect(script).toContain("router.push({ name: 'chat' })");
+    expect(script).toContain("goToFeature({ name: 'voice' })");
+    expect(script).toContain("goToFeature({ name: 'chat' })");
 
     expect(script).toContain("id: 'video-watch'");
     expect(script).toContain('if (c.mobileVideoWatchL0)');
@@ -102,7 +120,7 @@ describe('权限引导页', () => {
     expect(script).toContain("id: 'battery-keepalive'");
     expect(script).toContain('if (c.mobileBackgroundKeepAlive)');
     expect(script).toContain("title: '后台保活 / 电池限制'");
-    expect(script).toContain("router.push({ name: 'settings' })");
+    expect(script).toContain("goToFeature({ name: 'settings' })");
 
     // 不可用 / 打开失败时给 toast 反馈
     expect(script).toContain('未能自动打开悬浮窗设置');
@@ -117,18 +135,18 @@ describe('手机端功能与权限入口前置（StageView / ProfileView / Setti
   const settingsSfc = readFileSync(new URL('../account/SettingsView.vue', import.meta.url), 'utf8');
   const systemSfc = readFileSync(new URL('../tools/SystemView.vue', import.meta.url), 'utf8');
 
-  it('StageView 仅在移动端于 focus-dock 展示紧凑「手机功能」按钮，桌面端不渲染', () => {
+  it('StageView 在移动端和桌面均展示权限入口，且不因 watch 注册时读取未初始化状态而丢失首屏', () => {
     const dockBlock =
       stageSfc.match(/data-testid="stage-focus-dock"[\s\S]*?<div class="stage__dock-right">/)?.[0] ?? '';
-    expect(dockBlock).toContain('v-if="caps.isMobile"');
+    expect(dockBlock).not.toContain('v-if="caps.isMobile"');
+    const watchStart = stageSfc.indexOf('() => screenLookPhase.value,');
+    expect(watchStart).toBeGreaterThan(stageSfc.indexOf('const screenLookPhase = ref'));
+    expect(watchStart).toBeGreaterThan(stageSfc.indexOf('const screenWatchState = ref'));
     expect(dockBlock).toContain('data-testid="stage-mobile-features-btn"');
     expect(dockBlock).toContain("router.push({ name: 'permissions' })");
-    expect(dockBlock).toContain('<span>手机功能</span>');
-    expect(dockBlock).toContain(':title="MOBILE_FEATURES_ENTRY_TITLE"');
-    expect(dockBlock).toContain(':aria-label="MOBILE_FEATURES_ENTRY_TITLE"');
-    expect(stageSfc).toContain(
-      "const MOBILE_FEATURES_ENTRY_TITLE = '手机功能与权限：悬浮窗、截屏说话、实时通话与权限状态';",
-    );
+    expect(dockBlock).toContain("caps.isMobile ? '手机功能与权限' : '功能与权限'");
+    expect(dockBlock).toContain(':title="permissionEntryTitle"');
+    expect(dockBlock).toContain(':aria-label="permissionEntryTitle"');
 
     const desktopCaps = resolvePlatformCapabilities({ platform: 'macos', inNsgo: true });
     const webCaps = resolvePlatformCapabilities({ platform: '', inNsgo: false });

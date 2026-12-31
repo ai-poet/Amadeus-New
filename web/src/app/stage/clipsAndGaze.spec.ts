@@ -229,7 +229,7 @@ describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
       right: 'gaze/right.webp',
       up: 'gaze/up.webp',
       down: 'gaze/down.webp',
-      packWidth: 768,
+      packWidth: 1024,
     });
     expect(xmas.clips).toEqual({});
     expect(xmas.gaze).toBeUndefined();
@@ -246,13 +246,15 @@ describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
       const clip = def.clips?.[clipId];
       expect(clip).toBeDefined();
       expect(clip?.kind).toBe('frames');
-      expect(clip?.fps).toBe(12);
+      expect(clip?.fps).toBeGreaterThan(0);
+      expect(clip?.fps).toBeLessThanOrEqual(12);
       expect(clip?.loop).toBe(false);
-      expect(clip?.packWidth).toBe(512);
+      expect(clip?.packWidth).toBe(1024);
       expect(clip?.from?.expression).toBe(expectedFrom);
       expect(clip?.to?.expression).toBe(expectedTo);
       expect(clip?.cooldownMs).toBe(20000);
-      expect(clip?.frames).toHaveLength(36);
+      expect(clip?.frames.length).toBeGreaterThanOrEqual(8);
+      expect(clip?.frames.length).toBeLessThanOrEqual(36);
 
       let totalBytes = 0;
       for (const rel of clip?.frames ?? []) {
@@ -261,7 +263,7 @@ describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
         expect(existsSync(abs), `缺少帧文件: ${rel}`).toBe(true);
         const buf = readFileSync(abs);
         totalBytes += buf.length;
-        expect(readWebpDimensions(buf)).toMatchObject({ width: 512, height: 512 });
+        expect(readWebpDimensions(buf)).toMatchObject({ width: 1024, height: 1024 });
       }
       expect(totalBytes).toBeLessThanOrEqual(MAX_CLIP_BYTES);
     }
@@ -1151,7 +1153,7 @@ describe('build-sprites.mjs --check 校验脚本（真实临时假 WebP 夹具�
   it('readWebpDimensions 正确解析造出的 VP8X 与现网真实 WebP 尺寸', () => {
     expect(readWebpDimensions(makeFakeWebp(512, 512))).toEqual({ width: 512, height: 512, format: 'VP8X' });
     const realBody = readFileSync(new URL('../../../public/sprites/sprites/normal/body.webp', import.meta.url));
-    expect(readWebpDimensions(realBody)?.width).toBe(768);
+    expect(readWebpDimensions(realBody)?.width).toBe(1024);
   });
 
   it('无 clips/gaze 与合法 8 帧 512px WebP 假 clip + gaze 均通过校验（含 CLI 退出码 0）', () => {
