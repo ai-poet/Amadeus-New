@@ -466,10 +466,10 @@ describe('stageIdleAmbient 闲时行为调度器', () => {
     await Promise.resolve();
     expect(engLate.playedClips).toHaveLength(1);
 
-    // 即使只放 yawn_tired 与 idle_sigh，超过 30min 且中间隔了一条 idle_sigh 后可以再次播 yawn_tired
-    const engLate2 = createMockEngine({ clips: ['idle_sigh', 'yawn_tired'] });
+    // 加入第三条候选，排除最近两条，且每次抽取保留 20% 落空区间
+    const engLate2 = createMockEngine({ clips: ['idle_sigh', 'yawn_tired', 'idle_glance'] });
     let rIdx = 0;
-    const rolls = [0.05, 0.9, 0.05, 0.01, 0.05, 0.9]; // 第一次选 yawn_tired，第二次选 idle_sigh，第三次选 yawn_tired
+    const rolls = [0.05, 0.74, 0.05, 0.5, 0.05, 0.01]; // 第一次选 yawn_tired，第二次选 idle_sigh，第三次选 idle_glance
     const ctrlLate2 = createStageIdleAmbientController({
       getEngine: () => engLate2,
       isEnabled: () => true,
@@ -494,6 +494,11 @@ describe('stageIdleAmbient 闲时行为调度器', () => {
     vi.advanceTimersByTime(4 * 60 * 1000 + 10_000);
     await Promise.resolve();
     expect(engLate2.playedClips.at(-1)?.id).toBe('idle_sigh');
+    engLate2.finishActiveClip('finished');
+
+    vi.advanceTimersByTime(4 * 60 * 1000 + 10_000);
+    await Promise.resolve();
+    expect(engLate2.playedClips.at(-1)?.id).toBe('idle_glance');
     engLate2.finishActiveClip('finished');
 
     // 推过 30min 冷却窗，再次允许播 yawn_tired

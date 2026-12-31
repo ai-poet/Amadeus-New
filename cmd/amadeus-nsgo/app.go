@@ -72,6 +72,14 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			}
 		}
 
+		stageHub.emit = emitEvent
+		cx.Effect(func() {
+			env := cx.Env()
+			b := env.Battery()
+			reduced := env.ReduceMotion() || env.LowPowerMode() == core.LowPowerOn || env.ThermalState() >= core.ThermalSerious ||
+				(b.State == core.BatteryUnplugged && b.Level >= 0 && b.Level <= .15)
+			stageHub.presence(nil, nil, nil, &reduced)
+		})
 		navigateTo := func(path string) {
 			nav.set(path)
 			nav.send(ref)
@@ -177,7 +185,9 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 		appInFront.Store(computeInFront())
 		cx.Effect(func() {
 			active := cx.Env().Lifecycle() == core.LifecycleActive
-			appInFront.Store(computeInFront())
+			front := computeInFront()
+			appInFront.Store(front)
+			stageHub.presence(&front, nil, nil, nil)
 			if active != lastActive {
 				lastActive = active
 				emitEvent("app.stateChange", map[string]any{"active": active})

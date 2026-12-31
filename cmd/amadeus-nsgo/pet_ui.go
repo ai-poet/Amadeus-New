@@ -48,11 +48,15 @@ type petBackgroundKey struct {
 
 func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node {
 	// Persist dragged window position automatically whenever desktop.Frame changes.
+	var movingUntil time.Time
 	var saveStop func() bool
 	petScope.Effect(func() {
 		f := desktop.Frame(petScope)
 		if f.Width < 120 || f.Height < 120 || !f.Move {
 			return
+		}
+		if saveStop != nil {
+			movingUntil = time.Now().Add(100 * time.Millisecond)
 		}
 		x, y := float32(f.X), float32(f.Y)
 		if saveStop != nil {
@@ -79,12 +83,18 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 		breathAmp:      1.6,
 		focusBreathAmp: 0.8,
 		blinkJitterMs:  3600,
+		dragging:       func() bool { return time.Now().Before(movingUntil) },
 		hoverLiftFn: func() core.Points {
 			if hovered.GetUntracked() {
 				return -2.0
 			}
 			return 0
 		},
+	})
+
+	petScope.Effect(func() {
+		anim.setVisible(!desktop.Minimized(petScope))
+		anim.pixels = float64(petSpriteRenderSize(c.petScreenScale())) * float64(petScope.Env().PixelRatio())
 	})
 
 	// Lightweight ~24fps breathing loop + periodic natural blinking + clip frame advance + bubble expiry.
@@ -99,7 +109,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 				if petScope.Disposed() {
 					return
 				}
-				if !desktop.Minimized(petScope) {
+				if !anim.hidden {
 					now := anim.step()
 
 					// Expire transient local bubble text and emotion after duration.
@@ -167,7 +177,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 				lvl = float32(0.18 + 0.25*math.Abs(math.Sin(anim.phase*2.5)))
 			}
 		}
-		return c.sprites.ResolveFrame(skin, expr, anim.blinking.Get(), lvl)
+		return anim.staticFrame(skin, expr, lvl)
 	}, nil)
 
 	bgKey := core.NewMemo(petScope, func() petBackgroundKey {
@@ -404,6 +414,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 									core.Image{
 										TestID: "pet-phone-bg",
 										SourceFunc: func() core.ImageSource {
+											anim.staticRev.Get()
 											k := bgKey.Get()
 											return c.sprites.BackgroundFor(k.skin, k.place, k.time)
 										},

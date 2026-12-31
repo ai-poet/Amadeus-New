@@ -122,6 +122,9 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 		return
 	}
 	petCtrl := newDesktopPetController(cx, rt.webFS, hub, showWindow, navigateTo, emitEvent)
+	if petCtrl != nil {
+		petCtrl.sprites.enableWorkers(false)
+	}
 	if petCtrl != nil && rt.url != "" {
 		// 桌宠对话态（/pet-chat 专页）的 WebView 地址：同一套内嵌前端。
 		petCtrl.setChatPageURL(rt.url)

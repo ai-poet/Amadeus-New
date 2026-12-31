@@ -136,9 +136,11 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 			}
 		}
 	}
+	overlaySprites := newPetSpriteLibrary(rt.webFS)
+	overlaySprites.enableWorkers(true)
 	overlayCtrl := newMobilePetOverlayController(mobileOverlayControllerOptions{
 		Scope:      cx,
-		Sprites:    sharedSprites,
+		Sprites:    overlaySprites,
 		Hub:        hub,
 		ShowMain:   showHostFront,
 		NavigateTo: navigateTo,

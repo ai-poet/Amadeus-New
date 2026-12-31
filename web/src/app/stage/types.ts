@@ -26,6 +26,8 @@ export interface ClipQaMetrics {
 
 /** AI 预制帧动画片段（或历史 transitions 条目） */
 export interface ClipEntry {
+  skin?: string;
+  backgrounds?: string[];
   kind: 'frames' | 'morph';
   /** 相对皮肤包 baseUrl 的帧序列路径，如 ["clips/wake_up/f00.webp", ...] */
   frames: string[];

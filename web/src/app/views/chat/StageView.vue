@@ -55,6 +55,7 @@ import {
   type SkinId,
   type StageEngine,
 } from '@/app/stage';
+import { StageOwner } from '@/app/stage/stageOwner';
 import { stageBus } from '@/app/stage/bus';
 import { confirmFeedback, tapFeedback, toast } from '@/app/platform/feedback';
 import { attachFieldFocusRepair, shouldRepairFieldFocus, focusTextField, resolveClickTarget } from '@/app/platform/inputFocus';
@@ -423,13 +424,14 @@ function onEngineReady(eng: StageEngine) {
   offEngineClip?.();
   offEngineClip = eng.onClipChange((clipId, reason) => {
     if (reason === 'start' && clipId) {
-      stageSync.pushImmediate({ clip: clipId });
+      if (!stageOwner.publish(clipId)) stageSync.pushImmediate({ clip: clipId });
     } else if (clipId === null) {
-      stageSync.pushImmediate({ clip: 'none' });
+      if (!stageOwner.publish(null)) stageSync.pushImmediate({ clip: 'none' });
       // 推迟一拍微任务，让 onComplete 先结算自身 clip 状态，再让闲时调度接管强情绪自动回归计时
       queueMicrotask(() => idleAmbient.sync());
     }
   });
+  stageOwner.bind(eng);
   const gazeCfg = eng.getGazeConfig();
   gazeController.setAllowedVertical(Boolean(gazeCfg?.up), Boolean(gazeCfg?.down));
   gazeController.reset();
@@ -697,7 +699,15 @@ const screenWatchState = ref<ScreenWatchState>({
 });
 
 // Phase 1 闲时行为调度器（三层节律：微视线漫游 + 姿态轮换协同 + 闲时 AI 片段）
+const stageOwner = new StageOwner(() => skin.effectiveSkin, () => idleAmbient.sync());
+let offStageOwner: (() => void) | undefined;
 const idleAmbient = createStageIdleAmbientController({
+  policy: stageOwner.policy,
+  onHistory: stageOwner.save,
+  ownsStage: stageOwner.owns,
+  getSkin: () => skin.effectiveSkin,
+  getSceneFeatures: () => ({ keyboard: scene.value.place === 'desk' }),
+  isLowEnd: () => ((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8) <= 4,
   getEngine: () => stageBus.engine ?? stageEngine,
   getGazeController: () => gazeController,
   isEnabled: () => display.value.idleAmbient !== false,
@@ -919,8 +929,14 @@ watch(
     () => eggGallery.open.value,
   ],
   () => {
+    stageSync.pushImmediate({
+      idleEnabled: display.value.idleAmbient !== false,
+      stageBusy: chat.awaitingReply || chat.realtimeCall || screenLookPhase.value !== 'idle' ||
+        screenWatchState.value.active || Boolean(stageCallNotice.value) || route.name === 'voice',
+    });
     idleAmbient.sync();
   },
+  { immediate: true },
 );
 
 watch(
@@ -1401,6 +1417,7 @@ onMounted(async () => {
   });
   wakeUpController.attach();
   clipTriggers.attach();
+  offStageOwner = stageOwner.attach();
   idleAmbient.attach();
   voicePresence.sync();
 
@@ -1463,6 +1480,7 @@ onBeforeUnmount(() => {
   wakeUpController.dispose();
   clipTriggers.dispose();
   idleAmbient.dispose();
+  offStageOwner?.();
   voicePresence.dispose();
   closeStageContextMenu();
   if (typeof window !== 'undefined') {

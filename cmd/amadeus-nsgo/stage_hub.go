@@ -13,34 +13,41 @@ import (
 // StageSnapshot is the shared real-time state synchronized between the main
 // WebView window and the native desktop pet window via NSGo Signals.
 type StageSnapshot struct {
-	Skin          string    `json:"skin"`       // "default" | "christmas"
-	Expression    string    `json:"expression"` // "normal" | "happy" | "blush" | ...
-	Pose          string    `json:"pose"`       // optional pose key
-	Clip          string    `json:"clip"`       // active pre-rendered clip id ("" when idle)
-	ClipSeq       uint64    `json:"clipSeq,omitempty"`
-	Speaking      bool      `json:"speaking"`
-	Recording     bool      `json:"recording"`
-	InCall        bool      `json:"inCall"`
-	Focus         bool      `json:"focus"`
-	FocusMinutes  int       `json:"focusMinutes,omitempty"`
-	FocusSessions int       `json:"focusSessions,omitempty"`
-	FocusPhase    string    `json:"focusPhase,omitempty"` // "idle" | "focus" | "break" | "paused"
-	MouthLevel    float32   `json:"mouthLevel"`           // 0.0 ~ 1.0
-	Subtitle      string    `json:"subtitle"`             // current spoken line for pet bubble
-	SubtitleAt    time.Time `json:"subtitleAt"`
-	ReminderText  string    `json:"reminderText"`
-	ReminderAt    time.Time `json:"reminderAt"`
-	Connection    string    `json:"connection"`  // "connected" | "connecting" | "offline"
-	BackendName   string    `json:"backendName"` // active Provider name
-	ScenePlace    string    `json:"scenePlace"`  // "desk" | "lounge"
-	SceneTime     string    `json:"sceneTime"`   // "noon" | "night"
+	webAuthored   bool
+	Owner         string       `json:"owner"`
+	OwnerEpoch    uint64       `json:"ownerEpoch"`
+	Cue           host.PlayCue `json:"cue"`
+	StageBusy     bool         `json:"stageBusy"`
+	LowPower      bool         `json:"lowPower"`
+	PetBusy       bool         `json:"petBusy"`
+	Skin          string       `json:"skin"`       // "default" | "christmas"
+	Expression    string       `json:"expression"` // "normal" | "happy" | "blush" | ...
+	Pose          string       `json:"pose"`       // optional pose key
+	Clip          string       `json:"clip"`       // active pre-rendered clip id ("" when idle)
+	ClipSeq       uint64       `json:"clipSeq,omitempty"`
+	Speaking      bool         `json:"speaking"`
+	Recording     bool         `json:"recording"`
+	InCall        bool         `json:"inCall"`
+	Focus         bool         `json:"focus"`
+	FocusMinutes  int          `json:"focusMinutes,omitempty"`
+	FocusSessions int          `json:"focusSessions,omitempty"`
+	FocusPhase    string       `json:"focusPhase,omitempty"` // "idle" | "focus" | "break" | "paused"
+	MouthLevel    float32      `json:"mouthLevel"`           // 0.0 ~ 1.0
+	Subtitle      string       `json:"subtitle"`             // current spoken line for pet bubble
+	SubtitleAt    time.Time    `json:"subtitleAt"`
+	ReminderText  string       `json:"reminderText"`
+	ReminderAt    time.Time    `json:"reminderAt"`
+	Connection    string       `json:"connection"`  // "connected" | "connecting" | "offline"
+	BackendName   string       `json:"backendName"` // active Provider name
+	ScenePlace    string       `json:"scenePlace"`  // "desk" | "lounge"
+	SceneTime     string       `json:"sceneTime"`   // "noon" | "night"
 }
 
 // IsBusyForProactive reports whether proactive desktop pet interruptions
 // (time-aware bubbles and proactive incoming calls) must be temporarily
 // suppressed and deferred. Covers Speaking, Recording, InCall, and E3 Focus.
 func (s StageSnapshot) IsBusyForProactive() bool {
-	return s.Speaking || s.Recording || s.InCall || s.Focus
+	return s.Speaking || s.Recording || s.InCall || s.Focus || s.StageBusy || s.PetBusy
 }
 
 type stageListenerEntry struct {
@@ -54,15 +61,22 @@ type StageStateHub struct {
 	cx  *core.Scope
 	sig *core.Signal[StageSnapshot]
 
-	mu         sync.RWMutex
-	snap       StageSnapshot
-	nextListID uint64
-	listeners  []stageListenerEntry
+	mainVisible, foreground, petVisible, idleEnabled bool
+	cueAt, quietSince, nextIdle                      time.Time
+	history                                          host.IdleHistory
+	emit                                             func(string, any)
+	now                                              func() time.Time
+	mu                                               sync.RWMutex
+	snap                                             StageSnapshot
+	nextListID                                       uint64
+	listeners                                        []stageListenerEntry
 }
 
 func newStageStateHub(cx *core.Scope) *StageStateHub {
 	initial := StageSnapshot{
 		Skin:       "default",
+		Owner:      "web",
+		OwnerEpoch: 1,
 		Expression: "normal",
 		Connection: "offline",
 		ScenePlace: "desk",
@@ -73,9 +87,14 @@ func newStageStateHub(cx *core.Scope) *StageStateHub {
 		sig = core.NewSignal(cx, initial)
 	}
 	return &StageStateHub{
-		cx:   cx,
-		sig:  sig,
-		snap: initial,
+		cx:          cx,
+		now:         time.Now,
+		mainVisible: true,
+		foreground:  true,
+		idleEnabled: true,
+		history:     host.IdleHistory{Seed: uint32(time.Now().UnixNano()), Recent: []string{}, Until: map[string]int64{}},
+		sig:         sig,
+		snap:        initial,
 	}
 }
 
@@ -94,7 +113,7 @@ func (h *StageStateHub) Snapshot() StageSnapshot {
 	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	return h.snap
+	return h.progressLocked()
 }
 
 // AddListener registers a callback invoked after every state update on the hub.
@@ -124,7 +143,7 @@ func (h *StageStateHub) publishAndNotify(next StageSnapshot, listeners []stageLi
 	if h.sig != nil && h.cx != nil && !h.cx.Disposed() {
 		h.cx.Post(func() {
 			if !h.cx.Disposed() {
-				h.sig.Set(next)
+				h.sig.Set(h.Snapshot())
 			}
 		})
 	}
@@ -148,6 +167,7 @@ func (h *StageStateHub) ApplyPatch(p host.StageStatePayload) {
 		return
 	}
 	h.mu.Lock()
+	prev := h.snap
 	if skin := strings.TrimSpace(p.Skin); skin == "default" || skin == "christmas" {
 		h.snap.Skin = skin
 	}
@@ -156,14 +176,6 @@ func (h *StageStateHub) ApplyPatch(p host.StageStatePayload) {
 	}
 	if p.Pose != "" {
 		h.snap.Pose = strings.TrimSpace(p.Pose)
-	}
-	if rawClip := strings.TrimSpace(p.Clip); rawClip != "" {
-		if rawClip == "-" || strings.EqualFold(rawClip, "none") {
-			h.snap.Clip = ""
-		} else {
-			h.snap.Clip = rawClip
-		}
-		h.snap.ClipSeq++
 	}
 	if p.Speaking != nil {
 		h.snap.Speaking = *p.Speaking
@@ -224,10 +236,14 @@ func (h *StageStateHub) ApplyPatch(p host.StageStatePayload) {
 	if tm := strings.ToLower(strings.TrimSpace(p.SceneTime)); tm == "noon" || tm == "night" {
 		h.snap.SceneTime = tm
 	}
+	h.applyCueLocked(p)
 	next := h.snap
 	listeners := h.snapshotListenersLocked()
 	h.mu.Unlock()
 	h.publishAndNotify(next, listeners)
+	if p.Pull || prev.ClipSeq != next.ClipSeq || prev.OwnerEpoch != next.OwnerEpoch || prev.Skin != next.Skin {
+		h.pushCue()
+	}
 }
 
 // SetSkin updates the active skin across windows.
@@ -241,10 +257,14 @@ func (h *StageStateHub) SetSkin(skin string) {
 	}
 	h.mu.Lock()
 	h.snap.Skin = skin
+	if h.snap.Clip != "" && h.snap.Cue.Skin != skin {
+		h.cueLocked("", "gesture", 0)
+	}
 	next := h.snap
 	listeners := h.snapshotListenersLocked()
 	h.mu.Unlock()
 	h.publishAndNotify(next, listeners)
+	h.pushCue()
 }
 
 // ClearClip clears the active pre-rendered clip on the hub and bumps ClipSeq.
@@ -253,12 +273,12 @@ func (h *StageStateHub) ClearClip() {
 		return
 	}
 	h.mu.Lock()
-	h.snap.Clip = ""
-	h.snap.ClipSeq++
+	h.cueLocked("", "gesture", 0)
 	next := h.snap
 	listeners := h.snapshotListenersLocked()
 	h.mu.Unlock()
 	h.publishAndNotify(next, listeners)
+	h.pushCue()
 }
 
 // SetBackendName updates the active provider label.

@@ -65,6 +65,23 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		focusBreathAmp: 0.6,
 		blinkJitterMs:  3200,
 		nowFn:          c.nowFn,
+		dragging:       func() bool { return c.draggingOnEngine },
+	})
+
+	// Keep visibleMirror in sync with overlay window visibility changes on engine goroutine.
+	overlayScope.Effect(func() {
+		c.mu.RLock()
+		w := c.win
+		c.mu.RUnlock()
+		if w != nil && !w.Closed() {
+			vis := w.Visible()
+			anim.setVisible(vis)
+			c.mu.Lock()
+			if c.win == w {
+				c.visibleMirror = vis
+			}
+			c.mu.Unlock()
+		}
 	})
 
 	// ~15fps animation loop: clip frames + breathing + blinking + bubble expiry + fallback lip-sync.
@@ -158,7 +175,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 				}
 			}
 		}
-		return c.sprites.ResolveFrame(skin, expr, anim.blinking.Get(), lvl)
+		return anim.staticFrame(skin, expr, lvl)
 	}, nil)
 
 	bubbleText := core.NewMemo(overlayScope, func() string {
@@ -417,6 +434,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 					StyleFunc: func() core.Style {
 						ct := activeContent()
 						side := spriteCanvasSide(boxW, boxH)
+						anim.pixels = float64(side) * float64(overlayScope.Env().PixelRatio())
 						left := float64(boxW)/2 - float64(side)*ct.CenterXRatio
 						top := float64(boxH) - float64(side)*ct.BottomYRatio
 						return core.Style{
@@ -694,6 +712,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 								core.Image{
 									TestID: "mobile-pet-phone-bg",
 									SourceFunc: func() core.ImageSource {
+										anim.staticRev.Get()
 										if c.sprites == nil {
 											return core.ImageSource{}
 										}

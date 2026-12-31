@@ -1,3 +1,5 @@
+import { IdlePolicy, frameDelay, type IdleScene } from '@/app/stage/idlePolicy';
+import type { ClipEntry } from '@/app/stage/types';
 import { defaultIsVisible } from '@/app/platform/visibility';
 import type { Emotion } from '@/app/services/websocket/types';
 import {
@@ -107,6 +109,12 @@ export interface StageIdleAmbientEngine {
 }
 
 export interface StageIdleAmbientOptions {
+  policy?: IdlePolicy;
+  onHistory?: () => void;
+  ownsStage?: () => boolean;
+  getSkin?: () => string;
+  getSceneFeatures?: () => IdleScene;
+  isLowEnd?: () => boolean;
   getEngine?: () => StageIdleAmbientEngine | null | undefined;
   getGazeController?: () => GazeController | null | undefined;
   isEnabled?: () => boolean;
@@ -142,7 +150,7 @@ export interface StageIdleAmbientOptions {
 
 export interface StageIdleAmbientController {
   readonly state: IdleAmbientState;
-  readonly lastClipId: IdleAmbientClipId | null;
+  readonly lastClipId: string | null;
   /** 同步全部外部抑制信号与状态机转移（供 Vue watch 与内部事件调用） */
   sync(): void;
   /** 记录显式用户交互；interrupt=true 时立即打断正在播的闲时片段并重计 45s 冷静期 */
@@ -396,7 +404,8 @@ export function createStageIdleAmbientController(
   const isOverlayOpen = opts.isOverlayOpen ?? (() => false);
   const getPlace = opts.getPlace ?? (() => stageBus.scene.place);
   const nowFn = opts.now ?? (() => Date.now());
-  const randomFn = opts.random ?? Math.random;
+  const policy = opts.policy ?? new IdlePolicy();
+  const randomFn = opts.random ?? policy.random;
 
   const minIdleMs = Math.max(0, opts.minIdleMs ?? IDLE_AMBIENT_MIN_IDLE_MS);
   const gazeMinMs = Math.max(500, opts.gazeMinIntervalMs ?? IDLE_GAZE_MIN_INTERVAL_MS);
@@ -416,12 +425,12 @@ export function createStageIdleAmbientController(
   let disposed = false;
   let attached = false;
   let lastActivityAt = nowFn();
-  let lastClipId: IdleAmbientClipId | null = null;
+  let lastClipId: string | null = null;
   let lastAmbientGazeDir: GazeDirection | null = null;
-  let lastYawnAt = -Infinity;
-  let lastStretchAt = -Infinity;
+  let silentSince = lastActivityAt;
+  let headTimer: ReturnType<typeof setTimeout> | undefined;
   let lastTypingGazeAt = -Infinity;
-  let playingOwnClipId: IdleAmbientClipId | null = null;
+  let playingOwnClipId: string | null = null;
   let playingOwnEngine: StageIdleAmbientEngine | null = null;
   let ownClipStarted = false;
   let activeGazeSource: ActiveGazeSource = 'none';
@@ -500,7 +509,7 @@ export function createStageIdleAmbientController(
   }
 
   function isVisible(): boolean {
-    return appActive && isVisibleOpt();
+    return appActive && isVisibleOpt() && (opts.ownsStage?.() ?? true);
   }
 
   function isHardSuspended(): boolean {
@@ -580,6 +589,9 @@ export function createStageIdleAmbientController(
     const ownEng = playingOwnEngine;
     clearOwnClipTracking();
     if (ownId) {
+      clearTimeout(headTimer);
+      policy.settle(ownId, nowFn(), false, 0);
+      opts.onHistory?.();
       ++playSeq;
     }
     if (state === 'PLAYING_CLIP') {
@@ -603,7 +615,7 @@ export function createStageIdleAmbientController(
     clearGazeTimers();
     clearClipTimer();
     if (resetActivity) {
-      lastActivityAt = nowFn();
+      lastActivityAt = silentSince = nowFn();
     }
     state = 'COOLING';
     const remaining = Math.max(0, minIdleMs - (nowFn() - lastActivityAt));
@@ -702,7 +714,7 @@ export function createStageIdleAmbientController(
       clipTimer = setTimeout(() => {
         clipTimer = null;
         runClipBeat();
-      }, randomBetween(clipMinMs, clipMaxMs));
+      }, randomBetween(clipMinMs, clipMaxMs) * (nowFn() - silentSince > IDLE_SILENCE_LONG_MS ? 1.5 : 1));
     }
   }
 
@@ -785,19 +797,6 @@ export function createStageIdleAmbientController(
     }, randomBetween(gazeHoldMinMs, gazeHoldMaxMs));
   }
 
-  function isControllerClipOnCooldown(id: IdleAmbientClipId, ts: number, slot: IdleTimeSlot, silenceMs: number): boolean {
-    if (id === 'yawn_tired') {
-      if (silenceMs < IDLE_SILENCE_WARM_MS) return true;
-      const cd = slot === 'dawn' ? IDLE_YAWN_COOLDOWN_DAWN_MS : IDLE_YAWN_COOLDOWN_LATE_MS;
-      return ts - lastYawnAt < cd;
-    }
-    if (id === 'stretch') {
-      const cd = slot === 'morning' ? IDLE_STRETCH_COOLDOWN_MORNING_MS : IDLE_STRETCH_COOLDOWN_DAY_MS;
-      return ts - lastStretchAt < cd;
-    }
-    return false;
-  }
-
   function runClipBeat(): void {
     if (disposed || (state !== 'READY' && state !== 'PLAYING_GAZE')) return;
     if (isHardSuspended() || isHardBusy() || isSoftBusyWithReset() || isSoftBlockedNoReset()) {
@@ -819,14 +818,16 @@ export function createStageIdleAmbientController(
       return;
     }
 
-    const compat = resolveAmbientCompatibility(eng.currentExpression, eng.currentPose);
+    // 坐姿仅放行明确支持当前坐姿的整理头发片段，具体匹配由策略执行。
+    const seated = eng.currentPose && BLACKLISTED_POSES.has(eng.currentPose);
+    const compat = resolveAmbientCompatibility(eng.currentExpression, seated ? null : eng.currentPose);
     if (compat === 'none') {
       reconcileEmotionRelaxTimer();
       armReadyTimers();
       return;
     }
 
-    const silenceMs = Math.max(0, ts - lastActivityAt);
+    const silenceMs = Math.max(0, ts - silentSince);
     const weights = computeIdleClipWeights({
       slot,
       place: getPlace(),
@@ -834,22 +835,26 @@ export function createStageIdleAmbientController(
       compat,
     });
 
-    const candidates: Array<{ item: IdleAmbientClipId; weight: number }> = [];
-    for (const id of IDLE_AMBIENT_CLIP_IDS) {
-      const w = weights[id];
-      if (w <= 0) continue;
-      if (id === lastClipId) continue;
-      if (!engineHasClip(eng, id)) continue;
-      if (eng.isClipOnCooldown?.(id, ts)) continue;
-      if (isControllerClipOnCooldown(id, ts, slot, silenceMs)) continue;
-      candidates.push({ item: id, weight: w });
-    }
-
-    const picked = pickWeighted(candidates, randomFn);
-    if (!picked) {
+    const clips = eng.getClips?.();
+    const skin = opts.getSkin?.() ?? (eng.currentExpression?.startsWith('xmas_') ? 'christmas' : 'default');
+    const choice = policy.pick({
+      now: ts, silenceMs, slot, place: getPlace(), legacy: weights, compat, skin, pose: eng.currentPose,
+      scene: opts.getSceneFeatures?.() ?? {}, lowEnd: opts.isLowEnd?.(), visible: isVisible(),
+      owner: opts.ownsStage?.() ?? true, busy: isHardBusy(),
+      available: id => {
+        if (!engineHasClip(eng,id) || eng.isClipOnCooldown?.(id,ts)) return;
+        const entry = clips?.[id] as ClipEntry | undefined;
+        return { ...entry, skin: entry?.skin ?? (skin === 'default' ? skin : undefined) };
+      },
+    }, randomFn);
+    if (!choice) {
       armReadyTimers();
       return;
     }
+    const picked = choice.item;
+    let cooldown = choice.cooldownMs;
+    if (picked === 'yawn_tired') cooldown = slot === 'dawn' ? IDLE_YAWN_COOLDOWN_DAWN_MS : IDLE_YAWN_COOLDOWN_LATE_MS;
+    if (picked === 'stretch') cooldown = slot === 'morning' ? IDLE_STRETCH_COOLDOWN_MORNING_MS : IDLE_STRETCH_COOLDOWN_DAY_MS;
 
     // 播放闲时片段前交出微视线
     clearAmbientGazeNow(false);
@@ -870,11 +875,13 @@ export function createStageIdleAmbientController(
       if (result.completed) {
         lastClipId = picked;
         const doneAt = nowFn();
-        if (picked === 'yawn_tired') lastYawnAt = doneAt;
-        if (picked === 'stretch') lastStretchAt = doneAt;
+        policy.settle(picked, doneAt, true, cooldown);
+        opts.onHistory?.();
         lastActivityAt = doneAt;
       } else if (result.resetCooldown) {
-        lastActivityAt = nowFn();
+        policy.settle(picked, nowFn(), false, 0);
+        lastActivityAt = nowFn() - Math.max(0, minIdleMs - 15000);
+        opts.onHistory?.();
       }
       if (!disposed) {
         sync();
@@ -890,38 +897,50 @@ export function createStageIdleAmbientController(
       });
     };
 
-    try {
-      void Promise.resolve(
-        eng.playClip(picked, {
-          interruptOnSpeech: true,
-          enterFadeMs: IDLE_CLIP_ENTER_FADE_MS,
-          exitFadeMs: IDLE_CLIP_EXIT_FADE_MS,
-          onComplete: onFinished,
-        }),
-      )
-        .then((started) => {
-          if (seq !== playSeq) return;
-          if (started === false) {
+    const play = () => {
+      if (disposed || seq !== playSeq) return;
+      if (isHardBusy() || isHardSuspended() || eng.isPlayingClip?.() || getEngine() !== eng) {
+        settleOwnClip({ completed: false, resetCooldown: true });
+        return;
+      }
+      try {
+        void Promise.resolve(
+          eng.playClip!(picked, {
+            managedCooldown: true,
+            interruptOnSpeech: true,
+            enterFadeMs: IDLE_CLIP_ENTER_FADE_MS,
+            exitFadeMs: IDLE_CLIP_EXIT_FADE_MS,
+            onComplete: onFinished,
+          }),
+        )
+          .then((started) => {
+            if (seq !== playSeq) return;
+            if (started === false) {
+              ++playSeq;
+              settleOwnClip({ completed: false, resetCooldown: false });
+              return;
+            }
+            ownClipStarted = true;
+            if (!isPlayingOwnClip() && !disposed) {
+              settleOwnClip({ completed: false, resetCooldown: true });
+            }
+          })
+          .catch(() => {
+            if (seq !== playSeq) return;
             ++playSeq;
             settleOwnClip({ completed: false, resetCooldown: false });
-            return;
-          }
-          ownClipStarted = true;
-          if (!isPlayingOwnClip() && !disposed) {
-            settleOwnClip({ completed: false, resetCooldown: true });
-          }
-        })
-        .catch(() => {
-          if (seq !== playSeq) return;
+          });
+      } catch {
+        if (seq === playSeq) {
           ++playSeq;
           settleOwnClip({ completed: false, resetCooldown: false });
-        });
-    } catch {
-      if (seq === playSeq) {
-        ++playSeq;
-        settleOwnClip({ completed: false, resetCooldown: false });
+        }
       }
-    }
+    };
+    if ((picked === 'idle_window' || picked === 'idle_light') && eng.hasGaze?.()) {
+      getGazeController()?.setAmbientGaze('right', { minPointerIdleMs: gazePointerIdleMs });
+      headTimer = setTimeout(() => { clearAmbientGazeNow(false); play(); }, frameDelay(randomFn));
+    } else play();
   }
 
   function sync(): void {
@@ -1009,7 +1028,7 @@ export function createStageIdleAmbientController(
 
   function recordInteraction(interactionOpts?: { interrupt?: boolean }): void {
     if (disposed) return;
-    lastActivityAt = nowFn();
+    lastActivityAt = silentSince = nowFn();
     clearAmbientGazeNow(false);
     if (interactionOpts?.interrupt) {
       stopOwnClipIfPlaying();
@@ -1085,7 +1104,7 @@ export function createStageIdleAmbientController(
     if (trigger === 'thinking') {
       if (isPlayingOwnClip()) {
         stopOwnClipIfPlaying();
-        lastActivityAt = nowFn();
+        lastActivityAt = silentSince = nowFn();
         sync();
       }
       if (eng.isPlayingClip?.() || isNonThinkingHardBusy()) {
@@ -1115,7 +1134,7 @@ export function createStageIdleAmbientController(
   function attach(): () => void {
     detachListeners?.();
     attached = true;
-    lastActivityAt = nowFn();
+    lastActivityAt = silentSince = nowFn();
 
     const onVisibility = () => {
       if (typeof document === 'undefined') return;
@@ -1123,7 +1142,7 @@ export function createStageIdleAmbientController(
         sync();
       } else if (document.visibilityState === 'visible') {
         // 回到前台后重置冷静期，把首帧让给 wake_up / turn_side
-        lastActivityAt = nowFn();
+        lastActivityAt = silentSince = nowFn();
         sync();
       }
     };
@@ -1135,7 +1154,7 @@ export function createStageIdleAmbientController(
         sync();
       } else if (active === true) {
         appActive = true;
-        lastActivityAt = nowFn();
+        lastActivityAt = silentSince = nowFn();
         sync();
       }
     };
@@ -1184,7 +1203,7 @@ export function createStageIdleAmbientController(
     get state(): IdleAmbientState {
       return state;
     },
-    get lastClipId(): IdleAmbientClipId | null {
+    get lastClipId(): string | null {
       return lastClipId;
     },
     sync,

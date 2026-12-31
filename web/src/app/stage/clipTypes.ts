@@ -29,6 +29,9 @@ export const EMOTION_CLIP_SETTLE_GUARD_MS = 10_000;
 export interface PlayClipOptions {
   /** 忽略 cooldownMs（调试或显式重放时使用） */
   ignoreCooldown?: boolean;
+  elapsedMs?: number;
+  /** 闲时调度器只在完成后记冷却。 */
+  managedCooldown?: boolean;
   /** 忽略系统 prefers-reduced-motion 跳过规则 */
   ignoreReducedMotion?: boolean;
   /** 覆盖 manifest 中 clip.loop */
@@ -62,6 +65,7 @@ export interface ActiveClipState {
   currentSeqPos: number;
   currentFrameIdx: number;
   elapsedMs: number;
+  originMs: number;
   enterElapsedMs: number;
   enterFadeMs: number;
   exitElapsedMs: number;
@@ -73,6 +77,8 @@ export interface ActiveClipState {
   hidesBaseLayers: boolean;
   loadedFrames: Map<number, { url: string; texture: Texture }>;
   inFlightFrames: Set<number>;
+  missed: number;
+  pressure: boolean;
   settled: boolean;
   forEmotion: string | null;
   onComplete?: (reason: ClipEndReason) => void;
@@ -81,3 +87,15 @@ export interface ActiveClipState {
 export const DEFAULT_CLIP_SUPPRESS: readonly ClipSuppressLayer[] = ['mouth', 'blink', 'breath'];
 export const DEFAULT_CLIP_EXIT_FADE_MS = 160;
 export const CLIP_PREFETCH_AHEAD = 2;
+
+/** 序列位置与文件编号分开，反向段和跨周期可能共用一张图。按加载优先级返回。 */
+export function clipWindow(sequence: number[], pos: number, loop: boolean, pressure = false) {
+  const keep = new Set<number>();
+  const n = sequence.length;
+  if (!n) return keep;
+  for (const offset of pressure ? [0, 1] : [0, 1, CLIP_PREFETCH_AHEAD, -1]) {
+    const i = pos + offset;
+    if (loop || (i >= 0 && i < n)) keep.add(sequence[(i + n) % n]);
+  }
+  return keep;
+}

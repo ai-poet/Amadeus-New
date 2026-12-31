@@ -12,6 +12,21 @@ import (
 )
 
 type petSpriteManifest struct {
+	petPublication
+	Skin      string                      `json:"skin"`
+	TestOnly  bool                        `json:"testOnly"`
+	Version   int                         `json:"version"`
+	Canvas    struct{ Width, Height int } `json:"canvas"`
+	PackWidth int                         `json:"packWidth"`
+	Gaze      struct {
+		Left, Right, Up, Down, Center string
+		PackWidth                     int
+	} `json:"gaze"`
+	Files map[string]struct {
+		Width, Height int
+		Bytes         int64
+		SHA256        string
+	} `json:"files"`
 	EmotionMap  map[string]json.RawMessage   `json:"emotionMap"`
 	Expressions map[string]petExpressionSpec `json:"expressions"`
 	Backgrounds map[string]map[string]string `json:"backgrounds"`
@@ -63,6 +78,8 @@ type petClipEndpoint struct {
 }
 
 type petClipSpec struct {
+	Skin       string `json:"skin"`
+	sequence   []int
 	Kind       string          `json:"kind"`
 	Frames     []string        `json:"frames"`
 	FPS        float64         `json:"fps"`
@@ -79,6 +96,8 @@ type petClipSpec struct {
 
 // petClipFrame holds one sampled full-frame WebP image for a pre-rendered clip.
 type petClipFrame struct {
+	Missing        bool
+	Pending        bool
 	Image          core.ImageSource
 	ClipID         string
 	FrameIndex     int
@@ -132,21 +151,27 @@ type petSpriteFrame struct {
 // petSpriteLibrary loads and caches WebP sprite layers directly from the
 // embedded web/dist filesystem (zero extra binary size).
 type petSpriteLibrary struct {
-	webFS fs.FS
+	variants *petVariants
+	selected map[string]*petGroup
+	webFS    fs.FS
 
-	mu           sync.RWMutex
-	packs        map[string]*petSkinPack
-	cache        map[string]core.ImageSource
-	clipCacheKey string
-	clipCache    map[string]core.ImageSource
+	mu                   sync.RWMutex
+	packs                map[string]*petSkinPack
+	cache                petLRU
+	staticJobs, clipJobs petDecodeQueue
+	target               int
+	revision             uint64
+	overBudget           bool
+	clipCacheKey         string
+	clipCache            petLRU
 }
 
 func newPetSpriteLibrary(webFS fs.FS) *petSpriteLibrary {
 	lib := &petSpriteLibrary{
 		webFS:     webFS,
 		packs:     make(map[string]*petSkinPack),
-		cache:     make(map[string]core.ImageSource),
-		clipCache: make(map[string]core.ImageSource),
+		cache:     petLRU{limit: 36 << 20},
+		clipCache: petLRU{limit: 15 << 20},
 	}
 	if webFS != nil {
 		lib.loadPack("default", "sprites")
@@ -173,6 +198,18 @@ func normalizePetClipSpec(raw petClipSpec) (petClipSpec, bool) {
 	if out.Kind == "" {
 		out.Kind = "frames"
 	}
+	n := len(out.Frames)
+	seq := make([]int, 0, n*2)
+	for i := 0; i < n; i++ {
+		seq = append(seq, i)
+	}
+	if out.Loop && out.PingPong && n > 2 {
+		for i := n - 2; i >= 1; i-- {
+			seq = append(seq, i)
+		}
+	}
+
+	out.sequence = seq
 	return out, true
 }
 
@@ -184,6 +221,16 @@ func (l *petSpriteLibrary) loadPack(skin, baseDir string) {
 	var m petSpriteManifest
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return
+	}
+	if m.PackWidth <= 0 {
+		m.PackWidth = 768
+	}
+	if m.Canvas.Width <= 0 {
+		m.Canvas.Width = 1024
+		m.Canvas.Height = 1024
+	}
+	if m.Gaze.PackWidth <= 0 {
+		m.Gaze.PackWidth = m.PackWidth
 	}
 	em := make(map[string]string, len(m.EmotionMap))
 	for k, v := range m.EmotionMap {
@@ -227,24 +274,7 @@ func (l *petSpriteLibrary) loadPack(skin, baseDir string) {
 }
 
 func (l *petSpriteLibrary) imageFor(relPath string) core.ImageSource {
-	if relPath == "" || l.webFS == nil {
-		return core.ImageSource{}
-	}
-	l.mu.RLock()
-	if src, ok := l.cache[relPath]; ok {
-		l.mu.RUnlock()
-		return src
-	}
-	l.mu.RUnlock()
-
-	data, err := fs.ReadFile(l.webFS, relPath)
-	if err != nil || len(data) == 0 {
-		return core.ImageSource{}
-	}
-	src := core.ImageSource{Data: data}
-	l.mu.Lock()
-	l.cache[relPath] = src
-	l.mu.Unlock()
+	src, _ := l.texture(l.webFS, &l.cache, &l.staticJobs, "base/v3/"+relPath, relPath)
 	return src
 }
 
@@ -337,9 +367,7 @@ func (l *petSpriteLibrary) ResolveFrame(skin, emotionOrExpr string, blinking boo
 
 	l.mu.RLock()
 	pack := l.packs[skin]
-	if pack == nil {
-		pack = l.packs["default"]
-	}
+	rig := l.selected["rig"]
 	l.mu.RUnlock()
 	if pack == nil {
 		return petSpriteFrame{}
@@ -394,12 +422,22 @@ func (l *petSpriteLibrary) ResolveFrame(skin, emotionOrExpr string, blinking boo
 		return petSpriteFrame{}
 	}
 
+	files := l.webFS
 	exprDir := path.Join(pack.baseDir, "sprites", exprKey)
+	tier := petTier{Skin: skin, Group: "rig", PackWidth: pack.manifest.PackWidth, AssetRevision: "v3"}
+	if rig != nil && rig.tier.Skin == skin {
+		if selected, ok := rig.manifest.Expressions[exprKey]; ok {
+			spec = selected
+			tier, files, exprDir = rig.tier, rig.media, path.Join("sprites", exprKey)
+		}
+	}
 	loadLayer := func(file string) core.ImageSource {
 		if strings.TrimSpace(file) == "" {
 			return core.ImageSource{}
 		}
-		return l.imageFor(path.Join(exprDir, file))
+		rel := path.Join(exprDir, file)
+		src, _ := l.texture(files, &l.cache, &l.staticJobs, tier.key(rel), rel)
+		return src
 	}
 
 	headFile := spec.Rig.HeadOpen
@@ -446,36 +484,8 @@ func (l *petSpriteLibrary) ClearClipCache() {
 	}
 	l.mu.Lock()
 	l.clipCacheKey = ""
-	clear(l.clipCache)
+	l.clipCache.reset()
 	l.mu.Unlock()
-}
-
-func (l *petSpriteLibrary) clipImageFor(cacheKey, relPath string) core.ImageSource {
-	if relPath == "" || l.webFS == nil {
-		return core.ImageSource{}
-	}
-	l.mu.RLock()
-	if l.clipCacheKey == cacheKey {
-		if src, ok := l.clipCache[relPath]; ok {
-			l.mu.RUnlock()
-			return src
-		}
-	}
-	l.mu.RUnlock()
-
-	data, err := fs.ReadFile(l.webFS, relPath)
-	if err != nil || len(data) == 0 {
-		return core.ImageSource{}
-	}
-	src := core.ImageSource{Data: data}
-	l.mu.Lock()
-	if l.clipCacheKey != cacheKey {
-		l.clipCacheKey = cacheKey
-		l.clipCache = make(map[string]core.ImageSource)
-	}
-	l.clipCache[relPath] = src
-	l.mu.Unlock()
-	return src
 }
 
 // ClipFrame resolves the WebP frame for (skin, clipID) at elapsed playback time t
@@ -496,27 +506,26 @@ func (l *petSpriteLibrary) ClipFrame(skin, clipID string, elapsed time.Duration)
 
 	l.mu.RLock()
 	pack := l.packs[skin]
+	group := l.selected["clips"]
 	l.mu.RUnlock()
 	if pack == nil {
 		return petClipFrame{Done: true}
 	}
 
 	spec, ok := pack.clips[clipID]
-	if !ok || len(spec.Frames) == 0 {
+	files, baseDir := l.webFS, pack.baseDir
+	tier := petTier{Skin: skin, Group: "clips", PackWidth: spec.PackWidth, AssetRevision: "v3"}
+	if group != nil && group.tier.Skin == skin {
+		if selected, found := group.manifest.Clips[clipID]; found {
+			spec, ok = selected, true
+			files, baseDir, tier = group.media, "", group.tier
+		}
+	}
+	if !ok || len(spec.Frames) == 0 || (spec.Skin != "" && spec.Skin != skin) {
 		return petClipFrame{Done: true}
 	}
 
-	n := len(spec.Frames)
-	seq := make([]int, 0, n*2)
-	for i := 0; i < n; i++ {
-		seq = append(seq, i)
-	}
-	if spec.Loop && spec.PingPong && n > 2 {
-		for i := n - 2; i >= 1; i-- {
-			seq = append(seq, i)
-		}
-	}
-
+	seq := spec.sequence
 	fps := spec.FPS
 	if fps <= 0 {
 		fps = 12
@@ -542,10 +551,26 @@ func (l *petSpriteLibrary) ClipFrame(skin, clipID string, elapsed time.Duration)
 		seqPos = step % len(seq)
 	}
 	frameIdx := seq[seqPos]
-	relPath := path.Join(pack.baseDir, strings.TrimLeft(spec.Frames[frameIdx], "/"))
-	img := l.clipImageFor(skin+":"+clipID, relPath)
-	if img.Empty() {
-		return petClipFrame{
+	relPath := path.Join(baseDir, strings.TrimLeft(spec.Frames[frameIdx], "/"))
+	key := tier.key(clipID + "/")
+	l.mu.Lock()
+	if l.clipCacheKey != key {
+		l.clipCache.reset()
+		l.clipCacheKey = key
+	}
+	l.mu.Unlock()
+	img, ready := l.texture(files, &l.clipCache, &l.clipJobs, key+relPath, relPath)
+	if l.target != 0 {
+		for i := 1; i <= 2; i++ {
+			if !spec.Loop && seqPos+i >= len(seq) {
+				break
+			}
+			next := path.Join(baseDir, spec.Frames[seq[(seqPos+i)%len(seq)]])
+			l.texture(files, &l.clipCache, &l.clipJobs, key+next, next)
+		}
+	}
+	if ready && img.Empty() {
+		return petClipFrame{Missing: true,
 			ClipID: clipID,
 			Total:  len(seq),
 			Done:   true,
@@ -570,7 +595,7 @@ func (l *petSpriteLibrary) ClipFrame(skin, clipID string, elapsed time.Duration)
 	}
 
 	return petClipFrame{
-		Image:          img,
+		Pending: !ready, Image: img,
 		ClipID:         clipID,
 		FrameIndex:     frameIdx,
 		Total:          len(seq),

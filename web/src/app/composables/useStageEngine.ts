@@ -104,6 +104,11 @@ export function useStageEngine(opts: UseStageEngineOptions) {
   const appliedPlace = ref<ScenePlace>(props.place);
   const appliedTime = ref<SceneTime>(props.time);
   /** prefers-reduced-motion 变更通知计数，驱动 bgLoopVisible 实时重算 */
+  const lowPower = ref(false);
+  function onStagePower(event: Event) {
+    lowPower.value = Boolean((event as CustomEvent).detail);
+    syncBgLoopPlayback();
+  }
   const reducedMotionTick = ref(0);
 
   const bgLoopEntry = computed<BgLoopEntry | null>(() => {
@@ -126,7 +131,7 @@ export function useStageEngine(opts: UseStageEngineOptions) {
       place: appliedPlace.value,
       time: appliedTime.value,
       skin: skin.effectiveSkin,
-      reducedMotion: prefersReducedMotion(),
+      reducedMotion: lowPower.value || prefersReducedMotion(),
       failed: bgLoopFailed.value,
     });
   });
@@ -213,7 +218,7 @@ export function useStageEngine(opts: UseStageEngineOptions) {
     return (
       Boolean(props.enableWindowTransitions) &&
       isDocumentVisible() &&
-      !prefersReducedMotion()
+      !lowPower.value && !prefersReducedMotion()
     );
   }
 
@@ -379,6 +384,7 @@ export function useStageEngine(opts: UseStageEngineOptions) {
   }
 
   onMounted(async () => {
+    globalThis.addEventListener?.('amadeus:stagepower', onStagePower);
     if (typeof globalThis.matchMedia === 'function') {
       reducedMotionMql = globalThis.matchMedia('(prefers-reduced-motion: reduce)');
       reducedMotionMql?.addEventListener?.('change', onReducedMotionChange);
@@ -389,6 +395,7 @@ export function useStageEngine(opts: UseStageEngineOptions) {
   });
 
   onBeforeUnmount(async () => {
+    globalThis.removeEventListener?.('amadeus:stagepower', onStagePower);
     unmounted = true;
     ++mountSeq;
     reducedMotionMql?.removeEventListener?.('change', onReducedMotionChange);

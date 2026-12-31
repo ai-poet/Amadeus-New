@@ -310,23 +310,30 @@ type AndroidHostBackend interface {
 
 // StageStatePayload carries throttled stage/pet/widget sync fields posted by the frontend.
 type StageStatePayload struct {
-	Skin          string   `json:"skin,omitempty"`
-	Expression    string   `json:"expression,omitempty"`
-	Pose          string   `json:"pose,omitempty"`
-	Clip          string   `json:"clip,omitempty"`
-	Speaking      *bool    `json:"speaking,omitempty"`
-	Recording     *bool    `json:"recording,omitempty"`
-	InCall        *bool    `json:"inCall,omitempty"`
-	Focus         *bool    `json:"focus,omitempty"`
-	FocusMinutes  *int     `json:"focusMinutes,omitempty"`
-	FocusSessions *int     `json:"focusSessions,omitempty"`
-	FocusPhase    string   `json:"focusPhase,omitempty"`
-	MouthLevel    *float32 `json:"mouthLevel,omitempty"`
-	Subtitle      *string  `json:"subtitle,omitempty"`
-	Connection    string   `json:"connection,omitempty"`
-	BackendName   string   `json:"backendName,omitempty"`
-	ScenePlace    string   `json:"scenePlace,omitempty"`
-	SceneTime     string   `json:"sceneTime,omitempty"`
+	Cue           *PlayCue     `json:"cue,omitempty"`
+	MainVisible   *bool        `json:"mainVisible,omitempty"`
+	IdleEnabled   *bool        `json:"idleEnabled,omitempty"`
+	StageBusy     *bool        `json:"stageBusy,omitempty"`
+	History       *IdleHistory `json:"history,omitempty"`
+	OwnerEpoch    uint64       `json:"ownerEpoch,omitempty"`
+	Pull          bool         `json:"pull,omitempty"`
+	Skin          string       `json:"skin,omitempty"`
+	Expression    string       `json:"expression,omitempty"`
+	Pose          string       `json:"pose,omitempty"`
+	Clip          string       `json:"clip,omitempty"`
+	Speaking      *bool        `json:"speaking,omitempty"`
+	Recording     *bool        `json:"recording,omitempty"`
+	InCall        *bool        `json:"inCall,omitempty"`
+	Focus         *bool        `json:"focus,omitempty"`
+	FocusMinutes  *int         `json:"focusMinutes,omitempty"`
+	FocusSessions *int         `json:"focusSessions,omitempty"`
+	FocusPhase    string       `json:"focusPhase,omitempty"`
+	MouthLevel    *float32     `json:"mouthLevel,omitempty"`
+	Subtitle      *string      `json:"subtitle,omitempty"`
+	Connection    string       `json:"connection,omitempty"`
+	BackendName   string       `json:"backendName,omitempty"`
+	ScenePlace    string       `json:"scenePlace,omitempty"`
+	SceneTime     string       `json:"sceneTime,omitempty"`
 }
 
 // StageSyncBackend is an optional Backend extension for syncing main-window

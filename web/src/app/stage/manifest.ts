@@ -1,3 +1,4 @@
+import { offlineOnly, tierKey } from './assetTier';
 import type { Emotion } from '@/app/services/websocket/types';
 import type {
   BgLoopEntry,
@@ -93,6 +94,8 @@ export function normalizeClipEntry(raw: unknown): ClipEntry | null {
     loop: Boolean(obj.loop),
   };
 
+  if (typeof obj.skin === 'string') entry.skin = obj.skin;
+  if (Array.isArray(obj.backgrounds)) entry.backgrounds = toExpressionList(obj.backgrounds);
   if (obj.pingpong) entry.pingpong = true;
 
   const packWidth = finiteNumber(obj.packWidth);
@@ -436,4 +439,25 @@ export async function loadSpriteManifest(
   const r = await fetch(url, { cache: 'no-cache' });
   if (!r.ok) throw new Error(`素材包未生成（${r.status}）。先跑 pnpm sprites`);
   return normalizeSpriteManifest(await r.json(), base);
+}
+
+/** 仅供已验签并原子激活的本地包注入。根路径含版本，Pixi URL 也随 revision 隔离。 */
+export function verifiedGroups(index: import('./assetTier').VariantIndex, root: string,
+  manifests: Map<string, SpriteManifest>, skin: string, budget: number): import('./assetTier').VerifiedPack {
+  const groups = new Map<string, SpriteManifest>();
+  for (const t of index.tiers) {
+    const m = manifests.get(t.manifest);
+    if (!m || offlineOnly(index) || offlineOnly(t) || !['default','christmas'].includes(skin) || t.skin !== skin || m.version !== 3 || m.canvas.width !== index.logicalWidth ||
+      m.canvas.height !== index.logicalWidth || m.packWidth !== t.packWidth) continue;
+    const baseUrl = root.replace(/\/$/, '') + '/' + tierKey(t, t.manifest).split('/').slice(0,-1).join('/');
+    const normalized = normalizeSpriteManifest(m, baseUrl);
+    if (t.group === 'rig') {
+      for (const entry of Object.values(normalized.expressions)) entry.poses ??= {};
+    }
+    if (t.group === 'clips' && Object.values(normalized.clips ?? {}).some(c =>
+      c.packWidth !== t.packWidth || (c.skin && c.skin !== skin))) continue;
+    if (t.group === 'gaze' && normalized.gaze?.packWidth !== t.packWidth) continue;
+    groups.set(t.manifest, normalized);
+  }
+  return { index, groups, skin, budget };
 }

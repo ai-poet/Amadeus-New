@@ -1,0 +1,39 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { syncStageState } from '@/app/platform/nsgo';
+import type { StageEngine } from './StageEngine';
+import { StageOwner, type PlayCue } from './stageOwner';
+
+vi.mock('@/app/platform/nsgo', () => ({ syncStageState: vi.fn() }));
+afterEach(() => vi.unstubAllGlobals());
+
+it('接管拉取当前进度，去重旧消息，镜像不回送 start，完成后通知停止', async () => {
+  vi.stubGlobal('document', { visibilityState: 'visible' });
+  const owner = new StageOwner(() => 'default', vi.fn());
+  const engine = {
+    setIdleOwner: vi.fn(), setLowPower: vi.fn(), hasClip: () => true,
+    playClip: vi.fn(async () => true), stopClip: vi.fn(),
+  };
+  owner.bind(engine as unknown as StageEngine);
+  const cue: PlayCue = { v: 1, ownerEpoch: 3, seq: 7, id: 'wave_hello', skin: 'default',
+    elapsedMs: 750, issuedAtMs: 1, seed: 42, reason: 'gesture', action: 'start' };
+  const s = { owner: 'web' as const, ownerEpoch: 3, clipSeq: 7, lowPower: false,
+    petBusy: false, history: { seed: 42, recent: [], until: {} }, cue };
+  owner.receive(s);
+  owner.receive(s);
+  expect(engine.playClip).toHaveBeenCalledTimes(1);
+  expect(engine.playClip).toHaveBeenCalledWith(cue.id, expect.objectContaining({ elapsedMs: 750 }));
+  expect(owner.policy.history.seed).toBe(42);
+  owner.publish(cue.id);
+  expect(syncStageState).toHaveBeenCalledTimes(1);
+  owner.publish(null);
+  expect(syncStageState).toHaveBeenLastCalledWith(expect.objectContaining({
+    cue: expect.objectContaining({ action: 'stop', ownerEpoch: 3, seq: 8 }),
+  }));
+  owner.receive({ ...s, owner: 'pet', ownerEpoch: 4 });
+  expect(owner.owns()).toBe(false);
+  owner.receive({ ...s, ownerEpoch: 5 });
+  expect(owner.owns()).toBe(true);
+  expect(engine.playClip).toHaveBeenCalledTimes(1);
+  owner.receive({ ...s, ownerEpoch: 5, petBusy: true });
+  expect(owner.owns()).toBe(false);
+});

@@ -42,6 +42,13 @@ export interface NsgoCaps {
 }
 
 export interface NsgoStageSyncPayload {
+  cue?: import('@/app/stage/stageOwner').PlayCue;
+  history?: import('@/app/stage/idlePolicy').IdleHistory;
+  ownerEpoch?: number;
+  mainVisible?: boolean;
+  idleEnabled?: boolean;
+  stageBusy?: boolean;
+  pull?: boolean;
   skin?: string;
   expression?: string;
   pose?: string;

@@ -11,7 +11,7 @@ import { createStageSyncBridge } from '@/app/platform/nsgoDesktopBridge';
 import { stageBus } from './bus';
 import { useAmChatStore } from '@/app/stores/chat';
 import { classifyGaze, classifyGazeX, createGazeController } from './gaze';
-import { normalizeSpriteManifest } from './manifest';
+import { normalizeSpriteManifest, verifiedGroups } from './manifest';
 import {
   EMOTION_CLIP_MIN_INTERVAL_MS,
   resetEntryMemory,
@@ -657,7 +657,8 @@ describe('StageEngine 帧片段播放器（playClip / stopClip / isPlayingClip�
 
     vi.advanceTimersByTime(EMOTION_CLIP_MIN_INTERVAL_MS + 500);
     chat.setEmotion('embarrassed');
-    await flushMicrotasks();
+    // 同一帧路径立即重播必须等上一轮异步 unload 完成。
+    await vi.advanceTimersByTimeAsync(0);
     expect(engine.currentClip).toBe('shy_react');
     engine.stopClip();
 
@@ -1336,4 +1337,131 @@ describe('build-sprites.mjs --check 校验脚本（真实临时假 WebP 夹具�
     expect(r6.errors.some((e) => e.includes('motionMap.wave.clip: 引用了不存在的片段'))).toBe(true);
     expect(r6.errors.some((e) => e.includes('超过上限 1.0MB'))).toBe(true);
   });
+});
+
+describe('循环缓存上界', () => {
+  const frames = Array.from({length: 120},(_,i) => 'long/f'+i+'.webp');
+  function create() {
+    const manifest = structuredClone(baseManifest);
+    manifest.clips = { long:makeFakeClip({frames,loop:true,pingpong:true,fps:8,
+      enterFadeMs:0,exitFadeMs:0,cooldownMs:0}) };
+    return new StageEngine({manifest,baseUrl:'/sprites'});
+  }
+
+  it('跨越反向和周期边界，回绕时按位置去重，重连按进度恢复', async () => {
+    const e = create();
+    await e.playClip('long',{elapsedMs:237*125});
+    expect(e['activeClip']?.currentFrameIdx).toBe(1);
+    for (let i=0;i<500;i++) {
+      await flushMicrotasks();
+      await flushMicrotasks();
+      const c = e['activeClip']!;
+      const keep = new Set([-1,0,1,2].map(d=>c.sequence[(c.currentSeqPos+d+238)%238]));
+      expect(c.loadedFrames.size).toBeLessThanOrEqual(4);
+      for (const idx of c.loadedFrames.keys()) expect(keep.has(idx)).toBe(true);
+      e['onTick'](125);
+    }
+    e.setLowPower(true);
+    expect(e.currentClip).toBeNull();
+    expect(e['body'].visible).toBe(true);
+    await e.destroy();
+  });
+
+  it('并发仅两个，预览重启淘汰排队请求并释放过期帧', async () => {
+    const e = create();
+    const paths = [1,2].map(i => '/sprites/'+frames[i]);
+    const gates = paths.map(p => pixiMock.deferLoad(p));
+    await e.playClip('long');
+    await Promise.all(gates.map(g => g.requested));
+    const pending = Array.from({length:20},(_,i)=>e.playClip('long',{elapsedMs:(10+i)*125}));
+    await flushMicrotasks();
+    expect(vi.mocked(Assets.load).mock.calls.filter(([p])=>String(p).includes('/long/'))).toHaveLength(3);
+    gates.forEach(g=>g.resolve());
+    expect((await Promise.all(pending)).filter(Boolean)).toHaveLength(1);
+    for (const p of paths) expect(Assets.unload).toHaveBeenCalledWith(p);
+    expect(e['activeClip']?.currentFrameIdx).toBe(29);
+    await e.destroy();
+  });
+
+  it('重播同一素材时等待旧纹理完成卸载', async () => {
+    const e = create();
+    await e.playClip('long');
+    await flushMicrotasks();
+    const first = '/sprites/' + frames[0];
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    vi.mocked(Assets.unload).mockImplementationOnce(() => gate);
+    e.stopClip();
+    expect(Assets.unload).toHaveBeenCalledWith(first);
+    vi.mocked(Assets.load).mockClear();
+    const playing = e.playClip('long');
+    await flushMicrotasks();
+    expect(Assets.load).not.toHaveBeenCalledWith(first);
+    finish();
+    expect(await playing).toBe(true);
+    expect(Assets.load).toHaveBeenCalledWith(first);
+    await e.destroy();
+  });
+
+  it('连续缺帧缩窗并退回静态', async () => {
+    const e = create();
+    frames.slice(1).forEach(f=>pixiMock.failPaths.add('/sprites/'+f));
+    await e.playClip('long');
+    for (let i=1;i<=6;i++) {
+      e['onTick'](125);
+      await flushMicrotasks();
+      if (i===3) expect(e['activeClip']?.pressure).toBe(true);
+    }
+    expect(e.currentClip).toBeNull();
+    expect(e['body'].visible).toBe(true);
+    await e.destroy();
+  });
+});
+
+it('高清整组就绪后才切换眼口和缩放，低功耗退档释放高清贴图', async () => {
+  vi.useFakeTimers();
+  const manifest = structuredClone(baseManifest);
+  const hd = {...manifest, packWidth: 2048, expressions: {normal: manifest.expressions.normal}};
+  const variants = verifiedGroups({version: 1, logicalWidth: 1024, tiers: [{
+    skin: 'default', group: 'rig', packWidth: 2048, bytes: 1, manifest: 'rig.json',
+    sha256: '0'.repeat(64), source: 'restored', assetRevision: 'r1',
+  }]}, '/hd', new Map([['rig.json', hd]]), 'default', 192 << 20);
+  const engine = new StageEngine({manifest, variants, baseUrl: '/sprites'});
+  await engine.setExpression('normal');
+  engine['cssWidth'] = 1500;
+  engine['checkTiers'](0);
+  const path = '/hd/default/rig/2048/r1/sprites/normal/body.webp';
+  const gate = pixiMock.deferLoad(path);
+  engine['checkTiers'](2000);
+  await gate.requested;
+  await engine['refreshMouth']();
+  expect(engine['unit']).toBe(1);
+  expect(engine['mouth'].texture).toEqual({path: '/sprites/sprites/normal/mouthClosed.webp'});
+  gate.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(engine['unit']).toBe(.5);
+  expect(engine['body'].texture).toEqual({path});
+  engine.setLowPower(true);
+  engine['checkTiers'](2300);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(engine['unit']).toBe(1);
+  expect(Assets.unload).toHaveBeenCalledWith(path);
+  await engine.destroy();
+});
+
+it('眼口图层缺失时保留当前静态贴图', async () => {
+  const engine = new StageEngine({manifest: baseManifest, baseUrl: '/sprites'});
+  await engine.setExpression('normal');
+  const head = engine['head'].texture;
+  const mouth = engine['mouth'].texture;
+  const prefix = '/sprites/sprites/normal/';
+  pixiMock.failPaths.add(prefix + 'headClosed.webp');
+  pixiMock.failPaths.add(prefix + 'mouthOpen.webp');
+  await engine['setEye']('closed');
+  engine['mouthState'] = 'open';
+  await engine['refreshMouth']();
+  expect(engine['head'].texture).toBe(head);
+  expect(engine['mouth'].texture).toBe(mouth);
+  expect(engine['body'].visible).toBe(true);
+  await engine.destroy();
 });

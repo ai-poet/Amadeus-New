@@ -331,10 +331,10 @@ describe('StageEngine 渲染清晰度与自然呼吸', () => {
 
   it('rig 呼吸不再叠加周期性 nod 点头，脸部只跟随呼吸与低频 sway', () => {
     const source = readFileSync(new URL('./StageEngine.ts', import.meta.url), 'utf8');
-    const tick = source.match(/private onTick\(deltaMs: number\): void \{[\s\S]*?\n  \}/)?.[0] ?? '';
+    const tick = source.match(/private onTick\(deltaMs: number[^)]*\): void \{[\s\S]*?\n  \}/)?.[0] ?? '';
     expect(tick).not.toMatch(/const nod\b/);
     expect(tick).not.toMatch(/nod \*/);
-    expect(tick).toContain('this.face.position.set(cw / 2 + sway * 4.5, ch * FACE_PIVOT_Y_RATIO - inhale * 4)');
+    expect(tick).toContain('this.face.position.set(cw / 2 + sway * 4.5 * motionUnit, ch * FACE_PIVOT_Y_RATIO - inhale * 4 * motionUnit)');
     expect(tick).toContain('this.face.rotation = sway * 0.0055;');
     // 呼吸缩放保留（自然轻微起伏）
     expect(tick).toContain('const inhale =');

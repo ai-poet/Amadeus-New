@@ -1,0 +1,289 @@
+package main
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/ai-poet/amadeus-system-new/core/host"
+	"github.com/ai-poet/amadeus-system-new/web"
+)
+
+func TestPetTextureBudgetAndDeadlines(t *testing.T) {
+	c := petLRU{limit: 20}
+	for _, k := range []string{"a", "b", "a", "c"} {
+		if !c.put(petTexture{key: k, encoded: 2, decoded: 8}) {
+			t.Fatal(k)
+		}
+	}
+	if _, ok := c.get("b"); ok || c.decoded != 16 || c.encoded != 4 {
+		t.Fatal("LRU or accounting")
+	}
+	if c.put(petTexture{key: "huge", decoded: 21}) {
+		t.Fatal("oversized layer")
+	}
+	c.reset()
+	if c.order.Len() != 0 || c.encoded+c.decoded != 0 {
+		t.Fatal("cache retained")
+	}
+	a := petAnimState{}
+	for _, ms := range []int{66, 132, 198, 264, 330, 396} {
+		if a.missedDeadline(time.Duration(ms)*time.Millisecond) != (ms >= 375) {
+			t.Fatal(ms)
+		}
+	}
+}
+
+func TestPetWorkerAndManifest(t *testing.T) {
+	files, err := web.Dist()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newPetSpriteLibrary(files)
+	m := l.packs["default"].manifest
+	if m.Version != 3 || m.PackWidth != 1024 || m.Canvas.Width != 1024 || m.Gaze.Left == "" {
+		t.Fatal("v3")
+	}
+	seq := l.packs["default"].clips["focus_write_loop"].sequence
+	if len(seq) != 46 || seq[24] != 22 || seq[45] != 1 {
+		t.Fatal(seq)
+	}
+	l.enableWorkers(true)
+	f := l.ClipFrame("default", "focus_write_loop", 46*125*time.Millisecond)
+	if !f.Pending || f.FrameIndex != 0 {
+		t.Fatal("display thread must not decode")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for f.Pending && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+		f = l.ClipFrame("default", "focus_write_loop", 0)
+	}
+	if f.Image.Pixels == nil || !f.Image.Frozen || f.Image.Pixels.Bounds().Dx() != 512 {
+		t.Fatal("worker failed")
+	}
+	l.clearTextures()
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.clipCache.decoded != 0 || l.clipCache.encoded != 0 || len(l.clipCache.items) != 0 {
+		t.Fatal("late frame retained")
+	}
+}
+
+func TestStageOwnerAndCueProgress(t *testing.T) {
+	h := newStageStateHub(nil)
+	now := time.Unix(3000, 0)
+	h.now = func() time.Time { return now }
+	yes, no := true, false
+	h.presence(nil, &yes, nil, nil)
+	var reply host.PlayCue
+	h.emit = func(event string, data any) {
+		if event != "stage.playCue" {
+			t.Fatal(event)
+		}
+		reply = data.(map[string]any)["cue"].(host.PlayCue)
+	}
+	c := host.PlayCue{V: 1, ID: "idle_glance", Reason: "idle", Skin: "default", Action: "start", Seq: 1, OwnerEpoch: 1, ElapsedMs: 250, IssuedAtMs: 99999999, Seed: 15}
+	h.ApplyPatch(host.StageStatePayload{Cue: &c, Clip: "idle_glance"})
+	now = now.Add(375 * time.Millisecond)
+	h.ApplyPatch(host.StageStatePayload{Cue: &c, Clip: "idle_glance", Pull: true})
+	if reply.ElapsedMs != 625 || reply.Seq != 1 || h.Snapshot().Owner != "web" {
+		t.Fatal(reply)
+	}
+	h.ApplyPatch(host.StageStatePayload{OwnerEpoch: 1, History: &host.IdleHistory{Seed: 21, Recent: []string{"idle_hum"}, Until: map[string]int64{"idle_hum": now.Add(time.Minute).UnixMilli()}}, MainVisible: &no})
+	if h.Snapshot().Owner != "pet" || h.Snapshot().OwnerEpoch != 2 || h.history.Seed != 21 || h.history.Until["idle_glance"] != now.Add(15*time.Second).UnixMilli() {
+		t.Fatal(h.Snapshot(), h.history)
+	}
+	c.Seq++
+	h.ApplyPatch(host.StageStatePayload{Cue: &c, Clip: c.ID})
+	if h.Snapshot().Clip != "" {
+		t.Fatal("stale owner")
+	}
+	h.ApplyPatch(host.StageStatePayload{MainVisible: &yes})
+	if h.Snapshot().Owner != "web" || h.Snapshot().OwnerEpoch != 3 {
+		t.Fatal(h.Snapshot())
+	}
+	h.ApplyPatch(host.StageStatePayload{Speaking: &yes, Clip: "idle_hair"})
+	if h.Snapshot().Clip != "" {
+		t.Fatal("speech wins")
+	}
+}
+
+func TestNativeIdleDay(t *testing.T) {
+	files, err := web.Dist()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib := newPetSpriteLibrary(files)
+	h := newStageStateHub(nil)
+	now := time.Unix(10, 0)
+	h.now = func() time.Time { return now }
+	h.history.Seed = 12345
+	yes, no := true, false
+	h.presence(&no, &yes, nil, nil)
+	count := 0
+	for i := 0; i < 86400; i++ {
+		now = now.Add(time.Second)
+		h.petIdle(lib, "default", false)
+		s := h.Snapshot()
+		if s.Clip == "" {
+			continue
+		}
+		for _, prev := range h.history.Recent[max(0, len(h.history.Recent)-2):] {
+			if prev == s.Clip {
+				t.Fatal(prev)
+			}
+		}
+		if h.history.Until[s.Clip] > now.UnixMilli() {
+			t.Fatal("cooldown")
+		}
+		h.finishPetClip(s.OwnerEpoch, s.ClipSeq, true, 2*time.Minute)
+		count++
+	}
+	if count == 0 {
+		t.Fatal("no idle beats")
+	}
+	h.presence(&yes, nil, nil, nil)
+	for i := 0; i < 100; i++ {
+		now = now.Add(time.Hour)
+		h.petIdle(lib, "default", false)
+	}
+	if h.Snapshot().Clip != "" {
+		t.Fatal("native lost ownership")
+	}
+}
+
+type fakePackStore struct {
+	space   int64
+	files   fs.FS
+	commits int
+}
+
+func (s *fakePackStore) FreeBytes() int64 { return s.space }
+func (s *fakePackStore) Stage(petVariantIndex) (fs.FS, func(), error) {
+	if s.files == nil {
+		return nil, nil, errors.New("offline")
+	}
+	return s.files, func() {}, nil
+}
+func (s *fakePackStore) Commit(petVariantIndex) error { s.commits++; return nil }
+
+func TestVerifiedPackAndSelection(t *testing.T) {
+	files, err := web.Dist()
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := fs.ReadFile(files, "sprites/gaze/left.webp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := map[string]any{"width": 1024, "height": 1024, "bytes": len(img), "sha256": digest(img)}
+	m, _ := json.Marshal(map[string]any{"version": 3, "packWidth": 1024, "canvas": map[string]int{"width": 1024, "height": 1024}, "files": map[string]any{"a.webp": meta}, "backgrounds": map[string]any{"desk": map[string]string{"noon": "a.webp"}}})
+	tier := petTier{Group: "background", Skin: "default", Manifest: "m.json", PackWidth: 1024, Bytes: int64(len(img)), SHA256: digest(m), AssetRevision: "r1", Source: "restored"}
+	idx := petVariantIndex{Version: 1, LogicalWidth: 1024, Tiers: []petTier{tier}}
+	raw, _ := json.Marshal(idx)
+	if _, err := parsePetVariants([]byte(strings.Replace(string(raw), "m.json", "../m.json", 1))); err == nil {
+		t.Fatal("traversal")
+	}
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	sig := ed25519.Sign(priv, raw)
+	s := &fakePackStore{}
+	if installPetPack(s, pub, raw, sig, 1024) == nil {
+		t.Fatal("storage")
+	}
+	s.space = 10 << 20
+	if installPetPack(s, pub, raw, sig, 1024) == nil {
+		t.Fatal("offline")
+	}
+	s.files = fstest.MapFS{"m.json": {Data: m}, "a.webp": {Data: []byte("bad")}}
+	if installPetPack(s, pub, raw, sig, 1024) == nil || s.commits != 0 {
+		t.Fatal("bad digest")
+	}
+	s.files = fstest.MapFS{"m.json": {Data: m}, "a.webp": {Data: img}}
+	if installPetPack(s, pub, raw, nil, 1024) == nil || installPetPack(s, pub, raw, sig, 2048) == nil {
+		t.Fatal("signature or version")
+	}
+	if err := installPetPack(s, pub, raw, sig, 1024); err != nil || s.commits != 1 {
+		t.Fatal(err)
+	}
+	lib := newPetSpriteLibrary(files)
+	if err := lib.mountVerified(s.files, idx); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"autoLoad", "productionReady"} {
+		offline := []byte(`{"` + key + `":false,` + string(raw[1:]))
+		if installPetPack(s, pub, offline, ed25519.Sign(priv, offline), 1024) == nil || s.commits != 1 {
+			t.Fatal("offline inventory reached active pointer")
+		}
+	}
+	tier.Group = "rig"
+	tier.PackWidth = 2048
+	idx.Tiers[0] = tier
+	var sel petTierSelector
+	now := time.Now()
+	choose := func(seconds int, playing bool, budget int) petTier {
+		return sel.choose(idx, "default", "rig", 1024, 1600, budget, now.Add(time.Duration(seconds)*time.Second), playing, false)
+	}
+	if choose(0, false, 96<<20).PackWidth != 0 || choose(2, false, 96<<20) != tier || choose(3, true, 32<<20).PackWidth != 0 {
+		t.Fatal("hysteresis")
+	}
+}
+
+func TestPetDecodeQueueRestart(t *testing.T) {
+	var q petDecodeQueue
+	release, started := make(chan struct{}), make(chan struct{})
+	done := make(chan string, 4)
+	q.submit(1, "face", func() { close(started); <-release })
+	<-started
+	q.submit(1, "mouth", func() { done <- "obsolete" })
+	q.submit(2, "face", func() { done <- "fresh" })
+	q.submit(1, "body", func() { done <- "late" })
+	q.submit(2, "body", func() { done <- "last" })
+	close(release)
+	for _, want := range []string{"fresh", "last"} {
+		select {
+		case got := <-done:
+			if got != want {
+				t.Fatalf("got %s, want %s", got, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("cache restart blocked")
+		}
+	}
+}
+
+func TestPetDeliveryIsolation(t *testing.T) {
+	root := os.Getenv("AMADEUS_ART_DELIVERY")
+	if root == "" {
+		t.Skip("offline artwork not supplied")
+	}
+	for dir, count := range map[string]int{"test-only": 3, "static": 9} {
+		files := os.DirFS(filepath.Join(root, dir))
+		raw, err := fs.ReadFile(files, "variants.v1.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		idx, err := parsePetVariants(raw)
+		if err != nil || len(idx.Tiers) != count {
+			t.Fatalf("bad %s index: %v", dir, err)
+		}
+		for _, tier := range idx.Tiers {
+			data, err := fs.ReadFile(files, tier.Manifest)
+			if err != nil || digest(data) != tier.SHA256 {
+				t.Fatal(tier.Manifest)
+			}
+		}
+		// Neither a restored inventory nor an isolated draft is a production v3 group.
+		lib := &petSpriteLibrary{}
+		if lib.mountVerified(files, idx) == nil || lib.variants != nil {
+			t.Fatal("unexpected mount", dir)
+		}
+	}
+}
