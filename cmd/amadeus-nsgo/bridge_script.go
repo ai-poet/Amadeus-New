@@ -44,11 +44,11 @@ func NativeBridgeScript(opts BridgeScriptOptions) string {
 	}
 	appVer := opts.AppVersion
 	if appVer == "" {
-		appVer = "2.0.0"
+		appVer = appVersion
 	}
-	appBuild := opts.AppBuild
-	if appBuild == "" {
-		appBuild = "200"
+	buildStr := opts.AppBuild
+	if buildStr == "" {
+		buildStr = appBuild
 	}
 	isMobile := platform == "ios" || platform == "android"
 	isDesktop := platform == "macos" || platform == "windows" || platform == "linux"
@@ -71,7 +71,7 @@ func NativeBridgeScript(opts BridgeScriptOptions) string {
 			"platform":           platform,
 			"os":                 osStr,
 			"version":            appVer,
-			"build":              appBuild,
+			"build":              buildStr,
 			"deviceId":           opts.DeviceID,
 			"backendMode":        opts.BackendMode,
 			"profileId":          opts.ProfileID,

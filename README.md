@@ -123,6 +123,7 @@ go vet ./...
    git tag v2.1.0
    git push origin v2.1.0
    ```
+   > **预发布发版方式**：若版本为 SemVer 预发布（如 `2.0.0-alpha-1`），推送对应 tag `v2.0.0-alpha-1`（或手动触发 `workflow_dispatch` 并选择 `channel=beta`）后，流水线会自动使用 `release_channel=beta`，产出带 `prerelease` 标记的 Draft GitHub Release（`make_latest=false`），**不会覆盖**正式版 `latest` 标签或 S3 镜像的 `latest/` 目录。
 3. 等待 `Release` workflow 完成后，在 GitHub Releases 页面检查 Draft 产物与说明并点击 **Publish release**。
 
 ### 需配置的 GitHub Secrets

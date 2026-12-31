@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Optional release version (X.Y.Z); defaults to cmd/amadeus-nsgo/nsgo.yaml version
+        description: Optional release version (X.Y.Z or X.Y.Z-alpha-1); defaults to cmd/amadeus-nsgo/nsgo.yaml version
         required: false
         type: string
       channel:
@@ -48,6 +48,7 @@ jobs:
       build_number: ${{ steps.resolve.outputs.build_number }}
       update_channel: ${{ steps.resolve.outputs.update_channel }}
       release_channel: ${{ steps.resolve.outputs.release_channel }}
+      is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
       allow_unsigned: ${{ steps.resolve.outputs.allow_unsigned }}
       is_draft: ${{ steps.resolve.outputs.is_draft }}
       published: ${{ steps.published.outputs.published }}
@@ -146,6 +147,11 @@ jobs:
             exit 1
           fi
 
+          is_prerelease="false"
+          if [ -n "$v_pre" ] || [ -n "$release_channel" ]; then
+            is_prerelease="true"
+          fi
+
           # Official v* tags NEVER allow unsigned builds and always create a draft release first.
           allow_unsigned="false"
           is_draft="true"
@@ -163,9 +169,10 @@ jobs:
           echo "build_number=${yaml_build}" >> "$GITHUB_OUTPUT"
           echo "update_channel=${update_channel}" >> "$GITHUB_OUTPUT"
           echo "release_channel=${release_channel}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${is_prerelease}" >> "$GITHUB_OUTPUT"
           echo "allow_unsigned=${allow_unsigned}" >> "$GITHUB_OUTPUT"
           echo "is_draft=${is_draft}" >> "$GITHUB_OUTPUT"
-          echo "Resolved release version=${yaml_version} tag=v${yaml_version} build=${yaml_build} update_channel=${update_channel} release_channel=${release_channel:-stable} allow_unsigned=${allow_unsigned} draft=${is_draft}"
+          echo "Resolved release version=${yaml_version} tag=v${yaml_version} build=${yaml_build} update_channel=${update_channel} release_channel=${release_channel:-stable} prerelease=${is_prerelease} allow_unsigned=${allow_unsigned} draft=${is_draft}"
 
       - name: Guard against overwriting an already published release
         id: published
@@ -1147,7 +1154,8 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           draft: ${{ needs.version.outputs.is_draft == 'true' }}
-          prerelease: ${{ needs.version.outputs.release_channel != '' }}
+          prerelease: ${{ needs.version.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ needs.version.outputs.is_prerelease == 'true' && 'false' || 'legacy' }}
           tag_name: ${{ needs.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: "Amadeus ${{ needs.version.outputs.tag }}"
@@ -1165,6 +1173,7 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
           TAG: ${{ needs.version.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.version.outputs.is_prerelease }}
         run: |
           set -euo pipefail
           if [ -z "$S3_BUCKET" ] || [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
@@ -1180,4 +1189,8 @@ jobs:
           fi
           export AWS_DEFAULT_REGION="${S3_REGION:-us-east-1}"
           aws s3 sync cmd/amadeus-nsgo/dist/releases/ "s3://${S3_BUCKET}/${prefix}/${TAG}/" "${endpoint_args[@]}" --no-progress
-          aws s3 sync cmd/amadeus-nsgo/dist/releases/ "s3://${S3_BUCKET}/${prefix}/latest/" "${endpoint_args[@]}" --no-progress
+          if [ "$IS_PRERELEASE" != "true" ]; then
+            aws s3 sync cmd/amadeus-nsgo/dist/releases/ "s3://${S3_BUCKET}/${prefix}/latest/" "${endpoint_args[@]}" --no-progress
+          else
+            echo "Prerelease ${TAG}: skipping S3/OSS ${prefix}/latest/ overwrite."
+          fi

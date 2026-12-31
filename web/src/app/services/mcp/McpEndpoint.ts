@@ -85,7 +85,7 @@ export class McpEndpoint {
         this.reply(req.id, {
           protocolVersion: (params.protocolVersion as string) ?? '2025-06-18',
           capabilities: { tools: { listChanged: true } },
-          serverInfo: { name: 'amadeus-app', version: '2.0.0' },
+          serverInfo: { name: 'amadeus-app', version: '2.0.0-alpha-1' },
         });
         break;
       }

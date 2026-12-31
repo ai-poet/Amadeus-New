@@ -183,6 +183,8 @@ func (p *wsMCPPeer) request(ctx context.Context, method string, params any) (jso
 	}
 }
 
+const appServerMCPVersion = "2.0.0-alpha-1"
+
 func (p *wsMCPPeer) Initialize(ctx context.Context) error {
 	if !p.isEnabled() {
 		return errors.New("webview mcp peer disabled")
@@ -192,7 +194,7 @@ func (p *wsMCPPeer) Initialize(ctx context.Context) error {
 	_, err := p.request(initCtx, mcp.MethodInitialize, map[string]any{
 		"protocolVersion": mcp.DefaultProtocolVersion,
 		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "amadeus-appserver", "version": "2.0.0"},
+		"clientInfo":      map[string]any{"name": "amadeus-appserver", "version": appServerMCPVersion},
 	})
 	if err != nil {
 		return err
@@ -301,7 +303,7 @@ func newCompositeMCPClient(builtin *mcp.Client, peer *wsMCPPeer) (*mcp.Client, f
 	client := mcp.NewClientWithOptions(mcp.ClientOptions{
 		Transport: tr,
 		Name:      "amadeus-local-bridge",
-		Version:   "2.0.0",
+		Version:   appServerMCPVersion,
 		Debounce:  80 * time.Millisecond,
 	})
 	return client, func() {
@@ -392,7 +394,7 @@ func (t *compositeMCPTransport) handleRequest(ctx context.Context, raw []byte) {
 		resp, err := marshalMCPResult(req.ID, map[string]any{
 			"protocolVersion": mcp.DefaultProtocolVersion,
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": true}},
-			"serverInfo":      map[string]any{"name": "amadeus-local-bridge", "version": "2.0.0"},
+			"serverInfo":      map[string]any{"name": "amadeus-local-bridge", "version": appServerMCPVersion},
 		})
 		if err == nil {
 			t.reply(resp)
