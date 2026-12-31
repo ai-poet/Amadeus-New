@@ -87,7 +87,7 @@ export function createMemoryTools(client?: MemoryClient): ToolDefinition[] {
   function tool(name: string, description: string, inputSchema: ToolDefinition['inputSchema'],
     handler: ToolDefinition['handler'], hidden = false): ToolDefinition {
     return {
-      name, description, inputSchema, permission: PERMISSION.memory,
+      name, description, inputSchema, permission: PERMISSION.memory, selfConfirm: true,
       get hidden() { return hidden || !mayShare(name === 'self.memory.search_sessions' ? 'history' : 'archive'); },
       handler: async args => {
         if (!args || typeof args !== 'object' || Array.isArray(args)) return reply(failure('INVALID_ARGUMENT'));

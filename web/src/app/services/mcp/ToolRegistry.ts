@@ -43,6 +43,8 @@ export interface ToolDefinition {
   permission?: string;
   /** 每次调用需用户确认。拨号、短信、读剪贴板这类必须开 */
   confirm?: boolean;
+  /** 工具自身执行结构化确认与修订校验（记忆 v2），注册表不再二次确认 */
+  selfConfirm?: boolean;
   handler: (args: Record<string, unknown>, requestId?: string) => Promise<string> | string;
 }
 
@@ -166,13 +168,14 @@ export class ToolRegistry {
       }
       return this.fail(`用户未授权「${tool.permission}」，无法执行 ${name}`);
     }
-    if (name === 'memory_delete') return this.fail('请在本机记忆页手动清空');
     if (!this.discover(tool)) return this.fail('当前设备不支持或已暂停此操作');
     try {
       // Freeze the displayed arguments across the asynchronous confirmation.
       const input = JSON.parse(JSON.stringify(args)) as Record<string, unknown>;
       const requestId = await this.prepare?.(tool, input, this.confirmResolver);
-      if (!this.prepare && (tool.confirm || /delete|clear_all|remove|replace|cancel_task|update_alarm|email.send/.test(name))
+      // Tools that own structured confirmation/revision checks (memory v2) must not be
+      // double-confirmed here, or their JSON error contract is bypassed.
+      if (!this.prepare && !tool.selfConfirm && (tool.confirm || /delete|clear_all|remove|replace|cancel_task|update_alarm|email.send/.test(name))
         && !(await this.confirmResolver(tool, input))) return this.fail(`用户拒绝了本次 ${name} 调用`);
       if (!this.discover(tool) || (tool.permission && !this.permissionResolver(tool.permission))) {
         return this.fail('操作已撤销');
