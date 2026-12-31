@@ -989,11 +989,12 @@
     "clips/wake_up/f25.webp",
     "clips/wake_up/f26.webp",
     "clips/wake_up/f27.webp",
-    "clips/wake_up/f28.webp"
+    "clips/wake_up/f28.webp",
+    "clips/wake_up/f29.webp"
    ],
-   "fps": 9.6,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "from": {
     "expression": "eyes_closed"
    },
@@ -1011,12 +1012,12 @@
    "qa": {
     "iouStart": 0.9945,
     "iouEnd": 0.9967,
-    "faceSsimStart": 0.9426,
-    "faceSsimEnd": 0.9452,
-    "driftPct": 2.79,
-    "alphaAreaJitterPct": 0.93,
-    "bytesTotal": 754690,
-    "nFrames": 29
+    "faceSsimStart": 0.9413,
+    "faceSsimEnd": 0.9459,
+    "driftPct": 2.56,
+    "alphaAreaJitterPct": 0.84,
+    "bytesTotal": 466356,
+    "nFrames": 30
    }
   },
   "pet_react": {
@@ -1049,11 +1050,13 @@
     "clips/pet_react/f24.webp",
     "clips/pet_react/f25.webp",
     "clips/pet_react/f26.webp",
-    "clips/pet_react/f27.webp"
+    "clips/pet_react/f27.webp",
+    "clips/pet_react/f28.webp",
+    "clips/pet_react/f29.webp"
    ],
-   "fps": 9.26,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "from": {
     "expression": "normal"
    },
@@ -1070,13 +1073,13 @@
    "cooldownMs": 20000,
    "qa": {
     "iouStart": 0.9967,
-    "iouEnd": 0.9924,
-    "faceSsimStart": 0.9431,
-    "faceSsimEnd": 0.9313,
-    "driftPct": 2.55,
+    "iouEnd": 0.9926,
+    "faceSsimStart": 0.9429,
+    "faceSsimEnd": 0.938,
+    "driftPct": 2.54,
     "alphaAreaJitterPct": 1.66,
-    "bytesTotal": 767820,
-    "nFrames": 28
+    "bytesTotal": 526250,
+    "nFrames": 30
    }
   },
   "poke_react": {
@@ -1113,9 +1116,9 @@
     "clips/poke_react/f28.webp",
     "clips/poke_react/f29.webp"
    ],
-   "fps": 9.94,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "from": {
     "expression": "normal"
    },
@@ -1134,7 +1137,7 @@
     "iouStart": 0.9967,
     "iouEnd": 0.9953,
     "faceSsimEnd": 0.9359,
-    "bytesTotal": 761536,
+    "bytesTotal": 472448,
     "nFrames": 30,
     "faceSsimStart": 0.9439,
     "driftPct": 2.38,
@@ -1171,11 +1174,13 @@
     "clips/shy_react/f24.webp",
     "clips/shy_react/f25.webp",
     "clips/shy_react/f26.webp",
-    "clips/shy_react/f27.webp"
+    "clips/shy_react/f27.webp",
+    "clips/shy_react/f28.webp",
+    "clips/shy_react/f29.webp"
    ],
-   "fps": 9.26,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "from": {
     "expression": "normal"
    },
@@ -1195,8 +1200,8 @@
     "iouStart": 0.9967,
     "iouEnd": 0.9967,
     "faceSsimEnd": 0.9333,
-    "bytesTotal": 758096,
-    "nFrames": 28,
+    "bytesTotal": 491712,
+    "nFrames": 30,
     "faceSsimStart": 0.9436,
     "driftPct": 2.09,
     "alphaAreaJitterPct": 1.89
@@ -1232,11 +1237,13 @@
     "clips/happy_react/f24.webp",
     "clips/happy_react/f25.webp",
     "clips/happy_react/f26.webp",
-    "clips/happy_react/f27.webp"
+    "clips/happy_react/f27.webp",
+    "clips/happy_react/f28.webp",
+    "clips/happy_react/f29.webp"
    ],
-   "fps": 9.26,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "from": {
     "expression": "normal"
    },
@@ -1256,8 +1263,8 @@
     "iouStart": 0.9967,
     "iouEnd": 0.9927,
     "faceSsimEnd": 0.9389,
-    "bytesTotal": 765860,
-    "nFrames": 28,
+    "bytesTotal": 508708,
+    "nFrames": 30,
     "faceSsimStart": 0.9444,
     "driftPct": 2.51,
     "alphaAreaJitterPct": 2.61
@@ -1285,11 +1292,21 @@
     "clips/wave_hello/f16.webp",
     "clips/wave_hello/f17.webp",
     "clips/wave_hello/f18.webp",
-    "clips/wave_hello/f19.webp"
+    "clips/wave_hello/f19.webp",
+    "clips/wave_hello/f20.webp",
+    "clips/wave_hello/f21.webp",
+    "clips/wave_hello/f22.webp",
+    "clips/wave_hello/f23.webp",
+    "clips/wave_hello/f24.webp",
+    "clips/wave_hello/f25.webp",
+    "clips/wave_hello/f26.webp",
+    "clips/wave_hello/f27.webp",
+    "clips/wave_hello/f28.webp",
+    "clips/wave_hello/f29.webp"
    ],
-   "fps": 6.51,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "from": {
     "expression": "normal"
    },
@@ -1309,8 +1326,8 @@
     "iouStart": 0.9967,
     "iouEnd": 0.9926,
     "faceSsimEnd": 0.9314,
-    "bytesTotal": 768562,
-    "nFrames": 20,
+    "bytesTotal": 772994,
+    "nFrames": 30,
     "faceSsimStart": 0.9431,
     "driftPct": 11.46,
     "alphaAreaJitterPct": 14.16
@@ -1347,11 +1364,12 @@
     "clips/yawn_tired/f25.webp",
     "clips/yawn_tired/f26.webp",
     "clips/yawn_tired/f27.webp",
-    "clips/yawn_tired/f28.webp"
+    "clips/yawn_tired/f28.webp",
+    "clips/yawn_tired/f29.webp"
    ],
-   "fps": 9.6,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "from": {
     "expression": "eyes_closed"
    },
@@ -1371,11 +1389,11 @@
     "iouStart": 0.9945,
     "iouEnd": 0.9968,
     "faceSsimEnd": 0.9375,
-    "bytesTotal": 760002,
-    "nFrames": 29,
+    "bytesTotal": 478318,
+    "nFrames": 30,
     "faceSsimStart": 0.9424,
-    "driftPct": 4.01,
-    "alphaAreaJitterPct": 1.61
+    "driftPct": 4.0,
+    "alphaAreaJitterPct": 2.42
    }
   },
   "surprised_react": {
@@ -1408,11 +1426,13 @@
     "clips/surprised_react/f24.webp",
     "clips/surprised_react/f25.webp",
     "clips/surprised_react/f26.webp",
-    "clips/surprised_react/f27.webp"
+    "clips/surprised_react/f27.webp",
+    "clips/surprised_react/f28.webp",
+    "clips/surprised_react/f29.webp"
    ],
-   "fps": 9.26,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "from": {
     "expression": "normal"
    },
@@ -1432,8 +1452,8 @@
     "iouStart": 0.9967,
     "iouEnd": 0.9959,
     "faceSsimEnd": 0.9369,
-    "bytesTotal": 766116,
-    "nFrames": 28,
+    "bytesTotal": 512446,
+    "nFrames": 30,
     "faceSsimStart": 0.9439,
     "driftPct": 6.2,
     "alphaAreaJitterPct": 9.4
@@ -1473,9 +1493,9 @@
     "clips/turn_side/f28.webp",
     "clips/turn_side/f29.webp"
    ],
-   "fps": 9.94,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "from": {
     "expression": "normal"
    },
@@ -1495,11 +1515,11 @@
     "iouStart": 0.9967,
     "iouEnd": 0.9954,
     "faceSsimEnd": 0.9391,
-    "bytesTotal": 772138,
+    "bytesTotal": 448802,
     "nFrames": 30,
     "faceSsimStart": 0.9424,
     "driftPct": 1.4,
-    "alphaAreaJitterPct": 1.84
+    "alphaAreaJitterPct": 3.15
    }
   },
   "arms_crossed": {
@@ -1531,11 +1551,14 @@
     "clips/arms_crossed/f23.webp",
     "clips/arms_crossed/f24.webp",
     "clips/arms_crossed/f25.webp",
-    "clips/arms_crossed/f26.webp"
+    "clips/arms_crossed/f26.webp",
+    "clips/arms_crossed/f27.webp",
+    "clips/arms_crossed/f28.webp",
+    "clips/arms_crossed/f29.webp"
    ],
-   "fps": 8.91,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "from": {
     "expression": "normal"
    },
@@ -1555,8 +1578,8 @@
     "iouStart": 0.9967,
     "iouEnd": 0.9951,
     "faceSsimEnd": 0.9085,
-    "bytesTotal": 774242,
-    "nFrames": 27,
+    "bytesTotal": 529462,
+    "nFrames": 30,
     "faceSsimStart": 0.9439,
     "driftPct": 4.82,
     "alphaAreaJitterPct": 2.2
@@ -1586,11 +1609,19 @@
     "clips/stretch/f18.webp",
     "clips/stretch/f19.webp",
     "clips/stretch/f20.webp",
-    "clips/stretch/f21.webp"
+    "clips/stretch/f21.webp",
+    "clips/stretch/f22.webp",
+    "clips/stretch/f23.webp",
+    "clips/stretch/f24.webp",
+    "clips/stretch/f25.webp",
+    "clips/stretch/f26.webp",
+    "clips/stretch/f27.webp",
+    "clips/stretch/f28.webp",
+    "clips/stretch/f29.webp"
    ],
-   "fps": 7.2,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "from": {
     "expression": "eyes_closed"
    },
@@ -1610,11 +1641,11 @@
     "iouStart": 0.9946,
     "iouEnd": 0.9968,
     "faceSsimEnd": 0.9392,
-    "bytesTotal": 721104,
-    "nFrames": 22,
+    "bytesTotal": 576506,
+    "nFrames": 30,
     "faceSsimStart": 0.942,
     "driftPct": 3.03,
-    "alphaAreaJitterPct": 4.81
+    "alphaAreaJitterPct": 5.08
    }
   },
   "sit_down": {
@@ -1644,11 +1675,16 @@
     "clips/sit_down/f21.webp",
     "clips/sit_down/f22.webp",
     "clips/sit_down/f23.webp",
-    "clips/sit_down/f24.webp"
+    "clips/sit_down/f24.webp",
+    "clips/sit_down/f25.webp",
+    "clips/sit_down/f26.webp",
+    "clips/sit_down/f27.webp",
+    "clips/sit_down/f28.webp",
+    "clips/sit_down/f29.webp"
    ],
-   "fps": 8.23,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "from": {
     "expression": "normal"
    },
@@ -1668,11 +1704,11 @@
     "iouStart": 0.9967,
     "iouEnd": 0.9957,
     "faceSsimEnd": 0.9575,
-    "bytesTotal": 774254,
-    "nFrames": 25,
+    "bytesTotal": 518652,
+    "nFrames": 30,
     "faceSsimStart": 0.944,
     "driftPct": 8.28,
-    "alphaAreaJitterPct": 3.28
+    "alphaAreaJitterPct": 3.31
    }
   },
   "stand_up": {
@@ -1700,11 +1736,18 @@
     "clips/stand_up/f19.webp",
     "clips/stand_up/f20.webp",
     "clips/stand_up/f21.webp",
-    "clips/stand_up/f22.webp"
+    "clips/stand_up/f22.webp",
+    "clips/stand_up/f23.webp",
+    "clips/stand_up/f24.webp",
+    "clips/stand_up/f25.webp",
+    "clips/stand_up/f26.webp",
+    "clips/stand_up/f27.webp",
+    "clips/stand_up/f28.webp",
+    "clips/stand_up/f29.webp"
    ],
-   "fps": 7.54,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "from": {
     "expression": "normal",
     "pose": "pose-sit"
@@ -1724,11 +1767,11 @@
     "iouStart": 0.9959,
     "iouEnd": 0.9967,
     "faceSsimEnd": 0.9519,
-    "bytesTotal": 777022,
-    "nFrames": 23,
+    "bytesTotal": 575928,
+    "nFrames": 30,
     "faceSsimStart": 0.9626,
-    "driftPct": 8.15,
-    "alphaAreaJitterPct": 6.51
+    "driftPct": 8.14,
+    "alphaAreaJitterPct": 6.86
    }
   },
   "enter": {
@@ -1763,13 +1806,11 @@
     "clips/enter/f26.webp",
     "clips/enter/f27.webp",
     "clips/enter/f28.webp",
-    "clips/enter/f29.webp",
-    "clips/enter/f30.webp",
-    "clips/enter/f31.webp"
+    "clips/enter/f29.webp"
    ],
-   "fps": 10.63,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "to": {
     "expression": "normal"
    },
@@ -1785,8 +1826,8 @@
     "iouStart": 0,
     "iouEnd": 0.9965,
     "faceSsimEnd": 0.9425,
-    "bytesTotal": 731820,
-    "nFrames": 32
+    "bytesTotal": 394704,
+    "nFrames": 30
    }
   },
   "idle_glance": {
@@ -1816,16 +1857,11 @@
     "clips/idle_glance/f21.webp",
     "clips/idle_glance/f22.webp",
     "clips/idle_glance/f23.webp",
-    "clips/idle_glance/f24.webp",
-    "clips/idle_glance/f25.webp",
-    "clips/idle_glance/f26.webp",
-    "clips/idle_glance/f27.webp",
-    "clips/idle_glance/f28.webp",
-    "clips/idle_glance/f29.webp"
+    "clips/idle_glance/f24.webp"
    ],
-   "fps": 12.0,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "from": {
     "expression": "normal"
    },
@@ -1843,10 +1879,10 @@
     "iouEnd": 0.9967,
     "faceSsimStart": 0.9442,
     "faceSsimEnd": 0.9443,
-    "bytesTotal": 777760,
-    "nFrames": 30,
+    "bytesTotal": 390864,
+    "nFrames": 25,
     "driftPct": 0.1,
-    "alphaAreaJitterPct": 0.73
+    "alphaAreaJitterPct": 0.82
    }
   },
   "idle_hum": {
@@ -1871,15 +1907,11 @@
     "clips/idle_hum/f16.webp",
     "clips/idle_hum/f17.webp",
     "clips/idle_hum/f18.webp",
-    "clips/idle_hum/f19.webp",
-    "clips/idle_hum/f20.webp",
-    "clips/idle_hum/f21.webp",
-    "clips/idle_hum/f22.webp",
-    "clips/idle_hum/f23.webp"
+    "clips/idle_hum/f19.webp"
    ],
-   "fps": 12.0,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "from": {
     "expression": "normal"
    },
@@ -1897,10 +1929,10 @@
     "iouEnd": 0.9968,
     "faceSsimStart": 0.9437,
     "faceSsimEnd": 0.9432,
-    "bytesTotal": 744858,
-    "nFrames": 24,
+    "bytesTotal": 310268,
+    "nFrames": 20,
     "driftPct": 0.93,
-    "alphaAreaJitterPct": 0.25
+    "alphaAreaJitterPct": 0.33
    }
   },
   "idle_fidget": {
@@ -1930,12 +1962,11 @@
     "clips/idle_fidget/f21.webp",
     "clips/idle_fidget/f22.webp",
     "clips/idle_fidget/f23.webp",
-    "clips/idle_fidget/f24.webp",
-    "clips/idle_fidget/f25.webp"
+    "clips/idle_fidget/f24.webp"
    ],
-   "fps": 10.34,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "from": {
     "expression": "normal"
    },
@@ -1953,8 +1984,8 @@
     "iouEnd": 0.9966,
     "faceSsimStart": 0.944,
     "faceSsimEnd": 0.944,
-    "bytesTotal": 762884,
-    "nFrames": 26,
+    "bytesTotal": 417632,
+    "nFrames": 25,
     "driftPct": 8.12,
     "alphaAreaJitterPct": 5.77
    }
@@ -1981,15 +2012,11 @@
     "clips/idle_sigh/f16.webp",
     "clips/idle_sigh/f17.webp",
     "clips/idle_sigh/f18.webp",
-    "clips/idle_sigh/f19.webp",
-    "clips/idle_sigh/f20.webp",
-    "clips/idle_sigh/f21.webp",
-    "clips/idle_sigh/f22.webp",
-    "clips/idle_sigh/f23.webp"
+    "clips/idle_sigh/f19.webp"
    ],
-   "fps": 12.0,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "from": {
     "expression": "normal"
    },
@@ -2007,8 +2034,8 @@
     "iouEnd": 0.9966,
     "faceSsimStart": 0.9439,
     "faceSsimEnd": 0.944,
-    "bytesTotal": 742852,
-    "nFrames": 24,
+    "bytesTotal": 308038,
+    "nFrames": 20,
     "driftPct": 0.21,
     "alphaAreaJitterPct": 0.93
    }
@@ -2034,11 +2061,22 @@
     "clips/focus_write_loop/f15.webp",
     "clips/focus_write_loop/f16.webp",
     "clips/focus_write_loop/f17.webp",
-    "clips/focus_write_loop/f18.webp"
+    "clips/focus_write_loop/f18.webp",
+    "clips/focus_write_loop/f19.webp",
+    "clips/focus_write_loop/f20.webp",
+    "clips/focus_write_loop/f21.webp",
+    "clips/focus_write_loop/f22.webp",
+    "clips/focus_write_loop/f23.webp",
+    "clips/focus_write_loop/f24.webp",
+    "clips/focus_write_loop/f25.webp",
+    "clips/focus_write_loop/f26.webp",
+    "clips/focus_write_loop/f27.webp",
+    "clips/focus_write_loop/f28.webp",
+    "clips/focus_write_loop/f29.webp"
    ],
-   "fps": 6.33,
+   "fps": 10,
    "loop": true,
-   "packWidth": 1024,
+   "packWidth": 768,
    "pingpong": true,
    "from": {
     "expression": "normal",
@@ -2062,9 +2100,9 @@
     "iouEnd": 0.9957,
     "faceSsimStart": 0.9626,
     "faceSsimEnd": 0.9628,
-    "bytesTotal": 771280,
-    "nFrames": 19,
-    "driftPct": 0,
+    "bytesTotal": 670920,
+    "nFrames": 30,
+    "driftPct": 0.0,
     "alphaAreaJitterPct": 0.14
    }
   },
@@ -2090,15 +2128,11 @@
     "clips/angry_react/f16.webp",
     "clips/angry_react/f17.webp",
     "clips/angry_react/f18.webp",
-    "clips/angry_react/f19.webp",
-    "clips/angry_react/f20.webp",
-    "clips/angry_react/f21.webp",
-    "clips/angry_react/f22.webp",
-    "clips/angry_react/f23.webp"
+    "clips/angry_react/f19.webp"
    ],
-   "fps": 12.0,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "from": {
     "expression": "normal"
    },
@@ -2119,10 +2153,10 @@
     "iouEnd": 0.9952,
     "faceSsimStart": 0.9425,
     "faceSsimEnd": 0.9326,
-    "bytesTotal": 706638,
-    "nFrames": 24,
+    "bytesTotal": 353034,
+    "nFrames": 20,
     "driftPct": 4.3,
-    "alphaAreaJitterPct": 3.88
+    "alphaAreaJitterPct": 3.64
    }
   },
   "sad_react": {
@@ -2147,15 +2181,11 @@
     "clips/sad_react/f16.webp",
     "clips/sad_react/f17.webp",
     "clips/sad_react/f18.webp",
-    "clips/sad_react/f19.webp",
-    "clips/sad_react/f20.webp",
-    "clips/sad_react/f21.webp",
-    "clips/sad_react/f22.webp",
-    "clips/sad_react/f23.webp"
+    "clips/sad_react/f19.webp"
    ],
-   "fps": 12.0,
+   "fps": 10,
    "loop": false,
-   "packWidth": 1024,
+   "packWidth": 768,
    "from": {
     "expression": "normal"
    },
@@ -2176,9 +2206,9 @@
     "iouEnd": 0.9935,
     "faceSsimStart": 0.9438,
     "faceSsimEnd": 0.939,
-    "bytesTotal": 729862,
-    "nFrames": 24,
-    "driftPct": 5.35,
+    "bytesTotal": 346072,
+    "nFrames": 20,
+    "driftPct": 5.34,
     "alphaAreaJitterPct": 2.77
    }
   },
@@ -2204,15 +2234,11 @@
     "clips/listen_tilt/f16.webp",
     "clips/listen_tilt/f17.webp",
     "clips/listen_tilt/f18.webp",
-    "clips/listen_tilt/f19.webp",
-    "clips/listen_tilt/f20.webp",
-    "clips/listen_tilt/f21.webp",
-    "clips/listen_tilt/f22.webp",
-    "clips/listen_tilt/f23.webp"
+    "clips/listen_tilt/f19.webp"
    ],
-   "fps": 12.0,
+   "fps": 10,
    "loop": true,
-   "packWidth": 1024,
+   "packWidth": 768,
    "pingpong": true,
    "from": {
     "expression": "normal"
@@ -2234,10 +2260,10 @@
     "iouEnd": 0.9966,
     "faceSsimStart": 0.944,
     "faceSsimEnd": 0.9439,
-    "bytesTotal": 742066,
-    "nFrames": 24,
-    "driftPct": 0.23,
-    "alphaAreaJitterPct": 0.12
+    "bytesTotal": 308604,
+    "nFrames": 20,
+    "driftPct": 0.0,
+    "alphaAreaJitterPct": 0.1
    }
   },
   "thinking_loop": {
@@ -2260,15 +2286,11 @@
     "clips/thinking_loop/f14.webp",
     "clips/thinking_loop/f15.webp",
     "clips/thinking_loop/f16.webp",
-    "clips/thinking_loop/f17.webp",
-    "clips/thinking_loop/f18.webp",
-    "clips/thinking_loop/f19.webp",
-    "clips/thinking_loop/f20.webp",
-    "clips/thinking_loop/f21.webp"
+    "clips/thinking_loop/f17.webp"
    ],
-   "fps": 12.0,
+   "fps": 10,
    "loop": true,
-   "packWidth": 1024,
+   "packWidth": 768,
    "pingpong": true,
    "from": {
     "expression": "sided_thinking",
@@ -2292,10 +2314,10 @@
     "iouEnd": 0.9958,
     "faceSsimStart": 0.8981,
     "faceSsimEnd": 0.8985,
-    "bytesTotal": 736980,
-    "nFrames": 22,
-    "driftPct": 0,
-    "alphaAreaJitterPct": 0.02
+    "bytesTotal": 307266,
+    "nFrames": 18,
+    "driftPct": 0.0,
+    "alphaAreaJitterPct": 0.01
    }
   }
  },

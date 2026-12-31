@@ -249,7 +249,7 @@ describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
       expect(clip?.fps).toBeGreaterThan(0);
       expect(clip?.fps).toBeLessThanOrEqual(12);
       expect(clip?.loop).toBe(false);
-      expect(clip?.packWidth).toBe(1024);
+      expect(clip?.packWidth).toBe(768);
       expect(clip?.from?.expression).toBe(expectedFrom);
       expect(clip?.to?.expression).toBe(expectedTo);
       expect(clip?.cooldownMs).toBe(20000);
@@ -263,7 +263,7 @@ describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
         expect(existsSync(abs), `缺少帧文件: ${rel}`).toBe(true);
         const buf = readFileSync(abs);
         totalBytes += buf.length;
-        expect(readWebpDimensions(buf)).toMatchObject({ width: 1024, height: 1024 });
+        expect(readWebpDimensions(buf)).toMatchObject({ width: 768, height: 768 });
       }
       expect(totalBytes).toBeLessThanOrEqual(MAX_CLIP_BYTES);
     }
