@@ -727,6 +727,9 @@ it('历史发图在顶层传 suppress_tts，即使收到旧服务端的 start �
 });
 
 it('历史页本地彩蛋也只显示文字，舞台仍播放原语音', () => {
+  // 测试别受真实时钟影响（CI 常在默认免打扰时段 00:30–07:00 跑）
+  setPrefs({ dndStart: '00:00', dndEnd: '00:00' });
+  onTestFinished(() => setPrefs({ dndStart: '00:30', dndEnd: '07:00' }));
   const chat = useAmChatStore();
   vi.mocked(playSfx).mockClear();
   chat.sendText('nullpo', { suppressTts: true });
@@ -737,6 +740,9 @@ it('历史页本地彩蛋也只显示文字，舞台仍播放原语音', () => {
 });
 
 it('C13：nullpo 遵守 prefs.easterEggAudio / 静音 / 免打扰；非 nullpo 彩蛋遇快速 TTS 自动 stopSfx 防叠音', async () => {
+  // 同上：避免 CI 在默认免打扰时段运行时 audio 被 DND 静音
+  setPrefs({ dndStart: '00:00', dndEnd: '00:00' });
+  onTestFinished(() => setPrefs({ dndStart: '00:30', dndEnd: '07:00' }));
   const chat = useAmChatStore();
   vi.mocked(playSfx).mockClear();
 
