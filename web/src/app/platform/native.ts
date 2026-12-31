@@ -94,7 +94,7 @@ export async function appProfile(): Promise<AppProfile> {
   const host = nsgoNative();
   if (host) {
     cachedApp = {
-      version: host.info?.version || import.meta.env.VITE_APP_VERSION || '2.0.0-alpha-5',
+      version: host.info?.version || import.meta.env.VITE_APP_VERSION || '2.0.0-alpha-6',
       build: host.info?.build || '0',
     };
     return cachedApp;

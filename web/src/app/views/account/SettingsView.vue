@@ -168,7 +168,7 @@ function cancelRingtone() {
 
 // ---------------------------------------------------------------- 版本信息与原生自动更新
 
-const appVersion = ref('2.0.0-alpha-5');
+const appVersion = ref('2.0.0-alpha-6');
 // 键名统一走 platform/ota：这里曾手写 'webBundleVersion' 而 ota 写的是
 // 'ota.bundleVersion'，两行版本号里的热更那行永远显示 `—`
 const bundleVersion = ref(storedBundleVersion() || '—');

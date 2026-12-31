@@ -96,7 +96,7 @@ export class McpEndpoint {
         this.reply(req.id, {
           protocolVersion: (params.protocolVersion as string) ?? '2025-06-18',
           capabilities: { tools: { listChanged: true }, experimental: { memoryCatalog: 'static-v2' } },
-          serverInfo: { name: 'amadeus-app', version: '2.0.0-alpha-5' },
+          serverInfo: { name: 'amadeus-app', version: '2.0.0-alpha-6' },
         });
         // 每次握手废弃旧会话可能含档案正文的工具描述缓存。
         this.notifyToolsUpdated();
