@@ -63,21 +63,21 @@ const systemEntryDesc = computed(() =>
   caps.value.isDesktop
     ? '桌宠定时冒泡、全局快捷键、看屏与内置 MCP'
     : caps.value.isAndroid
-      ? '悬浮窗、刷视频提醒、她主动来电、小组件与内置 MCP'
+      ? '悬浮窗、截屏说话、刷视频提醒、小组件与主动来电'
       : '她主动来电、桌面小组件、提醒口吻与内置 MCP',
 );
 const permissionEntryTitle = computed(() =>
   caps.value.isDesktop
     ? '权限与能力授权'
-    : caps.value.mobileBackgroundKeepAlive
-      ? '权限与保活'
+    : caps.value.isAndroid || caps.value.mobileBackgroundKeepAlive
+      ? '手机功能与权限'
       : '权限与通知',
 );
 const permissionEntryDesc = computed(() =>
   caps.value.isDesktop
     ? '麦克风、摄像头、通知权限及能力授权'
-    : caps.value.mobileBackgroundKeepAlive
-      ? '来电、闹钟、悬浮窗与锁屏收听所需的系统开关'
+    : caps.value.isAndroid || caps.value.mobileBackgroundKeepAlive
+      ? '悬浮窗、截屏说话、实时通话、通知、使用情况与电池保活'
       : '麦克风、摄像头、通知与能力授权',
 );
 const versionRowDesc = computed(() => {

@@ -4,6 +4,7 @@ import { ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { billingApi } from '@/app/api';
 import { AmAvatar, AmBadge, AmCard, AmListRow, AmNavDrawer, AmStatusBar } from '@/app/components/am';
+import { usePlatformCapabilities } from '@/app/platform/platformCapabilities';
 import { formatBalance } from '@/app/services/account/format';
 import { useAsyncResource } from '@/app/composables/useAsyncResource';
 import type { CreditInfo, Subscription } from '@/app/types/domain';
@@ -17,6 +18,7 @@ import { useAmAuthStore } from '@/app/stores/auth';
  */
 const router = useRouter();
 const auth = useAmAuthStore();
+const caps = usePlatformCapabilities();
 
 const credit = ref<CreditInfo | null>(null);
 const sub = ref<Subscription | null>(null);
@@ -92,6 +94,14 @@ const { loading } = useAsyncResource(async () => {
           <AmListRow title="舞台设置" chevron @click="router.push({ name: 'stage-settings' })" />
           <AmListRow title="她的歌单" chevron @click="router.push({ name: 'music' })" />
           <AmListRow title="她能做的事" chevron @click="router.push({ name: 'tools' })" />
+          <AmListRow
+            v-if="caps.isMobile"
+            title="手机功能与权限"
+            desc="悬浮窗、截屏说话、实时通话、通知、使用情况与电池保活"
+            chevron
+            data-testid="profile-mobile-permissions-row"
+            @click="router.push({ name: 'permissions' })"
+          />
         </AmCard>
 
         <AmCard class="page__group">

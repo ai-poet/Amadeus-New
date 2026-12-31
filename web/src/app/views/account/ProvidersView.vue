@@ -6,6 +6,7 @@ import {
   Cloud,
   Copy,
   Cpu,
+  ExternalLink,
   KeyRound,
   Mic,
   MicOff,
@@ -37,6 +38,7 @@ import {
   AmStatusBar,
 } from '@/app/components/am';
 import { toast } from '@/app/platform/feedback';
+import { nsgoCall } from '@/app/platform/nsgo';
 import { getPlatformCapabilities } from '@/app/platform/platformCapabilities';
 import { isPickerUnavailableError, pickNsgoFile, useNsgoFilePicker } from '@/app/platform/filePicker';
 import {
@@ -110,6 +112,7 @@ const editing = ref(false);
 const editingExisting = ref(false);
 const showAdvanced = ref(false);
 const showOtherProtocols = ref(false);
+const showKeyGuide = ref(true);
 const saving = ref(false);
 const testing = ref(false);
 const testResult = ref<ProviderTestResult | null>(null);
@@ -702,6 +705,172 @@ const isRealtimeDraft = computed(
 );
 const isChatDraft = computed(() => draft.value.kind === 'chat_openai');
 
+interface ApiKeyGuideSpec {
+  id: 'qwen' | 'openai_realtime' | 'deepseek' | 'openai_chat' | 'ollama' | 'custom';
+  title: string;
+  consoleLabel: string;
+  consoleUrl: string;
+  steps: [string, string, string];
+  optionalKey?: boolean;
+}
+
+const API_KEY_CONSOLE_URLS = {
+  qwen: 'https://bailian.console.aliyun.com/?tab=model#/api-key',
+  openai: 'https://platform.openai.com/api-keys',
+  deepseek: 'https://platform.deepseek.com/api_keys',
+} as const;
+
+const apiKeyGuide = computed<ApiKeyGuideSpec>(() => {
+  const kind = draft.value.kind;
+  if (kind === 'realtime_qwen') {
+    return {
+      id: 'qwen',
+      title: '怎么获取千问 API Key？',
+      consoleLabel: '打开百炼控制台',
+      consoleUrl: API_KEY_CONSOLE_URLS.qwen,
+      steps: [
+        '打开阿里云百炼 / 通义千问控制台并登录账号',
+        '点击左侧「API-KEY」→「创建我的 API-KEY」（新建），复制 sk- 开头的密钥',
+        '回到上方输入框粘贴 Key，点击底部「保存并启用」即可使用',
+      ],
+    };
+  }
+  if (kind === 'realtime_openai') {
+    return {
+      id: 'openai_realtime',
+      title: '怎么获取 OpenAI API Key？',
+      consoleLabel: '打开 OpenAI 控制台',
+      consoleUrl: API_KEY_CONSOLE_URLS.openai,
+      steps: [
+        '打开 OpenAI Platform API keys 页面并登录账号',
+        '点击「Create new secret key」新建密钥，复制生成的 sk- 开头 Key',
+        '回到上方输入框粘贴 Key，核对模型名后点击「保存并启用」',
+      ],
+    };
+  }
+  const ep = (draft.value.endpointURL || '').trim().toLowerCase();
+  const nameHint = (draft.value.name || '').trim().toLowerCase();
+  if (ep.includes('deepseek') || (!ep && nameHint.includes('deepseek'))) {
+    return {
+      id: 'deepseek',
+      title: '怎么获取 DeepSeek API Key？',
+      consoleLabel: '打开 DeepSeek 控制台',
+      consoleUrl: API_KEY_CONSOLE_URLS.deepseek,
+      steps: [
+        '打开 DeepSeek 开放平台 API keys 页面并登录账号',
+        '点击「创建 API key」，输入名称后复制生成的 sk- 开头密钥',
+        '回到上方输入框粘贴 Key，点击底部「保存并启用」即可使用',
+      ],
+    };
+  }
+  if (ep.includes('openai.com') || ep.includes('api.openai')) {
+    return {
+      id: 'openai_chat',
+      title: '怎么获取 OpenAI API Key？',
+      consoleLabel: '打开 OpenAI 控制台',
+      consoleUrl: API_KEY_CONSOLE_URLS.openai,
+      steps: [
+        '打开 OpenAI Platform API keys 页面并登录账号',
+        '点击「Create new secret key」新建并复制 sk- 开头密钥',
+        '回到上方输入框粘贴 Key，确认模型名后点击「保存并启用」',
+      ],
+    };
+  }
+  if (
+    /(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|:11434|ollama)/i.test(ep) ||
+    (!ep && nameHint.includes('ollama'))
+  ) {
+    return {
+      id: 'ollama',
+      title: '本地 Ollama / 本机服务无需 API Key',
+      consoleLabel: '',
+      consoleUrl: '',
+      optionalKey: true,
+      steps: [
+        '本地 Ollama 默认不需要 API Key，上方 API Key 输入框可直接留空',
+        '确认上方 Base URL 指向本机地址（如 http://127.0.0.1:11434/v1）且服务已启动',
+        '点击右侧「拉取模型」选择已下载模型，再点击底部「保存并启用」',
+      ],
+    };
+  }
+  return {
+    id: 'custom',
+    title: '怎么获取自定义接口 API Key？',
+    consoleLabel: '',
+    consoleUrl: '',
+    steps: [
+      '登录对应模型服务商控制台，进入「API Keys / 密钥管理」页面',
+      '新建并复制 API Key（常见为 sk- 开头），同时核对上方 Base URL 与模型名',
+      '回到上方输入框粘贴 Key，建议先点「测试连接」再点「保存并启用」',
+    ],
+  };
+});
+
+const apiKeyStatus = computed<{ tone: 'ready' | 'saved' | 'hint' | 'muted'; text: string }>(() => {
+  const typed = (draft.value.apiKey || '').trim();
+  const savedMask = editingMaskHint.value.trim();
+  if (typed) {
+    return {
+      tone: 'ready',
+      text: savedMask
+        ? '已填入新 API Key，保存后将加密替换原有密钥。'
+        : '已填写 API Key，保存后将加密保存在本机系统钥匙串。',
+    };
+  }
+  if (savedMask) {
+    return {
+      tone: 'saved',
+      text: `已保存（${savedMask}），留空保持不变。`,
+    };
+  }
+  if (apiKeyGuide.value.optionalKey) {
+    return {
+      tone: 'muted',
+      text: '未填写 API Key：本地 Ollama 默认可留空，如服务端开启了鉴权再填入。',
+    };
+  }
+  return {
+    tone: 'hint',
+    text: '尚未填写 API Key，请按下方「怎么获取 API Key」3 步获取后粘贴到此处。',
+  };
+});
+
+async function openKeyConsole(url: string, label: string) {
+  if (!url) return;
+  const inNsgo = getPlatformCapabilities().inNsgo;
+  try {
+    if (inNsgo) {
+      const res = await nsgoCall<{ opened?: boolean } | null>('openUrl', { url });
+      if (res && res.opened === false) {
+        toast(`未能自动打开${label}，可点「复制链接」在浏览器打开：${url}`, 'error', 5500);
+        return;
+      }
+      toast(`已尝试在浏览器打开${label}`, 'info', 2800);
+      return;
+    }
+    const win = typeof window !== 'undefined' ? window.open(url, '_blank', 'noopener,noreferrer') : null;
+    if (!win) {
+      toast(`浏览器拦截了新标签页，请点「复制链接」后手动打开：${url}`, 'error', 5500);
+    }
+  } catch {
+    toast(`无法自动打开${label}，请点「复制链接」在浏览器打开：${url}`, 'error', 5500);
+  }
+}
+
+async function copyKeyConsoleUrl(url: string) {
+  if (!url) return;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(url);
+      toast('控制台地址已复制，请粘贴到浏览器打开', 'success');
+      return;
+    }
+  } catch {
+    // fall back to toast with visible URL
+  }
+  toast(`请手动复制地址在浏览器打开：${url}`, 'info', 5500);
+}
+
 const ttsOptions = computed<Array<{ value: TTSMode; label: string }>>(() => {
   if (isRealtimeDraft.value) {
     return [
@@ -774,6 +943,7 @@ function startNew(preset?: ProviderPreset) {
   clearTestResult();
   fetchedModels.value = [];
   showAdvanced.value = false;
+  showKeyGuide.value = true;
   showApiKey.value = false;
   showTtsApiKey.value = false;
   extraHeadersText.value = '';
@@ -857,6 +1027,7 @@ function editProfile(p: ProviderProfileView, duplicate = false) {
   fetchedModels.value = [];
   showAdvanced.value = false;
   showOtherProtocols.value = false;
+  showKeyGuide.value = duplicate || !p.hasApiKey;
   showApiKey.value = false;
   showTtsApiKey.value = false;
   extraHeadersText.value = p.extraHeaders
@@ -1272,26 +1443,81 @@ function kindIcon(kind: ProviderKind) {
             <!-- 千问简单模式：仅显示 API Key + 方案名称，其余参数已默认填好并收在高级选项 -->
             <template v-if="isQwenDraft">
               <div class="qwen-main-row">
-                <AmInput
-                  v-model="draft.apiKey"
-                  label="千问 API Key（保存在系统钥匙串）"
-                  :type="showApiKey ? 'text' : 'password'"
-                  :placeholder="editingMaskHint ? `已保存（${editingMaskHint}），留空保持不变` : 'sk-...'"
-                >
-                  <template #suffix>
-                    <button
-                      type="button"
-                      class="inline-btn"
-                      :aria-label="showApiKey ? '隐藏 API Key' : '显示 API Key'"
-                      @click="showApiKey = !showApiKey"
-                    >
-                      {{ showApiKey ? 'HIDE' : 'SHOW' }}
-                    </button>
-                  </template>
-                </AmInput>
+                <div class="key-field">
+                  <AmInput
+                    v-model="draft.apiKey"
+                    label="千问 API Key（保存在系统钥匙串）"
+                    :type="showApiKey ? 'text' : 'password'"
+                    :placeholder="editingMaskHint ? `已保存（${editingMaskHint}），留空保持不变` : 'sk-...'"
+                  >
+                    <template #suffix>
+                      <button
+                        type="button"
+                        class="inline-btn"
+                        :aria-label="showApiKey ? '隐藏 API Key' : '显示 API Key'"
+                        @click="showApiKey = !showApiKey"
+                      >
+                        {{ showApiKey ? 'HIDE' : 'SHOW' }}
+                      </button>
+                    </template>
+                  </AmInput>
+                  <p
+                    class="key-status"
+                    :class="`key-status--${apiKeyStatus.tone}`"
+                    data-testid="api-key-status"
+                  >
+                    {{ apiKeyStatus.text }}
+                  </p>
+                </div>
 
                 <AmInput v-model="draft.name" label="方案名称" placeholder="千问（Qwen）" />
               </div>
+
+              <!-- 怎么获取 API Key 引导块（新配置默认展开，编辑已保存 Key 时默认收起） -->
+              <section class="key-guide" aria-label="怎么获取 API Key" data-testid="api-key-guide">
+                <button
+                  type="button"
+                  class="key-guide__toggle"
+                  :aria-expanded="showKeyGuide"
+                  aria-controls="provider-key-guide-body"
+                  @click="showKeyGuide = !showKeyGuide"
+                >
+                  <span class="key-guide__title-wrap">
+                    <KeyRound :size="13" class="key-guide__icon" aria-hidden="true" />
+                    <span class="key-guide__title">{{ apiKeyGuide.title }}</span>
+                  </span>
+                  <span class="key-guide__toggle-right">
+                    <span class="key-guide__toggle-hint">{{ showKeyGuide ? '收起指引' : '查看步骤' }}</span>
+                    <component :is="showKeyGuide ? ChevronUp : ChevronDown" :size="14" aria-hidden="true" />
+                  </span>
+                </button>
+                <div v-if="showKeyGuide" id="provider-key-guide-body" class="key-guide__body">
+                  <ol class="key-guide__steps">
+                    <li v-for="(step, idx) in apiKeyGuide.steps" :key="idx">{{ step }}</li>
+                  </ol>
+                  <div v-if="apiKeyGuide.consoleUrl" class="key-guide__actions">
+                    <AmButton
+                      size="sm"
+                      variant="outline"
+                      data-testid="api-key-console-btn"
+                      @click="openKeyConsole(apiKeyGuide.consoleUrl, apiKeyGuide.consoleLabel)"
+                    >
+                      <ExternalLink :size="12" aria-hidden="true" />
+                      {{ apiKeyGuide.consoleLabel }}
+                    </AmButton>
+                    <AmButton
+                      size="sm"
+                      variant="ghost"
+                      data-testid="api-key-copy-url-btn"
+                      @click="copyKeyConsoleUrl(apiKeyGuide.consoleUrl)"
+                    >
+                      <Copy :size="12" aria-hidden="true" />
+                      复制链接
+                    </AmButton>
+                    <code class="key-guide__url num">{{ apiKeyGuide.consoleUrl }}</code>
+                  </div>
+                </div>
+              </section>
 
               <p class="adv-note">
                 只需填写千问 API Key；接口地址、模型、CosyVoice 语音合成等已按千问默认填好，可在「高级选项」中调整。
@@ -1381,24 +1607,33 @@ function kindIcon(kind: ProviderKind) {
                 />
               </div>
 
-              <div class="two-col two-col--align-end">
-                <AmInput
-                  v-model="draft.apiKey"
-                  label="API Key（系统钥匙串保存）"
-                  :type="showApiKey ? 'text' : 'password'"
-                  :placeholder="editingMaskHint ? `已保存（${editingMaskHint}），留空保持不变` : 'sk-...（本地 Ollama 可留空）'"
-                >
-                  <template #suffix>
-                    <button
-                      type="button"
-                      class="inline-btn"
-                      :aria-label="showApiKey ? '隐藏 API Key' : '显示 API Key'"
-                      @click="showApiKey = !showApiKey"
-                    >
-                      {{ showApiKey ? 'HIDE' : 'SHOW' }}
-                    </button>
-                  </template>
-                </AmInput>
+              <div class="two-col">
+                <div class="key-field">
+                  <AmInput
+                    v-model="draft.apiKey"
+                    label="API Key（系统钥匙串保存）"
+                    :type="showApiKey ? 'text' : 'password'"
+                    :placeholder="editingMaskHint ? `已保存（${editingMaskHint}），留空保持不变` : 'sk-...（本地 Ollama 可留空）'"
+                  >
+                    <template #suffix>
+                      <button
+                        type="button"
+                        class="inline-btn"
+                        :aria-label="showApiKey ? '隐藏 API Key' : '显示 API Key'"
+                        @click="showApiKey = !showApiKey"
+                      >
+                        {{ showApiKey ? 'HIDE' : 'SHOW' }}
+                      </button>
+                    </template>
+                  </AmInput>
+                  <p
+                    class="key-status"
+                    :class="`key-status--${apiKeyStatus.tone}`"
+                    data-testid="api-key-status"
+                  >
+                    {{ apiKeyStatus.text }}
+                  </p>
+                </div>
 
                 <div class="model-row">
                   <AmInput
@@ -1420,6 +1655,52 @@ function kindIcon(kind: ProviderKind) {
                   </AmButton>
                 </div>
               </div>
+
+              <!-- 怎么获取 API Key 引导块（覆盖 OpenAI Realtime / DeepSeek / OpenAI / Ollama / 自定义） -->
+              <section class="key-guide" aria-label="怎么获取 API Key" data-testid="api-key-guide">
+                <button
+                  type="button"
+                  class="key-guide__toggle"
+                  :aria-expanded="showKeyGuide"
+                  aria-controls="provider-key-guide-body-other"
+                  @click="showKeyGuide = !showKeyGuide"
+                >
+                  <span class="key-guide__title-wrap">
+                    <KeyRound :size="13" class="key-guide__icon" aria-hidden="true" />
+                    <span class="key-guide__title">{{ apiKeyGuide.title }}</span>
+                  </span>
+                  <span class="key-guide__toggle-right">
+                    <span class="key-guide__toggle-hint">{{ showKeyGuide ? '收起指引' : '查看步骤' }}</span>
+                    <component :is="showKeyGuide ? ChevronUp : ChevronDown" :size="14" aria-hidden="true" />
+                  </span>
+                </button>
+                <div v-if="showKeyGuide" id="provider-key-guide-body-other" class="key-guide__body">
+                  <ol class="key-guide__steps">
+                    <li v-for="(step, idx) in apiKeyGuide.steps" :key="idx">{{ step }}</li>
+                  </ol>
+                  <div v-if="apiKeyGuide.consoleUrl" class="key-guide__actions">
+                    <AmButton
+                      size="sm"
+                      variant="outline"
+                      data-testid="api-key-console-btn"
+                      @click="openKeyConsole(apiKeyGuide.consoleUrl, apiKeyGuide.consoleLabel)"
+                    >
+                      <ExternalLink :size="12" aria-hidden="true" />
+                      {{ apiKeyGuide.consoleLabel }}
+                    </AmButton>
+                    <AmButton
+                      size="sm"
+                      variant="ghost"
+                      data-testid="api-key-copy-url-btn"
+                      @click="copyKeyConsoleUrl(apiKeyGuide.consoleUrl)"
+                    >
+                      <Copy :size="12" aria-hidden="true" />
+                      复制链接
+                    </AmButton>
+                    <code class="key-guide__url num">{{ apiKeyGuide.consoleUrl }}</code>
+                  </div>
+                </div>
+              </section>
 
               <div v-if="fetchedModels.length" class="model-picks">
                 <span class="model-picks__label">已发现模型（点击填入）：</span>
@@ -2110,6 +2391,85 @@ function kindIcon(kind: ProviderKind) {
 .preset-tile__desc { font-size: 11px; line-height: 1.45; color: var(--text-2); text-wrap: pretty; }
 
 .editor__fields { display: flex; flex-direction: column; gap: 14px; }
+.key-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.key-status {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+  text-wrap: pretty;
+}
+.key-status--ready { color: var(--teal); }
+.key-status--saved { color: var(--text-2); }
+.key-status--hint { color: var(--gold-dim); }
+.key-status--muted { color: var(--text-2); }
+
+.key-guide {
+  border: 1px solid var(--line-gold);
+  border-radius: var(--r-card);
+  background: rgba(255, 215, 0, 0.035);
+  overflow: hidden;
+}
+.key-guide__toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--t-fast) ease-out;
+}
+@media (hover: hover) {
+  .key-guide__toggle:hover { background: rgba(255, 215, 0, 0.06); }
+}
+.key-guide__title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.key-guide__icon { color: var(--gold); flex: 0 0 auto; }
+.key-guide__title { font-size: 12.5px; font-weight: 600; color: var(--text-hi); }
+.key-guide__toggle-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  color: var(--gold-dim);
+  font-size: 11px;
+}
+.key-guide__body {
+  padding: 0 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 1px dashed var(--line);
+}
+.key-guide__steps {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.key-guide__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.key-guide__url {
+  font-size: 11px;
+  color: var(--text-2);
+  word-break: break-all;
+  user-select: all;
+}
 .inline-btn {
   font-family: var(--font-mono);
   font-size: 10px;

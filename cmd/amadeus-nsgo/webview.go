@@ -100,7 +100,11 @@ func (r *webProcessRecovery) nextDelay() (time.Duration, bool) {
 }
 
 // newRoot builds the root WebView component for NSGo v0.7.0 across all five
-// platforms (macOS, Windows, Linux, iOS, Android).
+// platforms (macOS, Windows, Linux, iOS, Android). The root core.View applies
+// PaddingEnv Bottom=EnvKeyboard so that on Android 15 edge-to-edge (and iOS),
+// where windowSoftInputMode="adjustResize" no longer shrinks the root view,
+// the child WebView shrinks above the soft keyboard while remaining unchanged
+// on desktop (KeyboardHeight == 0).
 func newRoot(url, initJS string, opts ...webviewOpt) func(*core.Scope) core.Node {
 	var cfg webviewConfig
 	for _, fn := range opts {
@@ -136,13 +140,11 @@ func newRoot(url, initJS string, opts ...webviewOpt) func(*core.Scope) core.Node
 				}
 			},
 		}
-		if cfg.OnFileDrop == nil && cfg.OnFileDragEnter == nil && cfg.OnFileDragLeave == nil {
-			return wv
-		}
 		return core.View{
 			Style: core.Style{
-				Width:  core.Pct(100),
-				Height: core.Pct(100),
+				Width:      core.Pct(100),
+				Height:     core.Pct(100),
+				PaddingEnv: core.EnvEdges{Bottom: core.EnvKeyboard},
 			},
 			OnFileDrop:      cfg.OnFileDrop,
 			OnFileDragEnter: cfg.OnFileDragEnter,

@@ -12,11 +12,144 @@ import {
 } from './nsgo';
 
 export interface PetQuickActionPayload {
-  action: 'sendText' | 'toggleListen' | 'openMain' | 'setSkin' | 'gesture' | string;
+  action: 'sendText' | 'toggleListen' | 'startRealtime' | 'openMain' | 'setSkin' | 'gesture' | string;
   text?: string;
   skin?: string;
   /** action==='gesture' 时：'pet'（摸摸她）| 'poke'（戳一下） */
   gesture?: string;
+  /** 事件来源，如 'overlay' 表示 Android 悬浮窗交互面板 */
+  source?: string;
+}
+
+export interface PetQuickActionFeedbackDeps {
+  toast: (text: string, type?: 'info' | 'success' | 'error', durationMs?: number) => void;
+  showPetBubble?: (text: string, opts?: { emotion?: string; durationMs?: number }) => Promise<unknown> | unknown;
+}
+
+export interface PetSendTextDeps extends PetQuickActionFeedbackDeps {
+  isLoggedIn: () => boolean;
+  isConnected: () => boolean;
+  ensureSession: () => Promise<void>;
+  isSpeaking: () => boolean;
+  isAwaitingReply: () => boolean;
+  abort: () => void;
+  sendText: (text: string) => void;
+  getChatError: () => string;
+  onSent?: () => void;
+}
+
+export async function runPetSendText(
+  rawText: string,
+  source: string | undefined,
+  deps: PetSendTextDeps,
+): Promise<boolean> {
+  const text = rawText.trim();
+  if (!text) return false;
+  const fromOverlay = source === 'overlay';
+  const notifyOverlay = (msg: string) => {
+    if (!fromOverlay || !deps.showPetBubble) return;
+    void Promise.resolve(deps.showPetBubble(msg, { emotion: 'error', durationMs: 6000 })).catch(() => {});
+  };
+
+  if (!deps.isLoggedIn()) {
+    const msg = '请先登录后再与红莉栖对话';
+    deps.toast(msg, 'info');
+    notifyOverlay(msg);
+    return false;
+  }
+  if (!deps.isConnected()) {
+    await deps.ensureSession().catch(() => {});
+  }
+  if (!deps.isConnected()) {
+    const msg = deps.getChatError()?.trim() || '会话尚未连接，请检查网络或模型配置';
+    deps.toast(msg, 'error');
+    notifyOverlay(msg);
+    return false;
+  }
+  if (deps.isSpeaking() || deps.isAwaitingReply()) {
+    deps.abort();
+  }
+  try {
+    deps.sendText(text);
+    deps.onSent?.();
+    return true;
+  } catch (e) {
+    const msg = e instanceof Error && e.message ? e.message : '发送失败，请稍后重试';
+    deps.toast(msg, 'error');
+    notifyOverlay(msg);
+    return false;
+  }
+}
+
+export interface PetStartRealtimeDeps extends PetQuickActionFeedbackDeps {
+  isLoggedIn: () => boolean;
+  supportsVoiceInput: () => boolean;
+  currentRouteName: () => string;
+  isConnected: () => boolean;
+  ensureSession: () => Promise<void>;
+  startRealtimeCall: () => Promise<void>;
+  getChatError: () => string;
+  pushVoiceRoute: () => Promise<unknown>;
+  onVoiceUnsupported?: () => void;
+}
+
+export type PetStartRealtimeOutcome =
+  | 'unauthenticated'
+  | 'unsupported'
+  | 'started'
+  | 'navigated'
+  | 'error';
+
+export async function runPetStartRealtime(
+  deps: PetStartRealtimeDeps,
+): Promise<PetStartRealtimeOutcome> {
+  const notifyOverlay = (msg: string) => {
+    if (!deps.showPetBubble) return;
+    void Promise.resolve(deps.showPetBubble(msg, { emotion: 'error', durationMs: 5500 })).catch(() => {});
+  };
+
+  if (!deps.isLoggedIn()) {
+    const msg = '请先登录后再发起实时通话';
+    deps.toast(msg, 'info', 4000);
+    notifyOverlay(msg);
+    return 'unauthenticated';
+  }
+  if (!deps.supportsVoiceInput()) {
+    const msg = '当前为纯文本模型，不支持实时语音，请切换实时语音模型或用文字对话';
+    deps.toast(msg, 'info', 4500);
+    notifyOverlay(msg);
+    deps.onVoiceUnsupported?.();
+    return 'unsupported';
+  }
+
+  try {
+    if (deps.currentRouteName() === 'voice') {
+      if (!deps.isConnected()) {
+        await deps.ensureSession().catch(() => {});
+      }
+      if (!deps.isConnected()) {
+        const msg = deps.getChatError()?.trim() || '实时通话会话尚未连接，请检查网络或模型配置';
+        deps.toast(msg, 'error', 4500);
+        notifyOverlay(msg);
+        return 'error';
+      }
+      await deps.startRealtimeCall();
+      const err = deps.getChatError()?.trim();
+      if (err) {
+        deps.toast(err, 'error', 4500);
+        notifyOverlay(err);
+        return 'error';
+      }
+      return 'started';
+    }
+    await deps.pushVoiceRoute();
+    return 'navigated';
+  } catch (e) {
+    const msg = e instanceof Error && e.message ? e.message : '发起实时通话失败，请检查麦克风权限与网络';
+    deps.toast(msg, 'error', 4500);
+    notifyOverlay(msg);
+    return 'error';
+  }
 }
 
 /**

@@ -4,7 +4,8 @@ import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
+import android.content.res.Configuration
+import android.graphics.Typeface
 import android.media.AudioAttributes
 import android.media.Ringtone
 import android.media.RingtoneManager
@@ -13,15 +14,27 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
-import android.widget.Button
+import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Lock-screen visible full-screen incoming call Activity launched via FullScreenIntent
@@ -40,19 +53,47 @@ class IncomingCallActivity : AppCompatActivity() {
         const val EXTRA_NOTIFICATION_ID = "amadeus_notification_id"
         const val NOTIFICATION_ID = 41001
         private const val AUTO_DISMISS_MS = 60_000L
+        private const val COUNTDOWN_TICK_MS = 250L
     }
 
     private var ringtone: Ringtone? = null
     private var vibrator: Vibrator? = null
     private val handler = Handler(Looper.getMainLooper())
     private val autoDismiss = Runnable { dismissCall() }
+    private var ringStartedElapsedMs: Long = 0L
+
+    private val countdownTick = object : Runnable {
+        override fun run() {
+            if (visualState != IncomingCallVisualState.RINGING || isFinishing || isDestroyed) {
+                return
+            }
+            val elapsed = SystemClock.elapsedRealtime() - ringStartedElapsedMs
+            val leftMs = max(0L, AUTO_DISMISS_MS - elapsed)
+            val leftSeconds = ceil(leftMs / 1000.0).toInt()
+            countdownBarView?.setProgress(leftMs.toFloat() / AUTO_DISMISS_MS.toFloat())
+            countdownTextView?.text = "${leftSeconds}s 后自动挂断"
+            if (leftMs > 0L) {
+                handler.postDelayed(this, COUNTDOWN_TICK_MS)
+            }
+        }
+    }
 
     private var currentSource: String = "alarm"
     private var currentAlarmId: String = ""
-    private var currentTitle: String = "牧瀬红莉栖"
+    private var currentTitle: String = "牧濑红莉栖"
     private var currentMessage: String = "喂？到点了，接一下电话。"
     private var currentNotificationId: Int = NOTIFICATION_ID
     private var answered: Boolean = false
+    private var visualState: IncomingCallVisualState = IncomingCallVisualState.RINGING
+
+    private var backdropView: AmadeusCallBackdropView? = null
+    private var emblemView: AmadeusEmblemHaloView? = null
+    private var promptTextView: TextView? = null
+    private var statusBadgeView: TextView? = null
+    private var acceptButtonView: AmadeusGlowPillButton? = null
+    private var declineButtonView: AmadeusGlowPillButton? = null
+    private var countdownBarView: AmadeusCountdownBarView? = null
+    private var countdownTextView: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -80,10 +121,15 @@ class IncomingCallActivity : AppCompatActivity() {
     }
 
     private fun bindIncomingIntent(incoming: Intent?) {
+        stopTimers()
+        stopVisualAnimations()
+        stopAlerting()
+
         answered = false
+        visualState = IncomingCallVisualState.RINGING
         currentSource = incoming?.getStringExtra(EXTRA_SOURCE).orEmpty().ifBlank { "alarm" }
         currentAlarmId = incoming?.getStringExtra(EXTRA_ALARM_ID).orEmpty()
-        currentTitle = incoming?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "牧瀬红莉栖" }
+        currentTitle = incoming?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "牧濑红莉栖" }
         currentMessage = incoming?.getStringExtra(EXTRA_MESSAGE).orEmpty().ifBlank { "喂？到点了，接一下电话。" }
         currentNotificationId = incoming?.getIntExtra(
             EXTRA_NOTIFICATION_ID,
@@ -91,100 +137,593 @@ class IncomingCallActivity : AppCompatActivity() {
         ) ?: NOTIFICATION_ID
 
         setContentView(buildCallLayout(currentTitle, currentSource, currentMessage))
-        handler.removeCallbacks(autoDismiss)
-        stopAlerting()
+        updateCallState(IncomingCallVisualState.RINGING, playFlicker = true)
+        backdropView?.startAmbientAnimation()
+
         startAlerting()
-        handler.postDelayed(autoDismiss, AUTO_DISMISS_MS)
+        startTimers()
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(autoDismiss)
+        stopTimers()
+        stopVisualAnimations()
         stopAlerting()
         super.onDestroy()
     }
 
-    private fun buildCallLayout(callerName: String, source: String, message: String): LinearLayout {
-        val gold = Color.parseColor("#FFB900")
-        val bg = Color.parseColor("#000000")
-        val surface = Color.parseColor("#1A1A1A")
-        val crimson = Color.parseColor("#E53935")
-        val textHi = Color.parseColor("#F5F5F5")
-        val textMuted = Color.parseColor("#B59E5C")
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        return when (keyCode) {
+            KeyEvent.KEYCODE_CALL,
+            KeyEvent.KEYCODE_HEADSETHOOK,
+            -> {
+                answerCall()
+                true
+            }
 
-        val root = LinearLayout(this).apply {
+            KeyEvent.KEYCODE_ENDCALL,
+            KeyEvent.KEYCODE_ESCAPE,
+            -> {
+                dismissCall()
+                true
+            }
+
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER,
+            -> {
+                if (currentFocus !== declineButtonView) {
+                    answerCall()
+                    true
+                } else {
+                    super.onKeyDown(keyCode, event)
+                }
+            }
+
+            KeyEvent.KEYCODE_VOLUME_UP,
+            KeyEvent.KEYCODE_VOLUME_DOWN,
+            -> {
+                stopAlerting()
+                true
+            }
+
+            else -> super.onKeyDown(keyCode, event)
+        }
+    }
+
+    private fun startTimers() {
+        stopTimers()
+        ringStartedElapsedMs = SystemClock.elapsedRealtime()
+        countdownBarView?.setProgress(1f)
+        countdownTextView?.text = "${(AUTO_DISMISS_MS / 1000L)}s 后自动挂断"
+        handler.postDelayed(autoDismiss, AUTO_DISMISS_MS)
+        handler.postDelayed(countdownTick, COUNTDOWN_TICK_MS)
+    }
+
+    private fun stopTimers() {
+        handler.removeCallbacks(autoDismiss)
+        handler.removeCallbacks(countdownTick)
+    }
+
+    private fun stopVisualAnimations() {
+        backdropView?.stopAmbientAnimation()
+        emblemView?.stopAnimations()
+    }
+
+    private fun formatSourceMeta(rawSource: String): Pair<String, String> {
+        val clean = rawSource.trim()
+        val lower = clean.lowercase()
+        return when {
+            clean.isEmpty() || lower == "alarm" || clean == "闹钟" -> "定时闹钟" to "ALARM"
+            clean.contains("闹钟") -> clean to "ALARM"
+            lower == "amadeus" || lower == "proactive" || lower == "llm" -> "主动来电" to "AMADEUS"
+            lower == "reminder" || clean.contains("提醒") -> {
+                (if (lower == "reminder") "日程提醒" else clean) to "REMINDER"
+            }
+            else -> clean to "INCOMING"
+        }
+    }
+
+    private fun updateCallState(newState: IncomingCallVisualState, playFlicker: Boolean = false) {
+        visualState = newState
+        emblemView?.setVisualState(newState, playFlicker = playFlicker)
+
+        when (newState) {
+            IncomingCallVisualState.RINGING -> {
+                promptTextView?.text = "Connect to Kurisu?"
+                statusBadgeView?.apply {
+                    text = "● 来电中…"
+                    setTextColor(AmadeusCallPalette.GOLD)
+                    background = createStatusPillBackground(this@IncomingCallActivity, AmadeusCallPalette.CARD_STROKE)
+                }
+                acceptButtonView?.apply {
+                    isEnabled = true
+                    isActivated = false
+                    setLabels("CONNECT", "接听")
+                }
+                declineButtonView?.apply {
+                    isEnabled = true
+                    isActivated = false
+                    setLabels("CANCEL", "挂断")
+                }
+            }
+
+            IncomingCallVisualState.CONNECTING -> {
+                promptTextView?.text = "Connecting…"
+                statusBadgeView?.apply {
+                    text = "● 正在接通…"
+                    setTextColor(AmadeusCallPalette.TEAL)
+                    background = createStatusPillBackground(this@IncomingCallActivity, AmadeusCallPalette.TEAL)
+                }
+                acceptButtonView?.apply {
+                    isEnabled = false
+                    isActivated = true
+                    setLabels("CONNECTING", "正在接通")
+                }
+                declineButtonView?.apply {
+                    isEnabled = false
+                    isActivated = false
+                }
+                countdownTextView?.text = "正在接通…"
+            }
+
+            IncomingCallVisualState.DISMISSED -> {
+                promptTextView?.text = "Disconnected."
+                statusBadgeView?.apply {
+                    text = "● 已挂断"
+                    setTextColor(AmadeusCallPalette.TEXT_2)
+                    background = createStatusPillBackground(this@IncomingCallActivity, AmadeusCallPalette.LINE)
+                }
+                acceptButtonView?.apply {
+                    isEnabled = false
+                    isActivated = false
+                }
+                declineButtonView?.apply {
+                    isEnabled = false
+                    isActivated = true
+                }
+                countdownTextView?.text = "已挂断"
+            }
+        }
+    }
+
+    private fun buildCallLayout(callerName: String, source: String, message: String): View {
+        val config = resources.configuration
+        val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val isCompact = config.screenHeightDp in 1..619
+        val (sourceLabel, sourceTag) = formatSourceMeta(source)
+
+        val root = FrameLayout(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            setBackgroundColor(AmadeusCallPalette.BG)
+        }
+
+        val backdrop = AmadeusCallBackdropView(this).also { backdropView = it }
+        root.addView(
+            backdrop,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+
+        val scrollView = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            clipToPadding = false
+        }
+
+        val basePadH = dpToPx(if (isLandscape) 28f else 24f)
+        val basePadV = dpToPx(if (isCompact || isLandscape) 16f else 28f)
+        scrollView.setPadding(basePadH, basePadV, basePadH, basePadV)
+
+        ViewCompat.setOnApplyWindowInsetsListener(scrollView) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            view.setPadding(
+                bars.left + basePadH,
+                bars.top + basePadV,
+                bars.right + basePadH,
+                bars.bottom + basePadV,
+            )
+            insets
+        }
+
+        val headerView = TextView(this).apply {
+            text = "AMADEUS SYSTEM · INCOMING"
+            typeface = Typeface.MONOSPACE
+            setTextColor(AmadeusCallPalette.GOLD_DIM)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            letterSpacing = 0.22f
+            gravity = Gravity.CENTER
+        }
+
+        val emblemWidth = dpToPx(if (isLandscape || isCompact) 196f else 244f)
+        val emblemHeight = dpToPx(if (isLandscape || isCompact) 124f else 158f)
+        val emblem = AmadeusEmblemHaloView(this).also { emblemView = it }
+
+        val prompt = TextView(this).apply {
+            text = "Connect to Kurisu?"
+            typeface = Typeface.MONOSPACE
+            setTextColor(AmadeusCallPalette.GOLD_HI)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isCompact) 13f else 14.5f)
+            letterSpacing = 0.08f
+            gravity = Gravity.CENTER
+        }.also { promptTextView = it }
+
+        val nameView = TextView(this).apply {
+            text = callerName
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(AmadeusCallPalette.TEXT_HI)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isCompact) 22f else 25f)
+            gravity = Gravity.CENTER
+        }
+
+        val subView = TextView(this).apply {
+            text = "Amadeus System · 实时通话"
+            setTextColor(AmadeusCallPalette.TEXT_2)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            letterSpacing = 0.06f
+            gravity = Gravity.CENTER
+        }
+
+        val statusBadge = TextView(this).apply {
+            text = "● 来电中…"
+            typeface = Typeface.MONOSPACE
+            setTextColor(AmadeusCallPalette.GOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            letterSpacing = 0.1f
+            gravity = Gravity.CENTER
+            background = createStatusPillBackground(this@IncomingCallActivity, AmadeusCallPalette.CARD_STROKE)
+            setPadding(dpToPx(14f), dpToPx(5f), dpToPx(14f), dpToPx(5f))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }.also { statusBadgeView = it }
+
+        val cardView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = createAmadeusCardBackground(this@IncomingCallActivity)
+            setPadding(dpToPx(18f), dpToPx(14f), dpToPx(18f), dpToPx(16f))
+            contentDescription = "来电来源 $sourceLabel，留言：$message"
+        }
+
+        val cardHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val sourceLabelView = TextView(this).apply {
+            text = sourceLabel
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(AmadeusCallPalette.AMBER)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+        }
+        val sourceTagView = TextView(this).apply {
+            text = sourceTag
+            typeface = Typeface.MONOSPACE
+            setTextColor(AmadeusCallPalette.TEXT_3)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            letterSpacing = 0.16f
+            gravity = Gravity.END
+        }
+        cardHeader.addView(
+            sourceLabelView,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        cardHeader.addView(
+            sourceTagView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        val msgView = TextView(this).apply {
+            text = "「$message」"
+            setTextColor(AmadeusCallPalette.TEXT)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isCompact) 14f else 15f)
+            setLineSpacing(dpF(5f), 1f)
+            setPadding(0, dpToPx(8f), 0, 0)
+        }
+        cardView.addView(
+            cardHeader,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        cardView.addView(
+            msgView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        val screenWidthPx = resources.displayMetrics.widthPixels
+        val availWidthPx = max(dpToPx(200f), screenWidthPx - basePadH * 2)
+        val columnWidth = min(dpToPx(400f), availWidthPx)
+        val maxPillWidth = if (isLandscape) {
+            min(dpToPx(248f), max(dpToPx(176f), (availWidthPx - dpToPx(24f)) / 2))
+        } else {
+            min(dpToPx(264f), max(dpToPx(180f), columnWidth - dpToPx(16f)))
+        }
+
+        val acceptBtn = AmadeusGlowPillButton(this, primary = true).apply {
+            setLabels("CONNECT", "接听")
+            contentDescription = "接通实时通话"
+            setOnClickListener { answerCall() }
+        }.also { acceptButtonView = it }
+
+        val declineBtn = AmadeusGlowPillButton(this, primary = false).apply {
+            setLabels("CANCEL", "挂断")
+            contentDescription = "稍后，挂断来电"
+            setOnClickListener { dismissCall() }
+        }.also { declineButtonView = it }
+
+        val actionsBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        actionsBox.addView(
+            acceptBtn,
+            LinearLayout.LayoutParams(maxPillWidth, ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
+        actionsBox.addView(
+            declineBtn,
+            LinearLayout.LayoutParams(maxPillWidth, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dpToPx(if (isCompact) 10f else 14f)
+            },
+        )
+
+        val countdownBar = AmadeusCountdownBarView(this).also { countdownBarView = it }
+        val countdownText = TextView(this).apply {
+            text = "${(AUTO_DISMISS_MS / 1000L)}s 后自动挂断"
+            typeface = Typeface.MONOSPACE
+            setTextColor(AmadeusCallPalette.TEXT_3)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            letterSpacing = 0.12f
+            gravity = Gravity.CENTER
+        }.also { countdownTextView = it }
+
+        val countdownBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        countdownBox.addView(
+            countdownBar,
+            LinearLayout.LayoutParams(min(maxPillWidth, dpToPx(196f)), dpToPx(3f)),
+        )
+        countdownBox.addView(
+            countdownText,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dpToPx(8f)
+            },
+        )
+
+        val contentRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(bg)
-            setPadding(64, 120, 64, 120)
         }
 
-        val header = TextView(this).apply {
-            text = "AMADEUS SYSTEM · INCOMING CALL"
-            setTextColor(gold)
-            textSize = 13f
-            letterSpacing = 0.2f
-            gravity = Gravity.CENTER
-        }
-        val title = TextView(this).apply {
-            text = callerName
-            setTextColor(textHi)
-            textSize = 28f
-            gravity = Gravity.CENTER
-            setPadding(0, 24, 0, 12)
-        }
-        val msgCard = TextView(this).apply {
-            text = message
-            setTextColor(textHi)
-            setBackgroundColor(surface)
-            textSize = 17f
-            gravity = Gravity.CENTER
-            setPadding(40, 36, 40, 36)
-        }
-        val srcLabel = TextView(this).apply {
-            text = if (source.equals("amadeus", ignoreCase = true)) {
-                "来源：主动来电"
-            } else {
-                "来源：$source"
+        val animatedGroups: List<View>
+        if (isLandscape) {
+            val splitRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
             }
-            setTextColor(textMuted)
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setPadding(0, 16, 0, 64)
+            val leftCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+            }
+            leftCol.addView(headerView)
+            leftCol.addView(
+                emblem,
+                LinearLayout.LayoutParams(emblemWidth, emblemHeight).apply {
+                    topMargin = dpToPx(8f)
+                },
+            )
+            leftCol.addView(
+                prompt,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dpToPx(6f) },
+            )
+            leftCol.addView(
+                nameView,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dpToPx(4f) },
+            )
+            leftCol.addView(
+                subView,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dpToPx(3f) },
+            )
+            leftCol.addView(
+                statusBadge,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dpToPx(8f) },
+            )
+
+            val rightCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+            rightCol.addView(
+                cardView,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            rightCol.addView(
+                actionsBox,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dpToPx(16f) },
+            )
+            rightCol.addView(
+                countdownBox,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dpToPx(12f) },
+            )
+
+            splitRow.addView(
+                leftCol,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+            )
+            splitRow.addView(
+                rightCol,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dpToPx(24f)
+                },
+            )
+            contentRoot.addView(
+                splitRow,
+                LinearLayout.LayoutParams(
+                    min(dpToPx(740f), availWidthPx),
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            animatedGroups = listOf(leftCol, cardView, actionsBox, countdownBox)
+        } else {
+            val column = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+
+            column.addView(headerView)
+            column.addView(
+                emblem,
+                LinearLayout.LayoutParams(emblemWidth, emblemHeight).apply {
+                    topMargin = dpToPx(if (isCompact) 10f else 18f)
+                },
+            )
+
+            val identityGroup = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+            identityGroup.addView(prompt)
+            identityGroup.addView(
+                nameView,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dpToPx(6f) },
+            )
+            identityGroup.addView(
+                subView,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dpToPx(4f) },
+            )
+            identityGroup.addView(
+                statusBadge,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dpToPx(if (isCompact) 8f else 12f) },
+            )
+
+            column.addView(
+                identityGroup,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dpToPx(if (isCompact) 6f else 10f) },
+            )
+
+            column.addView(
+                cardView,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dpToPx(if (isCompact) 14f else 22f) },
+            )
+
+            column.addView(
+                actionsBox,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dpToPx(if (isCompact) 18f else 28f) },
+            )
+
+            column.addView(
+                countdownBox,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dpToPx(if (isCompact) 12f else 18f) },
+            )
+
+            contentRoot.addView(
+                column,
+                LinearLayout.LayoutParams(columnWidth, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
+            animatedGroups = listOf(headerView, identityGroup, cardView, actionsBox)
         }
 
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        val declineBtn = Button(this).apply {
-            text = "挂断 CANCEL"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(crimson)
-            setPadding(44, 28, 44, 28)
-            setOnClickListener { dismissCall() }
-        }
-        val spacer = TextView(this).apply { width = 48 }
-        val acceptBtn = Button(this).apply {
-            text = "接听 CONNECT"
-            setTextColor(Color.BLACK)
-            setBackgroundColor(gold)
-            setPadding(44, 28, 44, 28)
-            setOnClickListener { answerCall() }
-        }
-        btnRow.addView(declineBtn)
-        btnRow.addView(spacer)
-        btnRow.addView(acceptBtn)
+        scrollView.addView(
+            contentRoot,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        root.addView(
+            scrollView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
 
-        root.addView(header)
-        root.addView(title)
-        root.addView(msgCard)
-        root.addView(srcLabel)
-        root.addView(btnRow)
+        scrollView.post { ViewCompat.requestApplyInsets(scrollView) }
+        runStaggeredEntrance(animatedGroups)
         return root
+    }
+
+    private fun runStaggeredEntrance(groups: List<View>) {
+        if (!animationsEnabled()) return
+        val offsetPx = dpF(12f)
+        val interpolator = DecelerateInterpolator()
+        groups.forEachIndexed { index, view ->
+            view.alpha = 0f
+            view.translationY = offsetPx
+            view.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setStartDelay(index * 85L)
+                .setDuration(280L)
+                .setInterpolator(interpolator)
+                .start()
+        }
     }
 
     private fun answerCall() {
         if (answered) return
+        if (visualState != IncomingCallVisualState.RINGING) return
+
+        triggerConfirmHaptic()
+        updateCallState(IncomingCallVisualState.CONNECTING)
+
         val source = currentSource
         val alarmId = currentAlarmId
         val message = currentMessage
@@ -192,7 +731,8 @@ class IncomingCallActivity : AppCompatActivity() {
         val launch = {
             if (!answered) {
                 answered = true
-                handler.removeCallbacks(autoDismiss)
+                stopTimers()
+                stopVisualAnimations()
                 stopAlerting()
                 cancelNotification()
                 val deepLink = Uri.Builder()
@@ -219,7 +759,8 @@ class IncomingCallActivity : AppCompatActivity() {
 
         val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && km.isKeyguardLocked) {
-            // Pause ringtone while the system unlock prompt is shown; resume if user cancels.
+            // Pause ringtone and timers while the system unlock prompt is shown; resume if user cancels.
+            stopTimers()
             stopAlerting()
             km.requestDismissKeyguard(
                 this,
@@ -232,8 +773,8 @@ class IncomingCallActivity : AppCompatActivity() {
                         // M3: User explicitly cancelled unlocking — keep incoming call screen active
                         // instead of launching MainActivity in the background.
                         if (!isFinishing && !isDestroyed) {
-                            handler.removeCallbacks(autoDismiss)
-                            handler.postDelayed(autoDismiss, AUTO_DISMISS_MS)
+                            updateCallState(IncomingCallVisualState.RINGING)
+                            startTimers()
                             startAlerting()
                         }
                     }
@@ -250,7 +791,10 @@ class IncomingCallActivity : AppCompatActivity() {
     }
 
     private fun dismissCall() {
-        handler.removeCallbacks(autoDismiss)
+        if (visualState == IncomingCallVisualState.DISMISSED) return
+        updateCallState(IncomingCallVisualState.DISMISSED)
+        stopTimers()
+        stopVisualAnimations()
         stopAlerting()
         cancelNotification()
         finish()
@@ -259,6 +803,18 @@ class IncomingCallActivity : AppCompatActivity() {
     private fun cancelNotification() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(currentNotificationId)
+    }
+
+    private fun triggerConfirmHaptic() {
+        runCatching {
+            val v = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            }
+            v.vibrate(VibrationEffect.createOneShot(28L, VibrationEffect.DEFAULT_AMPLITUDE))
+        }
     }
 
     private fun startAlerting() {

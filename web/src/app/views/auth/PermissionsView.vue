@@ -1,13 +1,25 @@
 <script setup lang="ts">
-import { BatteryCharging, Bell, Camera, Clock, Eye, Layers, MessageSquare, Mic, RotateCw } from 'lucide-vue-next';
+import {
+  BatteryCharging,
+  Bell,
+  Camera,
+  Clock,
+  Eye,
+  Layers,
+  MessageSquare,
+  Mic,
+  RotateCw,
+  ShieldCheck,
+} from 'lucide-vue-next';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
-import { AmBadge, AmButton, AmCard, AmSectionTitle, AmStatusBar, AmSwitch } from '@/app/components/am';
+import { AmBadge, AmButton, AmCard, AmListRow, AmSectionTitle, AmStatusBar, AmSwitch } from '@/app/components/am';
 import { getOemProfile } from '@/app/platform/audioBackground';
 import { toast } from '@/app/platform/feedback';
 import { getMediaDevices, MEDIA_UNAVAILABLE, microphonePermission, openMicrophone } from '@/app/platform/media';
 import { onAppStateChange } from '@/app/platform/native';
 import {
+  getMobileScreenStatus,
   getOverlayPermission,
   getVideoWatchStatus,
   nsgoCall,
@@ -146,12 +158,201 @@ const OEM_AUTOSTART_DESC: Record<string, string> = {
 
 const busy = ref('');
 const caps = usePlatformCapabilities();
+const mobileScreenEnabled = ref<boolean | null>(null);
+const videoWatchEnabled = ref<boolean | null>(null);
 const showAndroidGates = computed(
   () => caps.value.mobileLockScreenCall || caps.value.mobileExactAlarm || caps.value.mobileBackgroundKeepAlive,
 );
 const visiblePermissionCatalog = computed(() =>
   PERMISSION_CATALOG.filter((p) => supportsToolPermissionKey(caps.value, p.key)),
 );
+
+/** 厂商自启动与 MIUI 后台弹出没有系统查询接口，不计入「缺失项」自动计数 */
+const MANUAL_ONLY_PERM_KEYS = new Set<PermissionGuideKey>(['autostart', 'popup']);
+
+const checkableItems = computed(() =>
+  items.value.filter((it) => !MANUAL_ONLY_PERM_KEYS.has(it.key)),
+);
+const grantedCheckableCount = computed(
+  () => checkableItems.value.filter((it) => it.state === 'granted').length,
+);
+const missingCheckableItems = computed(() =>
+  checkableItems.value.filter((it) => it.state !== 'granted'),
+);
+const firstMissingItem = computed<Item | null>(() => missingCheckableItems.value[0] ?? null);
+const manualCheckCount = computed(() => items.value.length - checkableItems.value.length);
+
+function itemStateOf(permKey: PermissionGuideKey): State {
+  return items.value.find((it) => it.key === permKey)?.state ?? 'unknown';
+}
+
+async function requestByPermKey(permKey: PermissionGuideKey) {
+  const target = items.value.find((it) => it.key === permKey);
+  if (!target) {
+    toast('当前设备暂不支持直接拉起此权限设置', 'info', 4000);
+    return;
+  }
+  await request(target);
+}
+
+interface MobileFeatureEntry {
+  id: 'overlay-pet' | 'screen-look' | 'realtime-voice' | 'video-watch' | 'battery-keepalive';
+  permKey?: PermissionGuideKey;
+  title: string;
+  desc: string;
+  badgeText: string;
+  badgeTone: 'success' | 'gold' | 'amber' | 'danger' | 'neutral';
+  needsAction: boolean;
+  primaryLabel: string;
+  primaryAction: () => unknown;
+  secondaryLabel?: string;
+  secondaryAction?: () => unknown;
+}
+
+const mobileFeatures = computed<MobileFeatureEntry[]>(() => {
+  const c = caps.value;
+  if (!c.isMobile) return [];
+  const list: MobileFeatureEntry[] = [];
+
+  if (c.mobileOverlayPet) {
+    const ov = itemStateOf('overlay');
+    const granted = ov === 'granted';
+    list.push({
+      id: 'overlay-pet',
+      permKey: 'overlay',
+      title: '悬浮窗陪伴',
+      desc: '让她以迷你立绘浮在桌面或其他应用上方，随时聊天、看屏与专注陪伴。',
+      badgeText: granted ? '已授权' : ov === 'denied' ? '未开启' : '待开启',
+      badgeTone: granted ? 'success' : ov === 'denied' ? 'danger' : 'amber',
+      needsAction: !granted,
+      primaryLabel: granted ? '管理悬浮窗开关' : '开启悬浮窗权限',
+      primaryAction: granted
+        ? () => router.push({ name: 'system', query: { section: 'mobile-overlay' } })
+        : () => requestByPermKey('overlay'),
+      secondaryLabel: granted ? undefined : '前往管理',
+      secondaryAction: granted
+        ? undefined
+        : () => router.push({ name: 'system', query: { section: 'mobile-overlay' } }),
+    });
+  }
+
+  if (c.mobileScreenCaptureL1) {
+    const usage = itemStateOf('usage-stats');
+    const usageGranted = usage === 'granted';
+    const switchOn = mobileScreenEnabled.value === true;
+    const switchOff = mobileScreenEnabled.value === false;
+    list.push({
+      id: 'screen-look',
+      permKey: 'usage-stats',
+      title: '截屏说话 / 看看这条',
+      desc: '让她看一眼当前屏幕并语音吐槽（不落盘、屏蔽敏感应用）。需要：使用情况访问权限 + 本次系统投屏授权 + 在系统能力开启开关。',
+      badgeText: !usageGranted
+        ? (usage === 'denied' ? '缺使用情况权限' : '待授使用情况')
+        : switchOn
+          ? '开关已开启'
+          : switchOff
+            ? '开关未开启'
+            : '权限已就绪',
+      badgeTone: !usageGranted
+        ? (usage === 'denied' ? 'danger' : 'amber')
+        : switchOn
+          ? 'success'
+          : switchOff
+            ? 'amber'
+            : 'gold',
+      needsAction: !usageGranted || switchOff,
+      primaryLabel: !usageGranted
+        ? '开启使用情况权限'
+        : switchOn
+          ? '管理看看这条'
+          : '去开启看屏开关',
+      primaryAction: !usageGranted
+        ? () => requestByPermKey('usage-stats')
+        : () => router.push({ name: 'system', query: { section: 'mobile-screen-look' } }),
+      secondaryLabel: !usageGranted ? '查看开关位置' : undefined,
+      secondaryAction: !usageGranted
+        ? () => router.push({ name: 'system', query: { section: 'mobile-screen-look' } })
+        : undefined,
+    });
+  }
+
+  if (c.realtimeCall) {
+    const mic = itemStateOf('mic');
+    const granted = mic === 'granted';
+    list.push({
+      id: 'realtime-voice',
+      permKey: 'mic',
+      title: '实时通话 / 录音',
+      desc: '听你说话并与她实时语音交流，切后台时配合通知与电池豁免更不易断线。',
+      badgeText: granted ? '麦克风已授权' : mic === 'denied' ? '未授权' : '待授权',
+      badgeTone: granted ? 'success' : mic === 'denied' ? 'danger' : 'amber',
+      needsAction: !granted,
+      primaryLabel: granted ? '进入实时通话' : '授权麦克风',
+      primaryAction: granted
+        ? () => router.push({ name: 'voice' })
+        : () => requestByPermKey('mic'),
+      secondaryLabel: '去舞台对话',
+      secondaryAction: () => router.push({ name: 'chat' }),
+    });
+  }
+
+  if (c.mobileVideoWatchL0) {
+    const usage = itemStateOf('usage-stats');
+    const usageGranted = usage === 'granted';
+    const enabled = videoWatchEnabled.value;
+    list.push({
+      id: 'video-watch',
+      permKey: 'usage-stats',
+      title: '刷视频提醒',
+      desc: '连续刷短视频超时时弹出提醒（仅识别前台包名与时长，不读取任何画面）。',
+      badgeText: !usageGranted
+        ? (usage === 'denied' ? '缺使用情况权限' : '待授使用情况')
+        : enabled === true
+          ? '已开启'
+          : enabled === false
+            ? '开关已关'
+            : '权限已就绪',
+      badgeTone: !usageGranted
+        ? (usage === 'denied' ? 'danger' : 'amber')
+        : enabled === true
+          ? 'success'
+          : enabled === false
+            ? 'neutral'
+            : 'gold',
+      needsAction: !usageGranted,
+      primaryLabel: !usageGranted ? '开启使用情况权限' : '管理提醒与阈值',
+      primaryAction: !usageGranted
+        ? () => requestByPermKey('usage-stats')
+        : () => router.push({ name: 'system', query: { section: 'mobile-video-watch' } }),
+      secondaryLabel: !usageGranted ? '前往管理' : undefined,
+      secondaryAction: !usageGranted
+        ? () => router.push({ name: 'system', query: { section: 'mobile-video-watch' } })
+        : undefined,
+    });
+  }
+
+  if (c.mobileBackgroundKeepAlive) {
+    const bat = itemStateOf('battery');
+    const granted = bat === 'granted';
+    list.push({
+      id: 'battery-keepalive',
+      permKey: 'battery',
+      title: '后台保活 / 电池限制',
+      desc: '豁免省电限制，防止锁屏或切后台几分钟后她的连接、来电和录音被系统掐掉。',
+      badgeText: granted ? '已豁免' : bat === 'denied' ? '受电池限制' : '待检查',
+      badgeTone: granted ? 'success' : bat === 'denied' ? 'danger' : 'amber',
+      needsAction: !granted,
+      primaryLabel: granted ? '管理保活设置' : '申请电池豁免',
+      primaryAction: granted
+        ? () => router.push({ name: 'settings' })
+        : () => requestByPermKey('battery'),
+      secondaryLabel: granted ? undefined : '保活设置',
+      secondaryAction: granted ? undefined : () => router.push({ name: 'settings' }),
+    });
+  }
+
+  return list;
+});
 
 function mapNsgoPermState(status?: string): State {
   if (status === 'granted' || status === 'not-gated' || status === 'limited') return 'granted';
@@ -241,9 +442,18 @@ async function probe() {
         if (r) it.state = mapNsgoPermState(r.status);
       } else if (it.key === 'usage-stats') {
         const r = await getVideoWatchStatus().catch(() => null);
-        if (r) it.state = mapNsgoPermState(r.permission);
+        if (r) {
+          it.state = mapNsgoPermState(r.permission);
+          videoWatchEnabled.value = typeof r.enabled === 'boolean' ? r.enabled : null;
+        }
       }
       // autostart 没有查询接口，保持 unknown —— 装作知道比诚实地不知道更糟
+    }
+    if (c.mobileScreenCaptureL1) {
+      const ms = await getMobileScreenStatus().catch(() => null);
+      mobileScreenEnabled.value = ms && typeof ms.enabled === 'boolean' ? ms.enabled : null;
+    } else {
+      mobileScreenEnabled.value = null;
     }
   } finally {
     probeInFlight = false;
@@ -315,15 +525,28 @@ async function request(it: Item) {
     } else if (it.key === 'notify') {
       if (inNsgo) {
         const r = await nsgoCall<{ status?: string }>('notification.request').catch(() => null);
-        it.state = mapNsgoPermState(r?.status);
+        if (!r) {
+          toast('无法拉起通知权限申请，请在系统设置中开启通知', 'error', 4000);
+          return;
+        }
+        it.state = mapNsgoPermState(r.status);
+        if (it.state === 'denied') toast('通知权限未开启，请在系统设置中允许 Amadeus 通知', 'info', 4000);
       } else if (typeof Notification !== 'undefined') {
         const p = await Notification.requestPermission().catch(() => 'denied');
         it.state = p === 'granted' ? 'granted' : 'denied';
+        if (it.state === 'denied') toast('浏览器已拒绝通知权限，可在站点设置中重新允许', 'info', 4000);
+      } else {
+        toast('当前环境不支持系统通知权限', 'info');
       }
     } else if (it.key === 'camera') {
       if (inNsgo) {
         const r = await nsgoCall<{ status?: string }>('permission.request', { name: 'camera' }).catch(() => null);
-        it.state = mapNsgoPermState(r?.status);
+        if (!r) {
+          toast('无法拉起摄像头权限申请，请在系统设置中开启', 'error', 4000);
+          return;
+        }
+        it.state = mapNsgoPermState(r.status);
+        if (it.state === 'denied') toast('摄像头权限被拒绝，请在系统设置中开启', 'error', 4000);
       } else {
         const md = getMediaDevices();
         if (!md) return toast(MEDIA_UNAVAILABLE, 'error');
@@ -333,6 +556,7 @@ async function request(it: Item) {
           it.state = 'granted';
         } catch {
           it.state = 'denied';
+          toast('摄像头权限未开启或设备不可用', 'error', 4000);
         }
       }
     } else if (it.key === 'exact-alarm' || it.key === 'fullscreen') {
@@ -340,8 +564,12 @@ async function request(it: Item) {
       // 跳转由 AmadeusAlarm 插件提供（AlarmPlugin.openExactAlarmSettings /
       // openFullScreenIntentSettings），Web 上是空实现。
       const { NativeAlarm } = await import('@/app/platform/nativeAlarm');
-      if (it.key === 'exact-alarm') await NativeAlarm.openExactAlarmSettings().catch(() => {});
-      else await NativeAlarm.openFullScreenIntentSettings().catch(() => {});
+      try {
+        if (it.key === 'exact-alarm') await NativeAlarm.openExactAlarmSettings();
+        else await NativeAlarm.openFullScreenIntentSettings();
+      } catch {
+        toast('无法打开系统设置页，请手动在手机应用设置中开启', 'error', 4200);
+      }
 
       // 用户可能在设置页里开了也可能没开，回来重新读一次真实状态，
       // 而不是乐观地标成已授权
@@ -355,25 +583,46 @@ async function request(it: Item) {
     } else if (it.key === 'battery') {
       // 系统弹的是标准对话框，返回后能立刻读到真实结果
       const { AudioBackground } = await import('@/app/platform/audioBackground');
-      await AudioBackground.requestBatteryOptimizationExemption().catch(() => {});
+      try {
+        await AudioBackground.requestBatteryOptimizationExemption();
+      } catch {
+        toast('无法拉起电池豁免弹窗，请在系统电池设置中设为无限制', 'error', 4500);
+      }
       const r = await AudioBackground.isBatteryOptimizationExempt().catch(() => null);
       if (r) it.state = r.exempt ? 'granted' : 'denied';
     } else if (it.key === 'autostart') {
       // 厂商自启动没有公开的查询接口，只能把用户送到那一页，
       // 开没开只有他自己知道 —— 所以状态保持 unknown，不假装知道
       const { AudioBackground } = await import('@/app/platform/audioBackground');
-      await AudioBackground.openManufacturerBatterySettings().catch(() => {});
+      try {
+        await AudioBackground.openManufacturerBatterySettings();
+      } catch {
+        toast('无法直接打开厂商自启动设置，请在手机管家中手动允许自启动', 'info', 4500);
+      }
     } else if (it.key === 'popup') {
       const { AudioBackground } = await import('@/app/platform/audioBackground');
-      await AudioBackground.openBackgroundPopupSettings().catch(() => {});
+      try {
+        await AudioBackground.openBackgroundPopupSettings();
+      } catch {
+        toast('无法直接打开后台弹出设置，请在应用权限管理中手动开启', 'info', 4500);
+      }
     } else if (it.key === 'overlay') {
-      await openOverlaySettings(true).catch(() => {});
+      const openRes = await openOverlaySettings(true).catch(() => null);
+      if (!openRes?.opened) {
+        toast('未能自动打开悬浮窗设置，请在系统设置中允许「显示在其他应用上层」', 'info', 4500);
+      }
       const r = await getOverlayPermission().catch(() => null);
       if (r) it.state = mapNsgoPermState(r.status);
     } else if (it.key === 'usage-stats') {
-      await openUsageStatsSettings().catch(() => {});
+      const openRes = await openUsageStatsSettings().catch(() => null);
+      if (!openRes?.opened) {
+        toast('未能自动打开使用情况访问设置，请在系统设置中手动允许 Amadeus', 'info', 4500);
+      }
       const r = await getVideoWatchStatus().catch(() => null);
-      if (r) it.state = mapNsgoPermState(r.permission);
+      if (r) {
+        it.state = mapNsgoPermState(r.permission);
+        videoWatchEnabled.value = typeof r.enabled === 'boolean' ? r.enabled : null;
+      }
     }
   } finally {
     busy.value = '';
@@ -398,13 +647,103 @@ const done = () => {
     <div class="page__body">
       <header class="page__header">
         <div>
-          <p class="page__eyebrow">Access · Permissions</p>
-          <h1 class="page__title">她需要这些</h1>
+          <p class="page__eyebrow">{{ caps.isMobile ? 'Mobile · Features & Permissions' : 'Access · Permissions' }}</p>
+          <h1 class="page__title">{{ caps.isMobile ? '手机功能与权限' : '她需要这些' }}</h1>
         </div>
         <AmButton variant="chip" class="page__skip" @click="done">稍后设置</AmButton>
       </header>
       <!-- 授权开关已从能力页迁到本页下方，文案不能再指向「能力」 -->
-      <p class="page__sub">每一项都可以之后回到这里单独调整。</p>
+      <p class="page__sub">
+        {{
+          caps.isMobile
+            ? '这里集中管理手机陪伴功能与系统权限，每一项都可以随时回来单独调整。'
+            : '每一项都可以之后回到这里单独调整。'
+        }}
+      </p>
+
+      <!-- 简洁权限状态总览：复用现有 probe 结果，无额外轮询 -->
+      <AmCard
+        class="summary-card"
+        :variant="missingCheckableItems.length > 0 ? 'emphasis' : 'base'"
+        data-testid="permissions-summary"
+      >
+        <div class="summary__top">
+          <div class="summary__head">
+            <ShieldCheck :size="16" class="summary__icon" aria-hidden="true" />
+            <span class="summary__title">
+              {{
+                missingCheckableItems.length === 0
+                  ? `已就绪（${grantedCheckableCount}/${checkableItems.length}）`
+                  : `还有 ${missingCheckableItems.length} 项需要开启（已就绪 ${grantedCheckableCount}/${checkableItems.length}）`
+              }}
+            </span>
+          </div>
+          <AmBadge :tone="missingCheckableItems.length === 0 ? 'success' : 'amber'">
+            {{ missingCheckableItems.length === 0 ? '已就绪' : `待开启 ${missingCheckableItems.length}` }}
+          </AmBadge>
+        </div>
+        <p v-if="firstMissingItem" class="summary__desc">
+          下一项「{{ firstMissingItem.label }}」：{{ firstMissingItem.desc }}
+        </p>
+        <p v-else-if="manualCheckCount > 0" class="summary__desc">
+          可检测的系统权限已全部开启；下方自启动或后台弹出项需在手机系统设置中自行确认。
+        </p>
+        <p v-else class="summary__desc">
+          所需系统权限已全部就绪，可以正常使用语音、通知与陪伴功能。
+        </p>
+        <div v-if="firstMissingItem" class="summary__acts">
+          <AmButton
+            size="sm"
+            variant="primary"
+            data-testid="permissions-fix-first"
+            :disabled="busy === firstMissingItem.key"
+            @click="request(firstMissingItem)"
+          >
+            {{ firstMissingItem.viaSettings ? '去开启第一项' : '一键授权第一项' }}
+          </AmButton>
+        </div>
+      </AmCard>
+
+      <!-- 手机功能聚合区：仅在移动端且对应能力可用时展示，避免桌面端出现无效项 -->
+      <section v-if="caps.isMobile && mobileFeatures.length > 0" class="page__features" data-testid="mobile-features-section">
+        <AmSectionTitle>手机功能</AmSectionTitle>
+        <AmCard class="page__feature-card">
+          <AmListRow
+            v-for="feat in mobileFeatures"
+            :key="feat.id"
+            stack
+            :title="feat.title"
+            :desc="feat.desc"
+            :data-testid="`mobile-feature-${feat.id}`"
+          >
+            <div class="feature__tail">
+              <AmBadge :tone="feat.badgeTone">{{ feat.badgeText }}</AmBadge>
+              <div class="feature__acts">
+                <AmButton
+                  size="sm"
+                  :variant="feat.needsAction ? 'outline' : 'dim'"
+                  :disabled="Boolean(feat.permKey && busy === feat.permKey)"
+                  @click="feat.primaryAction()"
+                >
+                  {{ feat.primaryLabel }}
+                </AmButton>
+                <AmButton
+                  v-if="feat.secondaryLabel && feat.secondaryAction"
+                  size="sm"
+                  variant="ghost"
+                  @click="feat.secondaryAction()"
+                >
+                  {{ feat.secondaryLabel }}
+                </AmButton>
+              </div>
+            </div>
+          </AmListRow>
+        </AmCard>
+      </section>
+
+      <AmSectionTitle v-if="caps.isMobile && mobileFeatures.length > 0" class="page__section-gap">
+        系统权限明细
+      </AmSectionTitle>
 
       <div class="page__list">
         <AmCard
@@ -425,7 +764,12 @@ const done = () => {
                 去开启
               </button>
             </div>
-            <AmBadge v-else-if="it.state === 'denied'" tone="danger">已拒绝</AmBadge>
+            <div v-else-if="it.state === 'denied'" class="row__acts">
+              <AmBadge tone="danger">已拒绝</AmBadge>
+              <button class="row__go" :disabled="busy === it.key" @click="request(it)">
+                重新授权
+              </button>
+            </div>
             <button v-else class="row__go" :disabled="busy === it.key" @click="request(it)">
               {{ it.viaSettings ? '去开启' : '授权' }}
             </button>
@@ -505,8 +849,56 @@ const done = () => {
   color: var(--gold-dim);
 }
 .page__title { margin: 0; font-size: 22px; font-weight: 500; }
-.page__sub { margin: 0 0 22px; font-size: 12px; line-height: 1.8; color: var(--text-2); }
+.page__sub { margin: 0 0 16px; font-size: 12px; line-height: 1.8; color: var(--text-2); }
 
+.summary-card { margin-bottom: 16px; }
+.summary__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.summary__head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.summary__icon { color: var(--gold); flex: 0 0 auto; }
+.summary__title { font-size: 13.5px; font-weight: 600; color: var(--text-hi); }
+.summary__desc {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2);
+  text-wrap: pretty;
+}
+.summary__acts { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; }
+
+.page__features { margin-bottom: 16px; }
+.page__feature-card :deep(.card__body) { padding: 0; }
+.feature__tail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.feature__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+@media (max-width: 560px) {
+  .feature__tail {
+    width: 100%;
+    justify-content: space-between;
+  }
+}
+
+.page__section-gap { margin-top: 6px; }
 .page__list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
 
 .row { display: flex; align-items: center; gap: 11px; }

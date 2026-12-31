@@ -24,6 +24,7 @@ import {
   SendHorizontal,
   Shirt,
   SkipForward,
+  SlidersHorizontal,
   Sparkles,
   Square,
   X,
@@ -139,6 +140,7 @@ const eggGallery = useEasterEggGallery();
 
 const isGuest = computed(() => !auth.isLoggedIn);
 const caps = usePlatformCapabilities();
+const MOBILE_FEATURES_ENTRY_TITLE = '手机功能与权限：悬浮窗、截屏说话、实时通话与权限状态';
 const mobileLookBusy = ref(false);
 const mobileLookEnabled = ref(false);
 const voiceInputSupported = computed(() => activeBackendState.supportsVoiceInput !== false);
@@ -1892,18 +1894,34 @@ function cancelLonerPress(e?: PointerEvent) {
     <!-- E3 专注陪伴胶囊 + E5 看屏陪玩操作区 + 低调场景快切钮：位于顶部 HUD 下方，不挡立绘与输入框 -->
     <div ref="focusDockEl" class="stage__focus-dock" data-testid="stage-focus-dock">
       <div class="stage__dock-row">
-        <button
-          type="button"
-          class="stage__scene-pill"
-          :title="sceneToggleTitle"
-          :aria-label="sceneToggleTitle"
-          :data-place="scene.place"
-          data-testid="stage-scene-toggle"
-          @click="toggleStageScenePlace"
-        >
-          <component :is="scene.place === 'desk' ? LampDesk : Armchair" :size="12" aria-hidden="true" />
-          <span>{{ sceneToggleLabel }}</span>
-        </button>
+        <div class="stage__dock-left">
+          <button
+            type="button"
+            class="stage__scene-pill"
+            :title="sceneToggleTitle"
+            :aria-label="sceneToggleTitle"
+            :data-place="scene.place"
+            data-testid="stage-scene-toggle"
+            @click="toggleStageScenePlace"
+          >
+            <component :is="scene.place === 'desk' ? LampDesk : Armchair" :size="12" aria-hidden="true" />
+            <span>{{ sceneToggleLabel }}</span>
+          </button>
+
+          <!-- 移动端功能与权限紧凑入口（仅移动端展示，桌面端不渲染） -->
+          <button
+            v-if="caps.isMobile"
+            type="button"
+            class="stage__scene-pill stage__mobile-features-pill"
+            :title="MOBILE_FEATURES_ENTRY_TITLE"
+            :aria-label="MOBILE_FEATURES_ENTRY_TITLE"
+            data-testid="stage-mobile-features-btn"
+            @click="router.push({ name: 'permissions' })"
+          >
+            <SlidersHorizontal :size="12" aria-hidden="true" />
+            <span>手机功能</span>
+          </button>
+        </div>
 
         <div class="stage__dock-right">
         <!-- M2 L1 移动端「看看这条」按需单帧入口（仅 Android 原生宿主展示，不影响桌面 E5 胶囊） -->
@@ -3062,6 +3080,14 @@ function cancelLonerPress(e?: PointerEvent) {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
+  max-width: 100%;
+  pointer-events: none;
+}
+.stage__dock-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
   max-width: 100%;
   pointer-events: none;

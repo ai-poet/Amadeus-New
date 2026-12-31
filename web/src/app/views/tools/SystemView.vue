@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import {
   AmBadge,
   AmButton,
@@ -81,6 +81,7 @@ import {
 import { useHandTracking } from '@/app/composables/useHandTracking';
 import { useAmChatStore } from '@/app/stores/chat';
 
+const route = useRoute();
 const router = useRouter();
 const chat = useAmChatStore();
 const caps = usePlatformCapabilities();
@@ -839,6 +840,23 @@ watch(
 );
 
 let loadSeq = 0;
+const scrolledSection = ref('');
+
+function scrollToRequestedSection() {
+  const raw = route.query.section;
+  const section = typeof raw === 'string' ? raw.trim() : '';
+  if (!section || scrolledSection.value === section) return;
+  if (typeof document === 'undefined') return;
+  const el = document.getElementById(section);
+  if (!el) return;
+  scrolledSection.value = section;
+  try {
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch {
+    el.scrollIntoView?.();
+  }
+}
+
 async function load() {
   if (!caps.value.nativeSystemHost) return;
   const seq = ++loadSeq;
@@ -854,7 +872,11 @@ async function load() {
   } catch (e) {
     if (seq === loadSeq) toast(e instanceof Error ? e.message : '读取系统能力失败', 'error');
   } finally {
-    if (seq === loadSeq) loading.value = false;
+    if (seq === loadSeq) {
+      loading.value = false;
+      await nextTick();
+      scrollToRequestedSection();
+    }
   }
 }
 
@@ -1585,7 +1607,7 @@ onUnmounted(() => {
           </template>
         </AmCard>
 
-        <AmCard v-if="caps.mobileOverlayPet" class="card" data-testid="mobile-overlay-card">
+        <AmCard v-if="caps.mobileOverlayPet" id="mobile-overlay" class="card" data-testid="mobile-overlay-card">
           <div class="meta-row">
             <h2 class="section__title" style="margin: 0">悬浮窗形象</h2>
             <AmBadge
@@ -1724,7 +1746,7 @@ onUnmounted(() => {
           </p>
         </AmCard>
 
-        <AmCard v-if="caps.mobileVideoWatchL0" class="card" data-testid="mobile-video-watch-card">
+        <AmCard v-if="caps.mobileVideoWatchL0" id="mobile-video-watch" class="card" data-testid="mobile-video-watch-card">
           <div class="meta-row">
             <h2 class="section__title" style="margin: 0">屏幕使用感知 · 刷视频提醒（L0）</h2>
             <AmBadge
@@ -1864,7 +1886,7 @@ onUnmounted(() => {
           </template>
         </AmCard>
 
-        <AmCard v-if="caps.mobileScreenCaptureL1" class="card" data-testid="mobile-screen-look-card">
+        <AmCard v-if="caps.mobileScreenCaptureL1" id="mobile-screen-look" class="card" data-testid="mobile-screen-look-card">
           <div class="meta-row">
             <h2 class="section__title" style="margin: 0">看看这条 · 按需单帧看屏（L1）</h2>
             <AmBadge

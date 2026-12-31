@@ -9,8 +9,10 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func TestWarnIfExposed(t *testing.T) {
@@ -61,12 +63,34 @@ func TestResolveWebFS(t *testing.T) {
 func TestNewRootWebViewConfig(t *testing.T) {
 	root := newRoot("http://127.0.0.1:43210", "window.__init=1;", withWebViewMessageOrigins([]string{"http://127.0.0.1:43210"}))
 	node := root(nil)
-	wv, ok := node.(core.WebView)
+	container, ok := node.(core.View)
 	if !ok {
-		t.Fatalf("root returned %T, want core.WebView", node)
+		t.Fatalf("root returned %T, want core.View", node)
+	}
+	if container.Style.Width != core.Pct(100) || container.Style.Height != core.Pct(100) {
+		t.Fatalf("root container size = (%v, %v), want (100%%, 100%%)", container.Style.Width, container.Style.Height)
+	}
+	if container.Style.PaddingEnv != (core.EnvEdges{Bottom: core.EnvKeyboard}) {
+		t.Fatalf("root container PaddingEnv = %+v, want {Bottom: EnvKeyboard}", container.Style.PaddingEnv)
+	}
+	if container.OnFileDrop != nil || container.OnFileDragEnter != nil || container.OnFileDragLeave != nil {
+		t.Fatal("file drop handlers should remain nil when not configured")
+	}
+	if len(container.Children) != 1 {
+		t.Fatalf("root container children = %d, want 1", len(container.Children))
+	}
+	wv, ok := container.Children[0].(core.WebView)
+	if !ok {
+		t.Fatalf("root container child returned %T, want core.WebView", container.Children[0])
+	}
+	if wv.Style.Width != core.Pct(100) || wv.Style.Height != core.Pct(100) {
+		t.Fatalf("WebView size = (%v, %v), want (100%%, 100%%)", wv.Style.Width, wv.Style.Height)
 	}
 	if wv.Source.Src != "http://127.0.0.1:43210" {
 		t.Fatalf("Source.Src = %q", wv.Source.Src)
+	}
+	if wv.InjectedJavaScriptBeforeContent != "window.__init=1;" {
+		t.Fatalf("InjectedJavaScriptBeforeContent = %q", wv.InjectedJavaScriptBeforeContent)
 	}
 	if wv.Media != (core.WebMicrophone | core.WebCamera) {
 		t.Fatalf("Media = %v, want microphone|camera", wv.Media)
@@ -77,6 +101,116 @@ func TestNewRootWebViewConfig(t *testing.T) {
 	if len(wv.MessageOrigins) != 1 || wv.MessageOrigins[0] != "http://127.0.0.1:43210" {
 		t.Fatalf("MessageOrigins = %v", wv.MessageOrigins)
 	}
+
+	t.Run("with file drop", func(t *testing.T) {
+		var dropped, entered, left bool
+		dropRoot := newRoot(
+			"http://127.0.0.1:43210",
+			"",
+			withWebViewFileDrop(
+				func([]string) { dropped = true },
+				func() { entered = true },
+				func() { left = true },
+			),
+		)
+		v, ok := dropRoot(nil).(core.View)
+		if !ok {
+			t.Fatalf("root with file drop returned %T, want core.View", dropRoot(nil))
+		}
+		if v.Style.PaddingEnv.Bottom != core.EnvKeyboard {
+			t.Fatalf("PaddingEnv.Bottom = %v, want EnvKeyboard", v.Style.PaddingEnv.Bottom)
+		}
+		if v.OnFileDrop == nil || v.OnFileDragEnter == nil || v.OnFileDragLeave == nil {
+			t.Fatal("expected all file drop callbacks on root core.View")
+		}
+		v.OnFileDrop(nil)
+		v.OnFileDragEnter()
+		v.OnFileDragLeave()
+		if !dropped || !entered || !left {
+			t.Fatalf("callbacks invoked = (%v, %v, %v), want all true", dropped, entered, left)
+		}
+		if len(v.Children) != 1 {
+			t.Fatalf("children = %d, want 1", len(v.Children))
+		}
+		if _, ok := v.Children[0].(core.WebView); !ok {
+			t.Fatalf("child = %T, want core.WebView", v.Children[0])
+		}
+	})
+}
+
+func TestNewRootKeyboardInsetLayout(t *testing.T) {
+	readBounds := func(app *nsgotest.App, ref *core.Ref) core.Bounds {
+		t.Helper()
+		var got core.Bounds
+		var ok bool
+		app.Post(func() {
+			got, ok = ref.Bounds()
+		})
+		app.Settle()
+		if !ok {
+			t.Fatal("WebView ref.Bounds() returned ok=false")
+		}
+		return got
+	}
+
+	t.Run("android keyboard shrinks and restores webview", func(t *testing.T) {
+		ref := &core.Ref{}
+		app := nsgotest.Start(
+			t,
+			newRoot("http://127.0.0.1:43210", "", withWebViewRef(ref)),
+			nsgotest.Size(400, 800),
+			nsgotest.Environment(core.Environment{OS: core.OSAndroid}),
+		)
+		app.Settle()
+
+		wantFull := core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 400, Height: 800}}
+		if got := readBounds(app, ref); got != wantFull {
+			t.Fatalf("initial WebView bounds = %+v, want %+v", got, wantFull)
+		}
+
+		app.LayoutAnimation = nil
+		app.SetEnvironment(core.Environment{
+			OS:               core.OSAndroid,
+			KeyboardHeight:   300,
+			KeyboardDuration: 250 * time.Millisecond,
+		})
+		app.Settle()
+
+		wantShrunk := core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 400, Height: 500}}
+		if got := readBounds(app, ref); got != wantShrunk {
+			t.Fatalf("WebView bounds with keyboard = %+v, want %+v", got, wantShrunk)
+		}
+		if a := app.LayoutAnimation; a == nil || a.Update == nil || a.Update.Curve != core.LayoutKeyboard || a.Update.Duration != 250*time.Millisecond {
+			t.Fatalf("LayoutAnimation = %+v, want LayoutKeyboard with 250ms duration", a)
+		}
+
+		app.SetEnvironment(core.Environment{
+			OS:               core.OSAndroid,
+			KeyboardHeight:   0,
+			KeyboardDuration: 200 * time.Millisecond,
+		})
+		app.Settle()
+
+		if got := readBounds(app, ref); got != wantFull {
+			t.Fatalf("WebView bounds after keyboard dismissed = %+v, want %+v", got, wantFull)
+		}
+	})
+
+	t.Run("desktop without keyboard stays full window", func(t *testing.T) {
+		ref := &core.Ref{}
+		app := nsgotest.Start(
+			t,
+			newRoot("http://127.0.0.1:43210", "", withWebViewRef(ref)),
+			nsgotest.Size(1080, 720),
+			nsgotest.Environment(core.Environment{OS: core.OSMacOS}),
+		)
+		app.Settle()
+
+		want := core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 1080, Height: 720}}
+		if got := readBounds(app, ref); got != want {
+			t.Fatalf("desktop WebView bounds = %+v, want %+v", got, want)
+		}
+	})
 }
 
 func TestDesktopLibsCheck(t *testing.T) {

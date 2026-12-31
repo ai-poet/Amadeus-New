@@ -21,14 +21,16 @@ import {
 import { getPrefs } from '@/app/platform/prefs';
 import { stageBus } from '@/app/stage/bus';
 import { toast } from '@/app/platform/feedback';
-import { navigateToPath, onNativeNavigate } from '@/app/platform/nsgoNavigate';
+import { ackNativeNavigate, navigateToPath, onNativeNavigate } from '@/app/platform/nsgoNavigate';
 import {
   consumePendingLookFrame,
   onMobileLookFrame,
   onNsgoEvent,
   onVideoWatchThreshold,
   setCallPipState,
+  showDesktopPetBubble,
   signalBridgeReady,
+  syncStageState,
 } from '@/app/platform/nsgo';
 import { usePlatformCapabilities } from '@/app/platform/platformCapabilities';
 import { createMobileLookFrameDeduper, runMobileLookFrameInChat } from '@/app/platform/mobileVideoWatch';
@@ -38,6 +40,8 @@ import {
   fileDragActive,
   playPetGestureMotion,
   requestDialogInputFocus,
+  runPetSendText,
+  runPetStartRealtime,
   setStageCallNotice,
   setStageReminderNotice,
   type PetQuickActionPayload,
@@ -225,8 +229,15 @@ onMounted(() => {
   });
   cleanups.push(onIncomingCall(goToCall));
 
+  let blockVoiceNavUntil = 0;
+  let overlaySendPendingUntil = 0;
+
   cleanups.push(
     onNativeNavigate((path) => {
+      if (path === '/voice' && Date.now() < blockVoiceNavUntil && !activeBackendState.supportsVoiceInput) {
+        ackNativeNavigate(path);
+        return;
+      }
       void navigateToPath(router, path);
     }),
   );
@@ -309,27 +320,87 @@ onMounted(() => {
       }),
     );
 
-    // Desktop transparent pet quick actions (mini capsule text/voice/skin)
+    // Keep StageStateHub synced when the user is on non-stage routes (e.g. /settings, /voice, /tools)
+    // so Android floating overlay panel receives live replies, speaking status, and errors.
+    cleanups.push(
+      watch(
+        [
+          () => String(route.name ?? ''),
+          () => chat.emotion,
+          () => chat.speaking,
+          () => chat.recording,
+          () => chat.connection,
+          () => chat.lastAssistant?.text ?? '',
+          () => activeBackendState.profileName,
+        ],
+        ([routeName, emotion, speaking, recording, connection, sub, backendName]) => {
+          if (routeName === 'chat') return;
+          if (sub && Date.now() < overlaySendPendingUntil) {
+            overlaySendPendingUntil = 0;
+          }
+          syncStageState({
+            expression: emotion || 'neutral',
+            speaking,
+            recording,
+            connection,
+            subtitle: sub,
+            backendName,
+          });
+        },
+      ),
+    );
+    cleanups.push(
+      watch(
+        () => chat.error,
+        (err) => {
+          if (!err || Date.now() >= overlaySendPendingUntil) return;
+          overlaySendPendingUntil = 0;
+          void showDesktopPetBubble(err, { emotion: 'error', durationMs: 6000 }).catch(() => {});
+        },
+      ),
+    );
+
+    // Desktop transparent pet & Android floating overlay quick actions (text/voice/realtime/skin/gesture)
     cleanups.push(
       onNsgoEvent<PetQuickActionPayload>('pet.quickAction', (ev) => {
         if (!ev || typeof ev !== 'object') return;
         if (ev.action === 'sendText' && typeof ev.text === 'string' && ev.text.trim()) {
-          const text = ev.text.trim();
-          void (async () => {
-            if (!auth.isLoggedIn) {
-              toast('请先登录后再与红莉栖对话', 'info');
-              return;
-            }
-            if (!chat.isConnected) {
-              await chat.ensureSession().catch(() => {});
-            }
-            if (!chat.isConnected) {
-              toast('会话尚未连接，请检查网络或模型配置', 'error');
-              return;
-            }
-            if (chat.speaking || chat.awaitingReply) chat.abort();
-            chat.sendText(text);
-          })();
+          void runPetSendText(ev.text, ev.source, {
+            isLoggedIn: () => auth.isLoggedIn,
+            isConnected: () => chat.isConnected,
+            ensureSession: () => chat.ensureSession(),
+            isSpeaking: () => chat.speaking,
+            isAwaitingReply: () => chat.awaitingReply,
+            abort: () => chat.abort(),
+            sendText: (text) => chat.sendText(text),
+            getChatError: () => chat.error,
+            toast,
+            showPetBubble: showDesktopPetBubble,
+            onSent: () => {
+              if (ev.source === 'overlay') {
+                overlaySendPendingUntil = Date.now() + 15_000;
+              }
+            },
+          });
+        } else if (ev.action === 'startRealtime') {
+          void runPetStartRealtime({
+            isLoggedIn: () => auth.isLoggedIn,
+            supportsVoiceInput: () => activeBackendState.supportsVoiceInput,
+            currentRouteName: () => String(route.name ?? ''),
+            isConnected: () => chat.isConnected,
+            ensureSession: () => chat.ensureSession(),
+            startRealtimeCall: () => chat.startRealtimeCall(),
+            getChatError: () => chat.error,
+            pushVoiceRoute: () => router.push({ name: 'voice' }),
+            toast,
+            showPetBubble: showDesktopPetBubble,
+            onVoiceUnsupported: () => {
+              blockVoiceNavUntil = Date.now() + 2500;
+              if (route.name === 'voice') {
+                void router.replace({ name: 'chat' });
+              }
+            },
+          });
         } else if (ev.action === 'toggleListen') {
           void (async () => {
             if (!auth.isLoggedIn) return;

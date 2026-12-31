@@ -354,3 +354,79 @@ describe('DEF-08 编辑态 sticky 底栏与滚动区底边贴齐', () => {
     expect(style).toMatch(/\.page__body\s*\{[^}]*scroll-padding-bottom:\s*96px/);
   });
 });
+
+describe('自定义 API Key 获取引导与状态反馈（BYOK/local 模式）', () => {
+  const qwenSimpleBlock =
+    template.match(/<template v-if="isQwenDraft">([\s\S]*?)<!-- 其它协议/)?.[1] ?? '';
+  const otherProtoBlock =
+    template.match(/<!-- 其它协议[\s\S]*?<!-- 折叠高级选项/)?.[0] ?? '';
+
+  it('千问简单模式与其它协议均在 API Key 输入框附近展示状态小字与可折叠「怎么获取 API Key」引导块', () => {
+    for (const block of [qwenSimpleBlock, otherProtoBlock]) {
+      expect(block).toContain('data-testid="api-key-status"');
+      expect(block).toContain('{{ apiKeyStatus.text }}');
+      expect(block).toContain('data-testid="api-key-guide"');
+      expect(block).toContain('aria-label="怎么获取 API Key"');
+      expect(block).toContain(':aria-expanded="showKeyGuide"');
+      expect(block).toContain('data-testid="api-key-console-btn"');
+      expect(block).toContain('data-testid="api-key-copy-url-btn"');
+      expect(block).toContain('openKeyConsole(apiKeyGuide.consoleUrl, apiKeyGuide.consoleLabel)');
+      expect(block).toContain('copyKeyConsoleUrl(apiKeyGuide.consoleUrl)');
+    }
+    // 新配置默认展开，编辑已保存 Key 时默认收起
+    const startNewFn = script.match(/function startNew\([\s\S]*?\n}/)?.[0] ?? '';
+    const editProfileFn = script.match(/function editProfile\([\s\S]*?\n}/)?.[0] ?? '';
+    expect(startNewFn).toContain('showKeyGuide.value = true;');
+    expect(editProfileFn).toContain('showKeyGuide.value = duplicate || !p.hasApiKey;');
+  });
+
+  it('覆盖三种协议（realtime_qwen / realtime_openai / chat_openai）的控制台地址与 3 步引导文案', () => {
+    // 千问（阿里云百炼）
+    expect(script).toContain("qwen: 'https://bailian.console.aliyun.com/?tab=model#/api-key'");
+    expect(script).toContain("consoleLabel: '打开百炼控制台'");
+    expect(script).toContain('阿里云百炼 / 通义千问控制台');
+    expect(script).toContain('API-KEY');
+    expect(script).toContain('创建我的 API-KEY');
+    expect(script).toContain('sk-');
+    expect(script).toContain('保存并启用');
+
+    // OpenAI Realtime
+    expect(script).toContain("openai: 'https://platform.openai.com/api-keys'");
+    expect(script).toContain("if (kind === 'realtime_openai')");
+    expect(script).toContain("consoleLabel: '打开 OpenAI 控制台'");
+    expect(script).toContain('Create new secret key');
+
+    // chat_openai 按 endpoint 识别 DeepSeek / OpenAI / 本地 Ollama / 其它自定义
+    expect(script).toContain("deepseek: 'https://platform.deepseek.com/api_keys'");
+    expect(script).toContain("consoleLabel: '打开 DeepSeek 控制台'");
+    expect(script).toContain("ep.includes('deepseek')");
+    expect(script).toContain("ep.includes('openai.com')");
+    expect(script).toContain('11434');
+    expect(script).toContain('本地 Ollama 默认不需要 API Key，上方 API Key 输入框可直接留空');
+    expect(script).toContain("title: '怎么获取自定义接口 API Key？'");
+  });
+
+  it('打开控制台兼容 inNsgo 与浏览器环境，失败给 toast 与可复制链接，不使用内联脚本', () => {
+    const openFn = script.match(/async function openKeyConsole\([\s\S]*?\n}/)?.[0] ?? '';
+    expect(openFn).toContain("nsgoCall<{ opened?: boolean } | null>('openUrl', { url })");
+    expect(openFn).toContain("window.open(url, '_blank', 'noopener,noreferrer')");
+    expect(openFn).toContain("toast(");
+    expect(openFn).toContain('复制链接');
+
+    const copyFn = script.match(/async function copyKeyConsoleUrl\([\s\S]*?\n}/)?.[0] ?? '';
+    expect(copyFn).toContain('navigator.clipboard?.writeText');
+    expect(copyFn).toContain('toast(');
+    expect(template).not.toMatch(/<script\b/i);
+  });
+
+  it('状态小字按 draft.apiKey 与 editingMaskHint 区分未填/已填/已保存留空不变，不新增请求', () => {
+    const statusComputed = script.match(/const apiKeyStatus = computed[\s\S]*?\n\}\);/)?.[0] ?? '';
+    expect(statusComputed).toContain('draft.value.apiKey');
+    expect(statusComputed).toContain('editingMaskHint.value');
+    expect(statusComputed).toContain('加密保存');
+    expect(statusComputed).toContain('留空保持不变');
+    expect(statusComputed).toContain('尚未填写 API Key');
+    expect(statusComputed).toContain('本地 Ollama 默认可留空');
+    expect(statusComputed).not.toMatch(/\bfetch\(|nsgoSystemFetch|testProvider/);
+  });
+});
