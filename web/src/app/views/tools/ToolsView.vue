@@ -78,8 +78,8 @@ export const TOOL_GROUPS: ToolGroupDef[] = [
   {
     id: 'memory',
     title: '记住你',
-    desc: '关于你的长期信息只记在这台设备上，不经过任何服务器；想不起细节时她还能翻旧对话。',
-    descDesktop: '关于你的长期信息只记在这台电脑上，不经过任何服务器；想不起细节时她还能翻旧对话。',
+    desc: '本机记忆默认仅设备内可见。可在记忆页单独允许向模型发送相关档案或会话片段。',
+    descDesktop: '本机记忆默认仅设备内可见。可在记忆页单独允许向模型发送相关档案或会话片段。',
     route: 'memory',
     routeLabel: '查看记忆',
     tools: {

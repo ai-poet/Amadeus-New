@@ -339,6 +339,12 @@ func (r *Registry) Call(ctx context.Context, name string, args json.RawMessage) 
 	}
 	r.mu.RUnlock()
 	if !enabled {
+		if _, reserved := memoryDescriptions[name]; reserved {
+			if !ok {
+				return MemoryError("NOT_READY"), nil
+			}
+			return MemoryError("FORBIDDEN"), nil
+		}
 		return CallToolResult{}, &RPCError{
 			Code:    -32602,
 			Message: fmt.Sprintf("unknown tool: %s", name),

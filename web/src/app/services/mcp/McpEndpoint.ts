@@ -1,5 +1,6 @@
 import type { JsonRpcMessage, JsonRpcRequest } from '@/app/services/websocket/types';
 import { isJsonRpcNotification, isJsonRpcRequest } from '@/app/services/websocket/types';
+import { inspectMemoryJSON } from '@/app/platform/memoryWire';
 import { toolRegistry, type ToolRegistry } from './ToolRegistry';
 
 /**
@@ -63,8 +64,18 @@ export class McpEndpoint {
   }
 
   /** 处理服务端发来的 mcp 信封内容 */
-  async handle(payload: JsonRpcMessage): Promise<void> {
+  async handle(payload: JsonRpcMessage, raw?: string): Promise<void> {
     if (isJsonRpcRequest(payload)) {
+      const name = payload.params?.name;
+      if (raw && payload.method === 'tools/call' && typeof name === 'string' && /^(self\.memory\.|memory_)/.test(name)) {
+        const code = inspectMemoryJSON(raw, true);
+        if (code) {
+          this.reply(payload.id, { isError: true, content: [{ type: 'text', text: JSON.stringify({
+            ok: false, code, message: code, retryable: false,
+          }) }] });
+          return;
+        }
+      }
       await this.handleRequest(payload);
       return;
     }
@@ -84,9 +95,11 @@ export class McpEndpoint {
         this.initialized = true;
         this.reply(req.id, {
           protocolVersion: (params.protocolVersion as string) ?? '2025-06-18',
-          capabilities: { tools: { listChanged: true } },
+          capabilities: { tools: { listChanged: true }, experimental: { memoryCatalog: 'static-v2' } },
           serverInfo: { name: 'amadeus-app', version: '2.0.0-alpha-5' },
         });
+        // 每次握手废弃旧会话可能含档案正文的工具描述缓存。
+        this.notifyToolsUpdated();
         break;
       }
 
@@ -121,7 +134,7 @@ export class McpEndpoint {
   }
 
   /**
-   * 工具集变化（权限开关拨动 / 本地记忆更新）时通知服务端重拉（DEEP-02）。
+   * 工具集变化（权限开关拨动 / 缓存换代）时通知服务端重拉（DEEP-02）。
    * 同时发标准 MCP 通知名（notifications/tools/list_changed）与旧版 xiaozhi 通知名
    * （notifications/tools/updated），兼容云端与本地内置 MCP 桥。
    */

@@ -168,3 +168,22 @@ it('markUserPlaceholderReplaced 后时间线隐藏同时间戳的 [语音输入]
   vi.mocked(Filesystem.readFile).mockResolvedValueOnce({ data }).mockResolvedValue({ data: '' });
   expect(await searchSessions('明天七点叫我', 5)).toEqual([real]);
 });
+
+it('写入完成前不通知，跨窗口只广播时间索引，不向 localStorage 写入会话副本', async () => {
+  const postMessage = vi.fn();
+  const setItem = vi.fn();
+  class Channel { postMessage = postMessage; close() {} }
+  vi.stubGlobal('window', { BroadcastChannel: Channel });
+  vi.stubGlobal('BroadcastChannel', Channel);
+  vi.stubGlobal('localStorage', { setItem });
+  try {
+    let finish!: () => void;
+    vi.mocked(Filesystem.appendFile).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    logSessionMessage({ at: 100, role: 'user', text: 'PRIVATE_MESSAGE' });
+    await vi.waitFor(() => expect(Filesystem.appendFile).toHaveBeenCalled());
+    expect(postMessage).not.toHaveBeenCalled();
+    finish();
+    await vi.waitFor(() => expect(postMessage).toHaveBeenCalledWith({ tabId: expect.any(String), at: 100 }));
+    expect(setItem).not.toHaveBeenCalled();
+  } finally { vi.unstubAllGlobals(); }
+});

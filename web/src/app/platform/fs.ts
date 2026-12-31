@@ -27,78 +27,147 @@ function normalizePath(path: string): string {
   return path.replace(/^\/+/, '').replace(/\/+$/, '');
 }
 
+export type StorageState = 'opening' | 'missing' | 'persistent' | 'volatile' | 'read-error' | 'write-error' | 'quota';
+export const storageMessage: Record<StorageState, string> = {
+  opening: '正在读取本机记忆…',
+  missing: '此来源没有旧库。如曾保存过记忆，请回原窗口或原网址导出。',
+  persistent: '',
+  volatile: '存储不可用。当前仅在内存中暂存，关闭窗口后会丢失。请检查隐私模式或导出备份。',
+  'read-error': '本机记忆读取失败，请重试。原有数据可能仍在。',
+  'write-error': '写入失败，修改未保存。请保留草稿并重试。',
+  quota: '本机空间不足，修改未保存。请释放空间后重试。',
+};
+let state: StorageState = 'opening';
+const subscribers = new Set<(s: StorageState) => void>();
+export function storageState() { return state; }
+export function onStorageState(fn: (s: StorageState) => void) {
+  subscribers.add(fn);
+  return () => subscribers.delete(fn);
+}
+function report(s: StorageState) {
+  state = s;
+  for (const fn of subscribers) fn(s);
+}
+
 function openDB(): Promise<IDBDatabase | null> {
-  if (typeof globalThis.indexedDB === 'undefined') return Promise.resolve(null);
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve) => {
+    const fallback = () => { report('volatile'); resolve(null); };
     try {
+      if (!globalThis.indexedDB) return fallback();
       const req = globalThis.indexedDB.open(DB_NAME, 1);
+      let created = false;
       req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          db.createObjectStore(STORE_NAME);
-        }
+        created = true;
+        req.result.createObjectStore(STORE_NAME);
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
+      req.onsuccess = () => {
+        req.result.onversionchange = () => { req.result.close(); dbPromise = null; };
+        report(created ? 'missing' : 'persistent');
+        resolve(req.result);
+      };
+      req.onerror = fallback;
+      req.onblocked = () => report('read-error');
+    } catch { fallback(); }
   });
   return dbPromise;
 }
 
-async function idbGet(key: string): Promise<string | undefined> {
-  const db = await openDB();
-  if (!db) return memoryFiles.get(key);
+export function requestValue<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readonly');
-    const req = tx.objectStore(STORE_NAME).get(key);
-    req.onsuccess = () => resolve(typeof req.result === 'string' ? req.result : undefined);
-    req.onerror = () => reject(req.error ?? new Error('IndexedDB read failed'));
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
   });
 }
 
-async function idbSet(key: string, value: string): Promise<void> {
-  const db = await openDB();
-  if (!db) {
-    memoryFiles.set(key, value);
-    return;
+// 请求成功后仍可能因配额、磁盘或主动 abort 整体回滚。
+export async function transaction<T>(db: IDBDatabase, stores: string[], mode: IDBTransactionMode,
+  run: (tx: IDBTransaction) => Promise<T>): Promise<T> {
+  const tx = db.transaction(stores, mode);
+  const done = new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error('IO_ERROR'));
+  });
+  try {
+    const result = await run(tx);
+    await done;
+    return result;
+  } catch (error) {
+    try { tx.abort(); } catch { /* 已结束 */ }
+    await done.catch(() => {});
+    throw error;
   }
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const req = tx.objectStore(STORE_NAME).put(value, key);
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error ?? new Error('IndexedDB write failed'));
-  });
 }
 
-async function idbDelete(key: string): Promise<void> {
+async function files<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => Promise<T>, fallback: () => T) {
   const db = await openDB();
-  if (!db) {
-    memoryFiles.delete(key);
-    return;
+  if (!db) return fallback();
+  try {
+    const result = await transaction(db, [STORE_NAME], mode, tx => run(tx.objectStore(STORE_NAME)));
+    if (mode === 'readwrite' || state === 'read-error') report('persistent');
+    return result;
+  } catch (e) {
+    if (e instanceof Error && e.message === 'CONFLICT') throw e;
+    report((e as DOMException)?.name === 'QuotaExceededError' ? 'quota' :
+      mode === 'readonly' ? 'read-error' : 'write-error');
+    throw e;
   }
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const req = tx.objectStore(STORE_NAME).delete(key);
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error ?? new Error('IndexedDB delete failed'));
-  });
 }
 
-async function idbKeys(): Promise<string[]> {
-  const db = await openDB();
-  if (!db) return Array.from(memoryFiles.keys());
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readonly');
-    const req = tx.objectStore(STORE_NAME).getAllKeys();
-    req.onsuccess = () => resolve((req.result ?? []).map(String));
-    req.onerror = () => reject(req.error ?? new Error('IndexedDB list failed'));
+function checkedText(value: unknown): string | undefined {
+  if (value !== undefined && typeof value !== 'string') throw new Error('CORRUPT');
+  return value;
+}
+
+function idbGet(key: string) {
+  return files('readonly', async s => checkedText(await requestValue(s.get(key))), () => memoryFiles.get(key));
+}
+
+type Update = { path: string; data: string; expected?: string };
+async function writeBatch(updates: Update[], append = false) {
+  function next(u: Update, old = '') {
+    if (u.expected !== undefined && old !== u.expected) throw new Error('CONFLICT');
+    return append ? old + u.data : u.data;
+  }
+  await files('readwrite', async s => {
+    for (const u of updates) {
+      const key = normalizePath(u.path);
+      const old = append || u.expected !== undefined ? checkedText(await requestValue(s.get(key))) : undefined;
+      await requestValue(s.put(next(u, old), key));
+    }
+  }, () => {
+    const changes = updates.map(u => {
+      const key = normalizePath(u.path);
+      return { key, data: next(u, memoryFiles.get(key)) };
+    });
+    for (const {key, data} of changes) memoryFiles.set(key, data);
   });
+}
+function idbDelete(key: string) {
+  return files('readwrite', s => requestValue(s.delete(key)), () => { memoryFiles.delete(key); });
+}
+function idbKeys() {
+  return files('readonly', async s => (await requestValue(s.getAllKeys())).map(String), () => [...memoryFiles.keys()]);
+}
+
+// 盘点只读取指定域，所有值取自同一个事务快照。
+export async function legacySnapshot() {
+  const allowed = (k: string) => /^(memories\/(user|notes)\.md|sessions\/\d{4}-\d{2}\.jsonl)$/.test(k);
+  return files('readonly', async s => {
+    const snapshot = new Map<string, string>();
+    for (const key of await requestValue(s.getAllKeys())) {
+      if (typeof key === 'string' && allowed(key)) {
+        const data = checkedText(await requestValue(s.get(key)));
+        if (data === undefined) throw new Error('CORRUPT');
+        snapshot.set(key, data);
+      }
+    }
+    return snapshot;
+  }, () => new Map([...memoryFiles].filter(([key]) => allowed(key))));
 }
 
 export const AppFilesystem = {
+  writeBatch,
   async readFile(opts: {
     path: string;
     directory?: DirectoryType;
@@ -107,7 +176,7 @@ export const AppFilesystem = {
     const key = normalizePath(opts.path);
     const val = await idbGet(key);
     if (val === undefined) {
-      throw new Error(`File does not exist: ${key}`);
+      throw Object.assign(new Error('File does not exist'), { code: 'ENOENT' });
     }
     return { data: val };
   },
@@ -117,9 +186,10 @@ export const AppFilesystem = {
     data: string;
     directory?: DirectoryType;
     encoding?: EncodingType;
+    expected?: string;
     recursive?: boolean;
   }): Promise<void> {
-    await idbSet(normalizePath(opts.path), opts.data);
+    await writeBatch([opts]);
   },
 
   async appendFile(opts: {
@@ -128,9 +198,7 @@ export const AppFilesystem = {
     directory?: DirectoryType;
     encoding?: EncodingType;
   }): Promise<void> {
-    const key = normalizePath(opts.path);
-    const prev = (await idbGet(key)) ?? '';
-    await idbSet(key, prev + opts.data);
+    await writeBatch([opts], true);
   },
 
   async mkdir(_opts: {

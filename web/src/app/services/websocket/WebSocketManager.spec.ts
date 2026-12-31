@@ -149,3 +149,15 @@ describe('WebSocketManager hello location', () => {
     manager.disconnect();
   });
 });
+
+it('离线重连队列不携带可撤销的本机档案副本', () => {
+  const manager = new WebSocketManager();
+  manager.connect({ deviceId: 'device', clientId: 'app', url: 'wss://example.com/' });
+  manager.send({ type: 'text', text: 'hello', diary_context: [
+    { id: 'local-memory', title: '本地记忆', content: 'PRIVATE_MARKER', createdAt: 1 },
+  ] });
+  sockets[0].open();
+  sockets[0].serverHello();
+  expect(sockets[0].send.mock.calls[1][0]).not.toContain('PRIVATE_MARKER');
+  manager.disconnect();
+});

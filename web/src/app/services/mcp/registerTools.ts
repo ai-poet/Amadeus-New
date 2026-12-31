@@ -7,7 +7,9 @@ import {
 import { alarmApi } from '@/app/api';
 import { NativeAlarm, toNativeAlarms } from '@/app/platform/nativeAlarm';
 import { audioBus } from '@/app/services/audio/bus';
-import { onMemoryChange } from '@/app/services/memory/localMemory';
+import { bindMemoryPolicy, resetMemoryPolicy } from '@/app/services/memory/modelContext';
+import { registerSessionReset } from '@/app/stores/sessionReset';
+import { activeBackendState } from '@/app/platform/nsgoProviders';
 import { stageBus } from '@/app/stage/bus';
 import { useAmAuthStore } from '@/app/stores/auth';
 import { useAmDeviceStore } from '@/app/stores/device';
@@ -74,14 +76,14 @@ export function registerAllTools(): void {
     }),
   );
 
+  bindMemoryPolicy(() => {
+    const auth = useAmAuthStore();
+    const agent = device()?.activeAgentId;
+    if (!auth.isLoggedIn || !auth.userId || !agent || !toolRegistry.allowed('memory')) return '';
+    return JSON.stringify([activeBackendState.mode, activeBackendState.profileId, auth.userId, agent]);
+  }, () => toolRegistry.notifyChanged());
+  registerSessionReset(resetMemoryPolicy);
   toolRegistry.registerAll(createMemoryTools());
-  // 记忆全文挂在 add 工具的描述里，记忆一变描述就得跟着变：
-  // 同名重注册刷新描述 + notifyChanged 让服务端重拉 tools/list
-  // （McpEndpoint 发的是 notifications/tools/updated，服务端设备链路只认它）
-  onMemoryChange(() => {
-    toolRegistry.registerAll(createMemoryTools());
-    toolRegistry.notifyChanged();
-  });
 }
 
 /** 整体重排本地闹钟。服务端是权威，这里不做增量合并以免两边打架 */

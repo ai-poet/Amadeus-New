@@ -105,6 +105,8 @@ export class ToolRegistry {
     this.onChange = fn;
   }
 
+  allowed(key: string) { return this.permissionResolver(key); }
+
   setPermissionResolver(fn: PermissionResolver): void {
     this.permissionResolver = fn;
   }
@@ -152,6 +154,9 @@ export class ToolRegistry {
       return this.fail(`未知工具: ${name}`);
     }
     if (tool.permission && !this.permissionResolver(tool.permission)) {
+      if (tool.permission === 'memory') {
+        return this.fail(JSON.stringify({ ok: false, code: 'FORBIDDEN', message: '未获记忆授权', retryable: false }));
+      }
       return this.fail(`用户未授权「${tool.permission}」，无法执行 ${name}`);
     }
     if (tool.confirm && !(await this.confirmResolver(tool, args))) {

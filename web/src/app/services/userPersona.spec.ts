@@ -44,7 +44,7 @@ describe('userPersona 本地存储', () => {
     expect(mod.renderUserPersona()).toBe('');
     expect(changed).toHaveBeenCalledTimes(1);
 
-    mod.setUserPersona('  叫我伦太郎；别老是提咖喱  ');
+    await mod.setUserPersona('  叫我伦太郎；别老是提咖喱  ');
     expect(mod.getUserPersona()).toBe('叫我伦太郎；别老是提咖喱');
     // 覆盖语义：原样返回 trim 后的正文，不再加「在角色原设定基础上补充」包装
     expect(mod.renderUserPersona()).toBe('叫我伦太郎；别老是提咖喱');
@@ -60,7 +60,7 @@ describe('userPersona 本地存储', () => {
       recursive: true,
     });
 
-    mod.setUserPersona('   ');
+    await mod.setUserPersona('   ');
     expect(mod.getUserPersona()).toBe('');
     expect(mod.renderUserPersona()).toBe('');
     expect(changed).toHaveBeenCalledTimes(3);
@@ -74,7 +74,7 @@ describe('userPersona 本地存储', () => {
     });
 
     off();
-    mod.setUserPersona('取消订阅后不再回调');
+    await mod.setUserPersona('取消订阅后不再回调');
     expect(changed).toHaveBeenCalledTimes(3);
   });
 
@@ -118,7 +118,7 @@ describe('userPersona 本地存储', () => {
       expect(writeFileMock).not.toHaveBeenCalled();
 
       await vi.waitFor(() => expect(mod2.getUserPersona()).toBe('恢复后的旧设定'));
-      mod2.setUserPersona('新设定');
+      await mod2.setUserPersona('新设定');
       expect(mod2.getUserPersona()).toBe('新设定');
       await vi.waitFor(() => expect(writeFileMock).toHaveBeenCalledTimes(1));
       expect(writeFileMock).toHaveBeenCalledWith(expect.objectContaining({ data: '新设定' }));

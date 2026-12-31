@@ -65,7 +65,7 @@ vi.mock('@/app/services/audio', () => {
   };
 });
 vi.mock('@/app/services/mcp/McpEndpoint', () => ({ mcpEndpoint: { attach: vi.fn(), detach: vi.fn(), handle: mcpHandle } }));
-vi.mock('@/app/services/memory/localMemory', () => ({ renderMemory: () => renderMemoryMock() }));
+vi.mock('@/app/services/memory/modelContext', () => ({ modelContext: () => renderMemoryMock() }));
 vi.mock('@/app/services/userPersona', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/app/services/userPersona')>();
   return { ...actual, getUserPersona: () => getUserPersonaMock() };

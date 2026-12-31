@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { activeBackendState } from '@/app/platform/nsgoProviders';
 import { getStorageJson, setStorageJson } from '@/app/platform/storage';
+import { resetMemoryPolicy } from '@/app/services/memory/modelContext';
 import { toolRegistry } from '@/app/services/mcp';
 import { wsManager } from '@/app/services/websocket';
 
@@ -45,8 +46,8 @@ export const PERMISSION_CATALOG: PermissionMeta[] = [
   {
     key: 'memory',
     label: '本地记忆',
-    desc: '她把关于你的长期信息记在这台设备上，不经过任何服务器。关掉后她无法记住新东西。',
-    tools: ['self.memory.add', 'self.memory.replace', 'self.memory.remove', 'self.memory.search_sessions'],
+    desc: '允许使用记忆工具。向模型发送本机档案或会话片段需在记忆页单独授权。',
+    tools: ['self.memory.search_sessions'],
     defaultOn: true,
   },
   {
@@ -115,6 +116,7 @@ export const useAmPermissionStore = defineStore('am-permissions', {
     },
 
     set(key: string, value: boolean) {
+      if (key === 'memory' && !value) resetMemoryPolicy();
       const prev = this.granted[key] !== false;
       this.granted = { ...this.granted, [key]: value };
       setStorageJson(STORAGE_KEY, this.granted);

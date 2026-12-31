@@ -401,23 +401,39 @@ func TestWSHandshakeAudioEventsAndControls(t *testing.T) {
 	mu.Unlock()
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 
-	// 2. Ping -> Pong (skip any post-hello MCP initialize frame emitted because features.mcp=true)
+	// 2. Ping and the MCP handshake can arrive in either order. Complete both
+	// before testing audio: ignoring initialize triggers a retry during abort.
 	if err := conn.WriteJSON(map[string]any{"type": "ping"}); err != nil {
 		t.Fatal(err)
 	}
-	var pong map[string]any
-	for i := 0; i < 4; i++ {
-		pong = nil
-		if err := conn.ReadJSON(&pong); err != nil {
+	var pong, initialized bool
+	for !pong || !initialized {
+		var frame struct {
+			Type    string `json:"type"`
+			Payload struct {
+				ID     any    `json:"id"`
+				Method string `json:"method"`
+			} `json:"payload"`
+		}
+		if err := conn.ReadJSON(&frame); err != nil {
 			t.Fatal(err)
 		}
-		if pong["type"] == "mcp" {
-			continue
+		switch {
+		case frame.Type == "pong":
+			pong = true
+		case frame.Type == "mcp" && frame.Payload.Method == "initialize":
+			if err := conn.WriteJSON(map[string]any{"type": "mcp", "payload": map[string]any{
+				"jsonrpc": "2.0", "id": frame.Payload.ID, "result": map[string]any{
+					"capabilities": map[string]any{"experimental": map[string]any{"memoryCatalog": "static-v2"}},
+				},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+		case frame.Type == "mcp" && frame.Payload.Method == "notifications/initialized":
+			initialized = true
+		default:
+			t.Fatalf("unexpected handshake frame: %+v", frame)
 		}
-		break
-	}
-	if pong["type"] != "pong" {
-		t.Fatalf("expected pong, got %+v", pong)
 	}
 
 	// 3. Send binary Opus uplink frame (60ms @ 16k = 960 samples)

@@ -1,20 +1,7 @@
 import { AppFilesystem as Filesystem, Directory, Encoding } from '@/app/platform/fs';
-import { createTextFileQueue, isFileMissingError } from './textFileStore';
+import { createTextFileQueue, isFileMissingError, serialQueue, writeFailure } from './textFileStore';
 
-/**
- * 本地记忆 —— hermes-agent 记忆范式的移植。
- *
- * 设计要点（与 NousResearch/hermes-agent 对齐）：
- *   - 两个小而全的常驻文档，而不是「一条一文件 + 索引 + 检索」：
- *     记忆全文直接进上下文，她不需要「查记忆」，只需要「记和改」
- *   - 硬性字符上限。写满时报错逼她自己整理（replace 合并 / remove 删除），
- *     绝不静默截断 —— 静默丢记忆比没有记忆更糟
- *   - 完全重复的条目拒绝写入
- *
- * 存储在应用本地私有虚拟文件系统（IndexedDB 持久化），
- * 不经过任何服务器 —— 这份记忆只属于这台设备。
- */
-
+// 旧版双档案仅供本机用户维护。模型走单独的授权出口。
 export type MemoryTarget = 'notes' | 'user';
 
 export const MEMORY_LIMITS: Record<MemoryTarget, number> = {
@@ -43,7 +30,7 @@ let hydrating: Promise<void> | null = null;
 
 const listeners = new Set<() => void>();
 
-/** 记忆变更订阅：工具描述刷新与 UI 都靠它 */
+/** 记忆变更订阅：仅用于本机视图 */
 export function onMemoryChange(fn: () => void): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);
@@ -71,11 +58,12 @@ export async function hydrateLocalMemory(): Promise<void> {
           directory: Directory.Data,
           encoding: Encoding.UTF8,
         });
-        loaded[target] = typeof r.data === 'string' ? r.data : '';
+        if (typeof r.data !== 'string') throw new Error('CORRUPT');
+        loaded[target] = r.data;
       } catch (e) {
         if (isFileMissingError(e)) continue; // 首次启动还没写过，正常空
         // 读失败：不缓存、不置 ready。宁可暂时不可写，也不能覆盖磁盘记忆
-        console.warn('[localMemory] 读盘失败，记忆保持未就绪，写入将被拒绝', e);
+        console.warn('[localMemory] 读盘失败，记忆保持未就绪，写入将被拒绝');
         return;
       }
     }
@@ -100,11 +88,16 @@ function assertReady(): void {
   throw new Error('记忆还没从磁盘恢复（上次读取失败），为避免覆盖已有记忆，本次修改已拒绝，请稍后再试');
 }
 
-const enqueuePersist = createTextFileQueue('localMemory');
+const enqueuePersist = createTextFileQueue();
+const edit = serialQueue();
 
-function persist(target: MemoryTarget): void {
-  enqueuePersist(FILES[target], cache[target]);
+async function commit(target: MemoryTarget, next: string) {
+  await enqueuePersist(FILES[target], next, cache[target]);
+  cache[target] = next;
+  emit();
 }
+
+export function memoryReady() { return ready; }
 
 function entries(target: MemoryTarget): string[] {
   return cache[target].split('\n').filter((l) => l.trim());
@@ -120,14 +113,19 @@ export function getMemory(target: MemoryTarget): string {
   return cache[target];
 }
 
-/** 两档一起清空，订阅者只需刷新一次工具描述。会话原文不在这里。 */
-export function clearMemory(): void {
-  assertReady();
-  cache.user = '';
-  cache.notes = '';
-  persist('user');
-  persist('notes');
-  emit();
+// 仅设置页在用户确认后调用。两个旧键必须同时提交。
+export function clearMemory(action: '确认清空长期档案') {
+  return edit(async () => {
+    assertReady();
+    if (action !== '确认清空长期档案') throw new Error('NEED_CONFIRMATION');
+    try {
+      await Filesystem.writeBatch((['user', 'notes'] as const).map(t => ({
+        path: FILES[t], data: '', expected: cache[t],
+      })));
+    } catch (e) { throw writeFailure(e); }
+    cache.user = cache.notes = '';
+    emit();
+  });
 }
 
 /** 按条目检索，保留档案归属，不匹配渲染时附加的容量头。 */
@@ -146,81 +144,43 @@ export function memoryUsage(target: MemoryTarget) {
 }
 
 /** UI 直接整篇编辑时用。超限抛错，与 addEntry 同一条纪律 */
-export function setMemory(target: MemoryTarget, content: string): void {
-  assertReady();
-  const next = content.trim();
-  if (next.length > MEMORY_LIMITS[target]) {
-    throw new Error(`${TARGET_LABEL[target]}超出上限（${next.length}/${MEMORY_LIMITS[target]} 字）`);
-  }
-  cache[target] = next;
-  persist(target);
-  emit();
+export function setMemory(target: MemoryTarget, content: string) {
+  return edit(async () => {
+    assertReady();
+    const next = content.trim();
+    if (next.length > MEMORY_LIMITS[target]) {
+      throw new Error(`${TARGET_LABEL[target]}超出上限（${next.length}/${MEMORY_LIMITS[target]} 字）`);
+    }
+    await commit(target, next);
+  });
 }
 
 /**
- * 追加一条记忆。模型（self.memory.add）与用户在记忆页「添加一条」共用：
+ * 追加一条记忆。用户在记忆页「添加一条」：
  * 每条规范成「- 条目」一行，与旧 md 文件（只有这种行）格式兼容。
- * 超限时抛错并附用量 —— 错误文本会原样返回给她，指引她先整理再记；
+ * 超限时抛错并附用量，保留草稿。
  * 在记忆页里则直接 toast 给用户看。
  */
-export function addEntry(target: MemoryTarget, content: string): void {
-  assertReady();
-  const line = normalizeEntry(content);
-  if (!line) throw new Error('记忆内容不能为空');
+export function addEntry(target: MemoryTarget, content: string) {
+  return edit(async () => {
+    assertReady();
+    const line = normalizeEntry(content);
+    if (!line) throw new Error('记忆内容不能为空');
 
-  if (entries(target).includes(line)) {
-    throw new Error('这条已经记过了，一字不差');
-  }
+    if (entries(target).includes(line)) {
+      throw new Error('这条已经记过了，一字不差');
+    }
 
-  const next = cache[target] ? `${cache[target]}\n${line}` : line;
-  const { used, limit } = usageOf(target);
-  if (next.length > limit) {
-    throw new Error(
-      `${TARGET_LABEL[target]}已满（${used}/${limit} 字，本条需 ${line.length} 字）。` +
-        `请先用 replace 合并重叠条目、或用 remove 删除过时条目，再重新记录`,
-    );
-  }
-  cache[target] = next;
-  persist(target);
-  emit();
-}
-
-/** 子串匹配替换一条。匹配不到 / 命中多条都报错，绝不猜 */
-export function replaceEntry(target: MemoryTarget, oldText: string, content: string): void {
-  assertReady();
-  const needle = oldText.trim();
-  if (!needle) throw new Error('old_text 不能为空');
-  const line = normalizeEntry(content);
-  if (!line) throw new Error('新内容不能为空');
-
-  const list = entries(target);
-  const hits = list.filter((l) => l.includes(needle));
-  if (hits.length === 0) throw new Error(`没有包含「${needle}」的记忆条目`);
-  if (hits.length > 1) throw new Error(`「${needle}」命中了 ${hits.length} 条，请用更长的原文片段定位`);
-
-  const next = list.map((l) => (l === hits[0] ? line : l)).join('\n');
-  const limit = MEMORY_LIMITS[target];
-  if (next.length > limit) {
-    throw new Error(`替换后将超出上限（${next.length}/${limit} 字），请精简新内容`);
-  }
-  cache[target] = next;
-  persist(target);
-  emit();
-}
-
-export function removeEntry(target: MemoryTarget, oldText: string): void {
-  assertReady();
-  const needle = oldText.trim();
-  if (!needle) throw new Error('old_text 不能为空');
-
-  const list = entries(target);
-  const hits = list.filter((l) => l.includes(needle));
-  if (hits.length === 0) throw new Error(`没有包含「${needle}」的记忆条目，请核对原文后重试`);
-  if (hits.length > 1) throw new Error(`「${needle}」命中了 ${hits.length} 条，请用更长的原文片段定位`);
-
-  cache[target] = list.filter((l) => l !== hits[0]).join('\n');
-  persist(target);
-  emit();
+    const next = cache[target] ? `${cache[target]}\n${line}` : line;
+    const { used, limit } = usageOf(target);
+    if (next.length > limit) {
+      throw new Error(
+        `${TARGET_LABEL[target]}已满（${used}/${limit} 字，本条需 ${line.length} 字）。` +
+          `请先合并重叠条目或删除过时条目，再重新记录`,
+      );
+    }
+    await commit(target, next);
+  });
 }
 
 function normalizeEntry(content: string): string {
@@ -230,9 +190,7 @@ function normalizeEntry(content: string): string {
 }
 
 /**
- * 拼成注入文本。头部带用量百分比（hermes 的容量头）——
- * 让她看得到什么时候该整理，而不是撞到上限才知道。
- * 两档都为空时返回空串，调用方据此不注入。
+ * 仅供本机预览，禁止用于模型消息或工具描述。
  */
 export function renderMemory(): string {
   const parts: string[] = [];

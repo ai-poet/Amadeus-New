@@ -1,0 +1,307 @@
+{
+  "valid": [
+    {
+      "tool": "memory_write",
+      "input": {
+        "path": "memories/topics/alpha.md",
+        "requestId": "req_0000000000000001",
+        "ifRevision": 0,
+        "content": "Café"
+      },
+      "result": {
+        "ok": true,
+        "revision": 1,
+        "path": "memories/topics/alpha.md",
+        "fileRevision": 1,
+        "bytes": 5,
+        "modifiedAtMs": 1,
+        "requestId": "req_0000000000000001"
+      }
+    },
+    {
+      "tool": "memory_append",
+      "input": {
+        "path": "memories/topics/alpha.md",
+        "requestId": "req_0000000000000002",
+        "ifRevision": 1,
+        "content": "中文"
+      },
+      "result": {
+        "ok": true,
+        "revision": 2,
+        "path": "memories/topics/alpha.md",
+        "fileRevision": 2,
+        "bytes": 12,
+        "modifiedAtMs": 1,
+        "requestId": "req_0000000000000002"
+      }
+    },
+    {
+      "tool": "memory_read",
+      "input": {
+        "path": "memories/topics/alpha.md"
+      },
+      "result": {
+        "ok": true,
+        "revision": 2,
+        "path": "memories/topics/alpha.md",
+        "fileRevision": 2,
+        "bytes": 12,
+        "modifiedAtMs": 1,
+        "content": "Café\n中文"
+      }
+    },
+    {
+      "tool": "memory_list",
+      "input": {},
+      "result": {
+        "ok": true,
+        "revision": 2,
+        "items": [
+          {
+            "path": "memories/topics/alpha.md",
+            "fileRevision": 2,
+            "bytes": 12,
+            "modifiedAtMs": 1
+          }
+        ]
+      }
+    },
+    {
+      "tool": "memory_search",
+      "input": {
+        "query": " CAFÉ "
+      },
+      "result": {
+        "ok": true,
+        "revision": 2,
+        "items": [
+          {
+            "path": "memories/topics/alpha.md",
+            "line": 1,
+            "fileRevision": 2,
+            "snippet": "Café"
+          }
+        ]
+      }
+    },
+    {
+      "tool": "memory_rename",
+      "input": {
+        "path": "memories/topics/alpha.md",
+        "requestId": "req_0000000000000003",
+        "ifRevision": 2,
+        "to": "memories/topics/beta.md"
+      },
+      "result": {
+        "ok": true,
+        "revision": 3,
+        "path": "memories/topics/beta.md",
+        "fileRevision": 3,
+        "bytes": 12,
+        "modifiedAtMs": 1,
+        "requestId": "req_0000000000000003",
+        "from": "memories/topics/alpha.md"
+      }
+    },
+    {
+      "tool": "memory_delete",
+      "input": {
+        "path": "memories/topics/beta.md",
+        "requestId": "req_0000000000000004",
+        "ifRevision": 3
+      },
+      "result": {
+        "ok": false,
+        "code": "NEED_CONFIRMATION",
+        "message": "NEED_CONFIRMATION",
+        "retryable": false
+      }
+    },
+    {
+      "tool": "memory_delete",
+      "input": {
+        "path": "memories/topics/beta.md",
+        "requestId": "req_0000000000000004",
+        "ifRevision": 3
+      },
+      "result": {
+        "ok": true,
+        "revision": 4,
+        "requestId": "req_0000000000000004",
+        "path": "memories/topics/beta.md",
+        "deleteId": "delete_123456789",
+        "restoreUntilMs": 1
+      }
+    },
+    {
+      "tool": "memory_read",
+      "input": {
+        "path": "memories/topics/beta.md"
+      },
+      "result": {
+        "ok": false,
+        "code": "NOT_FOUND",
+        "message": "NOT_FOUND",
+        "retryable": false
+      }
+    },
+    {
+      "tool": "memory_search",
+      "input": {
+        "query": "   "
+      },
+      "result": {
+        "ok": false,
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT",
+        "retryable": false
+      }
+    },
+    {
+      "tool": "memory_delete",
+      "input": {
+        "path": "memories/user.md",
+        "requestId": "req_0000000000000004",
+        "ifRevision": 3
+      },
+      "result": {
+        "ok": false,
+        "code": "PATH_DENIED",
+        "message": "PATH_DENIED",
+        "retryable": false
+      }
+    }
+  ],
+  "invalidInput": [
+    {
+      "tool": "memory_write",
+      "input": {
+        "path": "memories/topics/alpha.md",
+        "requestId": "req_0000000000000001",
+        "ifRevision": 0,
+        "content": "x",
+        "other": true
+      },
+      "result": {
+        "ok": false,
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT",
+        "retryable": false
+      }
+    },
+    {
+      "tool": "memory_append",
+      "input": {
+        "path": "memories/topics/alpha.md",
+        "requestId": "req_0000000000000001",
+        "ifRevision": 0,
+        "content": "x"
+      },
+      "result": {
+        "ok": false,
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT",
+        "retryable": false
+      }
+    },
+    {
+      "tool": "memory_read",
+      "input": {
+        "path": "../notes.md"
+      },
+      "result": {
+        "ok": false,
+        "code": "PATH_DENIED",
+        "message": "PATH_DENIED",
+        "retryable": false
+      }
+    },
+    {
+      "tool": "memory_search",
+      "input": {},
+      "result": {
+        "ok": false,
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT",
+        "retryable": false
+      }
+    },
+    {
+      "tool": "memory_list",
+      "input": {
+        "limit": 51
+      },
+      "result": {
+        "ok": false,
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT",
+        "retryable": false
+      }
+    },
+    {
+      "tool": "memory_delete",
+      "input": {
+        "agent_id": "bad"
+      },
+      "result": {
+        "ok": false,
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT",
+        "retryable": false
+      }
+    },
+    {
+      "tool": "memory_rename",
+      "input": {
+        "path": "memories/topics/alpha.md",
+        "requestId": "req_0000000000000003",
+        "ifRevision": 1.1,
+        "to": "memories/topics/beta.md"
+      },
+      "result": {
+        "ok": false,
+        "code": "INVALID_ARGUMENT",
+        "message": "INVALID_ARGUMENT",
+        "retryable": false
+      }
+    }
+  ],
+  "invalidResult": [
+    {
+      "tool": "memory_read",
+      "input": {
+        "path": "memories/topics/alpha.md"
+      },
+      "result": {
+        "ok": true,
+        "revision": 1,
+        "path": "memories/topics/alpha.md",
+        "fileRevision": 1,
+        "bytes": 5,
+        "modifiedAtMs": 1,
+        "requestId": "req_0000000000000001"
+      }
+    },
+    {
+      "tool": "memory_list",
+      "input": {},
+      "result": {
+        "ok": true,
+        "revision": 2,
+        "items": [],
+        "extra": true
+      }
+    },
+    {
+      "tool": "memory_list",
+      "input": {},
+      "result": {
+        "ok": false,
+        "code": "BAD",
+        "message": "BAD",
+        "retryable": false
+      }
+    }
+  ]
+}

@@ -2,7 +2,7 @@ import type { ClientListen, ClientText, Emotion, ListenMode } from '@/app/servic
 import type { MotionAction } from '@/app/stage';
 import { getPrefs } from '@/app/platform/prefs';
 import { buildHistoryContext, loadHistory } from '@/app/services/chat/localHistory';
-import { renderMemory } from '@/app/services/memory/localMemory';
+import { modelContext } from '@/app/services/memory/modelContext';
 import { getUserPersona, renderUserPersona } from '@/app/services/userPersona';
 import { useAmAuthStore } from '@/app/stores/auth';
 
@@ -89,7 +89,7 @@ export const REVIEW_TURNS = 10;
 export const REVIEW_COOLDOWN_MS = 20 * 60 * 1000;
 export const REVIEW_PROMPT =
   '【系统提示】请回顾刚才的对话：如果用户透露了值得长期记住的信息' +
-  '（身份、偏好、约定、对你的纠正），调用 self.memory.add 或 self.memory.replace 保存；' +
+  '（偏好、约定、对你的纠正），仅在用户明确要求且提供相应工具时才可记录。' +
   '只记用户本人透露的这类信息，不要把你自己的人设或你的回复原文写进去，也不要重复用户自己写的设定。' +
   '没有就什么都不用做。完成后只回复一个字：嗯。不要说别的。';
 
@@ -148,7 +148,7 @@ export function buildTextTurn(
   if (currentUser) {
     context.push({ id: 'current-user', title: '当前用户名', content: currentUser, createdAt: now });
   }
-  const memory = renderMemory();
+  const memory = modelContext(text);
   if (memory) {
     context.push({ id: 'local-memory', title: '本地记忆', content: memory, createdAt: now });
   }

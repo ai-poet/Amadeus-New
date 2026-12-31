@@ -33,100 +33,34 @@ const MAX_TEXT = 2000;
 /**
  * 跨窗口（主窗口 ↔ 桌宠透明对话小窗）实时会话同步通道（DEEP-05）。
  * 两个 WebView2 同源但各自维护独立 Pinia store，单边写完日志后通过
- * BroadcastChannel + localStorage ping 通知对端立刻追加到时间线，无需刷新页面。
+ * BroadcastChannel 发送时间戳， 通知对端立刻追加到时间线，无需刷新页面。
  */
 const SYNC_CHANNEL = 'amadeus-session-sync';
-const SYNC_STORAGE_KEY = 'amadeus.sessionSync.v1';
+try { globalThis.localStorage?.removeItem('amadeus.sessionSync.v1'); } catch { /* 隐私模式 */ }
 const WINDOW_TAB_ID = `tab-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
 
-interface CrossWindowPayload {
-  tabId: string;
-  entry: SessionLogEntry;
+// 仅在提交完成后广播索引，另一端从同源存储读取。禁止传递正文副本。
+function broadcastSessionMessage(at: number) {
+  if (typeof window === 'undefined' || !window.BroadcastChannel) return;
+  try {
+    const channel = new BroadcastChannel(SYNC_CHANNEL);
+    channel.postMessage({ tabId: WINDOW_TAB_ID, at });
+    channel.close();
+  } catch { /* 不支持跨窗口时仍可手动刷新 */ }
 }
 
-let syncChannel: BroadcastChannel | null = null;
-function getSyncChannel(): BroadcastChannel | null {
-  if (typeof BroadcastChannel === 'undefined') return null;
-  if (!syncChannel) {
-    try {
-      syncChannel = new BroadcastChannel(SYNC_CHANNEL);
-    } catch {
-      return null;
-    }
-  }
-  return syncChannel;
-}
-
-function broadcastSessionMessage(entry: SessionLogEntry): void {
-  const payload: CrossWindowPayload = { tabId: WINDOW_TAB_ID, entry };
-  const ch = getSyncChannel();
-  if (ch) {
-    try {
-      ch.postMessage(payload);
-    } catch {
-      // ignore closed channel
-    }
-  }
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.setItem(SYNC_STORAGE_KEY, JSON.stringify({ ...payload, nonce: Math.random() }));
-    } catch {
-      // ignore quota/private mode errors
-    }
-  }
-}
-
-/** 订阅来自其它同源窗口（例如桌宠悬浮对话小窗）新写入的会话消息。 */
 export function onCrossWindowSessionMessage(cb: (entry: SessionLogEntry) => void): () => void {
-  const seenNonces = new Set<string>();
-  const dispatch = (raw: unknown) => {
-    if (!raw || typeof raw !== 'object') return;
-    const p = raw as Partial<CrossWindowPayload> & { nonce?: number };
-    if (!p.tabId || p.tabId === WINDOW_TAB_ID || !p.entry) return;
-    const e = p.entry;
-    if ((e.role !== 'user' && e.role !== 'assistant') || typeof e.text !== 'string' || !Number.isFinite(e.at)) return;
-    const dedupKey = `${e.sessionId ?? ''}|${e.role}|${e.at}|${e.text.slice(0, 60)}`;
-    if (seenNonces.has(dedupKey)) return;
-    seenNonces.add(dedupKey);
-    if (seenNonces.size > 120) {
-      const first = seenNonces.values().next().value;
-      if (first) seenNonces.delete(first);
-    }
-    cb({ at: e.at, role: e.role, text: e.text, ...(e.sessionId ? { sessionId: e.sessionId } : {}) });
-  };
-
-  let ch: BroadcastChannel | null = null;
-  const onMsg = (ev: MessageEvent) => dispatch(ev.data);
-  if (typeof BroadcastChannel !== 'undefined') {
-    try {
-      ch = new BroadcastChannel(SYNC_CHANNEL);
-      ch.addEventListener('message', onMsg);
-    } catch {
-      ch = null;
-    }
-  }
-
-  const onStorage = (ev: StorageEvent) => {
-    if (ev.key !== SYNC_STORAGE_KEY || !ev.newValue) return;
-    try {
-      dispatch(JSON.parse(ev.newValue));
-    } catch {
-      // ignore malformed storage ping
-    }
-  };
-  if (typeof window !== 'undefined') {
-    window.addEventListener('storage', onStorage);
-  }
-
-  return () => {
-    if (ch) {
-      ch.removeEventListener('message', onMsg);
-      try { ch.close(); } catch { /* ignore */ }
-    }
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('storage', onStorage);
-    }
-  };
+  try {
+    const ch = new BroadcastChannel(SYNC_CHANNEL);
+    let closed = false;
+    ch.onmessage = async ({ data }) => {
+      if (!data?.tabId || data.tabId === WINDOW_TAB_ID || !Number.isSafeInteger(data.at)) return;
+      for (const entry of await readMonth(monthFile(data.at), 'timeline')) {
+        if (!closed && entry.at === data.at) cb(entry);
+      }
+    };
+    return () => { closed = true; ch.close(); };
+  } catch { return () => {}; }
 }
 
 function monthFile(at: number): string {
@@ -166,9 +100,7 @@ export function logSessionMessage(entry: SessionLogEntry): void {
   const text = entry.text.trim().slice(0, MAX_TEXT);
   if (!text) return;
   const { at, role, sessionId } = entry;
-  const record: SessionLogEntry = { at, role, text, ...(sessionId ? { sessionId } : {}) };
   appendRecord(at, { at, role, text, sessionId });
-  broadcastSessionMessage(record);
 }
 
 /** 时间线重载时仍要隐藏旧回答。只追加标记，避免改写整月日志时覆盖并发写入的消息。 */
@@ -208,6 +140,7 @@ type SessionLogRecord =
 
 function appendRecord(at: number, record: SessionLogRecord): void {
   void enqueueWrite(() => appendLines(at, [JSON.stringify(record)]))
+    .then(() => { if ('text' in record) broadcastSessionMessage(at); })
     .catch((e) => console.warn('[sessionLog] 落库失败', e));
 }
 

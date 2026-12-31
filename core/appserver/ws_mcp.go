@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/ai-poet/amadeus-system-new/contracts"
 	"github.com/ai-poet/amadeus-system-new/core/mcp"
+	"github.com/ai-poet/amadeus-system-new/core/memory"
 )
 
 // wsMCPBridge bridges the WebView's MCP endpoint (over {"type":"mcp","payload":...}
@@ -42,10 +45,11 @@ type wsMCPPeer struct {
 
 	onToolsChanged func()
 
-	mu          sync.RWMutex
-	enabled     bool
-	initialized bool
-	closed      bool
+	mu           sync.RWMutex
+	enabled      bool
+	initialized  bool
+	staticMemory atomic.Bool
+	closed       bool
 }
 
 type wsMCPReply struct {
@@ -191,7 +195,7 @@ func (p *wsMCPPeer) Initialize(ctx context.Context) error {
 	}
 	initCtx, cancel := context.WithTimeout(ctx, wsMCPInitTimeout)
 	defer cancel()
-	_, err := p.request(initCtx, mcp.MethodInitialize, map[string]any{
+	info, err := p.request(initCtx, mcp.MethodInitialize, map[string]any{
 		"protocolVersion": mcp.DefaultProtocolVersion,
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "amadeus-appserver", "version": appServerMCPVersion},
@@ -199,6 +203,12 @@ func (p *wsMCPPeer) Initialize(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var hello struct {
+		Capabilities struct {
+			Experimental struct{ MemoryCatalog string }
+		}
+	}
+	p.staticMemory.Store(json.Unmarshal(info, &hello) == nil && hello.Capabilities.Experimental.MemoryCatalog == "static-v2")
 	if notif, nerr := mcp.NewJSONRPCNotification(mcp.MethodNotificationInitialized, map[string]any{}); nerr == nil {
 		_ = p.sendEnvelope(json.RawMessage(notif))
 	}
@@ -427,6 +437,11 @@ func (t *compositeMCPTransport) handleRequest(ctx context.Context, raw []byte) {
 		if t.peer != nil && t.peer.isInitialized() {
 			if webTools, err := t.peer.ListTools(ctx); err == nil {
 				for _, tool := range webTools {
+					// v2 names belong to the builtin even during list timeouts.
+					// Older WebViews attached private text to self.memory.add.
+					if contracts.IsTool(tool.Name) || legacyMemory(tool.Name) && !t.peer.staticMemory.Load() {
+						continue
+					}
 					if _, dup := seen[tool.Name]; dup {
 						continue
 					}
@@ -460,7 +475,15 @@ func (t *compositeMCPTransport) handleRequest(ctx context.Context, raw []byte) {
 			res mcp.CallToolResult
 			err error
 		)
-		if isBuiltin && t.builtin != nil {
+		if contracts.IsTool(params.Name) && (!isBuiltin || t.builtin == nil) {
+			_, code := memory.Parse(params.Name, params.Arguments)
+			if code == "" {
+				code = "NOT_READY"
+			}
+			res = mcp.MemoryError(code)
+		} else if legacyMemory(params.Name) && (t.peer == nil || !t.peer.staticMemory.Load()) {
+			res = mcp.MemoryError("FORBIDDEN")
+		} else if isBuiltin && t.builtin != nil {
 			res, err = t.builtin.CallTool(ctx, params.Name, params.Arguments)
 		} else if t.peer != nil && t.peer.isInitialized() {
 			res, err = t.peer.CallTool(ctx, params.Name, params.Arguments)
@@ -485,4 +508,8 @@ func (t *compositeMCPTransport) handleRequest(ctx context.Context, raw []byte) {
 			t.reply(resp)
 		}
 	}
+}
+
+func legacyMemory(name string) bool {
+	return strings.HasPrefix(name, "self.memory.") || name == "memory_add"
 }

@@ -287,7 +287,7 @@ export class WebSocketManager {
 
     if (msg.type === 'mcp') {
       const payload = (msg as { payload?: unknown }).payload;
-      if (payload) void mcpEndpoint.handle(payload as never);
+      if (payload) void mcpEndpoint.handle(payload as never, raw);
       return;
     }
 
@@ -332,7 +332,10 @@ export class WebSocketManager {
     // 否则断线久了队列被陈年消息塞满，被 shift 挤掉的反而是新鲜的
     const cutoff = Date.now() - QUEUE_TTL_MS;
     this.queue = this.queue.filter((item) => item.at >= cutoff);
-    this.queue.push({ raw: JSON.stringify(msg), at: Date.now() });
+    // 重连时身份和授权可能已改变。离线队列不保留可选的本机档案片段。
+    const queued = msg.type === 'text' && msg.diary_context
+      ? { ...msg, diary_context: msg.diary_context.filter(item => item.id !== 'local-memory') } : msg;
+    this.queue.push({ raw: JSON.stringify(queued), at: Date.now() });
     if (this.queue.length > MAX_QUEUE) this.queue.shift();
   }
 

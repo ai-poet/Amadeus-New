@@ -24,13 +24,16 @@ import {
   USER_PERSONA_LIMIT,
 } from '@/app/services/userPersona';
 import {
-  addEntry,
+  addEntry, clearMemory, memoryReady,
   getMemory,
   memoryUsage,
   onMemoryChange,
   setMemory,
   type MemoryTarget,
 } from '@/app/services/memory/localMemory';
+import { storageState, storageMessage, onStorageState } from '@/app/platform/fs';
+import { allowContext, mayShare, type Scope } from '@/app/services/memory/modelContext';
+import { inventory, downloadBackup, previewFile } from '@/app/services/memory/migrate';
 import { useAmDeviceStore } from '@/app/stores/device';
 
 /**
@@ -78,13 +81,13 @@ const { loading, error, load } = useAsyncResource(async () => {
     .filter((s) => s.length > 1);
 });
 
-function savePersona() {
+async function savePersona() {
   if (personaOver.value > 0) return;
   try {
-    setUserPersona(personaDraft.value);
+    await setUserPersona(personaDraft.value);
     personaSaved.value = getUserPersona();
     personaDraft.value = personaSaved.value;
-    toast('设定已保存，只在本机生效', 'success');
+    receipt('设定已保存');
   } catch (e) {
     toast(e instanceof Error ? e.message : '保存失败', 'error');
   }
@@ -142,13 +145,57 @@ async function saveEdit() {
 
 // ---------------------------------------------------------------- 本地记忆（hermes 范式）
 
-/**
- * 与服务端记忆的本质区别：本地记忆只存在这台设备上、不经过任何服务器，
- * 由她通过 self.memory.* 工具自己维护。这里提供人工直接编辑的口子。
- *
- * 两份文档的分工要说清楚：用户档案只写「对方是谁」，不写你想给她加的设定
- * （那是「设定」tab 的事，每轮都会带给她）；她的笔记记环境事实、约定与纠正。
- */
+const state = ref(storageState());
+onUnmounted(onStorageState(s => { state.value = s; }));
+const action = ref<'clear' | 'export' | null>(null);
+const history = ref(false);
+const report = ref('');
+const busy = ref(false);
+const scopes: Array<{ id: Scope; label: string }> = [
+  { id: 'archive', label: '允许发送与问题相关的长期档案片段' },
+  { id: 'history', label: '允许模型按关键词查询本机会话原文' },
+];
+function toggle(scope: Scope, event: Event) {
+  const input = event.target as HTMLInputElement;
+  allowContext(scope, input.checked);
+  if (input.checked && !mayShare(scope)) {
+    input.checked = false;
+    toast('请先登录、选择角色并开启记忆权限', 'error');
+  }
+}
+function receipt(message: string) {
+  if (state.value === 'volatile') toast(storageMessage.volatile, 'error');
+  else toast(message, 'success');
+}
+async function confirmAction() {
+  busy.value = true;
+  try {
+    if (action.value === 'clear') {
+      await clearMemory('确认清空长期档案');
+      receipt('已清空本机两份档案');
+    } else if (action.value === 'export') {
+      await downloadBackup(history.value);
+      report.value = '已请求下载。请检查下载目录，并重新选取文件验证清单。';
+    }
+  } catch (e) { report.value = e instanceof Error ? e.message : '操作失败'; }
+  finally { busy.value = false; action.value = null; }
+}
+async function inspect() {
+  const result = await inventory();
+  report.value = [storageMessage[result.state], ...result.entries.map(e =>
+    e.path + ' · ' + e.bytes + ' 字节 · SHA-256 ' + e.sha256)].filter(Boolean).join('\n') || '当前来源没有档案和会话。';
+}
+async function preview(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  input.value = '';
+  try {
+    const rows = await previewFile(file);
+    report.value = rows.map(e => e.path + ' · ' + e.bytes + ' 字节 · ' + e.status + ' · SHA-256 ' + e.sha256).join('\n');
+  } catch { report.value = '文件格式、大小、路径或摘要校验失败，未改动原档案。'; }
+}
+
 const LOCAL_DOCS: Array<{ target: MemoryTarget; label: string; hint: string }> = [
   {
     target: 'user',
@@ -185,11 +232,13 @@ function usagePercent(target: MemoryTarget): number {
   return memoryUsage(target).percent;
 }
 
-function saveLocal(target: MemoryTarget) {
+async function saveLocal(target: MemoryTarget) {
   try {
-    setMemory(target, localDrafts.value[target]);
+    const draft = localDrafts.value[target];
+    await setMemory(target, draft);
+    if (localDrafts.value[target] !== draft) return;
     localDirty.value[target] = false;
-    toast('已保存到本机', 'success');
+    receipt('已保存到本机');
   } catch (e) {
     toast(e instanceof Error ? e.message : '保存失败', 'error');
   }
@@ -198,19 +247,19 @@ function saveLocal(target: MemoryTarget) {
 /** 「添加一条」输入行：逐条追加，比在下面整篇文本里自己找位置换行省事 */
 const addDraft = ref<Record<MemoryTarget, string>>({ notes: '', user: '' });
 
-function addLocalEntry(target: MemoryTarget) {
+async function addLocalEntry(target: MemoryTarget) {
   const text = addDraft.value[target];
   try {
-    addEntry(target, text);
+    await addEntry(target, text);
   } catch (e) {
     // addEntry 的报错本来就是给人看的：空内容、重复、超限（附整理指引）原样上屏
     toast(e instanceof Error ? e.message : '添加失败', 'error');
     return;
   }
-  addDraft.value[target] = '';
+  if (text === addDraft.value[target]) addDraft.value[target] = '';
   // 她没有未保存编辑时跟着刷新；有的话保留用户正在改的草稿（onMemoryChange 同款规矩）
   if (!localDirty.value[target]) localDrafts.value[target] = getMemory(target);
-  toast('已添加到本机', 'success');
+  receipt('已添加到本机');
 }
 </script>
 
@@ -286,10 +335,14 @@ function addLocalEntry(target: MemoryTarget) {
 
       <template v-else-if="tab === 'local'">
         <AmCard variant="hint">
-          本地记忆只存在这台设备上、不经过任何服务器，由她通过记忆工具自己维护
-          （也可以在这里直接改）。与上一页跟随角色走的服务端记忆互不影响。
-          用户档案写对方的事；你想给她加的设定请到「设定」tab（追加设定，每轮对话都会带给她）。
+          用户档案写对方的事。角色设定请在「设定」中修改。
+          此设备旧记忆未绑定账号，默认仅设备内可见。勾选后，本次打开应用期间允许将片段发送给当前角色的模型（可能在云端）。切换账号后需重新授权。
+          <label v-for="scope in scopes" :key="scope.id" class="choice">
+            <input type="checkbox" :checked="mayShare(scope.id)" @change="toggle(scope.id, $event)" />
+            {{ scope.label }}
+          </label>
         </AmCard>
+        <p role="status" class="over__tip">{{ !memoryReady() ? storageMessage['read-error'] : storageMessage[state] }}</p>
 
         <template v-for="doc in LOCAL_DOCS" :key="doc.target">
           <div class="head">
@@ -299,6 +352,7 @@ function addLocalEntry(target: MemoryTarget) {
           <div class="local__bar"><i :style="{ width: `${usagePercent(doc.target)}%` }" /></div>
           <textarea
             v-model="localDrafts[doc.target]"
+            :aria-label="doc.label"
             class="editor editor--local"
             rows="6"
             :placeholder="doc.hint + '。一行一条，她记的会出现在这里。'"
@@ -334,6 +388,21 @@ function addLocalEntry(target: MemoryTarget) {
             </AmButton>
           </div>
         </template>
+        <AmSectionTitle>本机备份</AmSectionTitle>
+        <AmCard variant="hint">
+          备份包含两份 Markdown 档案和校验清单。导入仅预览，遇到同名文件会跳过。
+          <label class="choice"><input v-model="history" type="checkbox" />附加脱敏会话记录（隐藏正文、标题和会话标识）</label>
+          <div class="editor__actions">
+            <AmButton variant="outline" size="md" @click="inspect">盘点旧库</AmButton>
+            <AmButton variant="outline" size="md" @click="action = 'export'">导出备份</AmButton>
+          </div>
+          <label>校验备份或预览 GLOBAL.md、YYYY-MM-DD.md
+            <input class="backup" type="file" accept=".json,.md" @change="preview" />
+          </label>
+          <p role="status" class="report">{{ report }}</p>
+        </AmCard>
+        <AmButton variant="ghost" size="md" :disabled="busy || localDirty.user || localDirty.notes"
+          @click="action = 'clear'">清空长期档案</AmButton>
       </template>
 
       <template v-else>
@@ -373,8 +442,13 @@ function addLocalEntry(target: MemoryTarget) {
         </div>
       </template>
     </div>
-    <AmFooterNote>记忆在手机与桌面终端之间共享</AmFooterNote>
+    <AmFooterNote>本机档案不会自动跨设备同步</AmFooterNote>
     <AmNavDrawer />
+    <AmDialog :open="action !== null" danger :loading="busy"
+      :title="action === 'clear' ? '清空本机长期档案？' : '导出明文备份？'"
+      :message="action === 'clear' ? '将同时清空用户档案和她的笔记，无法撤销。会话记录和设定保留。' : '任何拿到文件的人都能阅读内容。请保存在安全位置。'"
+      :confirm-text="action === 'clear' ? '清空两份档案' : '导出明文'"
+      @confirm="confirmAction" @cancel="action = null" />
 
     <AmDialog
       :open="pendingDelete !== null"
@@ -390,6 +464,10 @@ function addLocalEntry(target: MemoryTarget) {
 </template>
 
 <style scoped>
+.choice { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.backup { display: block; max-width: 100%; margin-top: 8px; }
+.report { white-space: pre-wrap; overflow-wrap: anywhere; }
+
 .seg {
   display: flex;
   gap: 3px;

@@ -1,0 +1,291 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "$defs": {
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96,
+      "pattern": "^memories/(user|notes|topics/[a-z0-9][a-z0-9_-]{0,63})\\.md$"
+    },
+    "id": {"type": "string", "minLength": 16, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$"},
+    "memory_read": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {"path": {"$ref": "#/$defs/path"}}
+    },
+    "memory_write": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "requestId", "ifRevision", "content"],
+      "properties": {
+        "path": {"$ref": "#/$defs/path"},
+        "requestId": {"$ref": "#/$defs/id"},
+        "ifRevision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "content": {"type": "string", "minLength": 1, "maxLength": 65536}
+      }
+    },
+    "memory_append": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "requestId", "ifRevision", "content"],
+      "properties": {
+        "path": {"$ref": "#/$defs/path"},
+        "requestId": {"$ref": "#/$defs/id"},
+        "ifRevision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "content": {"type": "string", "minLength": 1, "maxLength": 8192}
+      }
+    },
+    "memory_search": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["query"],
+      "properties": {
+        "query": {"type": "string", "minLength": 1, "maxLength": 128},
+        "path": {"$ref": "#/$defs/path"},
+        "cursor": {"type": "string", "minLength": 1, "maxLength": 512},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}
+      }
+    },
+    "memory_list": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "prefix": {"type": "string", "enum": ["memories/", "memories/topics/"], "default": "memories/"},
+        "cursor": {"type": "string", "minLength": 1, "maxLength": 512},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}
+      }
+    },
+    "memory_delete": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "requestId", "ifRevision"],
+      "properties": {
+        "path": {"$ref": "#/$defs/path"},
+        "requestId": {"$ref": "#/$defs/id"},
+        "ifRevision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      }
+    },
+    "memory_rename": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "requestId", "ifRevision", "to"],
+      "properties": {
+        "path": {"$ref": "#/$defs/path"},
+        "requestId": {"$ref": "#/$defs/id"},
+        "ifRevision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "to": {"$ref": "#/$defs/path"}
+      }
+    },
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "fileRevision", "bytes", "modifiedAtMs"],
+      "properties": {
+        "path": {"$ref": "#/$defs/path"},
+        "fileRevision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "bytes": {"type": "integer", "minimum": 0, "maximum": 65536},
+        "modifiedAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      }
+    },
+    "read": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "revision", "path", "fileRevision", "bytes", "modifiedAtMs", "content"],
+      "properties": {
+        "ok": {"const": true},
+        "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "path": {"$ref": "#/$defs/path"},
+        "fileRevision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "bytes": {"type": "integer", "minimum": 0, "maximum": 65536},
+        "modifiedAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "content": {"type": "string", "minLength": 0, "maxLength": 65536}
+      }
+    },
+    "changed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "revision", "path", "fileRevision", "bytes", "modifiedAtMs", "requestId"],
+      "properties": {
+        "ok": {"const": true},
+        "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "path": {"$ref": "#/$defs/path"},
+        "fileRevision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "bytes": {"type": "integer", "minimum": 0, "maximum": 65536},
+        "modifiedAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "requestId": {"$ref": "#/$defs/id"}
+      }
+    },
+    "deleted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "revision", "path", "requestId", "deleteId", "restoreUntilMs"],
+      "properties": {
+        "ok": {"const": true},
+        "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "path": {"$ref": "#/$defs/path"},
+        "requestId": {"$ref": "#/$defs/id"},
+        "deleteId": {"$ref": "#/$defs/id"},
+        "restoreUntilMs": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      }
+    },
+    "renamed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "revision", "path", "fileRevision", "bytes", "modifiedAtMs", "requestId", "from"],
+      "properties": {
+        "ok": {"const": true},
+        "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "path": {"$ref": "#/$defs/path"},
+        "fileRevision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "bytes": {"type": "integer", "minimum": 0, "maximum": 65536},
+        "modifiedAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "requestId": {"$ref": "#/$defs/id"},
+        "from": {"$ref": "#/$defs/path"}
+      }
+    },
+    "hit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "fileRevision", "line", "snippet"],
+      "properties": {
+        "path": {"$ref": "#/$defs/path"},
+        "fileRevision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "line": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "snippet": {"type": "string", "minLength": 1, "maxLength": 240}
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "code", "message", "retryable"],
+      "properties": {
+        "ok": {"const": false},
+        "code": {
+          "type": "string",
+          "enum": [
+            "INVALID_ARGUMENT",
+            "PATH_DENIED",
+            "TOO_LARGE",
+            "NOT_READY",
+            "LOCKED",
+            "FORBIDDEN",
+            "NEED_CONFIRMATION",
+            "CANCELLED",
+            "NOT_FOUND",
+            "ALREADY_EXISTS",
+            "DUPLICATE",
+            "CONFLICT",
+            "CURSOR_STALE",
+            "IDEMPOTENCY_MISMATCH",
+            "QUOTA_EXCEEDED",
+            "BUSY",
+            "CORRUPT",
+            "IO_ERROR",
+            "UNSUPPORTED_VERSION"
+          ]
+        },
+        "message": {"type": "string", "minLength": 1, "maxLength": 256},
+        "retryable": {"type": "boolean"},
+        "currentRevision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "requestId": {"$ref": "#/$defs/id"}
+      }
+    },
+    "list": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "revision", "items"],
+      "properties": {
+        "ok": {"const": true},
+        "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "items": {"type": "array", "maxItems": 50, "items": {"$ref": "#/$defs/meta"}},
+        "cursor": {"type": "string", "minLength": 1, "maxLength": 512}
+      }
+    },
+    "search": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "revision", "items"],
+      "properties": {
+        "ok": {"const": true},
+        "revision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "items": {"type": "array", "maxItems": 50, "items": {"$ref": "#/$defs/hit"}},
+        "cursor": {"type": "string", "minLength": 1, "maxLength": 512}
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool", "input", "result"],
+      "properties": {
+        "tool": {"const": "memory_read"},
+        "input": {"$ref": "#/$defs/memory_read"},
+        "result": {"oneOf": [{"$ref": "#/$defs/read"}, {"$ref": "#/$defs/error"}]}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool", "input", "result"],
+      "properties": {
+        "tool": {"const": "memory_write"},
+        "input": {"$ref": "#/$defs/memory_write"},
+        "result": {"oneOf": [{"$ref": "#/$defs/changed"}, {"$ref": "#/$defs/error"}]}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool", "input", "result"],
+      "properties": {
+        "tool": {"const": "memory_append"},
+        "input": {"$ref": "#/$defs/memory_append"},
+        "result": {"oneOf": [{"$ref": "#/$defs/changed"}, {"$ref": "#/$defs/error"}]}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool", "input", "result"],
+      "properties": {
+        "tool": {"const": "memory_search"},
+        "input": {"$ref": "#/$defs/memory_search"},
+        "result": {"oneOf": [{"$ref": "#/$defs/search"}, {"$ref": "#/$defs/error"}]}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool", "input", "result"],
+      "properties": {
+        "tool": {"const": "memory_list"},
+        "input": {"$ref": "#/$defs/memory_list"},
+        "result": {"oneOf": [{"$ref": "#/$defs/list"}, {"$ref": "#/$defs/error"}]}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool", "input", "result"],
+      "properties": {
+        "tool": {"const": "memory_delete"},
+        "input": {"$ref": "#/$defs/memory_delete"},
+        "result": {"oneOf": [{"$ref": "#/$defs/deleted"}, {"$ref": "#/$defs/error"}]}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool", "input", "result"],
+      "properties": {
+        "tool": {"const": "memory_rename"},
+        "input": {"$ref": "#/$defs/memory_rename"},
+        "result": {"oneOf": [{"$ref": "#/$defs/renamed"}, {"$ref": "#/$defs/error"}]}
+      }
+    }
+  ]
+}

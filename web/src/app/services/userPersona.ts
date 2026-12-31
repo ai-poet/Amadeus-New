@@ -79,11 +79,7 @@ function assertReady(): void {
   throw new Error('设定还没从磁盘恢复（上次读取失败），为避免覆盖已有设定，本次修改已拒绝，请稍后再试');
 }
 
-const enqueuePersist = createTextFileQueue('userPersona');
-
-function persist(): void {
-  enqueuePersist(FILE, cache);
-}
+const enqueuePersist = createTextFileQueue();
 
 /** 同步读取本机覆盖设定 */
 export function getUserPersona(): string {
@@ -91,15 +87,16 @@ export function getUserPersona(): string {
 }
 
 /** 保存用户覆盖设定到本机。超限抛错（不静默截断），空串视为清空 */
-export function setUserPersona(content: string): void {
+export function setUserPersona(content: string): Promise<void> {
   assertReady();
   const next = content.trim();
   if (next.length > USER_PERSONA_LIMIT) {
     throw new Error(`覆盖设定超出上限（${next.length}/${USER_PERSONA_LIMIT} 字）`);
   }
-  cache = next;
-  persist();
-  emit();
+  return enqueuePersist(FILE, next).then(() => {
+    cache = next;
+    emit();
+  });
 }
 
 /** 超限返回超出的字数，未超返回 0。UI 用它决定能不能保存 */

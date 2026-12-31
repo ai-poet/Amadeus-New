@@ -54,7 +54,7 @@ describe('MemoryView 本地记忆手动维护（添加一条 + 用途分清）',
     expect(addRow).toContain('@click="addLocalEntry(doc.target)"');
     expect(addRow).toContain('添加');
     // 添加行在两份档案的循环体内，而不是只给某一份
-    const docsLoop = template.match(/<template v-for="doc in LOCAL_DOCS"[^>]*>([\s\S]*?)<\/template>\s*<\/template>/)?.[1] ?? '';
+    const docsLoop = template.match(/<template v-for="doc in LOCAL_DOCS"[^>]*>([\s\S]*?)<\/template>/)?.[1] ?? '';
     expect(docsLoop).toContain('class="local__add"');
 
     const addFn = script.match(/function addLocalEntry\(target: MemoryTarget\)\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
@@ -63,7 +63,7 @@ describe('MemoryView 本地记忆手动维护（添加一条 + 用途分清）',
     expect(addFn).toContain("addDraft.value[target] = '';");
     // 只在她没有未保存编辑时同步草稿，保留用户正在改的内容
     expect(addFn).toContain('if (!localDirty.value[target]) localDrafts.value[target] = getMemory(target);');
-    expect(addFn).toContain("toast('已添加到本机', 'success')");
+    expect(addFn).toContain("receipt('已添加到本机')");
     // 空内容时不发起添加
     expect(addRow).toContain(':disabled="!addDraft[doc.target].trim()"');
 
@@ -75,7 +75,7 @@ describe('MemoryView 本地记忆手动维护（添加一条 + 用途分清）',
     expect(script).toContain('环境事实、你们之间的约定、她答应过的事、纠正过的事');
     expect(script).not.toContain("hint: '你的身份、偏好、沟通风格'");
     // 本地 tab 顶部提示：档案写对方的事，想给她加设定去「设定」tab
-    expect(template).toContain('用户档案写对方的事；你想给她加的设定请到「设定」tab（追加设定，每轮对话都会带给她）。');
+    expect(template).toContain('用户档案写对方的事。角色设定请在「设定」中修改。');
     // 设定 tab 提示：与本地记忆分开
     expect(template).toContain('这部分与「本地」tab 的本地记忆分开：设定每轮都会带给她，本地记忆是她自己记的/你在本地改的档案。');
   });

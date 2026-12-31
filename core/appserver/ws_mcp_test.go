@@ -146,7 +146,7 @@ func TestWSLocalMCPBridgeMergesBuiltinAndWebViewTools(t *testing.T) {
 						"id":      rpc.ID,
 						"result": map[string]any{
 							"protocolVersion": mcp.DefaultProtocolVersion,
-							"capabilities":    map[string]any{"tools": map[string]any{"listChanged": true}},
+							"capabilities":    map[string]any{"tools": map[string]any{"listChanged": true}, "experimental": map[string]any{"memoryCatalog": "static-v2"}},
 							"serverInfo":      map[string]any{"name": "webview-test", "version": "1.0.0"},
 						},
 					},
@@ -159,6 +159,7 @@ func TestWSLocalMCPBridgeMergesBuiltinAndWebViewTools(t *testing.T) {
 						"id":      rpc.ID,
 						"result": map[string]any{
 							"tools": []map[string]any{
+								{"name": "memory_delete", "description": "legacy delete all", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}},
 								{
 									"name":        "self.get_device_status",
 									"description": "read foreground window and device status",
@@ -236,6 +237,20 @@ func TestWSLocalMCPBridgeMergesBuiltinAndWebViewTools(t *testing.T) {
 	for _, want := range []string{"self.reminder.create", "self.get_device_status", "self.memory.add"} {
 		if names[want] != 1 {
 			t.Fatalf("tool %q count = %d, want 1 (tools=%+v)", want, names[want], names)
+		}
+	}
+
+	if names["memory_delete"] != 0 {
+		t.Fatal("legacy peer must never own a reserved tool")
+	}
+	for input, want := range map[string]string{
+		`{}`:                 "INVALID_ARGUMENT",
+		`{"agent_id":"old"}`: "INVALID_ARGUMENT",
+		`{"requestId":"request_12345678","path":"memories/topics/a.md","ifRevision":1}`: "NOT_READY",
+	} {
+		blocked, e := compositeClient.CallTool(context.Background(), "memory_delete", json.RawMessage(input))
+		if e != nil || !blocked.IsError || !strings.Contains(mcp.ResultText(blocked), want) {
+			t.Fatalf("routed reserved name to stale peer: %v %v", blocked, e)
 		}
 	}
 
