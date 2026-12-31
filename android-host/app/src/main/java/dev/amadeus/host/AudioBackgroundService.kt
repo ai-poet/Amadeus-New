@@ -343,7 +343,7 @@ class AudioBackgroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setSmallIcon(R.drawable.ic_stat_amadeus)
             .setContentTitle("Amadeus · 后台语音")
             .setContentText(content)
             .setOngoing(true)

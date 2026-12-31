@@ -272,7 +272,7 @@ object AlarmScheduler {
             "Amadeus · $cleanTitle"
         }
         val notif = NotificationCompat.Builder(context, CHANNEL_CALL)
-            .setSmallIcon(android.R.drawable.sym_action_call)
+            .setSmallIcon(R.drawable.ic_stat_amadeus)
             .setContentTitle(notifTitle)
             .setContentText(cleanMessage)
             .setPriority(NotificationCompat.PRIORITY_MAX)

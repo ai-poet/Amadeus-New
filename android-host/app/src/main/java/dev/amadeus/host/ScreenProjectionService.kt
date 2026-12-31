@@ -268,7 +268,7 @@ class ScreenProjectionService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setSmallIcon(R.drawable.ic_stat_amadeus)
             .setContentTitle("Amadeus · 看看这条")
             .setContentText(content)
             .setOngoing(true)
