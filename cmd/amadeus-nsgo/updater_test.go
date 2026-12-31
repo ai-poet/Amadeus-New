@@ -143,7 +143,7 @@ func TestScopeHostNativeUpdaterStatusCheckInstallAndPrefs(t *testing.T) {
 
 	nextUpdate := updater.Update{
 		App:     "Amadeus",
-		Current: "2.0.0-alpha-2",
+		Current: "2.0.0-alpha-3",
 		Release: updater.Release{
 			Version:   "2.1.0",
 			Build:     "210",
@@ -348,7 +348,7 @@ func TestScopeHostNativeUpdaterStatusCheckInstallAndPrefs(t *testing.T) {
 	// 6. Page-only update opens URL; Restart-only calls requestRestart.
 	nextUpdate = updater.Update{
 		App:     "Amadeus",
-		Current: "2.0.0-alpha-2",
+		Current: "2.0.0-alpha-3",
 		Release: updater.Release{Version: "2.2.0", Page: "https://apps.apple.com/app/id123456"},
 		Size:    0,
 		Managed: updater.ManagedPage,
@@ -363,7 +363,7 @@ func TestScopeHostNativeUpdaterStatusCheckInstallAndPrefs(t *testing.T) {
 
 	nextUpdate = updater.Update{
 		App:     "Amadeus",
-		Current: "2.0.0-alpha-2",
+		Current: "2.0.0-alpha-3",
 		Restart: true,
 		Managed: updater.ManagedSelf,
 	}
@@ -399,7 +399,7 @@ func TestScopeHostNativeUpdaterAndroidPermissionAndErrors(t *testing.T) {
 		updaterFind: func(background bool, done func(updater.Update)) {
 			done(updater.Update{
 				App:     "Amadeus",
-				Current: "2.0.0-alpha-2",
+				Current: "2.0.0-alpha-3",
 				Release: updater.Release{Version: "2.1.0", Build: "210"},
 				Size:    50 * 1024 * 1024,
 				Managed: updater.ManagedSelf,

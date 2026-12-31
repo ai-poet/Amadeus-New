@@ -15,7 +15,7 @@
 cd ../cmd/amadeus-nsgo
 go tool nsgo build -embed -target android_arm64
 mkdir -p ../../android-host/app/libs
-cp dist/Amadeus-2.0.0-alpha-2-android_arm64/Amadeus.aar ../../android-host/app/libs/Amadeus.aar
+cp dist/Amadeus-2.0.0-alpha-3-android_arm64/Amadeus.aar ../../android-host/app/libs/Amadeus.aar
 ```
 
 ### 2. 使用 Android Studio 或 Gradle 打包 APK
