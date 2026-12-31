@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -325,6 +326,7 @@ func TestAndroidAudioRecordReleaseBarrier(t *testing.T) {
 	svc := stripKotlinComments(readAndroidHostFile(t, dir+"AudioBackgroundService.kt"))
 	for _, part := range []string{
 		"Executors.newSingleThreadExecutor", "old?.cancelled?.set(true)",
+		"capturing.getAndSet(active)", "overlayControls?.recording(active)",
 		"AudioRecord.READ_NON_BLOCKING", "check(read >= 0)",
 		"AudioRecord.RECORDSTATE_RECORDING", "if (capture === session)",
 		"runCatching { recorder?.stop() }", "runCatching { recorder?.release() }",
@@ -335,7 +337,7 @@ func TestAndroidAudioRecordReleaseBarrier(t *testing.T) {
 		}
 	}
 	if strings.Count(svc, "AudioRecord(") != 1 ||
-		!regexp.MustCompile(`(?s)private fun startCaptureLoop.*?audioWorker.execute.*?AudioRecord\(.*?recorder.startRecording\(\).*?capturing.set\(true\).*?finally.*?recorder\?\.release\(\).*?capturing.set\(false\).*?restoreStandby`).MatchString(svc) {
+		!regexp.MustCompile(`(?s)private fun startCaptureLoop.*?audioWorker.execute.*?AudioRecord\(.*?recorder.startRecording\(\).*?setCapturing\(true\).*?finally.*?recorder\?\.release\(\).*?setCapturing\(false\).*?restoreStandby`).MatchString(svc) {
 		t.Fatal("recording and release must stay on the single worker; failures must demote the FGS")
 	}
 	app := stripKotlinComments(readAndroidHostFile(t, dir+"AmadeusApp.kt"))
@@ -505,9 +507,9 @@ func TestAndroidHostStaticReviewContractsAndBridgeOpCounts(t *testing.T) {
 		t.Fatal("H2: AudioBackgroundService must catch SecurityException in promoteForeground")
 	}
 	promIdx := strings.Index(audioKt, "if (promoteForeground(withMic = true))")
-	capIdx := strings.Index(audioKt, "capturing.set(true)")
+	capIdx := strings.Index(audioKt, "setCapturing(true)")
 	if promIdx < 0 || capIdx < 0 || capIdx < promIdx {
-		t.Fatal("H2: AudioBackgroundService must set capturing.set(true) only AFTER promoteForeground(withMic = true) succeeds")
+		t.Fatal("H2: AudioBackgroundService must call setCapturing(true) only AFTER promoteForeground(withMic = true) succeeds")
 	}
 
 	// H3 + M9: MainActivity forwards onBackPressed -> nsgoView.back() and guards PiP foreground state.
@@ -658,19 +660,9 @@ func TestAndroidHostContractNegativeMutationsMustFail(t *testing.T) {
 // the module cache is not available on this machine.
 func locateNsgoModuleSource(t *testing.T, rel string) string {
 	t.Helper()
-	roots := []string{}
-	if gopath := os.Getenv("GOPATH"); gopath != "" {
-		for _, part := range strings.Split(gopath, string(os.PathListSeparator)) {
-			roots = append(roots, filepath.Join(part, "pkg", "mod"))
-		}
-	}
-	if cache := os.Getenv("GOMODCACHE"); cache != "" {
-		roots = append(roots, cache)
-	}
-	roots = append(roots, "/tmp/gopath-rw/pkg/mod", filepath.Join(os.Getenv("HOME"), "go", "pkg", "mod"))
-	for _, root := range roots {
-		p := filepath.Join(root, "github.com", "nsgo-dev", "nsgo@v0.7.0", rel)
-		if raw, err := os.ReadFile(p); err == nil {
+	dir, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/nsgo-dev/nsgo").Output()
+	if err == nil {
+		if raw, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(dir)), rel)); err == nil {
 			return string(raw)
 		}
 	}
@@ -692,11 +684,11 @@ func TestMobileOverlayTouchAndWindowFlagContract(t *testing.T) {
 	src := string(overlayGo)
 	ui := string(overlayUI)
 	for _, want := range []string{
-		"Focusable:  wantFocusable",
-		"Passive:    prefs.Passive",
-		"wantFocusable := wantPanel && !prefs.Passive",
+		`c.desired == "panel" || c.desired == "menu"`,
+		`c.desired == "passive"`,
+		"env.OverlayHidden()",
 		"mobileOverlayStylePhone",
-		"scheduleOverlayReopenRetryOnEngine",
+		"c.tryOpen(epoch, remaining-1)",
 		"mobileTapMultiClickCount",
 		"mobileTapMultiClickWindow",
 	} {
@@ -717,12 +709,12 @@ func TestMobileOverlayTouchAndWindowFlagContract(t *testing.T) {
 			t.Fatalf("overlay must not keep removed frameless/style-switch entry %q", banned)
 		}
 	}
-	// Always-visible phone controls + home-style panel layout.
+	// Phone and More + home-style panel layout.
 	for _, want := range []string{
 		`"mobile-pet-phone"`,
-		`"mobile-pet-capsule"`,
-		`"mobile-pet-open-chat"`,
-		`"mobile-pet-phone-realtime"`,
+		`"mobile-pet-menu-btn"`,
+		`"mobile-pet-panel-more"`,
+		`"mobile-pet-panel-header"`,
 		`"mobile-pet-panel-sprite"`,
 		`"mobile-pet-panel-messages"`,
 		`"mobile-pet-panel-input"`,
@@ -798,5 +790,25 @@ func TestAndroidTopBlankAndSafeAreaContract(t *testing.T) {
 	css := string(cssRaw)
 	if !strings.Contains(css, "padding-top: max(env(safe-area-inset-top, 0px), var(--am-safe-top, 0px));") {
 		t.Fatal("tokens.css must consume --am-safe-top for body top padding")
+	}
+}
+
+func TestAndroidOverlayRecoveryAndCaptureContract(t *testing.T) {
+	const dir = "app/src/main/java/dev/amadeus/host/"
+	controls := stripKotlinComments(readAndroidHostFile(t, dir+"OverlayControls.kt"))
+	for _, part := range []string{
+		"OverlayService.customize", "PendingIntent.FLAG_IMMUTABLE", "UUID.randomUUID()", "if (id != actions[action]) return false",
+		"actions.remove(action)", "恢复交互", "关闭", "areNotificationsEnabled()", "NotificationManager.IMPORTANCE_NONE",
+		"if (!voiceClicked || !visible()) return", "!visible() -> \"blocked\"", "app.checkSelfPermission(Manifest.permission.RECORD_AUDIO)",
+		"ScreenCaptureManager.verifyLiveForegroundForCapture()", "worker.execute", "view.handle(\"overlay.captureCheck\")",
+	} {
+		if !strings.Contains(controls, part) {
+			t.Errorf("overlay controls missing %q", part)
+		}
+	}
+	for _, part := range []string{"check?.packageName", "check?.label", "AudioBackgroundService.activateCapture", "AudioBackgroundService.startStandby"} {
+		if strings.Contains(controls, part) {
+			t.Errorf("overlay controls must not expose capture metadata or start audio: %s", part)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"sync"
@@ -141,7 +142,7 @@ func TestSnapMobileOverlayEdgeAndClampY(t *testing.T) {
 	}
 
 	// Y clamped within safe vertical margins, middle untouched.
-	if got := clampMobileOverlayY(10, h, screenH, topMargin, bottomMargin); got != topMargin {
+	if got := clampMobileOverlayY(topMargin-1, h, screenH, topMargin, bottomMargin); got != topMargin {
 		t.Fatalf("top clamp = %v, want %v", got, topMargin)
 	}
 	if got := clampMobileOverlayY(300, h, screenH, topMargin, bottomMargin); got != 300 {
@@ -353,13 +354,19 @@ func TestMobileOverlayUISyncsStageHubAndHandlesMenuInteractions(t *testing.T) {
 		return ctrl.renderOverlayContent(cx)
 	}, nsgotest.Environment(core.Environment{OS: core.OSAndroid}), nsgotest.Size(156, 214))
 
-	// The red phone frame renders the portrait and its always-visible control capsule.
+	// The red phone frame renders the portrait and its independent More target.
 	app.Find("id:mobile-pet-phone")
 	app.Find("id:mobile-pet-phone-bezel")
-	app.Find("id:mobile-pet-capsule")
-	app.Find("id:mobile-pet-open-chat")
-	app.Find("id:mobile-pet-phone-realtime")
-	app.Find("id:mobile-pet-look-btn")
+	for _, id := range []string{"mobile-pet-capsule", "mobile-pet-open-chat", "mobile-pet-phone-realtime", "mobile-pet-look-btn"} {
+		if app.Query("id:"+id) != nil {
+			t.Fatalf("retired direct key %s", id)
+		}
+	}
+	more := app.Find("id:mobile-pet-menu-btn")
+	if more.Frame.Size.Height < 48 || more.Frame.Size.Width < 48 {
+		t.Fatalf("more target %+v", more.Frame)
+	}
+
 	app.Find("id:mobile-pet-layered")
 
 	// StageStateHub subtitle + clip syncs into the overlay.
@@ -388,8 +395,9 @@ func TestMobileOverlayUISyncsStageHubAndHandlesMenuInteractions(t *testing.T) {
 	if app.Query("id:mobile-pet-menu-style") != nil {
 		t.Fatal("style switch entry must be removed")
 	}
-	app.Find("id:mobile-pet-phone")
-	app.Find("id:mobile-pet-phone-bezel")
+	if app.Query("id:mobile-pet-phone") != nil {
+		t.Fatal("menu must own its touches")
+	}
 
 	// Tapping open-chat from menu brings main app to /chat and shrinks overlay back.
 	app.Press("id:mobile-pet-menu-chat")
@@ -515,6 +523,7 @@ func TestMobileOverlayConcurrentStatusNoRaceAndPassivePreservesActive(t *testing
 
 	// C13: Open menu (expands to 156x252) -> openMainChatOnEngine shrinks back to base size.
 	app.Post(func() {
+		ctrl.SetPassiveOnEngine(false)
 		ctrl.toggleMenuOnEngine()
 	})
 	app.Settle()
@@ -649,13 +658,11 @@ func TestTemporarilyHideForCaptureTimeoutNeverLeavesOverlayHidden(t *testing.T) 
 		t.Fatal("expected overlay to start visible")
 	}
 
-	// Case A: TemporarilyHideForCapture times out before engine runs hide;
-	// engine runs queued hide first, then restore runs -> overlay MUST be visible again.
-	restoreA := ctrl.TemporarilyHideForCapture()
-	// Flush engine so the delayed hide executes AFTER the 20ms timeout.
+	// A timeout cancels queued work even when the caller has not yet restored.
+	restoreA, err := ctrl.hideForCapture(context.Background())
 	app.Settle()
-	if ctrl.IsVisible() {
-		t.Fatal("expected queued hide to execute when engine settled before restore")
+	if err == nil || !ctrl.IsVisible() {
+		t.Fatal("late hide must fail closed and leave the window visible")
 	}
 	restoreA()
 	app.Settle()
@@ -666,7 +673,7 @@ func TestTemporarilyHideForCaptureTimeoutNeverLeavesOverlayHidden(t *testing.T) 
 	// Case B: TemporarilyHideForCapture times out AND caller invokes restore BEFORE
 	// the queued hide ever reaches the engine -> queued hide MUST be cancelled so
 	// overlay stays visible.
-	restoreB := ctrl.TemporarilyHideForCapture()
+	restoreB, _ := ctrl.hideForCapture(context.Background())
 	restoreB()
 	app.Settle()
 	if !ctrl.IsVisible() {
@@ -675,47 +682,30 @@ func TestTemporarilyHideForCaptureTimeoutNeverLeavesOverlayHidden(t *testing.T) 
 }
 
 func TestMobileOverlayPanelPlacementAvoidsSoftKeyboard(t *testing.T) {
-	// Right-side sprite near bottom -> panel anchors right and moves up to leave ~40% IME clearance.
-	fRight := placeMobileOverlayPanel(
-		268, mobileOverlayPhoneW, 520,
-		mobileOverlayPanelW, mobileOverlayPanelH,
-		390, 844,
-		mobileOverlayEdgeMargin, mobileOverlayTopMargin, mobileOverlayBottomMargin,
-	)
-	if fRight.Width != mobileOverlayPanelW || fRight.Height != mobileOverlayPanelH {
-		t.Fatalf("panel size = %vx%v, want %vx%v", fRight.Width, fRight.Height, mobileOverlayPanelW, mobileOverlayPanelH)
-	}
-	if wantX := 390 - mobileOverlayPanelW - mobileOverlayEdgeMargin; fRight.X != wantX {
-		t.Fatalf("right-anchored panel X = %v, want %v", fRight.X, wantX)
-	}
-	if bottomSpace := 844 - (fRight.Y + fRight.Height); bottomSpace < 300 {
-		t.Fatalf("expected >= 300pt bottom clearance for soft keyboard, got Y=%v bottomSpace=%v", fRight.Y, bottomSpace)
-	}
-
-	// Left-side sprite near top -> anchors left and clamps to topMargin.
-	fLeft := placeMobileOverlayPanel(
-		8, mobileOverlayPhoneW, 10,
-		mobileOverlayPanelW, mobileOverlayPanelH,
-		390, 844,
-		mobileOverlayEdgeMargin, mobileOverlayTopMargin, mobileOverlayBottomMargin,
-	)
-	if fLeft.X != mobileOverlayEdgeMargin || fLeft.Y != mobileOverlayTopMargin {
-		t.Fatalf("left-top panel = (%v, %v), want (%v, %v)", fLeft.X, fLeft.Y, mobileOverlayEdgeMargin, mobileOverlayTopMargin)
-	}
-
-	// Small screen clamps panel width/height and pins Y to topMargin.
-	fSmall := placeMobileOverlayPanel(
-		180, mobileOverlayPhoneW, 400,
-		mobileOverlayPanelW, mobileOverlayPanelH,
-		220, 420,
-		mobileOverlayEdgeMargin, mobileOverlayTopMargin, mobileOverlayBottomMargin,
-	)
-	if fSmall.Width != 220-2*mobileOverlayEdgeMargin {
-		t.Fatalf("small screen clamped width = %v, want %v", fSmall.Width, 220-2*mobileOverlayEdgeMargin)
-	}
-	if fSmall.Y != mobileOverlayTopMargin {
-		t.Fatalf("small screen Y = %v, want %v", fSmall.Y, mobileOverlayTopMargin)
-	}
+	var ctrl *mobilePetOverlayController
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		ctrl = newMobilePetOverlayController(mobileOverlayControllerOptions{Scope: cx})
+		return core.View{}
+	}, nsgotest.Environment(androidOverlayEnv(390, 844)))
+	app.Post(func() {
+		ctrl.panelOpenSig.Set(true)
+		ctrl.updatePanelAnchorOnEngine(268, 520, 112)
+		area := overlayArea{width: 390, height: 844}
+		right := ctrl.requestedFrame(area, 300)
+		if right.X != 390-mobileOverlayPanelW-8 || right.Y+right.Height > 844-300-8 || right.Height != mobileOverlayPanelH {
+			t.Fatalf("right / IME: %+v", right)
+		}
+		ctrl.updatePanelAnchorOnEngine(1, 1, 112)
+		left := ctrl.requestedFrame(area, 0)
+		if left.X != 8 || left.Y != 8 {
+			t.Fatalf("left: %+v", left)
+		}
+		small := ctrl.requestedFrame(overlayArea{width: 220, height: 420}, 130)
+		if small.Width != 204 || small.Height != 274 || small.Y != 8 {
+			t.Fatalf("compressed: %+v", small)
+		}
+	})
+	app.Settle()
 }
 
 func TestMobileOverlayPanelInteractiveFlowIMEAndBackPress(t *testing.T) {
@@ -756,15 +746,15 @@ func TestMobileOverlayPanelInteractiveFlowIMEAndBackPress(t *testing.T) {
 		return ctrl.renderOverlayContent(cx)
 	}, nsgotest.Environment(core.Environment{OS: core.OSAndroid}), nsgotest.Size(mobileOverlayPanelW, mobileOverlayPanelH))
 
-	// 1. Tap micro-capsule「对话」button expands the interactive panel with all controls.
+	// 1. Tap the phone expands the interactive panel with all controls.
 	app.Find("id:mobile-pet-phone")
-	app.Press("id:mobile-pet-open-chat")
+	app.Press("id:mobile-pet-phone")
 	app.Find("id:mobile-pet-panel")
 	app.Find("id:mobile-pet-panel-input")
 	app.Find("id:mobile-pet-panel-send")
 	app.Find("id:mobile-pet-panel-realtime")
 	app.Find("id:mobile-pet-panel-look")
-	if got := app.Find("id:mobile-pet-panel-realtime").Props.Label; got != "实时通话" {
+	if got := app.Find("id:mobile-pet-panel-realtime").Props.Label; got != "通话" {
 		t.Fatalf("realtime button label = %q, want 实时通话", got)
 	}
 	if got := app.Find("id:mobile-pet-panel-look").Props.Label; got != "截屏说话" {
@@ -916,12 +906,15 @@ bubbleDone:
 	}
 
 	// 9. Tapping portrait opens panel again;「实时通话」collapses panel, calls showMain + navigate(/voice) + startRealtime.
-	app.Press("id:mobile-pet-sprite")
+	app.Press("id:mobile-pet-phone")
 	app.Find("id:mobile-pet-panel")
 	mu.Lock()
 	events = nil
 	mu.Unlock()
 	prevShown := shownMainCount
+	ctrl.callHost = func(_ string, _ any, _ time.Duration, done func([]byte, error)) {
+		done([]byte(`{"state":"ready"}`), nil)
+	}
 	app.Press("id:mobile-pet-panel-realtime")
 	if app.Query("id:mobile-pet-panel") != nil {
 		t.Fatal("expected panel to collapse after tapping 实时通话")
@@ -945,7 +938,7 @@ bubbleDone:
 	}
 
 	// 10. Collapse button & Back press close panel and menu cleanly.
-	app.Press("id:mobile-pet-open-chat")
+	app.Press("id:mobile-pet-phone")
 	app.Find("id:mobile-pet-panel")
 	app.Press("id:mobile-pet-panel-collapse")
 	if app.Query("id:mobile-pet-panel") != nil {
@@ -953,7 +946,7 @@ bubbleDone:
 	}
 	app.Find("id:mobile-pet-phone")
 
-	app.Press("id:mobile-pet-open-chat")
+	app.Press("id:mobile-pet-phone")
 	app.Find("id:mobile-pet-panel")
 	app.Back()
 	if app.Query("id:mobile-pet-panel") != nil {
@@ -1046,7 +1039,7 @@ func TestMobileOverlayFocusableTogglePassiveGuardBackAndRevokeReset(t *testing.T
 	if app.Overlay.Frame.Width != mobileOverlayPanelW || app.Overlay.Frame.Height != mobileOverlayPanelH {
 		t.Fatalf("expanded panel frame = %+v, want %vx%v", app.Overlay.Frame, mobileOverlayPanelW, mobileOverlayPanelH)
 	}
-	if app.Overlay.Frame.Y > 150 {
+	if app.Overlay.Frame.Y+app.Overlay.Frame.Height > 844-mobileOverlayBottomMargin {
 		t.Fatalf("expanded panel Y = %v, expected clamped near top to avoid IME", app.Overlay.Frame.Y)
 	}
 
@@ -1226,7 +1219,7 @@ func TestMobileOverlayDragFreePositionEdgeSnapAndSafeClamp(t *testing.T) {
 
 	// 1. Free drag sprite into screen middle: keeps free horizontal coordinate (non-edge, in safe bounds).
 	before := len(app.Window)
-	app.Drag("id:mobile-pet-sprite", core.Point{X: -120, Y: -80})
+	app.Drag("id:mobile-pet-phone", core.Point{X: -120, Y: -80})
 	frames := setFrameRequestsSince(app.Window, before)
 	if len(frames) == 0 {
 		t.Fatal("expected WindowSetFrame requests during free drag")
@@ -1281,7 +1274,7 @@ func TestMobileOverlayDragFreePositionEdgeSnapAndSafeClamp(t *testing.T) {
 
 	// 2. Drag root near left edge (within <= 32pt threshold): snaps cleanly to left edgeMargin.
 	before = len(app.Window)
-	app.Drag("id:mobile-pet-overlay-root", core.Point{X: -125, Y: 0}) // 148 - 125 = 23 (distLeft=15 <= 32)
+	app.Drag("id:mobile-pet-phone", core.Point{X: -125, Y: 0}) // 148 - 125 = 23 (distLeft=15 <= 32)
 	frames = setFrameRequestsSince(app.Window, before)
 	if len(frames) == 0 {
 		t.Fatal("expected WindowSetFrame requests during near-left drag")
@@ -1297,7 +1290,7 @@ func TestMobileOverlayDragFreePositionEdgeSnapAndSafeClamp(t *testing.T) {
 
 	// 3. Drag near right edge (within <= 32pt threshold): snaps cleanly to maxX.
 	before = len(app.Window)
-	app.Drag("id:mobile-pet-sprite", core.Point{X: 245, Y: 0}) // 8 + 245 = 253 (distRight=15 <= 32)
+	app.Drag("id:mobile-pet-phone", core.Point{X: 245, Y: 0}) // 8 + 245 = 253 (distRight=15 <= 32)
 	frames = setFrameRequestsSince(app.Window, before)
 	if len(frames) == 0 {
 		t.Fatal("expected WindowSetFrame requests during near-right drag")
@@ -1313,7 +1306,7 @@ func TestMobileOverlayDragFreePositionEdgeSnapAndSafeClamp(t *testing.T) {
 
 	// 4. Huge out-of-bounds drag toward top-left: every real-time step and final frame clamp to [minX, maxX] x [minY, maxY].
 	before = len(app.Window)
-	app.Drag("id:mobile-pet-sprite", core.Point{X: -900, Y: -900})
+	app.Drag("id:mobile-pet-phone", core.Point{X: -900, Y: -900})
 	frames = setFrameRequestsSince(app.Window, before)
 	if len(frames) == 0 {
 		t.Fatal("expected WindowSetFrame requests during huge top-left drag")
@@ -1328,7 +1321,7 @@ func TestMobileOverlayDragFreePositionEdgeSnapAndSafeClamp(t *testing.T) {
 
 	// 5. Huge out-of-bounds drag toward bottom-right: every real-time step and final frame clamp safely.
 	before = len(app.Window)
-	app.Drag("id:mobile-pet-sprite", core.Point{X: 900, Y: 900})
+	app.Drag("id:mobile-pet-phone", core.Point{X: 900, Y: 900})
 	frames = setFrameRequestsSince(app.Window, before)
 	if len(frames) == 0 {
 		t.Fatal("expected WindowSetFrame requests during huge bottom-right drag")
@@ -1438,7 +1431,7 @@ func TestMobileOverlayPositionPrefsSaveRestoreAndRotationClamp(t *testing.T) {
 		pLow.Enabled = true
 		pLow.HasPosition = true
 		pLow.X = -120
-		pLow.Y = 10
+		pLow.Y = -10
 		appLow, _ := startWithSeededPrefs(t, pLow)
 		if appLow.Overlay == nil || appLow.Overlay.Closed {
 			t.Fatalf("expected live overlay, got %+v", appLow.Overlay)
@@ -1466,11 +1459,13 @@ func TestMobileOverlayPositionPrefsSaveRestoreAndRotationClamp(t *testing.T) {
 
 		// Rotate from 390x844 portrait to 844x390 landscape.
 		app.Resize(844, 390)
-		wantRotY := core.Points(390) - h - mobileOverlayBottomMargin // 154
-		if app.Overlay.Frame.X != 132 || app.Overlay.Frame.Y != wantRotY {
-			t.Fatalf("rotated Overlay.Frame = (%v, %v), want (132, %v)",
-				app.Overlay.Frame.X, app.Overlay.Frame.Y, wantRotY)
+		p0 := overlayArea{width: 390, height: 844}
+		p1 := overlayArea{width: 844, height: 390}
+		mapped := p1.restore(p0.anchor(core.WindowFrame{X: 132, Y: 520, Width: w, Height: h}), w, h)
+		if !approxPoints(mapped.X, app.Overlay.Frame.X) || !approxPoints(mapped.Y, app.Overlay.Frame.Y) {
+			t.Fatalf("rotated frame %+v want %+v", app.Overlay.Frame, mapped)
 		}
+
 	})
 }
 
@@ -1506,7 +1501,7 @@ func TestMobileOverlayDragTapConflictAndPanelHeaderDragCollapse(t *testing.T) {
 
 	// 1. Dragging sprite past slop (>8pt, e.g. 100pt+) moves overlay and saves prefs
 	// without opening panel, menu, or main app.
-	app.Drag("id:mobile-pet-sprite", core.Point{X: -100, Y: -40})
+	app.Drag("id:mobile-pet-phone", core.Point{X: -100, Y: -40})
 	if ctrl.panelOpenSig.GetUntracked() {
 		t.Fatal("dragging sprite must not expand panel")
 	}
@@ -1526,7 +1521,7 @@ func TestMobileOverlayDragTapConflictAndPanelHeaderDragCollapse(t *testing.T) {
 	}
 
 	// Stray release press/long-press without a fresh OnPressDown within cooldown are suppressed.
-	rootView := app.Find("id:mobile-pet-overlay-root")
+	rootView := app.Find("id:mobile-pet-phone")
 	app.Report(nsgotest.Event{Kind: nsgotest.EventPress, ID: rootView.ID, Count: 1})
 	app.Report(nsgotest.Event{Kind: nsgotest.EventLongPress, ID: rootView.ID})
 	if ctrl.panelOpenSig.GetUntracked() || ctrl.menuOpenSig.GetUntracked() || shownMainCount != 0 {
@@ -1535,7 +1530,7 @@ func TestMobileOverlayDragTapConflictAndPanelHeaderDragCollapse(t *testing.T) {
 	}
 
 	// 2. A fresh tap on sprite expands the panel normally.
-	app.Press("id:mobile-pet-sprite")
+	app.Press("id:mobile-pet-phone")
 	if !ctrl.panelOpenSig.GetUntracked() {
 		t.Fatal("tapping sprite after drag did not open panel")
 	}
@@ -1565,7 +1560,7 @@ func TestMobileOverlayDragTapConflictAndPanelHeaderDragCollapse(t *testing.T) {
 	// Initial panel frame anchored from savedSprite (168, ~346.64) is X=142, Y=126.4;
 	// dragging (-60, +110) lands at free middle X=82, Y=236.4.
 	wantPanelX := screenW - mobileOverlayPanelW - mobileOverlayEdgeMargin - 60 // 82
-	wantPanelY := screenH - mobileOverlayPanelH - screenH*0.40 + 110           // 236.4
+	wantPanelY := screenH - mobileOverlayPanelH - mobileOverlayBottomMargin    // 236.4
 	if !approxPoints(lastPanelFrame.X, wantPanelX) || !approxPoints(lastPanelFrame.Y, wantPanelY) {
 		t.Fatalf("panel header drag final = (%v, %v), want (%v, %v)",
 			lastPanelFrame.X, lastPanelFrame.Y, wantPanelX, wantPanelY)
@@ -1577,15 +1572,15 @@ func TestMobileOverlayDragTapConflictAndPanelHeaderDragCollapse(t *testing.T) {
 		t.Fatalf("panel header drag did not persist position: prefs=%+v frame=%+v", savedPanel, lastPanelFrame)
 	}
 
-	// Dragging starting directly on the collapse button inside panel header also activates header pan
+	// Dragging on collapse is isolated from header pan
 	// without firing collapse.
 	before = len(app.Window)
 	app.Drag("id:mobile-pet-panel-collapse", core.Point{X: -24, Y: 40})
 	if !ctrl.panelOpenSig.GetUntracked() || app.Query("id:mobile-pet-panel") == nil {
 		t.Fatal("dragging from collapse button inside panel header must not collapse panel")
 	}
-	if len(setFrameRequestsSince(app.Window, before)) == 0 {
-		t.Fatal("expected panel header pan when dragging from collapse button")
+	if len(setFrameRequestsSince(app.Window, before)) != 0 {
+		t.Fatal("collapse must not drag the window")
 	}
 
 	// Multi-step Pan on panel header to extreme bottom-right clamps safely and persists.
@@ -1710,10 +1705,16 @@ func TestMobileOverlayPhoneTapOpensHomeStylePanelAndControls(t *testing.T) {
 
 	// Phone style ships visible controls inside the red frame (even collapsed).
 	app.Find("id:mobile-pet-phone")
-	app.Find("id:mobile-pet-capsule")
-	app.Find("id:mobile-pet-open-chat")
-	app.Find("id:mobile-pet-phone-realtime")
-	app.Find("id:mobile-pet-look-btn")
+	for _, id := range []string{"mobile-pet-capsule", "mobile-pet-open-chat", "mobile-pet-phone-realtime", "mobile-pet-look-btn"} {
+		if app.Query("id:"+id) != nil {
+			t.Fatalf("retired direct key %s", id)
+		}
+	}
+	more := app.Find("id:mobile-pet-menu-btn")
+	if more.Frame.Size.Height < 48 || more.Frame.Size.Width < 48 {
+		t.Fatalf("more target %+v", more.Frame)
+	}
+
 	app.Find("id:mobile-pet-menu-btn")
 
 	// Single tap on the phone opens the panel (no multi-tap requirement here).
@@ -1749,6 +1750,9 @@ func TestMobileOverlayPhoneTapOpensHomeStylePanelAndControls(t *testing.T) {
 
 	// Realtime entry from the panel works (collapse + navigate /voice + event).
 	prevShown := shownMain
+	ctrl.callHost = func(_ string, _ any, _ time.Duration, done func([]byte, error)) {
+		done([]byte(`{"state":"ready"}`), nil)
+	}
 	app.Press("id:mobile-pet-panel-realtime")
 	if app.Query("id:mobile-pet-panel") != nil {
 		t.Fatal("panel must collapse after starting realtime call")
@@ -1758,8 +1762,9 @@ func TestMobileOverlayPhoneTapOpensHomeStylePanelAndControls(t *testing.T) {
 	}
 	app.Find("id:mobile-pet-phone")
 
-	// Screenshot commentary entry from the phone capsule works.
-	app.Press("id:mobile-pet-look-btn")
+	// Screenshot commentary entry from the expanded panel works.
+	app.Press("id:mobile-pet-phone")
+	app.Press("id:mobile-pet-panel-look")
 	if lookCount != 1 {
 		t.Fatalf("lookCount = %d, want 1", lookCount)
 	}
@@ -1865,15 +1870,10 @@ func TestMobileOverlayPhoneDragSnapClampAndPersist(t *testing.T) {
 	app.OverlayPermission = core.OverlayGranted
 	app.Settle()
 
-	app.Post(func() { ctrl.openOverlayOnEngine() })
-	app.Settle()
-	if app.Overlay == nil || app.Overlay.Closed {
-		t.Fatal("expected overlay open")
-	}
-
+	// Drive the mounted test phone. A separate overlay would retire this epoch.
 	// Drag far to the left edge -> snap to left margin and persist.
 	before := len(app.Window)
-	app.Drag("id:mobile-pet-sprite", core.Point{X: -500, Y: 100})
+	app.Drag("id:mobile-pet-phone", core.Point{X: -500, Y: 100})
 	app.Settle()
 	frames := setFrameRequestsSince(app.Window, before)
 	if len(frames) == 0 {
@@ -1898,7 +1898,7 @@ func TestMobileOverlayPhoneDragSnapClampAndPersist(t *testing.T) {
 	maxX := screenW - mobileOverlayPhoneW - mobileOverlayEdgeMargin
 	maxY := screenH - mobileOverlayPhoneH - mobileOverlayBottomMargin
 	before = len(app.Window)
-	app.Drag("id:mobile-pet-sprite", core.Point{X: 900, Y: 900})
+	app.Drag("id:mobile-pet-phone", core.Point{X: 900, Y: 900})
 	app.Settle()
 	frames = setFrameRequestsSince(app.Window, before)
 	if len(frames) == 0 {
@@ -1963,7 +1963,7 @@ func TestMobileOverlayLegacyPrefsMigrateToPhone(t *testing.T) {
 			ctrl = newMobilePetOverlayController(mobileOverlayControllerOptions{Scope: cx, WebFS: webFS, Hub: hub})
 			return ctrl.renderOverlayContent(cx)
 		}, nsgotest.Environment(core.Environment{OS: core.OSAndroid}), nsgotest.Size(mobileOverlayPhoneW, mobileOverlayPhoneH),
-			nsgotest.Storage(map[string]string{mobileOverlayPrefsStorageKey: raw}))
+			nsgotest.Storage(map[string]string{mobileOverlayLegacyKey: raw}))
 		app.Settle()
 		if got := ctrl.Status().Style; got != mobileOverlayStylePhone {
 			t.Fatalf("legacy prefs %s migrated style = %q, want phone", raw, got)

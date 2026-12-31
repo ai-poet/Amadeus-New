@@ -199,11 +199,12 @@ func TestMobileOverlayRendersLookButtonAndStopProjectionMenu(t *testing.T) {
 		return ctrl.renderOverlayContent(cx)
 	}, nsgotest.Environment(core.Environment{OS: core.OSAndroid}), nsgotest.Size(156, 252))
 
-	// Micro-capsule exposes "看看" L1 trigger button.
-	app.Find("id:mobile-pet-look-btn")
-	app.Press("id:mobile-pet-look-btn")
+	// The capture action is in the panel.
+	app.Press("id:mobile-pet-phone")
+	app.Press("id:mobile-pet-panel-look")
+	app.Press("id:mobile-pet-panel-collapse")
 	if lookCount != 1 {
-		t.Fatalf("lookCount after capsule press = %d, want 1", lookCount)
+		t.Fatalf("lookCount after panel press = %d, want 1", lookCount)
 	}
 
 	// Menu exposes "看看这条" and conditional "结束投屏" when projection is active.
@@ -217,11 +218,12 @@ func TestMobileOverlayRendersLookButtonAndStopProjectionMenu(t *testing.T) {
 		t.Fatalf("stopProjCount = %d, want 1", stopProjCount)
 	}
 
-	// ShowAlertBubble with custom tapRoute navigates to /system when tapped.
+	// Decorative bubbles share the phone button. Follow a custom route explicitly in the panel.
 	ctrl.ShowAlertBubble("请先开启看屏开关", "shy", "idle_sigh", 5*time.Second, true, "/system")
 	app.Settle()
 	app.Find("id:mobile-pet-bubble")
-	app.Press("id:mobile-pet-bubble")
+	app.Press("id:mobile-pet-phone")
+	app.Press("id:mobile-pet-bubble-route")
 	if navTarget != "/system" {
 		t.Fatalf("bubble tap navTarget = %q, want /system", navTarget)
 	}
@@ -329,9 +331,9 @@ func TestL1FailClosedEmptyPackageCroppedBlackScreenAndOverlayHideRestore(t *test
 	ctrl := newMobileScreenCommentaryController(mobileScreenCommentaryOptions{
 		Supported: func() bool { return true },
 		Enabled:   func() bool { return true },
-		HideOverlayForCapture: func() func() {
+		HideOverlayForCapture: func(context.Context) (func(), error) {
 			events = append(events, "hide")
-			return func() { events = append(events, "restore") }
+			return func() { events = append(events, "restore") }, nil
 		},
 		CaptureScreen: func(_ context.Context, _ host.ScreenCaptureRequest) (host.ScreenCaptureResult, error) {
 			events = append(events, "capture")

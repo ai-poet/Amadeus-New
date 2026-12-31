@@ -178,6 +178,8 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 	var hostCaller androidHostCaller
 	if nb != nil {
 		hostCaller = nb.CallHostJSONTimeout
+		overlayCtrl.callHost = hostCaller
+		cx.OnHostEvent("overlay.control", overlayCtrl.handleHostControl)
 	}
 
 	videoWatchCtrl := newMobileVideoWatchController(mobileVideoWatchOptions{
@@ -198,9 +200,8 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 			return hub != nil && hub.Snapshot().IsBusyForProactive()
 		},
 		ShowOverlayAlert: func(text, emotion, clipID string, dur time.Duration) {
-			// Unified mute semantics: L0 reminder displays as a silent visual bubble
-			// even when overlay audio/ambient bubbles are muted (never dropped).
-			overlayCtrl.ShowAlertBubble(text, emotion, clipID, dur, true, "/chat")
+			// Ambient reminders respect mute. Explicit capture results remain visible.
+			overlayCtrl.ShowAlertBubble(text, emotion, clipID, dur, false, "/chat")
 		},
 		Notify: func(req host.NotifyRequest) (bool, error) {
 			if rt.scopeHost == nil {
@@ -257,7 +258,7 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 			return runDirectGoVisionCommentary(ctx, provider, dataURL, prompt, wantTTS)
 		},
 		IsOverlayMuted:        overlayCtrl.IsMuted,
-		HideOverlayForCapture: overlayCtrl.TemporarilyHideForCapture,
+		HideOverlayForCapture: overlayCtrl.prepareCapture,
 		ShowOverlayBubble: func(text, emotion, clipID string, dur time.Duration, force bool, tapRoute string) {
 			overlayCtrl.ShowAlertBubble(text, emotion, clipID, dur, force, tapRoute)
 		},

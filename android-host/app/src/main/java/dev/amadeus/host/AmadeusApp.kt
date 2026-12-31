@@ -31,6 +31,7 @@ import java.lang.ref.WeakReference
  *      or overlay tap) cleanly reattaches to the live Go runtime without leaks.
  */
 class AmadeusApp : Application() {
+    internal val overlayControls by lazy { OverlayControls(this) }
 
     companion object {
         // M10: Grace window before detaching surface 0 after MainActivity.onDestroy or
@@ -77,6 +78,7 @@ class AmadeusApp : Application() {
     }
 
     private fun resetEngineState() {
+        overlayControls.unbind()
         cancelPendingDetach()
         primaryView = null
         primaryContext = null
@@ -280,6 +282,7 @@ class AmadeusApp : Application() {
     }
 
     private fun registerBridgeHandlers(view: NsgoView) {
+        overlayControls.bind(view)
         view.handle("amadeus.ping") { _, reply ->
             reply.resolve(
                 mapOf(
@@ -314,6 +317,7 @@ class AmadeusApp : Application() {
             if (overlayActive) {
                 cancelPendingDetach()
             } else {
+                overlayControls.closed()
                 if (prevActive && ScreenProjectionService.isSessionActive()) {
                     ScreenCaptureManager.stopSession(applicationContext)
                 }

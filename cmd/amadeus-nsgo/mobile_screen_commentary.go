@@ -263,7 +263,7 @@ type mobileScreenCommentaryOptions struct {
 	DirectCommentary      func(ctx context.Context, dataURL, prompt string, wantTTS bool) (directCommentaryResult, error)
 	PlayWAV               func(wav []byte) bool
 	IsOverlayMuted        func() bool
-	HideOverlayForCapture func() (restore func())
+	HideOverlayForCapture func(context.Context) (func(), error)
 	ShowOverlayBubble     func(text, emotion, clipID string, dur time.Duration, force bool, tapRoute string)
 	SetOverlayBusy        func(busy bool)
 	SetOverlayProj        func(active bool)
@@ -298,7 +298,7 @@ type mobileScreenCommentaryController struct {
 	directFn              func(ctx context.Context, dataURL, prompt string, wantTTS bool) (directCommentaryResult, error)
 	playWAVFn             func(wav []byte) bool
 	isOverlayMutedFn      func() bool
-	hideOverlayForCapture func() (restore func())
+	hideOverlayForCapture func(context.Context) (func(), error)
 	showOverlayBubble     func(text, emotion, clipID string, dur time.Duration, force bool, tapRoute string)
 	setOverlayBusy        func(busy bool)
 	setOverlayProj        func(active bool)
@@ -888,7 +888,14 @@ func (c *mobileScreenCommentaryController) TriggerLookOnce(req host.MobileScreen
 	var restoreOverlayOnce sync.Once
 	var restoreOverlayFn func()
 	if c.hideOverlayForCapture != nil {
-		restoreOverlayFn = c.hideOverlayForCapture()
+		var err error
+		restoreOverlayFn, err = c.hideOverlayForCapture(capCtx)
+		if err != nil {
+			if restoreOverlayFn != nil {
+				restoreOverlayFn()
+			}
+			return c.handleCaptureError(err)
+		}
 	}
 	restoreOverlay := func() {
 		restoreOverlayOnce.Do(func() {

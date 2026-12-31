@@ -1,13 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"log"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -17,7 +17,8 @@ import (
 )
 
 const (
-	mobileOverlayPrefsStorageKey = "mobile.pet.overlay.prefs.v1"
+	mobileOverlayLegacyKey       = "mobile.pet.overlay.prefs.v1"
+	mobileOverlayPrefsStorageKey = "mobile.pet.overlay.prefs.v2"
 
 	// The red phone frame is the only floating overlay style.
 	mobileOverlayStylePhone = "phone"
@@ -26,7 +27,7 @@ const (
 	mobileOverlayPhoneH = core.Points(194)
 
 	mobileOverlayMenuW = core.Points(156)
-	mobileOverlayMenuH = core.Points(252)
+	mobileOverlayMenuH = core.Points(438)
 
 	// Expanded interactive panel dimensions: portrait above, home-style chat
 	// thread plus input below, placed near the top/side so Android's soft
@@ -35,11 +36,10 @@ const (
 	mobileOverlayPanelH = core.Points(452)
 
 	mobileOverlayEdgeMargin        = core.Points(8)
-	mobileOverlayTopMargin         = core.Points(48)
-	mobileOverlayBottomMargin      = core.Points(64)
+	mobileOverlayTopMargin         = core.Points(8)
+	mobileOverlayBottomMargin      = core.Points(8)
 	mobileOverlayEdgeSnapThreshold = core.Points(32)
-	mobileOverlayDragSlop          = core.Points(14)
-	mobileOverlayDragCooldown      = 200 * time.Millisecond
+	mobileOverlayDragSlop          = core.Points(12)
 
 	// ~15fps tick keeps 12fps pre-rendered WebP clips, breathing, blinking, and lip-sync fluid
 	// while remaining battery-friendly on mobile.
@@ -61,18 +61,21 @@ var mobileOverlayTapQuips = []string{
 	"嗯？叫我出来有什么事吗？",
 	"别光刷手机呀，有话直接点「对话」找我。",
 	"才、才不是闲着没事才飘在屏幕上的。",
-	"长按我可以静音、换红手机框或开启穿透哦。",
+	"长按红框可以静音、移动或开启穿透哦。",
 }
 
 type mobileOverlayPrefs struct {
-	Enabled     bool    `json:"enabled"`
-	Style       string  `json:"style"`
-	Muted       bool    `json:"muted"`
-	Passive     bool    `json:"passive"`
-	Skin        string  `json:"skin"`
-	HasPosition bool    `json:"hasPosition,omitempty"`
-	X           float32 `json:"x,omitempty"`
-	Y           float32 `json:"y,omitempty"`
+	Positions   map[string]overlayAnchor `json:"positions,omitempty"`
+	LastDisplay string                   `json:"lastDisplay,omitempty"`
+	Migrating   bool                     `json:"-"`
+	Enabled     bool                     `json:"enabled"`
+	Style       string                   `json:"style"`
+	Muted       bool                     `json:"muted"`
+	Passive     bool                     `json:"passive"`
+	Skin        string                   `json:"skin"`
+	HasPosition bool                     `json:"hasPosition,omitempty"`
+	X           float32                  `json:"x,omitempty"`
+	Y           float32                  `json:"y,omitempty"`
 }
 
 func defaultMobileOverlayPrefs() mobileOverlayPrefs {
@@ -158,48 +161,6 @@ func clampMobileOverlayY(y, height, screenHeight, topMargin, bottomMargin core.P
 	return y
 }
 
-// placeMobileOverlayPanel computes a keyboard-safe frame for the expanded
-// interactive panel: anchored to the side where the overlay currently sits and
-// clamped near the upper area of the screen so the Android soft keyboard does
-// not obscure the text input row.
-func placeMobileOverlayPanel(
-	anchorX, anchorW, anchorY core.Points,
-	panelW, panelH core.Points,
-	screenW, screenH core.Points,
-	edgeMargin, topMargin, bottomMargin core.Points,
-) core.WindowFrame {
-	w, h := panelW, panelH
-	if screenW > 0 {
-		availW := screenW - 2*edgeMargin
-		if availW > 0 && w > availW {
-			w = availW
-		}
-	}
-	if screenH > 0 {
-		availH := screenH - topMargin - bottomMargin
-		if availH > 0 && h > availH {
-			h = availH
-		}
-	}
-
-	x := clampMobileOverlayX(anchorX, w, screenW, edgeMargin)
-
-	imeReserve := bottomMargin
-	if screenH > 0 {
-		if kb := screenH * 0.40; kb > imeReserve {
-			imeReserve = kb
-		}
-	}
-	y := clampMobileOverlayY(anchorY, h, screenH, topMargin, imeReserve)
-	return core.WindowFrame{
-		X:      x,
-		Y:      y,
-		Move:   true,
-		Width:  w,
-		Height: h,
-	}
-}
-
 func mapOverlayPermissionString(p core.OverlayPermission) string {
 	switch p {
 	case core.OverlayGranted:
@@ -277,15 +238,32 @@ type mobilePetOverlayController struct {
 	bubbleExpireSig      *core.Signal[time.Time]
 
 	// Engine-goroutine-only state for panel placement, active drag, and send-wait tracking.
-	hasPanelAnchor     bool
-	panelAnchorX       core.Points
-	panelAnchorW       core.Points
-	panelAnchorY       core.Points
-	draggingOnEngine   bool
-	subtitleAtSend     string
-	subtitleTimeAtSend time.Time
-	sendTimerStop      func() bool
-	reopenRetryStop    func() bool
+	hasPanelAnchor           bool
+	panelAnchorX             core.Points
+	panelArea                overlayArea
+	panelAnchorW             core.Points
+	panelAnchorY             core.Points
+	draggingOnEngine         bool
+	subtitleAtSend           string
+	subtitleTimeAtSend       time.Time
+	sendTimerStop            func() bool
+	reopenRetryStop          func() bool
+	visibleStop, passiveStop func() bool
+	epoch, permissionSeq     uint64
+	permissionPending        bool
+	controlIDs               [16]string
+	controlIndex             int
+	desired, actual          string
+	active                   bool
+	shown                    func()
+	lookWhenVisible          func()
+	opener                   func(*core.Scope, mobile.OverlayOptions, func(*core.Scope) core.Node) *mobile.Overlay
+	hiddenAck                chan bool
+	input                    *core.Ref
+	callHost                 androidHostCaller
+	voiceID                  string
+	requests                 uint64
+	recordingSig             *core.Signal[bool]
 
 	// isAndroidOS is captured once on the engine goroutine at construction so
 	// Status()/IsVisible() never read cx.Env() off-engine (C4).
@@ -331,6 +309,8 @@ func newMobilePetOverlayController(opts mobileOverlayControllerOptions) *mobileP
 	}
 	c := &mobilePetOverlayController{
 		cx:                   cx,
+		opener:               mobile.OpenOverlay,
+		recordingSig:         core.NewSignal(cx, false),
 		sprites:              sprites,
 		hub:                  opts.Hub,
 		showMain:             opts.ShowMain,
@@ -416,7 +396,7 @@ func newMobilePetOverlayController(opts mobileOverlayControllerOptions) *mobileP
 			screenWatchReady = true
 			return
 		}
-		c.clampLiveOverlayToScreenOnEngine(sz.Width, sz.Height)
+		c.restoreLayout()
 	})
 
 	cx.Cleanup(func() {
@@ -440,15 +420,14 @@ func newMobilePetOverlayController(opts mobileOverlayControllerOptions) *mobileP
 		if w != nil && !w.Closed() {
 			w.Close()
 		}
-		if c.onActiveChange != nil {
-			c.onActiveChange(false)
-		}
+		c.setActive(false)
+		c.cancelTimers()
 	})
 
 	// Probe overlay permission on startup and restore the overlay automatically
 	// when the user previously enabled it and permission is still granted.
 	mobile.OverlayPermission(cx, func(p core.OverlayPermission) {
-		if cx.Disposed() {
+		if cx.Disposed() || c.permissionSeq != 0 || c.epoch != 0 {
 			return
 		}
 		c.mu.Lock()
@@ -480,12 +459,27 @@ func loadMobileOverlayPrefs(cx *core.Scope) mobileOverlayPrefs {
 		return def
 	}
 	raw, ok := cx.Storage().GetItem(mobileOverlayPrefsStorageKey)
+	legacy := !ok
+	if legacy {
+		raw, ok = cx.Storage().GetItem(mobileOverlayLegacyKey)
+	}
 	if !ok || strings.TrimSpace(raw) == "" {
 		return def
 	}
 	var saved mobileOverlayPrefs
 	if err := json.Unmarshal([]byte(raw), &saved); err != nil {
 		return def
+	}
+	saved.Migrating = legacy
+	if legacy {
+		var old struct {
+			Passive            *bool
+			ClickThroughLocked bool
+		}
+		_ = json.Unmarshal([]byte(raw), &old)
+		if old.Passive == nil {
+			saved.Passive = old.ClickThroughLocked
+		}
 	}
 	saved.Style = normalizeMobileOverlayStyle(saved.Style)
 	if saved.Skin != "christmas" {
@@ -496,6 +490,14 @@ func loadMobileOverlayPrefs(cx *core.Scope) mobileOverlayPrefs {
 
 func (c *mobilePetOverlayController) savePrefsLocked() {
 	if c.cx == nil || c.cx.Disposed() {
+		return
+	}
+	if c.prefs.Migrating {
+		// Preserve explicit changes (especially cancel) in v1 until there
+		// is a confirmed display on which to migrate the absolute anchor.
+		if raw, err := json.Marshal(c.prefs); err == nil {
+			_ = c.cx.Storage().SetItem(mobileOverlayLegacyKey, string(raw))
+		}
 		return
 	}
 	if raw, err := json.Marshal(c.prefs); err == nil {
@@ -532,114 +534,12 @@ func (c *mobilePetOverlayController) screenBoundsOnEngine() (core.Points, core.P
 	return 390, 844
 }
 
-func (c *mobilePetOverlayController) currentExpectedSizeOnEngine() (core.Points, core.Points) {
-	if c.panelOpenSig.GetUntracked() {
-		f := c.panelFrameOnEngine()
-		return f.Width, f.Height
-	}
-	c.mu.RLock()
-	style := c.prefs.Style
-	c.mu.RUnlock()
-	w, h := mobileOverlayBaseSize(style)
-	if c.menuOpenSig.GetUntracked() {
-		if mobileOverlayMenuW > w {
-			w = mobileOverlayMenuW
-		}
-		if mobileOverlayMenuH > h {
-			h = mobileOverlayMenuH
-		}
-	}
-	return w, h
-}
-
-func (c *mobilePetOverlayController) fallbackDragOriginOnEngine(w, h core.Points) (core.Points, core.Points) {
-	c.mu.RLock()
-	win := c.win
-	prefs := c.prefs
-	c.mu.RUnlock()
-	if win != nil && !win.Closed() {
-		cur := win.Frame()
-		if cur.Move {
-			return cur.X, cur.Y
-		}
-	}
-	if c.panelOpenSig.GetUntracked() {
-		f := c.panelFrameOnEngine()
-		return f.X, f.Y
-	}
-	sw, sh := c.screenBoundsOnEngine()
-	if prefs.HasPosition {
-		return clampMobileOverlayX(core.Points(prefs.X), w, sw, mobileOverlayEdgeMargin),
-			clampMobileOverlayY(core.Points(prefs.Y), h, sh, mobileOverlayTopMargin, mobileOverlayBottomMargin)
-	}
-	f := c.defaultFrameOnEngine(w, h)
-	return f.X, f.Y
-}
-
 func (c *mobilePetOverlayController) updatePanelAnchorOnEngine(x, y, w core.Points) {
 	c.hasPanelAnchor = true
 	c.panelAnchorX = x
 	c.panelAnchorY = y
 	c.panelAnchorW = w
-}
-
-func (c *mobilePetOverlayController) clampLiveOverlayToScreenOnEngine(sw, sh core.Points) {
-	if c.draggingOnEngine || sw <= 0 || sh <= 0 {
-		return
-	}
-	c.mu.RLock()
-	win := c.win
-	c.mu.RUnlock()
-	if win == nil || win.Closed() {
-		return
-	}
-	cur := win.Frame()
-	if !cur.Move {
-		return
-	}
-	w, h := cur.Width, cur.Height
-	if w <= 0 || h <= 0 {
-		w, h = c.currentExpectedSizeOnEngine()
-	}
-	if c.panelOpenSig.GetUntracked() {
-		if availW := sw - 2*mobileOverlayEdgeMargin; availW > 0 && w > availW {
-			w = availW
-		}
-		if availH := sh - mobileOverlayTopMargin - mobileOverlayBottomMargin; availH > 0 && h > availH {
-			h = availH
-		}
-	}
-	nx := clampMobileOverlayX(cur.X, w, sw, mobileOverlayEdgeMargin)
-	ny := clampMobileOverlayY(cur.Y, h, sh, mobileOverlayTopMargin, mobileOverlayBottomMargin)
-	if nx != cur.X || ny != cur.Y || w != cur.Width || h != cur.Height {
-		win.SetFrame(core.WindowFrame{
-			X:      nx,
-			Y:      ny,
-			Move:   true,
-			Width:  w,
-			Height: h,
-		})
-		if c.panelOpenSig.GetUntracked() {
-			c.updatePanelAnchorOnEngine(nx, ny, w)
-		}
-	}
-}
-
-func (c *mobilePetOverlayController) defaultFrameOnEngine(w, h core.Points) core.WindowFrame {
-	sw, sh := c.screenBoundsOnEngine()
-	x := sw - w - mobileOverlayEdgeMargin
-	if x < mobileOverlayEdgeMargin {
-		x = mobileOverlayEdgeMargin
-	}
-	y := sh*0.56 - h/2
-	y = clampMobileOverlayY(y, h, sh, mobileOverlayTopMargin, mobileOverlayBottomMargin)
-	return core.WindowFrame{
-		X:      x,
-		Y:      y,
-		Move:   true,
-		Width:  w,
-		Height: h,
-	}
+	c.panelArea = c.area()
 }
 
 func (c *mobilePetOverlayController) isAndroidSupportedOnEngine() bool {
@@ -649,55 +549,14 @@ func (c *mobilePetOverlayController) isAndroidSupportedOnEngine() bool {
 	return c.isAndroidOS
 }
 
-func (c *mobilePetOverlayController) panelFrameOnEngine() core.WindowFrame {
-	sw, sh := c.screenBoundsOnEngine()
-	c.mu.RLock()
-	prefs := c.prefs
-	c.mu.RUnlock()
-
-	baseW, baseH := mobileOverlayBaseSize(prefs.Style)
-	anchorX, anchorW, anchorY := sw-baseW-mobileOverlayEdgeMargin, baseW, mobileOverlayTopMargin
-	if c.hasPanelAnchor {
-		anchorX, anchorW, anchorY = c.panelAnchorX, c.panelAnchorW, c.panelAnchorY
-	} else if prefs.HasPosition {
-		anchorX = core.Points(prefs.X)
-		anchorY = core.Points(prefs.Y)
-	} else {
-		f := c.defaultFrameOnEngine(baseW, baseH)
-		anchorX, anchorY = f.X, f.Y
-	}
-	return placeMobileOverlayPanel(
-		anchorX, anchorW, anchorY,
-		mobileOverlayPanelW, mobileOverlayPanelH,
-		sw, sh,
-		mobileOverlayEdgeMargin, mobileOverlayTopMargin, mobileOverlayBottomMargin,
-	)
-}
-
 func (c *mobilePetOverlayController) capturePanelAnchorOnEngine() {
-	c.mu.RLock()
-	win := c.win
-	prefs := c.prefs
-	c.mu.RUnlock()
-	if win != nil && !win.Closed() {
-		cur := win.Frame()
-		if cur.Move && cur.Width > 0 && cur.Height > 0 {
-			c.hasPanelAnchor = true
-			c.panelAnchorX = cur.X
-			c.panelAnchorW = cur.Width
-			c.panelAnchorY = cur.Y
-			return
+	f := c.phoneFrame(c.area())
+	if c.win != nil && !c.win.Closed() {
+		if cur := c.win.Frame(); cur.Move && cur.Width > 0 && cur.Height > 0 {
+			f = cur
 		}
 	}
-	if prefs.HasPosition {
-		baseW, _ := mobileOverlayBaseSize(prefs.Style)
-		c.hasPanelAnchor = true
-		c.panelAnchorX = core.Points(prefs.X)
-		c.panelAnchorW = baseW
-		c.panelAnchorY = core.Points(prefs.Y)
-		return
-	}
-	c.hasPanelAnchor = false
+	c.updatePanelAnchorOnEngine(f.X, f.Y, f.Width)
 }
 
 func (c *mobilePetOverlayController) clearSendWaitOnEngine() {
@@ -725,321 +584,288 @@ func (c *mobilePetOverlayController) resetInteractiveStateOnEngine() {
 	c.mu.Unlock()
 }
 
+func (c *mobilePetOverlayController) mode() string {
+	switch {
+	case c.passiveSig.GetUntracked():
+		return "passive"
+	case c.panelOpenSig.GetUntracked():
+		return "panel"
+	case c.menuOpenSig.GetUntracked():
+		return "menu"
+	}
+	return "phone"
+}
+
+func (c *mobilePetOverlayController) setActive(v bool) {
+	if v == c.active {
+		return
+	}
+	c.active = v
+	if c.onActiveChange != nil {
+		c.onActiveChange(v)
+	}
+}
+
+func (c *mobilePetOverlayController) resolveShow() {
+	if done := c.shown; done != nil {
+		c.shown = nil
+		done()
+	}
+}
+
+func (c *mobilePetOverlayController) cancelTimers() {
+	for _, stop := range []func() bool{c.reopenRetryStop, c.visibleStop, c.passiveStop} {
+		if stop != nil {
+			stop()
+		}
+	}
+	c.reopenRetryStop, c.visibleStop, c.passiveStop = nil, nil, nil
+	if c.hiddenAck != nil {
+		c.hiddenAck <- false
+		c.hiddenAck = nil
+	}
+	c.draggingOnEngine = false
+	c.lookWhenVisible = nil
+	c.voiceID = ""
+}
+
 func (c *mobilePetOverlayController) openOverlayOnEngine() bool {
 	if !c.isAndroidSupportedOnEngine() {
+		c.resolveShow()
 		return false
 	}
-
-	c.mu.Lock()
-	existing := c.win
-	prefs := c.prefs
-	c.mu.Unlock()
-
-	wantPanel := c.panelOpenSig.GetUntracked() && !prefs.Passive
-	if prefs.Passive && c.panelOpenSig.GetUntracked() {
-		c.panelOpenSig.Set(false)
-		c.mu.Lock()
-		c.panelOpenMirror = false
-		c.mu.Unlock()
-	}
-	wantFocusable := wantPanel && !prefs.Passive
-
-	if existing != nil && !existing.Closed() {
-		existing.Show()
-		c.mu.Lock()
-		c.visibleMirror = existing.Visible()
-		c.hiddenForCapture = false
-		c.mu.Unlock()
-		if !wantPanel {
-			c.applyOverlaySizeOnEngine(existing, c.menuOpenSig.GetUntracked())
+	if c.desired == c.mode() && c.win != nil && !c.win.Closed() {
+		if c.actual != "" {
+			c.resolveShow()
 		}
 		return true
 	}
+	return c.replaceWindow()
+}
 
-	var frame core.WindowFrame
-	if wantPanel {
-		frame = c.panelFrameOnEngine()
-	} else {
-		w, h := mobileOverlayBaseSize(prefs.Style)
-		if c.menuOpenSig.GetUntracked() {
-			if mobileOverlayMenuW > w {
-				w = mobileOverlayMenuW
-			}
-			if mobileOverlayMenuH > h {
-				h = mobileOverlayMenuH
-			}
-		}
-		frame = c.defaultFrameOnEngine(w, h)
-		if prefs.HasPosition {
-			sw, sh := c.screenBoundsOnEngine()
-			frame = core.WindowFrame{
-				X:      clampMobileOverlayX(core.Points(prefs.X), w, sw, mobileOverlayEdgeMargin),
-				Y:      clampMobileOverlayY(core.Points(prefs.Y), h, sh, mobileOverlayTopMargin, mobileOverlayBottomMargin),
-				Move:   true,
-				Width:  w,
-				Height: h,
-			}
-		}
+func (c *mobilePetOverlayController) replaceWindow() bool {
+	c.epoch++
+	c.cancelTimers()
+	c.retireWindow()
+	c.desired = c.mode()
+	return c.tryOpen(c.epoch, 6)
+}
+
+func (c *mobilePetOverlayController) tryOpen(epoch uint64, remaining int) bool {
+	if c.cx.Disposed() || epoch != c.epoch || c.desired == "" || c.win != nil {
+		return false
 	}
-
+	if c.cx.CheckAccess(core.AccessRequest{Permission: core.AccessOverlay}) != nil {
+		c.handleOverlayEndedOnEngine(nil, core.OverlayEndUnavailable)
+		return false
+	}
+	frame := c.requestedFrame(c.area(), 0)
 	var opened *mobile.Overlay
-	opened = mobile.OpenOverlay(c.cx, mobile.OverlayOptions{
-		Width:      frame.Width,
-		Height:     frame.Height,
-		Frame:      frame,
-		Focusable:  wantFocusable,
-		Passive:    prefs.Passive,
+	opened = c.opener(c.cx, mobile.OverlayOptions{
+		Frame: frame, Width: frame.Width, Height: frame.Height,
+		Focusable:  c.desired == "panel" || c.desired == "menu",
+		Passive:    c.desired == "passive",
 		Accessible: true,
 		OnEnd: func(reason core.OverlayEnd) {
-			c.handleOverlayEndedOnEngine(opened, reason)
+			if epoch == c.epoch && opened != nil && c.win == opened {
+				c.handleOverlayEndedOnEngine(opened, reason)
+			}
 		},
 	}, c.renderOverlayContent)
-
 	if opened == nil {
-		c.panelOpenSig.Set(false)
-		c.menuOpenSig.Set(false)
-		c.mu.Lock()
-		c.visibleMirror = false
-		c.panelOpenMirror = false
-		c.lastEndReason = "当前环境无法打开系统悬浮窗"
-		c.mu.Unlock()
+		// OS, owner lifetime and Access are already checked. Only an occupied core slot remains.
+		if remaining == 0 {
+			c.handleOverlayEndedOnEngine(nil, core.OverlayEndFailed)
+			return false
+		}
+		c.cx.Run(func() {
+			c.reopenRetryStop = c.cx.AfterFunc(70*time.Millisecond, func() { c.tryOpen(epoch, remaining-1) })
+		})
+		return true
+	}
+	if opened.Closed() {
+		c.handleOverlayEndedOnEngine(nil, core.OverlayEndFailed)
 		return false
 	}
-
-	isOpen := !opened.Closed()
-	isVis := isOpen && opened.Visible()
 	c.mu.Lock()
-	if isOpen {
-		c.win = opened
-		c.visibleMirror = isVis
-		c.panelOpenMirror = wantPanel
-		c.hiddenForCapture = false
-		c.lastEndReason = ""
-		c.permCache = core.OverlayGranted
-		c.permKnown = true
-	} else {
-		c.visibleMirror = false
-		c.panelOpenMirror = false
-	}
+	c.win = opened
+	c.lastEndReason = ""
 	c.mu.Unlock()
-
-	if !isOpen {
-		c.panelOpenSig.Set(false)
-		c.menuOpenSig.Set(false)
-		return false
-	}
-	if wantFocusable {
-		opened.Focus()
-	}
-	if c.onActiveChange != nil {
-		c.onActiveChange(true)
-	}
+	c.cx.Run(func() {
+		c.visibleStop = c.cx.AfterFunc(time.Second, func() {
+			if c.epoch == epoch && c.win == opened && c.actual == "" {
+				opened.Close()
+				c.handleOverlayEndedOnEngine(opened, core.OverlayEndFailed)
+			}
+		})
+	})
 	return true
 }
 
-func (c *mobilePetOverlayController) closeOverlayOnEngine(clearEnabled bool, notifyInactive bool) {
-	c.closeOverlayInternalOnEngine(clearEnabled, notifyInactive, false)
-}
-
-func (c *mobilePetOverlayController) closeOverlayInternalOnEngine(clearEnabled bool, notifyInactive bool, preservePanel bool) {
-	c.mu.Lock()
-	if clearEnabled {
-		c.prefs.Enabled = false
-		c.savePrefsLocked()
-	}
-	w := c.win
-	c.win = nil
-	c.visibleMirror = false
-	c.hiddenForCapture = false
-	if !preservePanel {
-		c.panelOpenMirror = false
-	}
-	c.mu.Unlock()
-
-	if !preservePanel {
-		c.resetInteractiveStateOnEngine()
-	} else {
-		c.menuOpenSig.Set(false)
-	}
-	if w != nil && !w.Closed() {
-		w.Close()
-	}
-	if notifyInactive && c.onActiveChange != nil {
-		c.onActiveChange(false)
-	}
-}
-
-// reopenOverlayOnEngine closes and recreates the live overlay window to apply
-// creation-time flags (Focusable / Passive) without emitting active=false so
-// an ongoing L1 MediaProjection session stays alive.
-func (c *mobilePetOverlayController) reopenOverlayOnEngine() bool {
-	c.mu.RLock()
-	hasWin := c.win != nil && !c.win.Closed()
-	hidden := c.hiddenForCapture
-	c.mu.RUnlock()
-	if !hasWin || hidden {
-		return false
-	}
-	c.closeOverlayInternalOnEngine(false, false, true)
-	if c.openOverlayOnEngine() {
-		return true
-	}
-	// Android may still be tearing down the previous overlay window when the
-	// replacement is requested; OpenOverlay then returns nil for a moment.
-	// Retry on the next ticks instead of dropping the panel / interaction, and
-	// only fall back to the collapsed overlay if every retry fails.
-	c.scheduleOverlayReopenRetryOnEngine(6)
-	return c.panelOpenSig.GetUntracked()
-}
-
-// scheduleOverlayReopenRetryOnEngine retries opening the overlay after a
-// reopen race (the platform still retiring the previous window). It keeps the
-// requested panel/menu state while retrying, and falls back to the collapsed
-// red phone overlay when all retries are exhausted.
-func (c *mobilePetOverlayController) scheduleOverlayReopenRetryOnEngine(attempts int) {
-	if attempts <= 0 || c.cx == nil || c.cx.Disposed() {
+func (c *mobilePetOverlayController) reportWindow(epoch uint64, env *core.Env) {
+	f, life, hidden := env.WindowFrame(), env.Lifecycle(), env.OverlayHidden()
+	placed := env.CanPlaceWindows()
+	if epoch != c.epoch || c.win == nil || c.win.Closed() || c.desired == "" {
 		return
 	}
-	if c.reopenRetryStop != nil {
-		c.reopenRetryStop()
-		c.reopenRetryStop = nil
+	if hidden && c.hiddenAck != nil {
+		c.hiddenAck <- true
+		c.hiddenAck = nil
 	}
-	c.cx.Run(func() {
-		if c.cx.Disposed() {
-			return
-		}
-		c.reopenRetryStop = c.cx.AfterFunc(70*time.Millisecond, func() {
-			if c.cx.Disposed() {
-				return
-			}
-			c.mu.RLock()
-			live := c.win != nil && !c.win.Closed()
-			c.mu.RUnlock()
-			if live {
-				return
-			}
-			if c.openOverlayOnEngine() {
-				return
-			}
-			if attempts > 1 {
-				c.scheduleOverlayReopenRetryOnEngine(attempts - 1)
-				return
-			}
-			// Last resort: collapse interactive state and show the plain phone.
-			if c.panelOpenSig.GetUntracked() || c.menuOpenSig.GetUntracked() {
-				c.panelOpenSig.Set(false)
-				c.menuOpenSig.Set(false)
-				c.mu.Lock()
-				c.panelOpenMirror = false
-				c.mu.Unlock()
-				if c.openOverlayOnEngine() {
-					return
-				}
-			}
-			if c.onActiveChange != nil {
-				c.onActiveChange(false)
-			}
-		})
-	})
+	visible := placed && f.Move && f.Width > 0 && f.Height > 0 && life != core.LifecycleBackground && !hidden && c.win.Visible()
+	first := visible && c.actual == ""
+	c.mu.Lock()
+	c.visibleMirror = visible
+	if visible {
+		c.actual = c.desired
+		c.panelOpenMirror = c.actual == "panel"
+		c.permKnown = true
+		c.permCache = core.OverlayGranted
+	}
+	c.mu.Unlock()
+	if !first {
+		return
+	}
+	if c.visibleStop != nil {
+		c.visibleStop()
+		c.visibleStop = nil
+	}
+	c.setActive(true)
+	c.restoreLayout()
+	c.resolveShow()
+	if c.onCapsChanged != nil {
+		c.onCapsChanged()
+	}
+	c.reportMode(epoch)
+	if fn := c.lookWhenVisible; fn != nil {
+		c.lookWhenVisible = nil
+		fn()
+	}
 }
 
-// captureHideWaitTimeout bounds how long TemporarilyHideForCapture waits for the
-// engine goroutine to execute Window.Hide(). Package var so unit tests can verify
-// timeout recovery deterministically.
-var captureHideWaitTimeout = 400 * time.Millisecond
+func (c *mobilePetOverlayController) retireWindow() {
+	w := c.win
+	if w != nil && !w.Closed() {
+		if c.input != nil {
+			w.Scope().DismissKeyboard()
+			c.input.Blur()
+		}
+		w.Close()
+	}
+	c.input = nil
+	c.mu.Lock()
+	c.win = nil
+	c.actual = ""
+	c.visibleMirror = false
+	c.hiddenForCapture = false
+	c.panelOpenMirror = false
+	c.mu.Unlock()
+}
 
-// TemporarilyHideForCapture hides the floating overlay during L1 frame capture
-// (without closing OverlayService or mutating prefs.Enabled) so Kurisu's bright
-// overlay never defeats FLAG_SECURE black-screen checks or photobombs the frame.
-// Returns an idempotent restore function that cancels or undoes the hide even if
-// the initial 400ms wait timed out. Must NOT be called from the engine goroutine.
-func (c *mobilePetOverlayController) TemporarilyHideForCapture() func() {
-	if c == nil || c.cx == nil || c.cx.Disposed() {
-		return func() {}
-	}
-	var restored atomic.Bool
-	done := make(chan bool, 1)
-	c.cx.Post(func() {
-		if c.cx.Disposed() {
-			done <- false
-			return
-		}
-		// If restore already ran after a 400ms wait timeout before this queued hide
-		// reached the engine goroutine, cancel the hide so the overlay never stays hidden.
-		if restored.Load() {
-			done <- false
-			return
-		}
+func (c *mobilePetOverlayController) closeOverlayOnEngine(clearEnabled, notifyInactive bool) {
+	c.epoch++
+	c.permissionSeq++
+	c.permissionPending = false
+	c.cancelTimers()
+	c.desired = ""
+	c.retireWindow()
+	if clearEnabled {
 		c.mu.Lock()
-		w := c.win
-		wasVis := w != nil && !w.Closed() && w.Visible()
-		if wasVis {
-			c.hiddenForCapture = true
-		}
+		c.prefs.Enabled = false
+		c.savePrefsLocked()
 		c.mu.Unlock()
-		if wasVis {
-			w.Hide()
-			c.mu.Lock()
-			c.visibleMirror = false
-			c.mu.Unlock()
+	}
+	c.resetInteractiveStateOnEngine()
+	if notifyInactive {
+		c.setActive(false)
+	}
+	c.resolveShow()
+}
+
+func (c *mobilePetOverlayController) reopenOverlayOnEngine() bool {
+	if c.desired == "" || c.hiddenForCapture {
+		return false
+	}
+	return c.replaceWindow()
+}
+
+var captureHideWaitTimeout = time.Second
+
+// Called off the engine. Only the matching transparent-frame acknowledgement permits capture.
+func (c *mobilePetOverlayController) hideForCapture(ctx context.Context) (func(), error) {
+	ctx, cancel := context.WithTimeout(ctx, captureHideWaitTimeout)
+	defer cancel()
+	ack := make(chan bool, 1)
+	var source *mobile.Overlay
+	var epoch uint64
+	c.cx.Post(func() {
+		if ctx.Err() != nil || c.hiddenForCapture {
+			ack <- false
+			return
 		}
-		done <- wasVis
+		if c.desired == "" {
+			ack <- true
+			return
+		}
+		if c.win == nil || c.win.Closed() || !c.visibleMirror {
+			ack <- false
+			return
+		}
+		source, epoch = c.win, c.epoch
+		c.hiddenAck = ack
+		c.mu.Lock()
+		c.hiddenForCapture = true
+		c.visibleMirror = false
+		c.mu.Unlock()
+		source.Hide()
 	})
-	hid := false
-	timedOut := false
-	select {
-	case hid = <-done:
-	case <-time.After(captureHideWaitTimeout):
-		timedOut = true
-	}
-	if hid {
-		// Brief settle so SurfaceFlinger composites without the overlay surface.
-		time.Sleep(80 * time.Millisecond)
-	}
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			restored.Store(true)
-			if (!hid && !timedOut) || c.cx == nil || c.cx.Disposed() {
+	restore := sync.OnceFunc(func() {
+		c.cx.Post(func() {
+			if source == nil || c.win != source || epoch != c.epoch || source.Closed() {
 				return
 			}
-			c.cx.Post(func() {
-				if c.cx.Disposed() {
-					return
-				}
-				c.mu.Lock()
-				w := c.win
-				shouldShow := c.hiddenForCapture && w != nil && !w.Closed()
-				c.hiddenForCapture = false
-				c.mu.Unlock()
-				if shouldShow {
-					w.Show()
-					c.mu.Lock()
-					c.visibleMirror = w.Visible()
-					c.mu.Unlock()
-				}
-			})
+			c.hiddenAck = nil
+			c.mu.Lock()
+			c.hiddenForCapture = false
+			c.mu.Unlock()
+			source.Show()
+			if c.mode() != c.desired {
+				c.reopenOverlayOnEngine()
+			}
 		})
+	})
+	select {
+	case ok := <-ack:
+		if ok && ctx.Err() == nil {
+			return restore, nil
+		}
+	case <-ctx.Done():
 	}
+	restore()
+	return restore, errors.New("悬浮窗未确认隐藏，已取消截屏")
 }
 
 func (c *mobilePetOverlayController) handleOverlayEndedOnEngine(source *mobile.Overlay, reason core.OverlayEnd) {
 	c.mu.Lock()
 	// Ignore late OnEnd notifications from an older overlay instance that was
 	// intentionally closed and replaced during a Focusable/Passive reopen.
-	if source != nil && c.win != nil && c.win != source {
+	if c.win != source || c.desired == "" {
 		c.mu.Unlock()
 		return
 	}
 	msg := mobileOverlayEndMessage(reason)
+	c.epoch++
+	c.permissionSeq++
+	c.permissionPending = false
+	c.desired = ""
+	c.actual = ""
 	log.Printf("amadeus-nsgo: mobile overlay ended (%s): %s", reason.String(), msg)
 
-	if source == nil || c.win == source {
-		c.win = nil
-		c.visibleMirror = false
-		c.panelOpenMirror = false
-		c.hiddenForCapture = false
-	}
+	c.input = nil
+	c.win = nil
+	c.visibleMirror = false
+	c.panelOpenMirror = false
+	c.hiddenForCapture = false
 	switch reason {
 	case core.OverlayEndDenied, core.OverlayEndRevoked:
 		c.permCache = core.OverlayDenied
@@ -1053,9 +879,12 @@ func (c *mobilePetOverlayController) handleOverlayEndedOnEngine(source *mobile.O
 	c.savePrefsLocked()
 	c.mu.Unlock()
 
+	c.cancelTimers()
 	c.resetInteractiveStateOnEngine()
-	if c.onActiveChange != nil {
-		c.onActiveChange(false)
+	c.setActive(false)
+	c.resolveShow()
+	if c.callHost != nil {
+		c.callHost("overlay.failure", map[string]any{"message": msg}, time.Second, func([]byte, error) {})
 	}
 	if c.emitEvent != nil {
 		c.emitEvent("pet.overlayEnded", map[string]any{
@@ -1066,57 +895,6 @@ func (c *mobilePetOverlayController) handleOverlayEndedOnEngine(source *mobile.O
 	if c.onCapsChanged != nil {
 		c.onCapsChanged()
 	}
-}
-
-func (c *mobilePetOverlayController) applyOverlaySizeOnEngine(win *mobile.Overlay, menuOpen bool) {
-	if win == nil || win.Closed() {
-		return
-	}
-	c.mu.RLock()
-	prefs := c.prefs
-	c.mu.RUnlock()
-
-	w, h := mobileOverlayBaseSize(prefs.Style)
-	if menuOpen {
-		if mobileOverlayMenuW > w {
-			w = mobileOverlayMenuW
-		}
-		if mobileOverlayMenuH > h {
-			h = mobileOverlayMenuH
-		}
-	}
-	cur := win.Frame()
-	sw, sh := c.screenBoundsOnEngine()
-	x := cur.X
-	y := cur.Y
-	if !cur.Move {
-		if prefs.HasPosition {
-			x = clampMobileOverlayX(core.Points(prefs.X), w, sw, mobileOverlayEdgeMargin)
-			y = clampMobileOverlayY(core.Points(prefs.Y), h, sh, mobileOverlayTopMargin, mobileOverlayBottomMargin)
-		} else {
-			f := c.defaultFrameOnEngine(w, h)
-			x, y = f.X, f.Y
-		}
-	} else {
-		x = clampMobileOverlayX(x, w, sw, mobileOverlayEdgeMargin)
-		y = clampMobileOverlayY(y, h, sh, mobileOverlayTopMargin, mobileOverlayBottomMargin)
-	}
-	win.SetFrame(core.WindowFrame{
-		X:      x,
-		Y:      y,
-		Move:   true,
-		Width:  w,
-		Height: h,
-	})
-}
-
-func (c *mobilePetOverlayController) recordPositionOnEngine(x, y float32) {
-	c.mu.Lock()
-	c.prefs.HasPosition = true
-	c.prefs.X = x
-	c.prefs.Y = y
-	c.savePrefsLocked()
-	c.mu.Unlock()
 }
 
 func (c *mobilePetOverlayController) Status() host.PetStatus {
@@ -1258,7 +1036,7 @@ func (c *mobilePetOverlayController) ShowAlertBubble(text, emotion, clipID strin
 		c.bubbleTapRouteSig.Set(route)
 		c.panelErrorSig.Set("")
 		c.showLocalBubbleOnEngine(text, emotion, d, force)
-		if clipID = strings.TrimSpace(clipID); clipID != "" && c.hub != nil && c.sprites != nil {
+		if clipID = strings.TrimSpace(clipID); !c.mutedSig.GetUntracked() && clipID != "" && c.hub != nil && c.sprites != nil {
 			snap := c.hub.Snapshot()
 			if !snap.Speaking && !snap.Recording && !snap.InCall {
 				skin := c.activeSkinOnEngine()
@@ -1353,7 +1131,7 @@ func (c *mobilePetOverlayController) SetMutedOnEngine(muted bool) {
 	c.savePrefsLocked()
 	c.mu.Unlock()
 	c.mutedSig.Set(muted)
-	if muted {
+	if muted && !c.localBubbleForcedSig.GetUntracked() {
 		c.localBubbleSig.Set("")
 		c.localBubbleForcedSig.Set(false)
 		c.localEmotionSig.Set("")
@@ -1366,12 +1144,14 @@ func (c *mobilePetOverlayController) SetPassiveOnEngine(passive bool) {
 	changed := c.prefs.Passive != passive
 	c.prefs.Passive = passive
 	c.savePrefsLocked()
-	wasOpen := c.win != nil && !c.win.Closed()
+	wasOpen := c.desired != ""
 	c.mu.Unlock()
 
 	wasPanelOpen := c.panelOpenSig.GetUntracked()
 	c.passiveSig.Set(passive)
-	c.menuOpenSig.Set(false)
+	if passive {
+		c.menuOpenSig.Set(false)
+	}
 	if passive && wasPanelOpen {
 		c.panelOpenSig.Set(false)
 		c.mu.Lock()
@@ -1399,8 +1179,8 @@ func (c *mobilePetOverlayController) openPanelOnEngine() bool {
 	c.panelErrorSig.Set("")
 	c.panelOpenSig.Set(true)
 	c.mu.Lock()
-	c.panelOpenMirror = true
-	hasWin := c.win != nil && !c.win.Closed()
+	c.panelOpenMirror = false
+	hasWin := c.desired != ""
 	c.mu.Unlock()
 
 	if hasWin {
@@ -1418,7 +1198,7 @@ func (c *mobilePetOverlayController) closePanelOnEngine() {
 	c.menuOpenSig.Set(false)
 	c.mu.Lock()
 	c.panelOpenMirror = false
-	hasWin := c.win != nil && !c.win.Closed()
+	hasWin := c.desired != ""
 	c.mu.Unlock()
 
 	if hasWin {
@@ -1459,38 +1239,12 @@ func (c *mobilePetOverlayController) submitPanelTextOnEngine(raw string) bool {
 	}
 	if c.emitEvent != nil {
 		c.emitEvent("pet.quickAction", map[string]any{
-			"action": "sendText",
+			"action": "sendText", "requestId": c.requestID(),
 			"text":   text,
 			"source": "overlay",
 		})
 	}
 	return true
-}
-
-func (c *mobilePetOverlayController) startRealtimeFromOverlayOnEngine() {
-	if c.panelOpenSig.GetUntracked() {
-		c.closePanelOnEngine()
-	} else {
-		c.menuOpenSig.Set(false)
-		c.mu.RLock()
-		win := c.win
-		c.mu.RUnlock()
-		if win != nil && !win.Closed() {
-			c.applyOverlaySizeOnEngine(win, false)
-		}
-	}
-	if c.showMain != nil {
-		c.showMain()
-	}
-	if c.navigateTo != nil {
-		c.navigateTo("/voice")
-	}
-	if c.emitEvent != nil {
-		c.emitEvent("pet.quickAction", map[string]any{
-			"action": "startRealtime",
-			"source": "overlay",
-		})
-	}
 }
 
 func (c *mobilePetOverlayController) SetSkinOnEngine(skin string) {
@@ -1509,8 +1263,27 @@ func (c *mobilePetOverlayController) SetSkinOnEngine(skin string) {
 		c.skinOverrideSig.Set(skin)
 	}
 	if c.emitEvent != nil {
-		c.emitEvent("pet.quickAction", map[string]any{"action": "setSkin", "skin": skin})
+		c.emitEvent("pet.quickAction", map[string]any{"action": "setSkin", "requestId": c.requestID(), "skin": skin})
 	}
+}
+
+// A permission probe may beat the platform's End event or arrive in the
+// occupied gap. Invalidate both the instance and its queued retries.
+func (c *mobilePetOverlayController) updatePermission(p core.OverlayPermission) {
+	c.mu.Lock()
+	c.permCache, c.permKnown = p, true
+	c.mu.Unlock()
+	if p == core.OverlayGranted || c.desired == "" {
+		return
+	}
+	reason := core.OverlayEndRevoked
+	if p == core.OverlayUnavailable {
+		reason = core.OverlayEndUnavailable
+	}
+	if c.win != nil && !c.win.Closed() {
+		c.win.Close()
+	}
+	c.handleOverlayEndedOnEngine(c.win, reason)
 }
 
 // Control handles the "pet.control" bridge op on Android mobile overlay.
@@ -1598,17 +1371,16 @@ func (c *mobilePetOverlayController) Control(req host.PetControlRequest) (host.P
 
 		switch action {
 		case host.PetControlActionStatus:
+			seq, epoch := c.permissionSeq, c.epoch
 			mobile.OverlayPermission(c.cx, func(p core.OverlayPermission) {
-				c.mu.Lock()
-				c.permCache = p
-				c.permKnown = true
-				c.mu.Unlock()
+				if seq == c.permissionSeq && epoch == c.epoch && !c.permissionPending {
+					c.updatePermission(p)
+				}
 				ch <- reply{st: c.Status()}
 			})
 			return
 
 		case host.PetControlActionHide:
-			applyPrefs()
 			c.closeOverlayOnEngine(true, true)
 			if c.onCapsChanged != nil {
 				c.onCapsChanged()
@@ -1618,6 +1390,11 @@ func (c *mobilePetOverlayController) Control(req host.PetControlRequest) (host.P
 
 		case host.PetControlActionUpdate:
 			applyPrefs()
+			if c.desired != "" && c.actual == "" {
+				c.resolveShow()
+				c.shown = func() { ch <- reply{st: c.Status()} }
+				return
+			}
 			if c.onCapsChanged != nil {
 				c.onCapsChanged()
 			}
@@ -1625,10 +1402,7 @@ func (c *mobilePetOverlayController) Control(req host.PetControlRequest) (host.P
 			return
 
 		case host.PetControlActionToggle:
-			c.mu.RLock()
-			visible := c.win != nil && !c.win.Closed() && c.win.Visible()
-			c.mu.RUnlock()
-			if visible {
+			if c.desired != "" || c.shown != nil || c.permissionPending {
 				applyPrefs()
 				c.closeOverlayOnEngine(true, true)
 				if c.onCapsChanged != nil {
@@ -1641,10 +1415,17 @@ func (c *mobilePetOverlayController) Control(req host.PetControlRequest) (host.P
 
 		case host.PetControlActionShow:
 			applyPrefs()
+			c.permissionSeq++
+			c.permissionPending = true
+			seq := c.permissionSeq
 			mobile.OverlayPermission(c.cx, func(p core.OverlayPermission) {
+				if seq != c.permissionSeq {
+					ch <- reply{st: c.Status()}
+					return
+				}
+				c.permissionPending = false
+				c.updatePermission(p)
 				c.mu.Lock()
-				c.permCache = p
-				c.permKnown = true
 				if p != core.OverlayGranted {
 					c.prefs.Enabled = false
 					c.savePrefsLocked()
@@ -1665,11 +1446,9 @@ func (c *mobilePetOverlayController) Control(req host.PetControlRequest) (host.P
 				c.savePrefsLocked()
 				c.mu.Unlock()
 
+				c.resolveShow()
+				c.shown = func() { ch <- reply{st: c.Status()} }
 				c.openOverlayOnEngine()
-				if c.onCapsChanged != nil {
-					c.onCapsChanged()
-				}
-				ch <- reply{st: c.Status()}
 			})
 			return
 
@@ -1689,14 +1468,8 @@ func (c *mobilePetOverlayController) Control(req host.PetControlRequest) (host.P
 func (c *mobilePetOverlayController) openMainRouteOnEngine(path string) {
 	if c.panelOpenSig.GetUntracked() {
 		c.closePanelOnEngine()
-	} else {
-		c.menuOpenSig.Set(false)
-		c.mu.RLock()
-		win := c.win
-		c.mu.RUnlock()
-		if win != nil && !win.Closed() {
-			c.applyOverlaySizeOnEngine(win, false)
-		}
+	} else if c.menuOpenSig.GetUntracked() {
+		c.toggleMenuOnEngine()
 	}
 	target := strings.TrimSpace(path)
 	if target == "" {
@@ -1718,31 +1491,37 @@ func (c *mobilePetOverlayController) triggerLookOnceOnEngine() {
 	if c.lookBusySig.GetUntracked() {
 		return
 	}
-	c.menuOpenSig.Set(false)
 	c.panelErrorSig.Set("")
 	c.mu.RLock()
-	win := c.win
 	fn := c.onLookOnce
 	c.mu.RUnlock()
-	if !c.panelOpenSig.GetUntracked() && win != nil && !win.Closed() {
-		c.applyOverlaySizeOnEngine(win, false)
+	if fn == nil {
+		fn = func() {
+			c.showLocalBubbleOnEngine("当前环境暂未启用「看看这条」看屏功能。", "shy", 4*time.Second, true)
+		}
 	}
-	if fn != nil {
-		fn()
-		return
+	if c.menuOpenSig.GetUntracked() {
+		// Closing a focusable menu creates a new phone. Only start the
+		// privacy check after that instance can acknowledge a hide.
+		hasWindow := c.desired != ""
+		c.toggleMenuOnEngine()
+		if hasWindow {
+			if c.desired == "phone" {
+				c.lookWhenVisible = fn
+			}
+			return
+		}
 	}
-	c.showLocalBubbleOnEngine("当前环境暂未启用「看看这条」看屏功能。", "shy", 4*time.Second, true)
+	fn()
 }
 
 func (c *mobilePetOverlayController) triggerStopProjectionOnEngine() {
-	c.menuOpenSig.Set(false)
+	if c.menuOpenSig.GetUntracked() {
+		c.toggleMenuOnEngine()
+	}
 	c.mu.RLock()
-	win := c.win
 	fn := c.onStopProjection
 	c.mu.RUnlock()
-	if !c.panelOpenSig.GetUntracked() && win != nil && !win.Closed() {
-		c.applyOverlaySizeOnEngine(win, false)
-	}
 	if fn != nil {
 		fn()
 	}
@@ -1799,12 +1578,11 @@ func (c *mobilePetOverlayController) fireTapReactionOnEngine() {
 }
 
 func (c *mobilePetOverlayController) toggleMenuOnEngine() {
-	next := !c.menuOpenSig.GetUntracked()
-	c.menuOpenSig.Set(next)
-	c.mu.RLock()
-	win := c.win
-	c.mu.RUnlock()
-	if win != nil && !win.Closed() {
-		c.applyOverlaySizeOnEngine(win, next)
+	if c.passiveSig.GetUntracked() {
+		return
+	}
+	c.menuOpenSig.Set(!c.menuOpenSig.GetUntracked())
+	if c.desired != "" {
+		c.reopenOverlayOnEngine()
 	}
 }

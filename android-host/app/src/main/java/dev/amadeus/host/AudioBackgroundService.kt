@@ -120,6 +120,7 @@ class AudioBackgroundService : Service() {
         }
 
         fun isRunning(): Boolean = running.get()
+        fun isCapturing(): Boolean = capturing.get()
 
         fun wasServiceKilled(context: Context): Boolean {
             val expected = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -238,7 +239,7 @@ class AudioBackgroundService : Service() {
                 check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "麦克风未开始录音" }
                 main.post {
                     if (capture === session) {
-                        capturing.set(true)
+                        setCapturing(true)
                         session.started = true
                         session.reply.resolve(statusMap(this))
                     }
@@ -270,7 +271,7 @@ class AudioBackgroundService : Service() {
                 main.post {
                     if (capture === session) {
                         capture = null
-                        capturing.set(false)
+                        setCapturing(false)
                         restoreStandby()
                         if (!session.started) session.reply.reject(error)
                         errorListener?.invoke(error)
@@ -280,10 +281,16 @@ class AudioBackgroundService : Service() {
         }
     }
 
+    private fun setCapturing(active: Boolean) {
+        if (capturing.getAndSet(active) != active) {
+            (application as? AmadeusApp)?.overlayControls?.recording(active)
+        }
+    }
+
     private fun stopCaptureLoop() {
         val old = capture
         capture = null
-        capturing.set(false)
+        setCapturing(false)
         old?.cancelled?.set(true)
         if (old != null && !old.started) old.reply.reject("录音已取消")
         // No join on the UI thread: the next start and stop reply both queue
@@ -308,7 +315,7 @@ class AudioBackgroundService : Service() {
             true
         } catch (e: SecurityException) {
             if (withMic) {
-                capturing.set(false)
+                setCapturing(false)
                 errorListener?.invoke("后台麦克风前台服务受系统限制，已降级待机：${e.message}")
             } else {
                 errorListener?.invoke("后台语音前台服务受系统限制：${e.message}")
@@ -316,7 +323,7 @@ class AudioBackgroundService : Service() {
             false
         } catch (e: Exception) {
             if (withMic) {
-                capturing.set(false)
+                setCapturing(false)
                 errorListener?.invoke("提升后台录音前台服务失败：${e.message}")
             } else {
                 errorListener?.invoke("启动后台语音前台服务失败：${e.message}")

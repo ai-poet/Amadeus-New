@@ -12,46 +12,31 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 	bubbleTickSig := core.NewSignal(overlayScope, uint64(0))
 	mouthFallbackSig := core.NewSignal[float32](overlayScope, 0)
 
-	// Keep visibleMirror in sync with overlay window visibility changes on engine goroutine.
-	overlayScope.Effect(func() {
-		c.mu.RLock()
-		w := c.win
-		c.mu.RUnlock()
-		if w != nil && !w.Closed() {
-			vis := w.Visible()
-			c.mu.Lock()
-			if c.win == w {
-				c.visibleMirror = vis
-			}
-			c.mu.Unlock()
+	epoch := c.epoch
+	overlayScope.Effect(func() { c.reportWindow(epoch, overlayScope.Env()) })
+	type layoutState struct {
+		display core.DisplayInfo
+		ime     core.Points
+		stops   bool
+	}
+	core.Watch(overlayScope, func() layoutState {
+		env := overlayScope.Env()
+		return layoutState{env.Display(), env.KeyboardHeight(), c.recording() || c.projectionActiveSig.Get()}
+	}, func(_ layoutState) {
+		if epoch == c.epoch && c.win != nil {
+			c.restoreLayout()
 		}
 	})
 
-	// Re-clamp the live overlay whenever its display metrics change (e.g. rotation
-	// while the main Activity is backgrounded).
-	var overlayDisplayWatchReady bool
-	core.Watch(overlayScope, func() core.Size {
-		d := overlayScope.Env().Display()
-		if d.VisibleFrame.Size.Width > 0 && d.VisibleFrame.Size.Height > 0 {
-			return d.VisibleFrame.Size
-		}
-		return d.Frame.Size
-	}, func(sz core.Size) {
-		if !overlayDisplayWatchReady {
-			overlayDisplayWatchReady = true
-			return
-		}
-		if sz.Width > 0 && sz.Height > 0 {
-			c.clampLiveOverlayToScreenOnEngine(sz.Width, sz.Height)
-		}
-	})
-
-	// Android back button / gesture handling:
-	// - When the interactive panel is open, Back collapses the panel (restoring Focusable=false) and consumes the event.
-	// - When the quick menu is open, Back closes the menu and consumes the event.
-	// - When collapsed, Takes returns false (and Focusable=false on Android) so Back is never hijacked from the app below.
-	overlayScope.OnBackPressWith(func() bool {
+	back := func() bool {
 		if c.panelOpenSig.GetUntracked() {
+			if overlayScope.Env().KeyboardHeight() > 0 {
+				overlayScope.DismissKeyboard()
+				if c.input != nil {
+					c.input.Blur()
+				}
+				return true
+			}
 			c.closePanelOnEngine()
 			return true
 		}
@@ -60,18 +45,9 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 			return true
 		}
 		return false
-	}, core.BackOptions{
-		Takes: func() bool {
-			return c.panelOpenSig.Get() || c.menuOpenSig.Get()
-		},
-	})
-	overlayScope.OnKey("Escape", func() {
-		if c.panelOpenSig.GetUntracked() {
-			c.closePanelOnEngine()
-		} else if c.menuOpenSig.GetUntracked() {
-			c.toggleMenuOnEngine()
-		}
-	})
+	}
+	overlayScope.OnBackPressWith(back, core.BackOptions{Takes: func() bool { return c.panelOpenSig.Get() || c.menuOpenSig.Get() }})
+	overlayScope.OnKey("Escape", func() { back() })
 
 	anim := newPetAnimState(overlayScope, petAnimConfig{
 		sprites:      c.sprites,
@@ -140,7 +116,9 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 	}
 	scheduleTick()
 	overlayScope.Cleanup(func() {
-		c.draggingOnEngine = false
+		if epoch == c.epoch {
+			c.draggingOnEngine = false
+		}
 		if animStop != nil {
 			animStop()
 		}
@@ -190,7 +168,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		if c.hub != nil && c.hub.Signal() != nil {
 			snap = c.hub.Signal().Get()
 		}
-		if strings.TrimSpace(snap.ReminderText) != "" && now.Sub(snap.ReminderAt) < 12*time.Second {
+		if !c.mutedSig.Get() && strings.TrimSpace(snap.ReminderText) != "" && now.Sub(snap.ReminderAt) < 12*time.Second {
 			return "⏰ " + strings.TrimSpace(snap.ReminderText)
 		}
 		local := strings.TrimSpace(c.localBubbleSig.Get())
@@ -216,83 +194,92 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		return local
 	})
 
-	// Shared drag/tap conflict guard:
-	// - Pan only activates movement/suppression once displacement reaches mobileOverlayDragSlop.
-	// - After a real drag ends, stray press/long-press/context-menu callbacks from the same
-	//   release are suppressed for mobileOverlayDragCooldown unless a fresh OnPressDown starts
-	//   a new intentional tap.
-	var (
-		dragging           bool
-		dragMoved          bool
-		dragWidth          core.Points
-		dragHeight         core.Points
-		dragStartX         core.Points
-		dragStartY         core.Points
-		panelDragging      bool
-		panelDragMoved     bool
-		panelDragW         core.Points
-		panelDragH         core.Points
-		panelDragStartX    core.Points
-		panelDragStartY    core.Points
-		suppressNextPress  bool
-		suppressPressUntil time.Time
-		hasPressDown       bool
-		pressDownPage      core.Point
-		lastAvatarTapAt    time.Time
-	)
-
-	panActivation := core.PanActivation{
-		ActiveOffsetX: mobileOverlayDragSlop,
-		ActiveOffsetY: mobileOverlayDragSlop,
-	}
-
-	exceedsDragSlop := func(tr core.Point) bool {
-		return math.Hypot(float64(tr.X), float64(tr.Y)) >= float64(mobileOverlayDragSlop)
-	}
-
-	onPressDownGuard := func(ev core.PressEvent) {
-		if !dragging && !panelDragging {
-			suppressNextPress = false
-			suppressPressUntil = time.Time{}
+	// Android locks the pointer and reports cumulative raw-screen displacement.
+	// Keep the original frame even if a late position report arrives mid-pan.
+	var origin core.WindowFrame
+	var pending, dragging, consumed bool
+	var lastAvatarTapAt time.Time
+	panActivation := core.PanActivation{ActiveOffsetX: mobileOverlayDragSlop, ActiveOffsetY: mobileOverlayDragSlop}
+	startFrame := func() core.WindowFrame {
+		f := overlayScope.Env().WindowFrame()
+		if !f.Move || f.Width <= 0 || f.Height <= 0 {
+			f = c.requestedFrame(c.area(), overlayScope.Env().KeyboardHeight())
 		}
-		if !ev.Keyboard {
-			hasPressDown = true
-			pressDownPage = ev.PagePosition
-		} else {
-			hasPressDown = false
-		}
+		return f
 	}
-
-	isDragActiveOrSuppressed := func() bool {
-		if (dragging && dragMoved) || (panelDragging && panelDragMoved) {
-			return true
-		}
-		if suppressNextPress {
-			if !suppressPressUntil.IsZero() && c.nowFn().After(suppressPressUntil) {
-				suppressNextPress = false
-				suppressPressUntil = time.Time{}
-			} else {
-				return true
-			}
-		}
-		return false
+	onPressDownGuard := func(core.PressEvent) {
+		origin = startFrame()
+		pending = true
+		dragging = false
+		consumed = false
+		c.draggingOnEngine = false
 	}
-
 	consumePressSuppressed := func(ev core.PressEvent) bool {
-		downValid := hasPressDown
-		downPage := pressDownPage
-		hasPressDown = false
-		if isDragActiveOrSuppressed() {
+		if epoch != c.epoch || c.passiveSig.GetUntracked() {
 			return true
 		}
-		if !ev.Keyboard && downValid {
-			dx := float64(ev.PagePosition.X - downPage.X)
-			dy := float64(ev.PagePosition.Y - downPage.Y)
-			if math.Hypot(dx, dy) >= float64(mobileOverlayDragSlop) {
-				return true
-			}
+		if ev.Keyboard {
+			return false
 		}
+		pending = false
+		if consumed {
+			return true
+		}
+		consumed = true
 		return false
+	}
+	onPan := func(ev core.PanEvent) {
+		if epoch != c.epoch || c.passiveSig.GetUntracked() {
+			return
+		}
+		if ev.Phase == core.GestureBegan {
+			if !pending {
+				origin = startFrame()
+			}
+			pending = true
+			dragging = false
+		}
+		if !pending {
+			return
+		}
+		if ev.Phase == core.GestureCancelled {
+			pending, dragging, consumed = false, false, true
+			c.draggingOnEngine = false
+			c.resetTapBurstOnEngine()
+			return
+		}
+		end := ev.Phase == core.GestureEnded
+		// Android filters at the raw-screen source. Direct test/preview
+		// surfaces can deliver a pan candidate before activation.
+		if c.win == nil && !dragging && math.Hypot(float64(ev.Translation.X), float64(ev.Translation.Y)) < float64(mobileOverlayDragSlop) {
+			if end {
+				pending = false
+			}
+			return
+		}
+		dragging, consumed, c.draggingOnEngine = true, true, true
+		c.resetTapBurstOnEngine()
+		f := origin
+		f.X += ev.Translation.X
+		f.Y += ev.Translation.Y
+		a := c.area()
+		ime := overlayScope.Env().KeyboardHeight()
+		if c.panelOpenSig.GetUntracked() {
+			a.height -= ime
+		}
+		f = a.place(f, end)
+		overlayScope.SetWindowFrame(f)
+		if !end {
+			return
+		}
+		pending, dragging, c.draggingOnEngine = false, false, false
+		if c.panelOpenSig.GetUntracked() {
+			if ime > 0 {
+				return
+			}
+			c.updatePanelAnchorOnEngine(f.X, f.Y, f.Width)
+		}
+		c.recordPositionOnEngine(float32(f.X), float32(f.Y))
 	}
 
 	avatarTapAllowed := func() bool {
@@ -304,215 +291,16 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		return true
 	}
 
-	// Free drag-to-move with real-time safe-bounds clamping and restrained edge snap
-	// on release (collapsed sprite & quick menu).
-	// Android's Gestures reports PanEvent.Translation in window-local coordinates
-	// (e.getX() - downX). Reading the current window frame cur on each step gives
-	// cur.X + Translation.X = startWinX + (screenX - startScreenX), avoiding
-	// feedback oscillation while the WindowManager window moves under the finger.
-	onPan := func(ev core.PanEvent) {
-		if c.panelOpenSig.GetUntracked() {
-			return
-		}
-		cur := overlayScope.Env().WindowFrame()
-		w, h := cur.Width, cur.Height
-		if w <= 0 || h <= 0 {
-			w, h = c.currentExpectedSizeOnEngine()
-		}
-		resolveBase := func(startX, startY core.Points) (core.Points, core.Points) {
-			if cur.Move {
-				return cur.X, cur.Y
-			}
-			return startX, startY
-		}
-		switch ev.Phase {
-		case core.GestureBegan:
-			dragging = true
-			dragMoved = false
-			dragWidth, dragHeight = w, h
-			if cur.Move {
-				dragStartX, dragStartY = cur.X, cur.Y
-			} else {
-				dragStartX, dragStartY = c.fallbackDragOriginOnEngine(w, h)
-			}
-			if exceedsDragSlop(ev.Translation) {
-				dragMoved = true
-				c.draggingOnEngine = true
-				suppressNextPress = true
-				hasPressDown = false
-				sw, sh := c.screenBoundsOnEngine()
-				bx, by := resolveBase(dragStartX, dragStartY)
-				nx := clampMobileOverlayX(bx+ev.Translation.X, dragWidth, sw, mobileOverlayEdgeMargin)
-				ny := clampMobileOverlayY(by+ev.Translation.Y, dragHeight, sh, mobileOverlayTopMargin, mobileOverlayBottomMargin)
-				overlayScope.SetWindowFrame(core.WindowFrame{
-					X:      nx,
-					Y:      ny,
-					Move:   true,
-					Width:  dragWidth,
-					Height: dragHeight,
-				})
-			}
-		case core.GestureChanged:
-			if !dragging {
-				return
-			}
-			if !dragMoved {
-				if !exceedsDragSlop(ev.Translation) {
-					return
-				}
-				dragMoved = true
-				c.draggingOnEngine = true
-				c.resetTapBurstOnEngine()
-				suppressNextPress = true
-				hasPressDown = false
-			}
-			sw, sh := c.screenBoundsOnEngine()
-			bx, by := resolveBase(dragStartX, dragStartY)
-			nx := clampMobileOverlayX(bx+ev.Translation.X, dragWidth, sw, mobileOverlayEdgeMargin)
-			ny := clampMobileOverlayY(by+ev.Translation.Y, dragHeight, sh, mobileOverlayTopMargin, mobileOverlayBottomMargin)
-			overlayScope.SetWindowFrame(core.WindowFrame{
-				X:      nx,
-				Y:      ny,
-				Move:   true,
-				Width:  dragWidth,
-				Height: dragHeight,
-			})
-		case core.GestureEnded, core.GestureCancelled:
-			if !dragging {
-				return
-			}
-			if !dragMoved && exceedsDragSlop(ev.Translation) {
-				dragMoved = true
-			}
-			wasMoved := dragMoved
-			dragging = false
-			dragMoved = false
-			c.draggingOnEngine = false
-			if !wasMoved {
-				return
-			}
-			suppressNextPress = true
-			suppressPressUntil = c.nowFn().Add(mobileOverlayDragCooldown)
-			hasPressDown = false
-			sw, sh := c.screenBoundsOnEngine()
-			bx, by := resolveBase(dragStartX, dragStartY)
-			nx := snapMobileOverlayX(bx+ev.Translation.X, dragWidth, sw, mobileOverlayEdgeMargin)
-			ny := clampMobileOverlayY(by+ev.Translation.Y, dragHeight, sh, mobileOverlayTopMargin, mobileOverlayBottomMargin)
-			overlayScope.SetWindowFrame(core.WindowFrame{
-				X:      nx,
-				Y:      ny,
-				Move:   true,
-				Width:  dragWidth,
-				Height: dragHeight,
-			})
-			c.recordPositionOnEngine(float32(nx), float32(ny))
-		}
-	}
-
-	// Free drag-to-move for expanded panel header: real-time clamped to screen safe area,
-	// restrained edge snap on release, and persisted to prefs so collapsing/restarting
-	// preserves the user's dragged position.
-	onPanelHeaderPan := func(ev core.PanEvent) {
-		if !c.panelOpenSig.GetUntracked() {
-			return
-		}
-		cur := overlayScope.Env().WindowFrame()
-		w, h := cur.Width, cur.Height
-		if w <= 0 || h <= 0 {
-			pf := c.panelFrameOnEngine()
-			w, h = pf.Width, pf.Height
-		}
-		resolveBase := func(startX, startY core.Points) (core.Points, core.Points) {
-			if cur.Move {
-				return cur.X, cur.Y
-			}
-			return startX, startY
-		}
-		switch ev.Phase {
-		case core.GestureBegan:
-			panelDragging = true
-			panelDragMoved = false
-			panelDragW, panelDragH = w, h
-			if cur.Move {
-				panelDragStartX, panelDragStartY = cur.X, cur.Y
-			} else {
-				panelDragStartX, panelDragStartY = c.fallbackDragOriginOnEngine(w, h)
-			}
-			if exceedsDragSlop(ev.Translation) {
-				panelDragMoved = true
-				c.draggingOnEngine = true
-				suppressNextPress = true
-				hasPressDown = false
-				sw, sh := c.screenBoundsOnEngine()
-				bx, by := resolveBase(panelDragStartX, panelDragStartY)
-				nx := clampMobileOverlayX(bx+ev.Translation.X, panelDragW, sw, mobileOverlayEdgeMargin)
-				ny := clampMobileOverlayY(by+ev.Translation.Y, panelDragH, sh, mobileOverlayTopMargin, mobileOverlayBottomMargin)
-				overlayScope.SetWindowFrame(core.WindowFrame{
-					X:      nx,
-					Y:      ny,
-					Move:   true,
-					Width:  panelDragW,
-					Height: panelDragH,
-				})
-			}
-		case core.GestureChanged:
-			if !panelDragging {
-				return
-			}
-			if !panelDragMoved {
-				if !exceedsDragSlop(ev.Translation) {
-					return
-				}
-				panelDragMoved = true
-				c.draggingOnEngine = true
-				suppressNextPress = true
-				hasPressDown = false
-			}
-			sw, sh := c.screenBoundsOnEngine()
-			bx, by := resolveBase(panelDragStartX, panelDragStartY)
-			nx := clampMobileOverlayX(bx+ev.Translation.X, panelDragW, sw, mobileOverlayEdgeMargin)
-			ny := clampMobileOverlayY(by+ev.Translation.Y, panelDragH, sh, mobileOverlayTopMargin, mobileOverlayBottomMargin)
-			overlayScope.SetWindowFrame(core.WindowFrame{
-				X:      nx,
-				Y:      ny,
-				Move:   true,
-				Width:  panelDragW,
-				Height: panelDragH,
-			})
-		case core.GestureEnded, core.GestureCancelled:
-			if !panelDragging {
-				return
-			}
-			if !panelDragMoved && exceedsDragSlop(ev.Translation) {
-				panelDragMoved = true
-			}
-			wasMoved := panelDragMoved
-			panelDragging = false
-			panelDragMoved = false
-			c.draggingOnEngine = false
-			if !wasMoved {
-				return
-			}
-			suppressNextPress = true
-			suppressPressUntil = c.nowFn().Add(mobileOverlayDragCooldown)
-			hasPressDown = false
-			sw, sh := c.screenBoundsOnEngine()
-			bx, by := resolveBase(panelDragStartX, panelDragStartY)
-			nx := snapMobileOverlayX(bx+ev.Translation.X, panelDragW, sw, mobileOverlayEdgeMargin)
-			ny := clampMobileOverlayY(by+ev.Translation.Y, panelDragH, sh, mobileOverlayTopMargin, mobileOverlayBottomMargin)
-			overlayScope.SetWindowFrame(core.WindowFrame{
-				X:      nx,
-				Y:      ny,
-				Move:   true,
-				Width:  panelDragW,
-				Height: panelDragH,
-			})
-			c.updatePanelAnchorOnEngine(nx, ny, panelDragW)
-			c.recordPositionOnEngine(float32(nx), float32(ny))
-		}
-	}
-
 	panelStatusText := core.NewMemo(overlayScope, func() string {
+		if c.recording() {
+			if c.projectionActiveSig.Get() {
+				return "正在录音和投屏"
+			}
+			return "正在录音"
+		}
+		if c.projectionActiveSig.Get() {
+			return "正在投屏"
+		}
 		if c.lookBusySig.Get() {
 			return "正在看画面…"
 		}
@@ -705,15 +493,8 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		When: func() bool { return bubbleText.Get() != "" && !c.menuOpenSig.Get() },
 		Then: func(*core.Scope) core.Node {
 			return core.View{
-				TestID:      "mobile-pet-bubble",
-				OnPressDown: onPressDownGuard,
-				OnPress: func(ev core.PressEvent) {
-					if consumePressSuppressed(ev) {
-						return
-					}
-					c.openMainRouteOnEngine(c.bubbleTapRouteSig.GetUntracked())
-				},
-				Style: core.Style{
+				TestID: "mobile-pet-bubble",
+				Style: core.Style{PointerEvents: core.PointerEventsNone,
 					Position:     core.Absolute,
 					Top:          core.Pt(2),
 					Left:         core.Pt(2),
@@ -755,12 +536,14 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 				onPress()
 			},
 			Style: core.Style{
-				Width:        core.Pct(100),
-				Padding:      core.Symmetric(4, 8),
-				CornerRadius: 8,
-				Background:   core.RGBA(0x211B2D, 0.92),
-				BorderWidth:  1,
-				BorderColor:  core.RGBA(0xFFD700, 0.25),
+				Width:          core.Pct(100),
+				MinHeight:      core.Pt(48),
+				JustifyContent: core.JustifyCenter,
+				Padding:        core.Symmetric(4, 8),
+				CornerRadius:   8,
+				Background:     core.RGBA(0x211B2D, 0.92),
+				BorderWidth:    1,
+				BorderColor:    core.RGBA(0xFFD700, 0.25),
 			},
 			Children: []core.Node{
 				core.Text{
@@ -778,7 +561,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 	menuNode := core.Show{
 		When: func() bool { return !c.panelOpenSig.Get() && c.menuOpenSig.Get() },
 		Then: func(*core.Scope) core.Node {
-			return core.View{
+			return core.Scroll{
 				TestID: "mobile-pet-menu",
 				Style: core.Style{
 					Position:       core.Absolute,
@@ -788,7 +571,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 					Bottom:         core.Pt(4),
 					ZIndex:         10,
 					Direction:      core.Column,
-					JustifyContent: core.JustifyCenter,
+					JustifyContent: core.JustifyStart,
 					AlignItems:     core.AlignCenter,
 					Gap:            4,
 					Padding:        core.All(6),
@@ -826,9 +609,12 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 						c.SetMutedOnEngine(!c.mutedSig.GetUntracked())
 						c.toggleMenuOnEngine()
 					}),
-					menuBtn("mobile-pet-menu-passive", func() string { return "触摸穿透" }, false, func() {
+					menuBtn("mobile-pet-menu-passive", func() string { return "穿透 · 设置可恢复" }, false, func() {
 						c.SetPassiveOnEngine(true)
 					}),
+					menuBtn("mobile-pet-menu-left", func() string { return "移到左侧" }, false, func() { c.dockPhone(false) }),
+					menuBtn("mobile-pet-menu-right", func() string { return "移到右侧" }, false, func() { c.dockPhone(true) }),
+					menuBtn("mobile-pet-menu-close", func() string { return "收起菜单" }, false, c.toggleMenuOnEngine),
 					menuBtn("mobile-pet-menu-hide", func() string { return "隐身关闭" }, true, func() {
 						c.closeOverlayOnEngine(true, true)
 						if c.onCapsChanged != nil {
@@ -840,51 +626,10 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		},
 	}
 
-	phoneCapsuleBtn := func(id, label string, danger bool, onPress func()) core.Node {
-		col := core.RGB(0xF6F0E2)
-		if danger {
-			col = core.RGB(0xFF7B89)
-		}
-		return core.View{
-			TestID:      id,
-			Role:        core.RoleButton,
-			Label:       label,
-			OnPressDown: onPressDownGuard,
-			OnPress: func(ev core.PressEvent) {
-				if consumePressSuppressed(ev) {
-					return
-				}
-				onPress()
-			},
-			Style: core.Style{
-				Padding:        core.Symmetric(2, 4),
-				CornerRadius:   7,
-				Background:     core.RGBA(0x211B2D, 0.94),
-				BorderWidth:    1,
-				BorderColor:    core.RGBA(0xFFD700, 0.30),
-				AlignItems:     core.AlignCenter,
-				JustifyContent: core.JustifyCenter,
-			},
-			Children: []core.Node{
-				core.Text{
-					Content:  label,
-					MaxLines: 1,
-					Style: core.Style{
-						Color:     col,
-						FontSize:  8.5,
-						TextAlign: core.TextAlignCenter,
-					},
-				},
-			},
-		}
-	}
-
-	// The red phone frame is the only floating overlay style. It carries an
-	// always-visible bottom control capsule (对话 / 通话 / 截屏 / ⋯) so every
-	// entry point is reachable without opening the panel first, and the whole
-	// phone body is pressable (tap opens the panel, drag moves it).
+	// One button owns the bezel, blank area and portrait. More is a sibling
+	// above it, outside the portrait, so their gesture recognizers never compete.
 	phoneView := core.Show{
-		When: func() bool { return !c.panelOpenSig.Get() },
+		When: func() bool { return !c.panelOpenSig.Get() && !c.menuOpenSig.Get() },
 		Then: func(*core.Scope) core.Node {
 			// Proportional geometry of 300x520 Steins;Gate phone frame scaled to 112x194dp.
 			scaleX := float64(mobileOverlayPhoneW) / float64(petPhoneWidth)
@@ -894,8 +639,8 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 			scrW := core.Points(math.Round(float64(petPhoneScreenW) * scaleX))
 			scrH := core.Points(math.Round(float64(petPhoneScreenH) * scaleY))
 			scrR := core.Points(float64(petPhoneScreenRadius) * scaleX)
-			const phoneCapsuleH = core.Points(24)
-			spriteH := scrH - phoneCapsuleH - 8
+			const moreHeight = core.Points(48)
+			spriteH := scrH - moreHeight - 12
 
 			openPanel := func(ev core.PressEvent) {
 				if consumePressSuppressed(ev) {
@@ -908,123 +653,130 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 			}
 
 			return core.View{
-				TestID:      "mobile-pet-phone",
-				Role:        core.RoleButton,
-				Label:       "打开对话",
-				OnPressDown: onPressDownGuard,
-				OnPress:     openPanel,
-				Style: core.Style{
-					Position: core.Relative,
-					Width:    core.Pt(mobileOverlayPhoneW),
-					Height:   core.Pt(mobileOverlayPhoneH),
-				},
-				Children: []core.Node{
-					core.View{
-						TestID: "mobile-pet-phone-screen",
-						Style: core.Style{
-							Position:       core.Absolute,
-							Left:           core.Pt(scrX),
-							Top:            core.Pt(scrY),
-							Width:          core.Pt(scrW),
-							Height:         core.Pt(scrH),
-							CornerRadius:   scrR,
-							Overflow:       core.Hidden,
-							Direction:      core.Column,
-							AlignItems:     core.AlignCenter,
-							JustifyContent: core.JustifyEnd,
-							Padding:        core.Edges{Top: 4, Bottom: 4, Left: 2, Right: 2},
+				Style: core.Style{Position: core.Relative, Width: core.Pt(mobileOverlayPhoneW), Height: core.Pt(mobileOverlayPhoneH)},
+				Children: []core.Node{core.View{
+					TestID:        "mobile-pet-phone",
+					Role:          core.RoleButton,
+					Label:         "打开对话，长按显示快捷菜单",
+					Expanded:      c.panelOpenSig.Get,
+					OnPan:         onPan,
+					PanActivation: panActivation,
+					OnLongPress: func(ev core.PressEvent) {
+						if !consumePressSuppressed(ev) {
+							c.toggleMenuOnEngine()
+						}
+					},
+					OnPressDown: onPressDownGuard,
+					OnPress:     openPanel,
+					Style: core.Style{
+						PointerEvents: core.PointerEventsBoxOnly,
+						Position:      core.Relative,
+						Width:         core.Pt(mobileOverlayPhoneW),
+						Height:        core.Pt(mobileOverlayPhoneH),
+					},
+					Children: []core.Node{
+						core.View{
+							TestID: "mobile-pet-phone-screen",
+							Style: core.Style{
+								Position:       core.Absolute,
+								Left:           core.Pt(scrX),
+								Top:            core.Pt(scrY),
+								Width:          core.Pt(scrW),
+								Height:         core.Pt(scrH),
+								CornerRadius:   scrR,
+								Overflow:       core.Hidden,
+								Direction:      core.Column,
+								AlignItems:     core.AlignCenter,
+								JustifyContent: core.JustifyEnd,
+								Padding:        core.Edges{Top: 4, Bottom: 4, Left: 2, Right: 2},
+							},
+							Children: []core.Node{
+								core.Image{
+									TestID: "mobile-pet-phone-bg",
+									SourceFunc: func() core.ImageSource {
+										if c.sprites == nil {
+											return core.ImageSource{}
+										}
+										var snap StageSnapshot
+										if c.hub != nil && c.hub.Signal() != nil {
+											snap = c.hub.Signal().Get()
+										}
+										skin := c.skinOverrideSig.Get()
+										if skin == "" {
+											skin = snap.Skin
+										}
+										return c.sprites.BackgroundFor(skin, snap.ScenePlace, snap.SceneTime)
+									},
+									ResizeMode: core.Cover,
+									Style: core.Style{
+										Position:      core.Absolute,
+										Left:          core.Pt(0),
+										Top:           core.Pt(0),
+										Width:         core.Pct(100),
+										Height:        core.Pct(100),
+										PointerEvents: core.PointerEventsNone,
+									},
+								},
+								bubbleNode,
+								core.View{
+									TestID: "mobile-pet-phone-sprite",
+									Style: core.Style{PointerEvents: core.PointerEventsNone,
+										Position: core.Absolute,
+										Left:     core.Pt(2),
+										Top:      core.Pt(4),
+										Width:    core.Pt(scrW - 4),
+										Height:   core.Pt(spriteH),
+									},
+									Children: []core.Node{renderSpriteBox(scrW-4, spriteH)},
+								},
+							},
 						},
-						Children: []core.Node{
-							core.Image{
-								TestID: "mobile-pet-phone-bg",
-								SourceFunc: func() core.ImageSource {
-									if c.sprites == nil {
-										return core.ImageSource{}
-									}
-									var snap StageSnapshot
-									if c.hub != nil && c.hub.Signal() != nil {
-										snap = c.hub.Signal().Get()
-									}
-									skin := c.skinOverrideSig.Get()
-									if skin == "" {
-										skin = snap.Skin
-									}
-									return c.sprites.BackgroundFor(skin, snap.ScenePlace, snap.SceneTime)
-								},
-								ResizeMode: core.Cover,
-								Style: core.Style{
-									Position:      core.Absolute,
-									Left:          core.Pt(0),
-									Top:           core.Pt(0),
-									Width:         core.Pct(100),
-									Height:        core.Pct(100),
-									PointerEvents: core.PointerEventsNone,
-								},
-							},
-							bubbleNode,
-							core.View{
-								TestID:      "mobile-pet-phone-sprite",
-								OnPressDown: onPressDownGuard,
-								OnPress:     openPanel,
-								Style: core.Style{
-									Position: core.Absolute,
-									Left:     core.Pt(2),
-									Top:      core.Pt(4),
-									Width:    core.Pt(scrW - 4),
-									Height:   core.Pt(spriteH),
-								},
-								Children: []core.Node{renderSpriteBox(scrW-4, spriteH)},
-							},
-							// Always-visible control capsule inside the phone screen.
-							core.View{
-								TestID: "mobile-pet-capsule",
-								Style: core.Style{
-									Position:       core.Absolute,
-									Left:           core.Pt(2),
-									Right:          core.Pt(2),
-									Bottom:         core.Pt(3),
-									Height:         core.Pt(phoneCapsuleH),
-									Direction:      core.Row,
-									AlignItems:     core.AlignCenter,
-									JustifyContent: core.JustifySpaceBetween,
-									Padding:        core.Symmetric(0, 3),
-									Gap:            2,
-									Background:     core.RGBA(0x14111B, 0.92),
-									BorderWidth:    1,
-									BorderColor:    core.RGBA(0xFFD700, 0.48),
-									CornerRadius:   10,
-								},
-								Children: []core.Node{
-									phoneCapsuleBtn("mobile-pet-open-chat", "对话", false, func() {
-										c.openPanelOnEngine()
-									}),
-									phoneCapsuleBtn("mobile-pet-phone-realtime", "通话", false, func() {
-										c.startRealtimeFromOverlayOnEngine()
-									}),
-									phoneCapsuleBtn("mobile-pet-look-btn", "截屏", false, func() {
-										c.triggerLookOnceOnEngine()
-									}),
-									phoneCapsuleBtn("mobile-pet-menu-btn", "⋯", false, func() {
-										c.toggleMenuOnEngine()
-									}),
-								},
+						core.Image{
+							TestID:     "mobile-pet-phone-bezel",
+							SourceFunc: phoneFrameSource,
+							ResizeMode: core.Contain,
+							Style: core.Style{
+								Position:      core.Absolute,
+								Top:           core.Pt(0),
+								Left:          core.Pt(0),
+								Width:         core.Pct(100),
+								Height:        core.Pct(100),
+								PointerEvents: core.PointerEventsNone,
 							},
 						},
 					},
-					core.Image{
-						TestID:     "mobile-pet-phone-bezel",
-						SourceFunc: phoneFrameSource,
-						ResizeMode: core.Contain,
-						Style: core.Style{
-							Position:      core.Absolute,
-							Top:           core.Pt(0),
-							Left:          core.Pt(0),
-							Width:         core.Pct(100),
-							Height:        core.Pct(100),
-							PointerEvents: core.PointerEventsNone,
-						},
+				}, core.View{
+					TestID:  "mobile-pet-menu-btn",
+					Role:    core.RoleButton,
+					Label:   "更多",
+					OnPress: func(core.PressEvent) { c.toggleMenuOnEngine() },
+					Style: core.Style{
+						Position:       core.Absolute,
+						Left:           core.Pt(scrX + 2),
+						Top:            core.Pt(scrY + scrH - moreHeight - 3),
+						Width:          core.Pt(scrW - 4),
+						Height:         core.Pt(moreHeight),
+						AlignItems:     core.AlignCenter,
+						JustifyContent: core.JustifyCenter,
+						Background:     core.RGBA(0x14111B, .94),
+						CornerRadius:   10,
 					},
-				},
+					Children: []core.Node{core.Text{ContentFunc: func() string {
+						if c.recording() && c.projectionActiveSig.Get() {
+							return "录音和投屏中"
+						}
+						if c.recording() {
+							return "录音中 · 更多"
+						}
+						if c.projectionActiveSig.Get() {
+							return "投屏中 · 更多"
+						}
+						if c.passiveSig.Get() {
+							return "穿透中"
+						}
+						return "更多"
+					}, Style: core.Style{Color: core.RGB(0xFFD700), FontSize: 12}}},
+				}},
 			}
 		},
 	}
@@ -1055,7 +807,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 					FlexGrow:       1,
 					FlexShrink:     core.Shrink(1),
 					MinWidth:       core.Pt(0),
-					Height:         core.Pt(30),
+					Height:         core.Pt(48),
 					Padding:        core.Symmetric(0, 6),
 					CornerRadius:   9,
 					Background:     bg,
@@ -1139,6 +891,25 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 			composing := core.NewSignal(panelScope, false)
 			pendingSubmit := core.NewSignal(panelScope, false)
 			inputRef := &core.Ref{}
+			c.input = inputRef
+			panelScope.Cleanup(func() {
+				if c.input == inputRef {
+					c.input = nil
+				}
+			})
+			focused := false
+			panelScope.Effect(func() {
+				env := panelScope.Env()
+				if focused || !env.CanPlaceWindows() || !env.WindowFrame().Move || env.Lifecycle() != core.LifecycleActive {
+					return
+				}
+				panelScope.Post(func() {
+					if !focused && epoch == c.epoch && c.input == inputRef && !panelScope.Disposed() && env.CanPlaceWindows() && env.WindowFrame().Move && env.Lifecycle() == core.LifecycleActive {
+						focused = true
+						inputRef.Focus()
+					}
+				})
+			})
 
 			triggerSubmit := func() {
 				if composing.GetUntracked() {
@@ -1155,8 +926,8 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 					Width:        core.Pct(100),
 					Height:       core.Pct(100),
 					Direction:    core.Column,
-					Gap:          7,
-					Padding:      core.All(8),
+					Gap:          4,
+					Padding:      core.All(6),
 					Background:   core.RGBA(0x110E18, 0.97),
 					BorderWidth:  1,
 					BorderColor:  core.RGBA(0xFFD700, 0.58),
@@ -1166,9 +937,6 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 				Children: []core.Node{
 					// Header: drag handle bar + title/status + collapse button.
 					core.View{
-						TestID:        "mobile-pet-panel-header",
-						OnPan:         onPanelHeaderPan,
-						PanActivation: panActivation,
 						Style: core.Style{
 							Width:      core.Pct(100),
 							Direction:  core.Column,
@@ -1197,8 +965,8 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 								},
 								Children: []core.Node{
 									core.View{
-										Style: core.Style{
-											FlexGrow:   1,
+										TestID: "mobile-pet-panel-header", OnPan: onPan, OnPressDown: onPressDownGuard, PanActivation: panActivation,
+										Style: core.Style{PointerEvents: core.PointerEventsBoxOnly, MinHeight: core.Pt(40), FlexGrow: 1,
 											FlexShrink: core.Shrink(1),
 											MinWidth:   core.Pt(0),
 											Direction:  core.Column,
@@ -1272,7 +1040,8 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 										},
 										Style: core.Style{
 											FlexShrink:     core.Shrink(0),
-											Height:         core.Pt(26),
+											MinWidth:       core.Pt(48),
+											Height:         core.Pt(48),
 											Padding:        core.Symmetric(0, 9),
 											CornerRadius:   13,
 											Background:     core.RGBA(0xFFD700, 0.14),
@@ -1301,36 +1070,36 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 					// layout: content bounding box centered horizontally and bottom
 					// aligned, never clipped. Tapping counts as portrait interaction
 					// (multi-tap on mobile).
-					core.View{
-						TestID:      "mobile-pet-panel-sprite",
-						Role:        core.RoleButton,
-						Label:       "红莉栖立绘",
-						OnPressDown: onPressDownGuard,
-						OnPress: func(ev core.PressEvent) {
-							if consumePressSuppressed(ev) {
-								return
-							}
-							if !avatarTapAllowed() {
-								return
-							}
-							c.triggerTapReactionOnEngine()
-						},
-						Style: core.Style{
-							Width:          core.Pct(100),
-							Height:         core.Pt(150),
-							FlexShrink:     core.Shrink(0),
-							AlignItems:     core.AlignCenter,
-							JustifyContent: core.JustifyEnd,
-							Padding:        core.Symmetric(4, 4),
-							Background:     core.RGBA(0x181324, 0.88),
-							BorderWidth:    1,
-							BorderColor:    core.RGBA(0xFFD700, 0.22),
-							CornerRadius:   12,
-							Overflow:       core.Hidden,
-						},
-						Children: []core.Node{renderSpriteBox(236, 140)},
-					},
-
+					core.Show{When: func() bool { return panelScope.Env().Window().Height >= 360 }, Then: func(*core.Scope) core.Node {
+						return core.View{
+							TestID:      "mobile-pet-panel-sprite",
+							Role:        core.RoleButton,
+							Label:       "红莉栖立绘",
+							OnPressDown: onPressDownGuard,
+							OnPress: func(ev core.PressEvent) {
+								if consumePressSuppressed(ev) {
+									return
+								}
+								if !avatarTapAllowed() {
+									return
+								}
+								c.triggerTapReactionOnEngine()
+							},
+							Style: core.Style{
+								Width:  core.Pct(100),
+								Height: core.Pt(132), FlexShrink: core.Shrink(1), MinHeight: core.Pt(0),
+								AlignItems:     core.AlignCenter,
+								JustifyContent: core.JustifyEnd,
+								Padding:        core.Symmetric(4, 4),
+								Background:     core.RGBA(0x181324, 0.88),
+								BorderWidth:    1,
+								BorderColor:    core.RGBA(0xFFD700, 0.22),
+								CornerRadius:   12,
+								Overflow:       core.Hidden,
+							},
+							Children: []core.Node{renderSpriteBox(236, 140)},
+						}
+					}},
 					// Conversation & status area (scrollable so long replies never clip controls).
 					core.Scroll{
 						TestID:        "mobile-pet-panel-messages",
@@ -1338,7 +1107,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 						Style: core.Style{
 							FlexGrow:     1,
 							FlexShrink:   core.Shrink(1),
-							MinHeight:    core.Pt(70),
+							MinHeight:    core.Pt(46),
 							Width:        core.Pct(100),
 							Padding:      core.All(7),
 							Gap:          6,
@@ -1348,6 +1117,9 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 							CornerRadius: 11,
 						},
 						Children: []core.Node{
+							core.Show{When: func() bool { return c.bubbleTapRouteSig.Get() != "/chat" && c.localBubbleSig.Get() != "" }, Then: func(*core.Scope) core.Node {
+								return menuBtn("mobile-pet-bubble-route", func() string { return "查看提示详情" }, false, func() { c.openMainRouteOnEngine(c.bubbleTapRouteSig.GetUntracked()) })
+							}},
 							core.Show{
 								When: func() bool { return strings.TrimSpace(c.lastUserTextSig.Get()) != "" },
 								Then: func(*core.Scope) core.Node {
@@ -1438,7 +1210,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 						TestID: "mobile-pet-panel-input-row",
 						Style: core.Style{
 							Width:        core.Pct(100),
-							Height:       core.Pt(36),
+							Height:       core.Pt(56),
 							Direction:    core.Row,
 							AlignItems:   core.AlignCenter,
 							Gap:          5,
@@ -1450,11 +1222,11 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 						},
 						Children: []core.Node{
 							core.Input{
-								TestID:         "mobile-pet-panel-input",
-								Ref:            inputRef,
-								Value:          c.draftSig.Get,
-								Placeholder:    "跟红莉栖说一句…",
-								AutoFocus:      true,
+								TestID:      "mobile-pet-panel-input",
+								Ref:         inputRef,
+								Value:       c.draftSig.Get,
+								Placeholder: "跟红莉栖说一句…",
+
 								SubmitBehavior: core.SubmitBehaviorSubmit,
 								ReturnKeyType:  core.ReturnKeySend,
 								OnChange: func(v string) {
@@ -1500,8 +1272,8 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 										border = core.RGB(0xFFD700)
 									}
 									return core.Style{
-										Width:          core.Pt(42),
-										Height:         core.Pt(28),
+										Width:          core.Pt(48),
+										Height:         core.Pt(48),
 										FlexShrink:     core.Shrink(0),
 										CornerRadius:   8,
 										Background:     bg,
@@ -1531,7 +1303,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 						},
 					},
 
-					// Primary actions: 实时通话 + 截屏说话
+					// Keep the primary actions outside the message scroll.
 					core.View{
 						Style: core.Style{
 							Width:     core.Pct(100),
@@ -1541,7 +1313,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 						Children: []core.Node{
 							panelActionBtn(
 								"mobile-pet-panel-realtime",
-								func() string { return "实时通话" },
+								func() string { return "通话" },
 								func() bool { return true },
 								nil,
 								false,
@@ -1560,133 +1332,101 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 								false,
 								func() { c.triggerLookOnceOnEngine() },
 							),
+							panelActionBtn("mobile-pet-panel-more", func() string { return "更多" }, nil, nil, false, func() {
+								c.panelOpenSig.Set(false)
+								c.toggleMenuOnEngine()
+							}),
 						},
 					},
 
-					// Conditional stop-projection button when L1 short session is active.
+					// Stop actions share one row even when both sessions are active.
 					core.Show{
-						When: c.projectionActiveSig.Get,
+						When: func() bool { return c.projectionActiveSig.Get() || c.recording() },
 						Then: func(*core.Scope) core.Node {
 							return core.View{
-								Style: core.Style{
-									Width:     core.Pct(100),
-									Direction: core.Row,
-								},
+								Style: core.Style{Width: core.Pct(100), Direction: core.Row, Gap: 6},
 								Children: []core.Node{
-									panelActionBtn(
-										"mobile-pet-panel-stop-proj",
-										func() string { return "结束投屏" },
-										nil,
-										nil,
-										true,
-										func() { c.triggerStopProjectionOnEngine() },
-									),
+									core.Show{When: c.projectionActiveSig.Get, Then: func(*core.Scope) core.Node {
+										return panelActionBtn("mobile-pet-panel-stop-proj", func() string { return "结束投屏" }, nil, nil, true, c.triggerStopProjectionOnEngine)
+									}},
+									core.Show{When: c.recording, Then: func(*core.Scope) core.Node {
+										return panelActionBtn("mobile-pet-stop-recording", func() string {
+											if c.recordingSig.Get() {
+												return "停止录音"
+											}
+											return "前往停止录音"
+										}, nil, nil, true, c.stopRecording)
+									}},
 								},
 							}
 						},
 					},
-
-					// Secondary routes: 权限与功能 + 打开主界面
-					core.View{
-						Style: core.Style{
-							Width:     core.Pct(100),
-							Direction: core.Row,
-							Gap:       6,
-						},
-						Children: []core.Node{
-							panelActionBtn(
-								"mobile-pet-panel-permissions",
-								func() string { return "权限与功能" },
-								nil,
-								nil,
-								false,
-								func() { c.openMainRouteOnEngine("/permissions") },
-							),
-							panelActionBtn(
-								"mobile-pet-panel-main-chat",
-								func() string { return "打开主界面" },
-								nil,
-								nil,
-								false,
-								func() { c.openMainChatOnEngine() },
-							),
-						},
-					},
-
-					// Utility bar: 静音 / 样式 / 穿透 / 关闭
-					core.View{
-						Style: core.Style{
-							Width:     core.Pct(100),
-							Direction: core.Row,
-							Gap:       4,
-						},
-						Children: []core.Node{
-							panelUtilChip("mobile-pet-panel-mute", func() string {
-								if c.mutedSig.Get() {
-									return "开冒泡"
-								}
-								return "静音"
-							}, false, func() {
-								c.SetMutedOnEngine(!c.mutedSig.GetUntracked())
-							}),
-							panelUtilChip("mobile-pet-panel-passive", func() string {
-								return "穿透"
-							}, false, func() {
-								c.SetPassiveOnEngine(true)
-							}),
-							panelUtilChip("mobile-pet-panel-hide", func() string {
-								return "关闭"
-							}, true, func() {
-								c.closeOverlayOnEngine(true, true)
-								if c.onCapsChanged != nil {
-									c.onCapsChanged()
-								}
-							}),
-						},
-					},
+					core.Show{When: func() bool { return panelScope.Env().Window().Height >= 400 }, Then: func(*core.Scope) core.Node {
+						return core.View{
+							Style: core.Style{
+								Width:     core.Pct(100),
+								Direction: core.Row,
+								Gap:       6,
+							},
+							Children: []core.Node{
+								panelActionBtn(
+									"mobile-pet-panel-permissions",
+									func() string { return "权限与功能" },
+									nil,
+									nil,
+									false,
+									func() { c.openMainRouteOnEngine("/permissions") },
+								),
+								panelActionBtn(
+									"mobile-pet-panel-main-chat",
+									func() string { return "打开主界面" },
+									nil,
+									nil,
+									false,
+									func() { c.openMainChatOnEngine() },
+								),
+							},
+						}
+					}},
+					core.Show{When: func() bool { return panelScope.Env().Window().Height >= 400 }, Then: func(*core.Scope) core.Node {
+						return core.View{
+							Style: core.Style{
+								Width:     core.Pct(100),
+								Direction: core.Row,
+								Gap:       4,
+							},
+							Children: []core.Node{
+								panelUtilChip("mobile-pet-panel-mute", func() string {
+									if c.mutedSig.Get() {
+										return "开冒泡"
+									}
+									return "静音"
+								}, false, func() {
+									c.SetMutedOnEngine(!c.mutedSig.GetUntracked())
+								}),
+								panelUtilChip("mobile-pet-panel-passive", func() string {
+									return "穿透·设置恢复"
+								}, false, func() {
+									c.SetPassiveOnEngine(true)
+								}),
+								panelUtilChip("mobile-pet-panel-hide", func() string {
+									return "关闭"
+								}, true, func() {
+									c.closeOverlayOnEngine(true, true)
+									if c.onCapsChanged != nil {
+										c.onCapsChanged()
+									}
+								}),
+							},
+						}
+					}},
 				},
 			}
 		},
 	}
 
 	return core.View{
-		TestID:        "mobile-pet-overlay-root",
-		OnPan:         onPan,
-		PanActivation: panActivation,
-		OnPressDown:   onPressDownGuard,
-		OnPress: func(ev core.PressEvent) {
-			if consumePressSuppressed(ev) {
-				return
-			}
-			if c.panelOpenSig.GetUntracked() {
-				return
-			}
-			if c.menuOpenSig.GetUntracked() {
-				c.toggleMenuOnEngine()
-				return
-			}
-			// A single tap on the red phone opens the interactive panel right
-			// away (no reaction cooldown may swallow this primary entry).
-			c.openPanelOnEngine()
-		},
-		OnLongPress: func(ev core.PressEvent) {
-			if consumePressSuppressed(ev) {
-				return
-			}
-			if c.panelOpenSig.GetUntracked() {
-				return
-			}
-			c.toggleMenuOnEngine()
-		},
-		OnContextMenu: func(core.ContextMenuEvent) {
-			if isDragActiveOrSuppressed() {
-				return
-			}
-			if c.panelOpenSig.GetUntracked() {
-				return
-			}
-			c.toggleMenuOnEngine()
-		},
+		TestID: "mobile-pet-overlay-root",
 		Style: core.Style{
 			Position:       core.Relative,
 			Width:          core.Pct(100),

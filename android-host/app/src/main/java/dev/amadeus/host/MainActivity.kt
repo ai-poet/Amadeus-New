@@ -94,8 +94,14 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         amadeusApp.onActivityForegroundChanged(!isInPictureInPictureMode)
         amadeusApp.onActivityResumed()
+        amadeusApp.overlayControls.foreground(true)
         syncCallPipParamsOnly()
         window?.decorView?.post { syncCallPipParamsOnly() }
+    }
+
+    override fun onPause() {
+        amadeusApp.overlayControls.foreground(false)
+        super.onPause()
     }
 
     override fun onStop() {
@@ -280,6 +286,7 @@ class MainActivity : AppCompatActivity() {
         // N3: Ignore intents restored from Recents history or already consumed once.
         if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
         if (intent.getBooleanExtra(EXTRA_INTENT_CONSUMED, false)) return
+        if (amadeusApp.overlayControls.consume(intent)) return
 
         val dataUri: Uri? = intent.data
         val isAmadeusUri = dataUri != null && dataUri.scheme.equals("amadeus", ignoreCase = true)
