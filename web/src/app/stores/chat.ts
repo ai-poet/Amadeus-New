@@ -2,17 +2,15 @@ import {
   DEFAULT_AUDIO_PARAMS,
   wsManager,
   type ClientImage,
-  type ClientListen,
   type ClientText,
   type ConnectionState,
   type ConnectOptions,
   type Emotion,
-  type ListenMode,
   type ServerError,
   type ServerMessage,
 } from '@/app/services/websocket';
 import type { ChatHistoryItem } from '@/app/types/domain';
-import { hasNsgoAndroidHost } from '@/app/platform/nsgo';
+import { getPlatformCapabilities } from '@/app/platform/platformCapabilities';
 import { defineStore } from 'pinia';
 import { agentApi } from '@/app/api';
 import { AudioPlayer, AudioRecorder, NativeAudioRecorder } from '@/app/services/audio';
@@ -21,79 +19,61 @@ import {
   mergeChatMessages,
   nextMonotonicTimestamp,
   parseHistoryTimestamp,
-  parseServerId,
   sortMessagesChronologically,
   toChatMessageFromHistory,
 } from '@/app/services/chat/chatHistory';
 import { buildImagePayload } from '@/app/services/chat/imagePayload';
-import { appendHistory, buildHistoryContext, clearHistory, dropLastAssistant, loadHistory } from '@/app/services/chat/localHistory';
+import { appendHistory, buildHistoryContext, clearHistory, dropLastAssistant } from '@/app/services/chat/localHistory';
 import { planRegenerate } from '@/app/services/chat/regenerate';
 import { isNullpo, shouldPlayEasterEggAudio, triggerChatEasterEgg, triggerNullpo } from '@/app/services/easterEgg';
 import { toast } from '@/app/platform/feedback';
 import { getCachedClientLocation, requestClientLocation } from '@/app/services/geo';
-import { renderMemory } from '@/app/services/memory/localMemory';
 import { logSessionMessage, markUserPlaceholderReplaced, readRecentEntries } from '@/app/services/memory/sessionLog';
 import { personify } from '@/app/services/personaText';
-import { getUserPersona, renderUserPersona } from '@/app/services/userPersona';
 import { playSfx, stopSfx } from '@/app/services/audio/sfx';
 import { stageBus } from '@/app/stage/bus';
 import { isSingingEmotion } from '@/app/stage/singingFx';
-import type { MotionAction } from '@/app/stage';
 import { unwrapPaged } from '@/app/platform/http';
 import { getPrefs, isInDndPeriod } from '@/app/platform/prefs';
-import { getStorage, getStorageJson, removeStorage, setStorage, setStorageJson } from '@/app/platform/storage';
+import { getStorage, removeStorage, setStorage, setStorageJson } from '@/app/platform/storage';
 import { useAmAuthStore } from '@/app/stores/auth';
 import { useAmDeviceStore } from '@/app/stores/device';
+import {
+  BILLING_QUOTA_EXHAUSTED_TEXT,
+  buildTextTurn,
+  CAMERA_GREET_PROMPT,
+  GESTURE_CHANCE,
+  GESTURE_COOLDOWN_MS,
+  GESTURE_POOL,
+  GESTURE_UNPOSED_CHANCE,
+  GESTURE_UNPOSED_COOLDOWN_MS,
+  IDLE_MS,
+  IDLE_PROMPT,
+  isQuotaErrorFrame,
+  isQuotaExhaustedPrompt,
+  listenStartFrame,
+  LONER_MAX_LINES,
+  LONER_MIN_MS,
+  LONER_PROMPT,
+  LONER_SPAN_MS,
+  REVIEW_COOLDOWN_MS,
+  REVIEW_PROMPT,
+  REVIEW_TURNS,
+} from './chatPrompts';
+import {
+  chatClearedKey,
+  chatStorageKey,
+  CLOUD_SYNC_SESSIONS,
+  LAST_SESSION_KEY,
+  loadPersistedChatMessages,
+  MAX_MESSAGES,
+  persistChatMessages,
+  restoreSessionId,
+  type ChatMessage,
+  type SendOptions,
+} from './chatStorage';
 
-/**
- * 后端额度/订阅不足时的固定提示文案。
- * 服务端额度耗尽错误文案匹配。
- */
-export const BILLING_QUOTA_EXHAUSTED_TEXT =
-  '不好意思，我现在有点事情要忙，明天这个时候我们再聊，约好了哦！明天不见不散，拜拜！您可以开通订阅，购买积分或者等待明天继续。';
-
-const QUOTA_ERROR_CODE_RE = /INSUFFICIENT_CREDITS|OUTSTANDING_DEBT|INSUFFICIENT_QUOTA|QUOTA_EXCEEDED/i;
-const QUOTA_ERROR_DETAIL_RE = /INSUFFICIENT_CREDITS|OUTSTANDING_DEBT|积分不足|余额不足|欠费|欠额|额度|订阅/i;
-
-/**
- * 识别后端额度/订阅不足时的固定播报文案（speakOmniBillingFailedPrompt）。
- * 规则保守收窄，避免误伤正常聊天中偶然提及积分或订阅的句子。
- */
-export function isQuotaExhaustedPrompt(text: string | undefined): boolean {
-  const normalized = text?.trim();
-  if (!normalized) return false;
-  if (normalized === BILLING_QUOTA_EXHAUSTED_TEXT) return true;
-  return (
-    (normalized.includes('开通订阅') && normalized.includes('购买积分')) ||
-    (normalized.includes('明天这个时候我们再聊') && normalized.includes('开通订阅'))
-  );
-}
-
-function isQuotaErrorFrame(code?: string, message?: string, text?: string): boolean {
-  if (code && QUOTA_ERROR_CODE_RE.test(code)) return true;
-  const combined = `${message ?? ''} ${text ?? ''}`;
-  return QUOTA_ERROR_DETAIL_RE.test(combined);
-}
-
-interface SendOptions {
-  suppressTts?: boolean;
-}
-
-export interface ChatMessage {
-  id: string;
-  serverId?: number;
-  role: 'user' | 'assistant';
-  text: string;
-  at: number;
-  /** 归属会话（用于区分当前会话与跨会话恢复） */
-  sessionId?: string;
-  /** 用户附图（dataURL 或 http URL），仅内存展示 */
-  image?: string;
-  /** 流式拼接中 */
-  pending?: boolean;
-  /** 来自本地缓存或历史恢复（非当前实时流式输出） */
-  hydrated?: boolean;
-}
+export { BILLING_QUOTA_EXHAUSTED_TEXT, isQuotaExhaustedPrompt, listenStartFrame, type ChatMessage };
 
 /**
  * 会话状态。
@@ -130,12 +110,6 @@ let lastMicLevel = 0;
 /** 服务端 chat.max_idle_duration 默认 30s 静默回收 ChatSession（不断 WS）；超过 25s 静默后再次发声时补发幂等 listen:start 自愈 */
 const REALTIME_IDLE_REVIVE_MS = 25_000;
 const REALTIME_SPEECH_LEVEL = 0.03;
-const LAST_SESSION_KEY = 'lastSessionId';
-
-function restoreSessionId(agentId: string): string {
-  const last = getStorageJson<{ agentId: string; sessionId: string } | null>(LAST_SESSION_KEY, null);
-  return last?.agentId === agentId && typeof last.sessionId === 'string' ? last.sessionId : '';
-}
 
 /**
  * 切换会话后的第一轮要补上的「该会话」历史。
@@ -228,21 +202,6 @@ let voiceLogTimer: ReturnType<typeof setTimeout> | null = null;
 let msgSeq = 0;
 const nextId = (prefix: string): string => `${prefix}-${Date.now()}-${++msgSeq}`;
 
-/** 消息列表上限：长会话不设限会让内存和渲染线性膨胀 */
-const MAX_MESSAGES = 300;
-/** 持久化到键值缓存的消息条数与单条文本上限：保证冷启动秒开且不撑爆存储 */
-const MAX_PERSISTED_MESSAGES = 100;
-const MAX_PERSISTED_TEXT = 2000;
-/** 补拉云端历史时最多拉取的近期会话数 */
-const CLOUD_SYNC_SESSIONS = 5;
-const CHAT_STORAGE_PREFIX = 'chat:';
-const CHAT_CLEARED_PREFIX = 'chatClearedAt:';
-function currentUserScope(): string {
-  return String(useAmAuthStore().userId ?? '').trim() || 'anonymous';
-}
-const chatStorageKey = (agentId: string): string => `${CHAT_STORAGE_PREFIX}${currentUserScope()}:${agentId}`;
-const chatClearedKey = (agentId: string): string => `${CHAT_CLEARED_PREFIX}${currentUserScope()}:${agentId}`;
-
 /** reviewing 的最长静默时间，超时自动解除（见 P1：卡死会让 App 变哑巴） */
 const REVIEW_TIMEOUT_MS = 30_000;
 
@@ -270,176 +229,9 @@ let awaitTimer: ReturnType<typeof setTimeout> | null = null;
  * 那种情况下还原回原来的表情。
  */
 let emotionBeforeThinking: Emotion | null = null;
-
-// ---------------------------------------------------------------- 独处模式（老版长按自言自语的移植）
-
-/**
- * 老版是长按立绘后每 5-9 秒随机播一句本地 ogg；这里每句都是真 LLM 调用
- * （花积分），所以节奏放缓到 45-90 秒、每次进入最多 10 句 —— 拟真让位给钱包。
- */
-const LONER_MIN_MS = 45_000;
-const LONER_SPAN_MS = 45_000;
-const LONER_MAX_LINES = 10;
-const LONER_PROMPT =
-  '【系统提示】用户开启了独处陪伴模式：他没有说话，只是想让你在旁边。' +
-  '请你随口说一句就好——此刻的想法、最近聊过的话题、或者一句无关紧要的牢骚，' +
-  '一到两句，别提问，别等回应。';
-
 let lonerTimer: ReturnType<typeof setTimeout> | null = null;
 let lonerLines = 0;
-
-// ---------------------------------------------------------------- 说话手势与闲置微动作
-
-/**
- * 只驱动口型的说话是「电视机」，不是「人」。随句手势让她说到情绪处
- * 抬手/垂肩；引擎的 MOTION_HOLD_MS 会保护动作不被下一条 emotion 掐掉。
- * 概率与冷却是阀门：每句都比划反而像故障。
- */
-// 概率与冷却调低过一次：0.25 / 9s 在连续说话时几乎每隔几句就比划一下，
-// 加上句级 emotion 带来的表情切换，看着是一直在动而不是在说话；
-// 当立绘尚处于无姿态 rig 状态时提高概率并缩短冷却，自然摆出代表 layered pose（100% 口型同步）
-const GESTURE_CHANCE = 0.16;
-const GESTURE_UNPOSED_CHANCE = 0.45;
-const GESTURE_COOLDOWN_MS = 12_000;
-const GESTURE_UNPOSED_COOLDOWN_MS = 6_000;
-const GESTURE_POOL: Partial<Record<Emotion, MotionAction[]>> = {
-  happy: ['giggle', 'cheer'],
-  laughing: ['giggle', 'cheer'],
-  funny: ['giggle'],
-  sad: ['droop', 'sob'],
-  crying: ['sob'],
-  thinking: ['think'],
-  confused: ['think', 'shrug'],
-  surprised: ['surprise'],
-  angry: ['angry'],
-  embarrassed: ['shy'],
-  loving: ['shy', 'hug'],
-  winking: ['wink'],
-  cool: ['salute'],
-  neutral: ['sayhi', 'shrug', 'stretch'],
-  relaxed: ['stretch', 'sayhi'],
-};
 let lastGestureAt = 0;
-
-/** 空闲搭话阈值：设置页承诺的「超过 2 小时无互动」 */
-const IDLE_MS = 2 * 60 * 60 * 1000;
-const IDLE_PROMPT =
-  '【系统提示】用户已经很久没有说话也没有操作了。\n\n' +
-  '(用户可能在忙别的事，请用关心的语气简短问候一下，可以参考最近聊的话题和长期记忆，不要太打扰~)';
-
-const CAMERA_GREET_PROMPT =
-  '（用户刚打开了摄像头，你现在能看到对方了。请自然地主动开口，简短一句打招呼或对看到的画面做出反应，不要提到系统提示或摄像头开关。）';
-
-// ---------------------------------------------------------------- 自我审查（hermes 第三层）
-
-/**
- * 聊够这么多个用户轮次后，安静地让她审一遍对话、把值得长期记住的
- * 信息用 self.memory.* 存进本地记忆。阀门：轮次阈值 + 冷却时间，
- * 每次审查是一次真实 LLM 调用（花积分），不能太勤。
- */
-const REVIEW_TURNS = 10;
-const REVIEW_COOLDOWN_MS = 20 * 60 * 1000;
-const REVIEW_PROMPT =
-  '【系统提示】请回顾刚才的对话：如果用户透露了值得长期记住的信息' +
-  '（身份、偏好、约定、对你的纠正），调用 self.memory.add 或 self.memory.replace 保存；' +
-  '只记用户本人透露的这类信息，不要把你自己的人设或你的回复原文写进去，也不要重复用户自己写的设定。' +
-  '没有就什么都不用做。完成后只回复一个字：嗯。不要说别的。';
-
-/**
- * 构建当前登录用户的身份提示（注入当轮 diary_context，不落历史）。
- * 后端 ClientMessage 没有独立 user_name 字段，只能借 diary_context 注入，
- * 因此文案显式声明这是「当前对话用户的称呼」而非日记条目。
- */
-function buildCurrentUserContext(): string {
-  const auth = useAmAuthStore() as {
-    token?: string;
-    isLoggedIn?: boolean;
-    displayName?: string;
-    user?: { username?: string | null; nickname?: string | null } | null;
-  };
-  if (auth.isLoggedIn === false) return '';
-  if (!auth.token && auth.isLoggedIn !== true) return '';
-  const nickname = auth.user?.nickname?.trim() || '';
-  const username = auth.user?.username?.trim() || '';
-  const displayName = auth.displayName?.trim() || nickname || username;
-  if (!displayName) return '';
-  if (nickname && username && nickname !== username) {
-    return `以下是当前与你对话的用户身份信息（并非日记条目）：当前用户的昵称是「${nickname}」，用户名是「${username}」，请优先使用昵称「${nickname}」称呼对方。`;
-  }
-  if (nickname) {
-    return `以下是当前与你对话的用户身份信息（并非日记条目）：当前用户的昵称是「${nickname}」，请使用「${nickname}」称呼对方。`;
-  }
-  const name = username || displayName;
-  return `以下是当前与你对话的用户身份信息（并非日记条目）：当前用户的用户名是「${name}」，请使用「${name}」称呼对方。`;
-}
-
-/**
- * 固定回复风格约束（注入当轮 diary_context，不落历史）。
- * 每次普通文本发送与重新生成均追加，保持自然口语、简短拟人的回应风格。
- */
-const REPLY_STYLE_CONTEXT = {
-  id: 'reply-style',
-  title: '回复风格',
-  content:
-    '请像真实熟悉的人聊天一样自然口语、简短回应：先直接回应对方，一两句话即可；不要写长篇大论或说明书式清单，不要复述对方的话，不要客服腔，不要主动发散。',
-} as const;
-
-/**
- * 拼一帧文本消息：当前用户身份 + 本地记忆 + 近期对话 + 回复风格约束走 diary_context 注入当轮补充上下文，
- * 用户覆盖设定单独走顶层 `user_persona` 字段（与 listen:start 同契约，空串显式清空服务端缓存）。
- *
- * 每次发消息都按 token 预算取一次（见 localHistory.buildHistoryContext），
- * 但从**当前会话**之外取：这条连接上已说过的话服务端本来就有，
- * 重复注入只会翻倍计费；跨会话（切换/重连/改角色后）的部分才需要前端补。
- */
-function buildTextTurn(
-  text: string,
-  agentId: string,
-  sessionId: string,
-  sessionHandoff = '',
-): ClientText {
-  const now = Date.now();
-  const context: Array<{ id: string; title: string; content: string; createdAt: number }> = [];
-  const currentUser = buildCurrentUserContext();
-  if (currentUser) {
-    context.push({ id: 'current-user', title: '当前用户名', content: currentUser, createdAt: now });
-  }
-  const memory = renderMemory();
-  if (memory) {
-    context.push({ id: 'local-memory', title: '本地记忆', content: memory, createdAt: now });
-  }
-  if (sessionHandoff) {
-    context.push({ id: 'session-history', title: '该会话最近的对话', content: sessionHandoff, createdAt: now });
-  }
-  const history = buildHistoryContext(loadHistory(useAmAuthStore().userId, agentId), {
-    // 0/缺省 = 用默认预算；设置里填了数字就按它截
-    ...(getPrefs().historyContextTokens > 0 ? { budgetTokens: getPrefs().historyContextTokens } : {}),
-    excludeSessionId: sessionId || undefined,
-  });
-  if (history.text) {
-    context.push({ id: 'recent-history', title: '近期对话', content: history.text, createdAt: now });
-  }
-  context.push({ ...REPLY_STYLE_CONTEXT, createdAt: now });
-  return {
-    type: 'text',
-    text,
-    user_persona: renderUserPersona(getUserPersona()),
-    diary_context: context,
-  };
-}
-
-/**
- * 构造 listen:start 控制帧，实时携带用户本地覆盖设定。
- * 服务端靠「字段存在且为空串」清空缓存并回落角色原设定、缺省保留旧值，因此无论设定是否为空均带上 user_persona。
- */
-export function listenStartFrame(mode: ListenMode): ClientListen {
-  return {
-    type: 'listen',
-    state: 'start',
-    mode,
-    user_persona: renderUserPersona(getUserPersona()),
-  };
-}
 
 /** 取走切换交接：只给切换后的第一轮，读过即清 */
 function takeSessionContext(): string {
@@ -539,75 +331,7 @@ export const useAmChatStore = defineStore('am-chat', {
         this.sessionId = savedSessionId;
       }
 
-      const clearedAt = Number(getStorage(chatClearedKey(id)) ?? 0);
-      const raw = getStorage(chatStorageKey(id));
-      let restored: ChatMessage[] = [];
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw) as unknown;
-          const envelopeSessionId =
-            parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof (parsed as { sessionId?: unknown }).sessionId === 'string'
-              ? (parsed as { sessionId: string }).sessionId
-              : '';
-          const list = Array.isArray(parsed)
-            ? parsed
-            : parsed && typeof parsed === 'object' && Array.isArray((parsed as { messages?: unknown }).messages)
-              ? (parsed as { messages: unknown[] }).messages
-              : null;
-          if (list) {
-            for (const item of list) {
-              if (!item || typeof item !== 'object') continue;
-              const rec = item as Partial<ChatMessage>;
-              if (rec.role !== 'user' && rec.role !== 'assistant') continue;
-              const text = typeof rec.text === 'string' ? rec.text : '';
-              if (!text.trim()) continue;
-              const at = parseHistoryTimestamp(rec.at, 0);
-              if (clearedAt > 0 && at <= clearedAt) continue;
-              const itemSessionId =
-                (typeof rec.sessionId === 'string' && rec.sessionId) || envelopeSessionId;
-              restored.push({
-                id:
-                  typeof rec.id === 'string' && rec.id
-                    ? rec.id
-                    : nextId(rec.role === 'user' ? 'u' : 'a'),
-                serverId: parseServerId(rec.serverId),
-                role: rec.role,
-                text,
-                at,
-                ...(itemSessionId ? { sessionId: itemSessionId } : {}),
-                // 持久化快照一律按已完成历史恢复，避免上次中途关页卡在 pending 态
-                pending: false,
-                hydrated: true,
-              });
-            }
-          }
-        } catch {
-          restored = [];
-        }
-      }
-
-      // 升级兼容：尚未写过 chat:* 快照时，回退读取同账号/角色的 localHistory 同步恢复最近消息
-      if (!restored.length && raw === null) {
-        const localTurns = loadHistory(useAmAuthStore().userId, id);
-        const scoped = savedSessionId
-          ? localTurns.filter((t) => t.sessionId === savedSessionId)
-          : localTurns;
-        const picked = (scoped.length ? scoped : localTurns).slice(-MAX_PERSISTED_MESSAGES);
-        for (let i = 0; i < picked.length; i += 1) {
-          const turn = picked[i];
-          if (!turn.text.trim()) continue;
-          if (clearedAt > 0 && turn.at <= clearedAt) continue;
-          restored.push({
-            id: `local-${turn.role}-${turn.at}-${i}`,
-            role: turn.role,
-            text: turn.text,
-            at: parseHistoryTimestamp(turn.at, 0),
-            ...(turn.sessionId ? { sessionId: turn.sessionId } : {}),
-            pending: false,
-            hydrated: true,
-          });
-        }
-      }
+      const restored = loadPersistedChatMessages(id, savedSessionId, nextId);
 
       if (!restored.length) {
         if (switchingAgent) this.messages = [];
@@ -633,21 +357,7 @@ export const useAmChatStore = defineStore('am-chat', {
     persist() {
       const id = this.resolveAgentId();
       if (!id) return;
-      const snapshot = this.messages
-        .filter((m) => Boolean(m.text.trim()))
-        .slice(-MAX_PERSISTED_MESSAGES)
-        .map((m) => ({
-          id: m.id,
-          ...(m.serverId !== undefined ? { serverId: m.serverId } : {}),
-          role: m.role,
-          text: m.text.slice(0, MAX_PERSISTED_TEXT),
-          at: m.at,
-          ...(m.sessionId ? { sessionId: m.sessionId } : {}),
-        }));
-      void setStorageJson(chatStorageKey(id), {
-        ...(this.sessionId ? { sessionId: this.sessionId } : {}),
-        messages: snapshot,
-      });
+      persistChatMessages(id, this.sessionId, this.messages);
     },
 
     /** 合并外部历史（本机 sessionLog 或云端历史），跨角色隔离并尊重本地清空时间点 */
@@ -1972,7 +1682,7 @@ export const useAmChatStore = defineStore('am-chat', {
 
       // 「后台保活」开着且在原生环境：走前台服务采集，锁屏后麦克风不断。
       // 原生路径起不来（权限被拒、服务异常）就回落 getUserMedia，别让用户没得录
-      const useNative = hasNsgoAndroidHost() && getPrefs().keepAlive;
+      const useNative = getPlatformCapabilities().hasAndroidHost && getPrefs().keepAlive;
       instance = useNative ? new NativeAudioRecorder(recorderOpts) : new AudioRecorder(recorderOpts);
       recorder = instance;
 

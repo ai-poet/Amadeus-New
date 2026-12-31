@@ -16,6 +16,7 @@ import {
 import { toast } from '@/app/platform/feedback';
 import { onAppStateChange } from '@/app/platform/native';
 import { NativeAlarm, type AlarmCapabilities } from '@/app/platform/nativeAlarm';
+import { notifyPetRestricted } from '@/app/platform/petFeedback';
 import {
   captureSystemScreen,
   controlDesktopPet,
@@ -634,7 +635,7 @@ function petUnsupportedReason(): string {
 /** 受限时点桌宠开关/说明：toast 原因，而不是静默无反应。 */
 function explainPetRestricted() {
   const reason = petUnsupportedReason();
-  if (reason) toast(`透明桌宠不可用：${reason}`, 'info', 5000);
+  if (reason) notifyPetRestricted(reason);
 }
 
 const PET_SCALE_PRESETS = [

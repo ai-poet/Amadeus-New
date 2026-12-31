@@ -1,3 +1,4 @@
+// Package intent implements intent-based MCP tool filtering for local sessions.
 package intent
 
 import (

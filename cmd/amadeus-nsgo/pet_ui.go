@@ -29,7 +29,6 @@ const (
 	petBaseHeight = petPhoneHeight
 	// Sprite 渲染尺寸（逻辑 1x）：铺满手机屏幕内宽（268 减去左右各 4 内边距）。
 	petSpriteWidth      = petPhoneScreenW - 8
-	petSpriteHeight     = petSpriteWidth
 	petBubbleDuration   = 6 * time.Second
 	petAnimTickInterval = 42 * time.Millisecond
 
@@ -65,116 +64,30 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 	})
 
 	// Reactive animation signals (only active while petScope is alive).
-	breathY := core.NewSignal[core.Points](petScope, 0)
-	blinking := core.NewSignal(petScope, false)
 	hovered := core.NewSignal(petScope, false)
-	clipActiveSig := core.NewSignal(petScope, false)
-	clipRevSig := core.NewSignal(petScope, uint64(0))
 	draft := core.NewSignal(petScope, "")
 	composing := core.NewSignal(petScope, false)
 	pendingSubmit := core.NewSignal(petScope, false)
 	inputRef := &core.Ref{}
 
-	// Engine-goroutine-only pre-rendered clip playback state.
-	var (
-		clipPlaying        bool
-		clipID             string
-		clipSkin           string
-		clipImage          core.ImageSource
-		clipElapsed        time.Duration
-		clipLastFrameIdx   = -1
-		clipSuppressBlink  bool
-		clipSuppressBreath bool
-		lastHubClipSeq     uint64
-		clipEffectInited   bool
-	)
-
-	stopClipPlayback := func() {
-		if clipPlaying {
-			clipPlaying = false
-			clipID = ""
-			clipSkin = ""
-			clipElapsed = 0
-			clipLastFrameIdx = -1
-			clipSuppressBlink = false
-			clipSuppressBreath = false
-			c.sprites.ClearClipCache()
-		}
-		if !clipImage.Empty() {
-			clipImage = core.ImageSource{}
-			clipRevSig.Set(clipRevSig.GetUntracked() + 1)
-		}
-		if clipActiveSig.GetUntracked() {
-			clipActiveSig.Set(false)
-		}
-	}
-
-	startClipPlayback := func(skin, id string) {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			stopClipPlayback()
-			return
-		}
-		fr := c.sprites.ClipFrame(skin, id, 0)
-		if fr.Done || fr.Image.Empty() {
-			stopClipPlayback()
-			return
-		}
-		clipPlaying = true
-		clipID = id
-		clipSkin = skin
-		clipImage = fr.Image
-		clipElapsed = 0
-		clipLastFrameIdx = fr.FrameIndex
-		clipSuppressBlink = fr.SuppressBlink
-		clipSuppressBreath = fr.SuppressBreath
-		if clipSuppressBreath {
-			breathY.Set(0)
-		}
-		if clipSuppressBlink && blinking.GetUntracked() {
-			blinking.Set(false)
-		}
-		clipRevSig.Set(clipRevSig.GetUntracked() + 1)
-		clipActiveSig.Set(true)
-	}
-
-	if c.hub != nil && c.hub.Signal() != nil {
-		petScope.Effect(func() {
-			snap := c.hub.Signal().Get()
-			skin := c.skinOverrideSig.Get()
-			if skin == "" {
-				skin = snap.Skin
+	anim := newPetAnimState(petScope, petAnimConfig{
+		sprites:        c.sprites,
+		hub:            c.hub,
+		skinOverride:   c.skinOverrideSig,
+		tickInterval:   petAnimTickInterval,
+		phaseStep:      0.105,
+		breathAmp:      2.5,
+		focusBreathAmp: 1.4,
+		blinkJitterMs:  3600,
+		hoverLiftFn: func() core.Points {
+			if hovered.GetUntracked() {
+				return -2.0
 			}
-			if skin == "" {
-				skin = "default"
-			}
-			if clipEffectInited && snap.ClipSeq == lastHubClipSeq {
-				if clipPlaying && skin != clipSkin {
-					stopClipPlayback()
-				}
-				return
-			}
-			clipEffectInited = true
-			lastHubClipSeq = snap.ClipSeq
-			nextClip := strings.TrimSpace(snap.Clip)
-			if nextClip == "" {
-				stopClipPlayback()
-				return
-			}
-			// Avoid restarting from frame 0 when the main window echoes stage.syncState
-			// right after TriggerGesture("pet"/"poke") already started the same clip locally.
-			if clipPlaying && clipID == nextClip && clipSkin == skin && clipElapsed < 500*time.Millisecond {
-				return
-			}
-			startClipPlayback(skin, nextClip)
-		})
-	}
+			return 0
+		},
+	})
 
 	// Lightweight ~24fps breathing loop + periodic natural blinking + clip frame advance + bubble expiry.
-	var phase float64
-	nextBlinkAt := time.Now().Add(time.Duration(2600+rand.IntN(3600)) * time.Millisecond)
-	var blinkEndAt time.Time
-
 	var animStop func() bool
 	var scheduleTick func()
 	scheduleTick = func() {
@@ -187,54 +100,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 					return
 				}
 				if !desktop.Minimized(petScope) {
-					if clipPlaying {
-						clipElapsed += petAnimTickInterval
-						fr := c.sprites.ClipFrame(clipSkin, clipID, clipElapsed)
-						if fr.Done || fr.Image.Empty() {
-							finishedID := clipID
-							stopClipPlayback()
-							if c.hub != nil && finishedID != "" && c.hub.Snapshot().Clip == finishedID {
-								c.hub.ClearClip()
-							}
-						} else if fr.FrameIndex != clipLastFrameIdx {
-							clipLastFrameIdx = fr.FrameIndex
-							clipImage = fr.Image
-							clipRevSig.Set(clipRevSig.GetUntracked() + 1)
-						}
-					}
-
-					if clipPlaying && clipSuppressBreath {
-						breathY.Set(0)
-					} else {
-						phase += 0.105
-						if phase > math.Pi*2 {
-							phase -= math.Pi * 2
-						}
-						amp := 2.5
-						if c.hub != nil && c.hub.Snapshot().Focus {
-							amp = 1.4
-						}
-						offset := core.Points(math.Sin(phase) * amp)
-						if hovered.GetUntracked() {
-							offset -= 2.0
-						}
-						breathY.Set(offset)
-					}
-
-					now := time.Now()
-					if clipPlaying && clipSuppressBlink {
-						if blinking.GetUntracked() {
-							blinking.Set(false)
-						}
-					} else if blinking.GetUntracked() {
-						if now.After(blinkEndAt) {
-							blinking.Set(false)
-							nextBlinkAt = now.Add(time.Duration(2600+rand.IntN(3600)) * time.Millisecond)
-						}
-					} else if now.After(nextBlinkAt) {
-						blinking.Set(true)
-						blinkEndAt = now.Add(110 * time.Millisecond)
-					}
+					now := anim.step()
 
 					// Expire transient local bubble text and emotion after duration.
 					if until := c.bubbleExpireSig.GetUntracked(); !until.IsZero() && now.After(until) {
@@ -298,10 +164,10 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 			lvl = snap.MouthLevel
 			if lvl < 0.16 {
 				// Subtle lip motion fallback if speaking=true while level ticks between frames.
-				lvl = float32(0.18 + 0.25*math.Abs(math.Sin(phase*2.5)))
+				lvl = float32(0.18 + 0.25*math.Abs(math.Sin(anim.phase*2.5)))
 			}
 		}
-		return c.sprites.ResolveFrame(skin, expr, blinking.Get(), lvl)
+		return c.sprites.ResolveFrame(skin, expr, anim.blinking.Get(), lvl)
 	}, nil)
 
 	bgKey := core.NewMemo(petScope, func() petBackgroundKey {
@@ -691,13 +557,13 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 												Width:    core.Pt(side),
 												Height:   core.Pt(side),
 												Transform: core.Transform{
-													TranslateY: breathY.Get(),
+													TranslateY: anim.breathY.Get(),
 												},
 											}
 										},
 										Children: []core.Node{
 											core.Show{
-												When: func() bool { return !clipActiveSig.Get() },
+												When: func() bool { return !anim.clipActiveSig.Get() },
 												Then: func(*core.Scope) core.Node {
 													return core.View{
 														TestID: "pet-layered-sprite",
@@ -733,13 +599,13 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 												},
 											},
 											core.Show{
-												When: clipActiveSig.Get,
+												When: anim.clipActiveSig.Get,
 												Then: func(*core.Scope) core.Node {
 													return core.Image{
 														TestID: "pet-clip-layer",
 														SourceFunc: func() core.ImageSource {
-															_ = clipRevSig.Get()
-															return clipImage
+															_ = anim.clipRevSig.Get()
+															return anim.clipImage
 														},
 														ResizeMode:   core.Contain,
 														HitTestAlpha: 0.08,

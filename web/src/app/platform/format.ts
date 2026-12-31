@@ -86,15 +86,6 @@ export function localDateTimeMinuteOf(d: string | null | undefined): string {
   return `${parsed.getFullYear()}-${pad2(parsed.getMonth() + 1)}-${pad2(parsed.getDate())} ${pad2(parsed.getHours())}:${pad2(parsed.getMinutes())}`;
 }
 
-/** 时间戳 → 「M月D日 HH:mm」；坏值给「—」 */
-export function dateTimeOf(at: number): string {
-  const d = new Date(at);
-  if (Number.isNaN(d.getTime())) return '—';
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
-}
-
 /** 时间戳 → 「M月D日」，聊天时间线的跨天分隔行用 */
 export function dayOf(at: number): string {
   const d = new Date(at);

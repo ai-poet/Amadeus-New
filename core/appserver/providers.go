@@ -2,8 +2,6 @@ package appserver
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,15 +46,10 @@ type ProviderTestResult struct {
 	KeyHash string `json:"keyHash,omitempty"`
 }
 
-// keyFingerprint returns a short, non-reversible fingerprint of an API key.
-// Empty keys return "". It is safe to expose to the local WebView.
+// keyFingerprint delegates to config.CloneKeyFingerprint so provider auth
+// failure tracking and voice-clone ownership share one exact fingerprint.
 func keyFingerprint(key string) string {
-	k := strings.TrimSpace(key)
-	if k == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte("amadeus-provider-key-fingerprint:" + k))
-	return hex.EncodeToString(sum[:8])
+	return config.CloneKeyFingerprint(key)
 }
 
 // providerAuthFailure records the latest confirmed authentication failure of
@@ -526,30 +519,6 @@ func (h *Handler) recordCloudAuthFailure(authorization, wsURL string, status int
 	h.cloudAuthMu.Unlock()
 }
 
-// LastCloudAuthFailure reports the latest rejected cloud WebSocket dial, if any.
-func (h *Handler) LastCloudAuthFailure() (status int, endpoint string, ok bool) {
-	h.cloudAuthMu.RLock()
-	defer h.cloudAuthMu.RUnlock()
-	if h.cloudAuthFailure.statusCode == 0 {
-		return 0, "", false
-	}
-	return h.cloudAuthFailure.statusCode, h.cloudAuthFailure.endpoint, true
-}
-
-// LastAuthFailure reports whether the active profile's current key was
-// confirmed rejected (HTTP 401/403) and why. The frontend uses it to stop
-// singing a handshake 401 as a transient error while an editor is still
-// fixing the key (R-02).
-func (h *Handler) LastAuthFailure() (status int, message string, ok bool) {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	f, has := h.authFailures[h.activeProfileID]
-	if !has || (h.activeKeyHash != "" && f.keyHash != h.activeKeyHash) {
-		return 0, "", false
-	}
-	return f.statusCode, authFailureMessage(f, h.activeEndpoint), true
-}
-
 // draftAuthBlockMessage refuses to persist a draft whose key is known to be
 // rejected: either the probe for the key being saved answered 401/403
 // (tracked per profile ID), or the editor reports a rejected test for the
@@ -635,23 +604,6 @@ func (h *Handler) cloudManagerURLForTest() string {
 		return h.cloudManagerURL
 	}
 	return DefaultCloudManagerURL
-}
-
-func (h *Handler) profileIDByKey(pm *config.ProviderManager, key string) string {
-	if pm == nil || strings.TrimSpace(key) == "" {
-		return ""
-	}
-	_, views := pm.ListViews()
-	for _, v := range views {
-		if v.IsCloud || v.ReadOnly {
-			continue
-		}
-		resolved, ok := pm.GetResolved(v.ID)
-		if ok && strings.TrimSpace(resolved.APIKey) == strings.TrimSpace(key) {
-			return v.ID
-		}
-	}
-	return ""
 }
 
 func (h *Handler) probeHTTPClient() *http.Client {

@@ -8,20 +8,20 @@ import (
 
 // BridgeScriptOptions configures the window.__AMADEUS_NATIVE__ bootstrap snippet.
 type BridgeScriptOptions struct {
-	Version            int
-	Platform           string
-	Token              string
-	OS                 string
-	AppVersion         string
-	AppBuild           string
-	DeviceID           string
-	BackendMode        string
-	ProfileID          string
-	ProfileName        string
-	ProviderKind       string
-	SupportsVoiceInput bool
-	SupportsTTS        bool
-	TTSMode            string
+	Version                int
+	Platform               string
+	Token                  string
+	OS                     string
+	AppVersion             string
+	AppBuild               string
+	DeviceID               string
+	BackendMode            string
+	ProfileID              string
+	ProfileName            string
+	ProviderKind           string
+	SupportsVoiceInput     bool
+	SupportsTTS            bool
+	TTSMode                string
 	AndroidHost            bool
 	PetSupported           bool
 	ScreenCaptureSupported bool

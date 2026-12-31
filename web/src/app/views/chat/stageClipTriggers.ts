@@ -1,4 +1,5 @@
 import { ref } from 'vue';
+import { defaultIsVisible } from '@/app/platform/visibility';
 import type { Emotion } from '@/app/services/websocket/types';
 import { isSingingEmotion, prefersReducedMotion, type PlayClipOptions } from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
@@ -115,11 +116,6 @@ export function isLateNightYawnTime(nowOrDate: number | Date = Date.now()): bool
   const d = nowOrDate instanceof Date ? nowOrDate : new Date(nowOrDate);
   const hour = d.getHours();
   return hour >= 23 || hour < 2;
-}
-
-function defaultIsVisible(): boolean {
-  if (typeof document === 'undefined') return true;
-  return document.visibilityState !== 'hidden';
 }
 
 /**

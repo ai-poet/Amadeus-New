@@ -1,4 +1,5 @@
 import { AppFilesystem as Filesystem, Directory, Encoding } from '@/app/platform/fs';
+import { createTextFileQueue, isFileMissingError } from './textFileStore';
 
 /**
  * 本地记忆 —— hermes-agent 记忆范式的移植。
@@ -53,17 +54,6 @@ function emit(): void {
 }
 
 /**
- * 区分「文件不存在」与其它读失败。前者是首次启动的正常状态，按空记忆处理；
- * 后者（IO 抖动、权限异常）绝不能当空记忆 —— 否则下一次 persist 就会用
- * 只含新条目的空缓存覆盖磁盘上数月的真实记忆。
- * 各端没有统一错误码，按错误文案匹配。
- */
-function isFileMissingError(e: unknown): boolean {
-  const msg = e instanceof Error ? e.message : String(e);
-  return /does not exist|not exist|not found|ENOENT/i.test(msg);
-}
-
-/**
  * 启动时恢复。由 main.ts 在 storage 就绪后调用。
  * 文件不存在 = 首次启动，按空记忆就绪；其它读失败则保持未就绪，
  * 后续写操作会被拒绝并触发重试 —— 静默丢记忆比没有记忆更糟（见文件头）。
@@ -110,26 +100,10 @@ function assertReady(): void {
   throw new Error('记忆还没从磁盘恢复（上次读取失败），为避免覆盖已有记忆，本次修改已拒绝，请稍后再试');
 }
 
-// 落盘串行化：仍是 fire-and-forget，但排队执行 ——
-// 否则连续两次修改可能出现「旧内容后写完」把新内容覆盖掉
-let persistChain: Promise<void> = Promise.resolve();
+const enqueuePersist = createTextFileQueue('localMemory');
 
 function persist(target: MemoryTarget): void {
-  // 立刻快照。排队等待期间 cache 可能又变，那属于后续 persist 的责任
-  const data = cache[target];
-  persistChain = persistChain.then(async () => {
-    try {
-      await Filesystem.writeFile({
-        path: FILES[target],
-        directory: Directory.Data,
-        encoding: Encoding.UTF8,
-        data,
-        recursive: true,
-      });
-    } catch (e) {
-      console.warn('[localMemory] 写盘失败，仅影响持久化', e);
-    }
-  });
+  enqueuePersist(FILES[target], cache[target]);
 }
 
 function entries(target: MemoryTarget): string[] {

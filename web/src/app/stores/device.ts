@@ -5,6 +5,7 @@ import { ApiError, unwrapPaged } from '@/app/platform/http';
 import { getStorage, getStorageJson, removeStorage, setStorage } from '@/app/platform/storage';
 import { randomBytes } from '@/app/platform/uuid';
 import { useAmAuthStore } from './auth';
+import { registerSessionReset } from './sessionReset';
 
 /**
  * 设备与角色。
@@ -255,4 +256,8 @@ export const useAmDeviceStore = defineStore('am-device', {
       return mine;
     },
   },
+});
+
+registerSessionReset(() => {
+  useAmDeviceStore().$reset();
 });

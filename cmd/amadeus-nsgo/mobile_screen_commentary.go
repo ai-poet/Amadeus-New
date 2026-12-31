@@ -252,29 +252,29 @@ func runDirectGoVisionCommentary(
 }
 
 type mobileScreenCommentaryOptions struct {
-	Scope              *core.Scope
-	Supported          func() bool
-	Enabled            func() bool
-	CaptureConfig      func() config.ScreenCaptureConfig
-	CaptureScreen      func(ctx context.Context, req host.ScreenCaptureRequest) (host.ScreenCaptureResult, error)
-	CallHost           androidHostCaller
-	IsLocalBackend     func() bool
-	SupportsTTS        func() bool
-	DirectCommentary   func(ctx context.Context, dataURL, prompt string, wantTTS bool) (directCommentaryResult, error)
-	PlayWAV            func(wav []byte) bool
+	Scope                 *core.Scope
+	Supported             func() bool
+	Enabled               func() bool
+	CaptureConfig         func() config.ScreenCaptureConfig
+	CaptureScreen         func(ctx context.Context, req host.ScreenCaptureRequest) (host.ScreenCaptureResult, error)
+	CallHost              androidHostCaller
+	IsLocalBackend        func() bool
+	SupportsTTS           func() bool
+	DirectCommentary      func(ctx context.Context, dataURL, prompt string, wantTTS bool) (directCommentaryResult, error)
+	PlayWAV               func(wav []byte) bool
 	IsOverlayMuted        func() bool
 	HideOverlayForCapture func() (restore func())
 	ShowOverlayBubble     func(text, emotion, clipID string, dur time.Duration, force bool, tapRoute string)
-	SetOverlayBusy     func(busy bool)
-	SetOverlayProj     func(active bool)
-	SyncStageSubtitle  func(text, emotion string)
-	EmitEvent          func(event string, data any)
-	OnFrameConsumed    func()
-	Now                func() time.Time
-	AckWaitTimeout     time.Duration
-	ReplyWaitTimeout   time.Duration
-	PendingFrameTTL    time.Duration
-	OnLog              func(format string, args ...any)
+	SetOverlayBusy        func(busy bool)
+	SetOverlayProj        func(active bool)
+	SyncStageSubtitle     func(text, emotion string)
+	EmitEvent             func(event string, data any)
+	OnFrameConsumed       func()
+	Now                   func() time.Time
+	AckWaitTimeout        time.Duration
+	ReplyWaitTimeout      time.Duration
+	PendingFrameTTL       time.Duration
+	OnLog                 func(format string, args ...any)
 }
 
 // mobileScreenCommentaryController orchestrates the Android L1「看看这条」end-to-end
@@ -287,29 +287,29 @@ type mobileScreenCommentaryOptions struct {
 //     honestly degrading to a RAM-only pending frame prompt when WebView is frozen
 //   - Never persists screenshots to disk
 type mobileScreenCommentaryController struct {
-	cx                *core.Scope
-	supportedFn       func() bool
-	enabledFn         func() bool
-	captureCfgFn      func() config.ScreenCaptureConfig
-	captureFn         func(ctx context.Context, req host.ScreenCaptureRequest) (host.ScreenCaptureResult, error)
-	callHost          androidHostCaller
-	isLocalBackendFn  func() bool
-	supportsTTSFn     func() bool
-	directFn          func(ctx context.Context, dataURL, prompt string, wantTTS bool) (directCommentaryResult, error)
-	playWAVFn         func(wav []byte) bool
+	cx                    *core.Scope
+	supportedFn           func() bool
+	enabledFn             func() bool
+	captureCfgFn          func() config.ScreenCaptureConfig
+	captureFn             func(ctx context.Context, req host.ScreenCaptureRequest) (host.ScreenCaptureResult, error)
+	callHost              androidHostCaller
+	isLocalBackendFn      func() bool
+	supportsTTSFn         func() bool
+	directFn              func(ctx context.Context, dataURL, prompt string, wantTTS bool) (directCommentaryResult, error)
+	playWAVFn             func(wav []byte) bool
 	isOverlayMutedFn      func() bool
 	hideOverlayForCapture func() (restore func())
 	showOverlayBubble     func(text, emotion, clipID string, dur time.Duration, force bool, tapRoute string)
-	setOverlayBusy    func(busy bool)
-	setOverlayProj    func(active bool)
-	syncStageSub      func(text, emotion string)
-	emitEvent         func(event string, data any)
-	onFrameConsumed   func()
-	nowFn             func() time.Time
-	ackWaitTimeout    time.Duration
-	replyWaitTimeout  time.Duration
-	pendingFrameTTL   time.Duration
-	onLog             func(format string, args ...any)
+	setOverlayBusy        func(busy bool)
+	setOverlayProj        func(active bool)
+	syncStageSub          func(text, emotion string)
+	emitEvent             func(event string, data any)
+	onFrameConsumed       func()
+	nowFn                 func() time.Time
+	ackWaitTimeout        time.Duration
+	replyWaitTimeout      time.Duration
+	pendingFrameTTL       time.Duration
+	onLog                 func(format string, args ...any)
 
 	reqSeq atomic.Uint64
 

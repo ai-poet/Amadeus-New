@@ -15,8 +15,10 @@ import {
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import amadeusLogo from '@/app/assets/brand/amadeus-logo.png';
-import { AmStatusDot } from '@/app/components/am';
+import AmStatusDot from './AmStatusDot.vue';
+import { errorMessage } from '@/app/platform/error';
 import { toast } from '@/app/platform/feedback';
+import { DEFAULT_PET_RESTRICTED_REASON, notifyPetRestricted } from '@/app/platform/petFeedback';
 import { controlDesktopPet } from '@/app/platform/nsgo';
 import { usePlatformCapabilities } from '@/app/platform/platformCapabilities';
 import { activeBackendState } from '@/app/platform/nsgoProviders';
@@ -79,15 +81,12 @@ function goSecondary(name: string) {
 
 function reportPetRestricted(reason: string) {
   petUnavailableReason.value = reason;
-  toast(`透明桌宠不可用：${reason}`, 'info', 5000);
+  notifyPetRestricted(reason);
 }
 
 /** 点击受限的 Sparkles：每次都提示原因（即使启动时已经主动提示过）。 */
 function explainPetRestricted() {
-  const reason =
-    petUnavailableReason.value ||
-    '当前桌面会话不支持透明桌宠（如无合成器 X11）';
-  toast(`透明桌宠不可用：${reason}`, 'info', 5000);
+  notifyPetRestricted(petUnavailableReason.value);
 }
 
 async function togglePet() {
@@ -97,14 +96,12 @@ async function togglePet() {
     const st = await controlDesktopPet({ action: 'toggle' });
     petVisible.value = st.visible;
     if (!st.supported) {
-      reportPetRestricted(
-        st.reason || '当前桌面会话不支持透明桌宠（如无合成器 X11）',
-      );
+      reportPetRestricted(st.reason || DEFAULT_PET_RESTRICTED_REASON);
     } else {
       petUnavailableReason.value = '';
     }
   } catch (e) {
-    toast(e instanceof Error ? e.message : '切换桌宠失败', 'error');
+    toast(errorMessage(e, '切换桌宠失败'), 'error');
   } finally {
     petBusy.value = false;
   }
@@ -116,7 +113,7 @@ let petRestrictedAnnounced = false;
 function announcePetRestricted(reason: string) {
   if (petRestrictedAnnounced || !reason) return;
   petRestrictedAnnounced = true;
-  toast(`透明桌宠不可用：${reason}`, 'info', 5000);
+  notifyPetRestricted(reason);
 }
 
 onMounted(async () => {

@@ -22,11 +22,11 @@ const (
 )
 
 const (
-	channels        = 1
-	maxPacketBytes  = 4000
-	maxFrameMS      = 120
-	defaultBitrate  = 32000
-	defaultComplex  = 5
+	channels       = 1
+	maxPacketBytes = 4000
+	maxFrameMS     = 120
+	defaultBitrate = 32000
+	defaultComplex = 5
 )
 
 var (

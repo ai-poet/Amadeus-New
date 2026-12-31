@@ -14,17 +14,19 @@ type stubStagePetHost struct {
 	lastHand  PetHandRequest
 }
 
-func (s *stubStagePetHost) Notify(NotifyRequest) (bool, error)         { return true, nil }
-func (s *stubStagePetHost) NotificationPermission() (string, error)    { return "granted", nil }
+func (s *stubStagePetHost) Notify(NotifyRequest) (bool, error)             { return true, nil }
+func (s *stubStagePetHost) NotificationPermission() (string, error)        { return "granted", nil }
 func (s *stubStagePetHost) RequestNotificationPermission() (string, error) { return "granted", nil }
-func (s *stubStagePetHost) PermissionStatus(string) (string, error)    { return "granted", nil }
-func (s *stubStagePetHost) RequestPermission(string) (string, error)   { return "granted", nil }
-func (s *stubStagePetHost) OpenPermissionSettings(string) (bool, error) { return true, nil }
-func (s *stubStagePetHost) OpenURL(string) (bool, error)               { return true, nil }
-func (s *stubStagePetHost) ClipboardRead() (string, error)             { return "", nil }
-func (s *stubStagePetHost) ClipboardWrite(string) error                { return nil }
-func (s *stubStagePetHost) KeepAwake(bool) error                       { return nil }
-func (s *stubStagePetHost) Capabilities() CapabilitiesSnapshot         { return CapabilitiesSnapshot{Version: 1} }
+func (s *stubStagePetHost) PermissionStatus(string) (string, error)        { return "granted", nil }
+func (s *stubStagePetHost) RequestPermission(string) (string, error)       { return "granted", nil }
+func (s *stubStagePetHost) OpenPermissionSettings(string) (bool, error)    { return true, nil }
+func (s *stubStagePetHost) OpenURL(string) (bool, error)                   { return true, nil }
+func (s *stubStagePetHost) ClipboardRead() (string, error)                 { return "", nil }
+func (s *stubStagePetHost) ClipboardWrite(string) error                    { return nil }
+func (s *stubStagePetHost) KeepAwake(bool) error                           { return nil }
+func (s *stubStagePetHost) Capabilities() CapabilitiesSnapshot {
+	return CapabilitiesSnapshot{Version: 1}
+}
 func (s *stubStagePetHost) SyncStageState(p StageStatePayload) error {
 	s.lastStage = p
 	return nil
@@ -137,12 +139,12 @@ func TestBridgeReplayBufferAndStageOps(t *testing.T) {
 
 type stubMobileCompanionHost struct {
 	stubStagePetHost
-	overlayPerm   string
-	openSettings  bool
-	preferSystem  bool
-	refreshed     bool
-	pinnedKind    string
-	lastPipReq    PipStateRequest
+	overlayPerm  string
+	openSettings bool
+	preferSystem bool
+	refreshed    bool
+	pinnedKind   string
+	lastPipReq   PipStateRequest
 }
 
 func (s *stubMobileCompanionHost) OverlayPermission() (OverlayPermissionResult, error) {

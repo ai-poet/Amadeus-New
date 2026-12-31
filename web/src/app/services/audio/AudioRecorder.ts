@@ -1,5 +1,6 @@
 import { openMicrophone } from '@/app/platform/media';
 import { OpusEncoder } from './OpusEncoder';
+import { concatFloat32 } from './pcm';
 
 /**
  * 麦克风采集 → Opus 帧。
@@ -173,7 +174,7 @@ export class AudioRecorder {
 
     // 重采样后长度可能不整除帧长，攒够一帧才编
     const merged = this.residual.length
-      ? concat(this.residual, pcm)
+      ? concatFloat32(this.residual, pcm)
       : pcm;
 
     const size = encoder.frameSize;
@@ -266,11 +267,4 @@ export class AudioRecorder {
     this.residual = new Float32Array(0);
     this.teardown();
   }
-}
-
-function concat(a: Float32Array, b: Float32Array): Float32Array {
-  const out = new Float32Array(a.length + b.length);
-  out.set(a, 0);
-  out.set(b, a.length);
-  return out;
 }

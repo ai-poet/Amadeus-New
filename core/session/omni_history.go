@@ -254,27 +254,6 @@ func (s *OmniSession) finishTranscriptWithMode(id string, success, emit bool) {
 	}
 }
 
-// recordAssistantTranscript 仅对每个 response 记录一次助手文本：写入本地历史，
-// 并在需要时排队补一条上游 assistant 消息 item，供下一轮 user input / response.create 之前发送。
-func (s *OmniSession) recordAssistantTranscript(responseID, text string, inject bool) bool {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return false
-	}
-	persistDone := s.beginHistoryPersist()
-	s.mu.Lock()
-	recorded := s.recordAssistantTranscriptLocked(responseID, text, inject)
-	s.mu.Unlock()
-	if !recorded {
-		persistDone()
-		return false
-	}
-	s.persistAssistantTranscript(text)
-	persistDone()
-	s.notifyAssistantTranscript(text)
-	return true
-}
-
 // claimAssistantTranscriptLocked 在持有 transcriptMu 时完成幂等登记并注册历史持久化任务，
 // 保证并发 Close 能够等待该 response 的 partial 落历史。调用方必须在释放 transcriptMu 后
 // 执行 persist + done，再做外部通知。

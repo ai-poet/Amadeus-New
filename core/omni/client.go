@@ -1,3 +1,5 @@
+// Package omni implements the WebSocket client and wire events for OpenAI and
+// Qwen-Omni realtime multimodal sessions.
 package omni
 
 import (

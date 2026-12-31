@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"math/rand/v2"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -264,21 +263,7 @@ func (s *petCallScheduler) currentQuietHours() string {
 }
 
 func (s *petCallScheduler) resolvedPath() (string, error) {
-	p := strings.TrimSpace(s.statePath)
-	if p == "" {
-		return "", nil
-	}
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		if p == "~" {
-			return home, nil
-		}
-		return filepath.Join(home, p[2:]), nil
-	}
-	return p, nil
+	return expandUserHomePath(s.statePath)
 }
 
 func (s *petCallScheduler) Load() error {
@@ -342,41 +327,7 @@ func (s *petCallScheduler) persistLocked() {
 	if err != nil || path == "" {
 		return
 	}
-	encoded, err := json.MarshalIndent(s.state, "", "  ")
-	if err != nil {
-		return
-	}
-	encoded = append(encoded, '\n')
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return
-	}
-	tmp, err := os.CreateTemp(dir, ".pet-calls-*")
-	if err != nil {
-		return
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return
-	}
-	if _, err := tmp.Write(encoded); err != nil {
-		_ = tmp.Close()
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		return
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return
-	}
-	cleanup = false
+	_ = atomicWriteJSONFile(path, ".pet-calls-*", s.state)
 }
 
 type petCallScheduleUpdate struct {
@@ -629,66 +580,6 @@ func (s *petCallScheduler) eligibleOn(t time.Time, cfg config.CallMeConfig) bool
 		}
 	}
 	return true
-}
-
-// nextEligibleAt returns the earliest time >= from at which a call is
-// possible: inside the waking window (and the bubble quiet hours are
-// respected), past the min gap since the last call, and never in 00:00–01:59
-// (the shared hard rule with pet bubbles). The daily cap is checked by the
-// caller against the day the chosen moment falls on.
-func (s *petCallScheduler) nextEligibleAt(from time.Time, cfg config.CallMeConfig) time.Time {
-	sm, em, _ := parseCallWindow(cfg.WakingHours)
-	quiet := s.currentQuietHours()
-	cand := from
-	if cfg.MinGapHours > 0 && s.state.LastFired != "" {
-		if last, err := time.Parse(time.RFC3339, s.state.LastFired); err == nil {
-			if gapEnd := last.Add(time.Duration(cfg.MinGapHours) * time.Hour); gapEnd.After(cand) {
-				cand = gapEnd
-			}
-		}
-	}
-	if cand.Hour() < petBubbleDayStartHour {
-		cand = nextBubbleDayStart(cand)
-	}
-	for range 8 {
-		occ, ok := firstCallableAfter(cand, sm, em)
-		if !ok {
-			return cand
-		}
-		if cand.Before(occ.lo) {
-			cand = occ.lo
-		}
-		if cand.Hour() < petBubbleDayStartHour {
-			cand = nextBubbleDayStart(cand)
-			continue
-		}
-		if isInQuietHours(cand, quiet) {
-			next := nextQuietHoursEnd(cand, quiet)
-			if next.After(cand) {
-				if next.Before(occ.hi) {
-					cand = next
-					continue
-				}
-				// The quiet hours run over this segment's end: try the next
-				// segment (not the quiet end, which may be days away).
-				if later, ok := firstCallableAfter(occ.hi, sm, em); ok && later.lo.After(cand) {
-					cand = later.lo
-					continue
-				}
-				cand = next
-				continue
-			}
-		}
-		if !cand.Before(occ.hi) {
-			if later, ok := firstCallableAfter(occ.hi, sm, em); ok && later.lo.After(cand) {
-				cand = later.lo
-				continue
-			}
-			return cand
-		}
-		return cand
-	}
-	return cand
 }
 
 // callOccurrence is one dated occurrence of the waking window: [start, end)

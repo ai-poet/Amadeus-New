@@ -1,4 +1,5 @@
-import { isNsgoHost, nsgoCall, nsgoCapabilities } from './nsgo';
+import { nsgoCall } from './nsgo';
+import { getPlatformCapabilities } from './platformCapabilities';
 import { getPrefs } from './prefs';
 
 /**
@@ -10,7 +11,7 @@ import { getPrefs } from './prefs';
  */
 
 function canNsgoHaptic(): boolean {
-  return isNsgoHost() && Boolean(nsgoCapabilities()?.haptics);
+  return getPlatformCapabilities().mobileHaptics;
 }
 
 /** 震动总开关（设置页）。关掉后所有触觉反馈静默跳过 */

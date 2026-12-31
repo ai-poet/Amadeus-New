@@ -48,14 +48,6 @@ var builtinPetGestureQuotes = map[string][]string{
 	},
 }
 
-// petGestureTrigger is one resolved gesture: which expression, which gesture
-// kind and the bubble line picked for this invocation.
-type petGestureTrigger struct {
-	Gesture    string
-	Expression string
-	Text       string
-}
-
 // petGestureExpression returns the sprite expression for a gesture, or "" when
 // gesture is unknown.
 func petGestureExpression(gesture string) string {

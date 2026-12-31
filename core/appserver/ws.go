@@ -147,10 +147,10 @@ type wsInbound struct {
 	Silent      bool   `json:"silent"`
 	SuppressTTS bool   `json:"suppress_tts"`
 	Reason      string `json:"reason"`
-	Image       string          `json:"image"`
-	ImageData   string          `json:"image_data"`
-	ImageURL    string          `json:"image_url"`
-	ImageFormat string          `json:"image_format"`
+	Image       string `json:"image"`
+	ImageData   string `json:"image_data"`
+	ImageURL    string `json:"image_url"`
+	ImageFormat string `json:"image_format"`
 	Features    struct {
 		MCP bool `json:"mcp"`
 	} `json:"features"`

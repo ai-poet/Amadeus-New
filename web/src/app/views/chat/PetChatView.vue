@@ -44,20 +44,21 @@ async function connectIfNeeded() {
   if (chat.isConnected) focusPanelInput();
 }
 
+// 连接就绪那一刻输入框才可用：补一次聚焦（放顶层让 Vue 卸载时自动释放 watcher）。
+watch(
+  () => chat.isConnected,
+  (connected) => {
+    if (ready.value && connected) focusPanelInput();
+  },
+);
+
 onMounted(() => {
   // 必须保留 data-am-app，确保全套 Amadeus 暗金设计令牌、按钮重置与 100% 视口布局生效
   document.documentElement.setAttribute('data-am-app', '');
   document.documentElement.setAttribute('data-pet-chat', '');
   ready.value = true;
   void connectIfNeeded();
-  // 连接就绪那一刻输入框才可用：补一次聚焦。
-  watch(
-    () => chat.isConnected,
-    (connected) => {
-      if (connected) focusPanelInput();
-    },
-    { immediate: true },
-  );
+  if (chat.isConnected) focusPanelInput();
 });
 
 onBeforeUnmount(() => {

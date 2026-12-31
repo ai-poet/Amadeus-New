@@ -1,4 +1,5 @@
-import { hasNsgoAndroidHost, nsgoCall, onNsgoEvent } from './nsgo';
+import { nsgoCall, onNsgoEvent } from './nsgo';
+import { getPlatformCapabilities } from './platformCapabilities';
 
 /**
  * Android 后台音频保活的 JS 桥（仅在 android-host 嵌入壳下激活）。
@@ -45,59 +46,63 @@ interface AudioBackgroundPlugin {
   ): Promise<{ remove: () => Promise<void> }>;
 }
 
+function hasAndroidHost(): boolean {
+  return getPlatformCapabilities().hasAndroidHost;
+}
+
 function idleStatus(): AudioBackgroundStatus {
   return { running: false, batteryOptimizationExempt: false, manufacturer: 'web' };
 }
 
 export const AudioBackground: AudioBackgroundPlugin = {
   startBackground: () =>
-    hasNsgoAndroidHost()
+    hasAndroidHost()
       ? nsgoCall<AudioBackgroundStatus>('audioBg.startBackground')
       : Promise.resolve(idleStatus()),
   activateCapture: () =>
-    hasNsgoAndroidHost()
+    hasAndroidHost()
       ? nsgoCall<AudioBackgroundStatus>('audioBg.activateCapture')
       : Promise.resolve(idleStatus()),
   deactivateCapture: () =>
-    hasNsgoAndroidHost()
+    hasAndroidHost()
       ? nsgoCall<AudioBackgroundStatus>('audioBg.deactivateCapture')
       : Promise.resolve(idleStatus()),
   stopBackground: () =>
-    hasNsgoAndroidHost()
+    hasAndroidHost()
       ? nsgoCall<AudioBackgroundStatus>('audioBg.stopBackground')
       : Promise.resolve(idleStatus()),
   getStatus: () =>
-    hasNsgoAndroidHost()
+    hasAndroidHost()
       ? nsgoCall<AudioBackgroundStatus>('audioBg.getStatus')
       : Promise.resolve(idleStatus()),
   wasServiceKilled: () =>
-    hasNsgoAndroidHost()
+    hasAndroidHost()
       ? nsgoCall<{ killed: boolean }>('audioBg.wasServiceKilled')
       : Promise.resolve({ killed: false }),
   isBatteryOptimizationExempt: () =>
-    hasNsgoAndroidHost()
+    hasAndroidHost()
       ? nsgoCall<{ exempt: boolean }>('audioBg.isBatteryOptimizationExempt')
       : Promise.resolve({ exempt: false }),
   requestBatteryOptimizationExemption: () =>
-    hasNsgoAndroidHost()
+    hasAndroidHost()
       ? nsgoCall<AudioBackgroundStatus>('audioBg.requestBatteryOptimizationExemption')
       : Promise.resolve(idleStatus()),
   openManufacturerBatterySettings: async () => {
-    if (hasNsgoAndroidHost()) {
+    if (hasAndroidHost()) {
       await nsgoCall('audioBg.openManufacturerBatterySettings');
     }
   },
   getOemProfile: () =>
-    hasNsgoAndroidHost()
+    hasAndroidHost()
       ? nsgoCall<OemProfile>('audioBg.getOemProfile')
       : Promise.resolve({ vendor: 'web', hasAutostartPage: false, hasPopupPage: false }),
   openBackgroundPopupSettings: async () => {
-    if (hasNsgoAndroidHost()) {
+    if (hasAndroidHost()) {
       await nsgoCall('audioBg.openBackgroundPopupSettings');
     }
   },
   addListener: ((event: 'pcmFrame' | 'captureError', fn: (e: never) => void) => {
-    if (hasNsgoAndroidHost()) {
+    if (hasAndroidHost()) {
       const off = onNsgoEvent(
         event === 'pcmFrame' ? 'audioBg.pcmFrame' : 'audioBg.captureError',
         (data) => (fn as (e: unknown) => void)(data),

@@ -1,3 +1,6 @@
+// Package platform bridges NSGo's embedded Android/iOS host events (deep links,
+// incoming calls, background PCM frames, usage stats, and screen-capture
+// sessions) into the cmd/amadeus-nsgo shell.
 package platform
 
 import (
@@ -11,22 +14,6 @@ import (
 	"github.com/nsgo-dev/nsgo/mobile"
 )
 
-// NativeAlarm mirrors amadeus-system/src/app/platform/nativeAlarm.ts.
-type NativeAlarm struct {
-	ID         string `json:"id"`
-	Hour       int    `json:"hour"`
-	Minute     int    `json:"minute"`
-	RepeatDays string `json:"repeatDays"`
-	Message    string `json:"message"`
-	Enabled    bool   `json:"enabled"`
-}
-
-// AlarmCapabilities exposes Android exactAlarm and fullScreenIntent permission gates honestly.
-type AlarmCapabilities struct {
-	ExactAlarm       bool `json:"exactAlarm"`
-	FullScreenIntent bool `json:"fullScreenIntent"`
-}
-
 // IncomingCall mirrors amadeus-system/src/app/platform/fullScreenCall.ts.
 type IncomingCall struct {
 	Message  string `json:"message"`
@@ -35,34 +22,10 @@ type IncomingCall struct {
 	Answered bool   `json:"answered,omitempty"`
 }
 
-// AudioBackgroundStatus mirrors amadeus-system/src/app/platform/audioBackground.ts.
-type AudioBackgroundStatus struct {
-	Running                   bool   `json:"running"`
-	Capturing                 bool   `json:"capturing,omitempty"`
-	BatteryOptimizationExempt bool   `json:"batteryOptimizationExempt"`
-	Manufacturer              string `json:"manufacturer"`
-}
-
 // PcmFramePayload mirrors Android AudioBackgroundService's 16kHz/60ms PCM frames.
 type PcmFramePayload struct {
 	Data    string `json:"data"`
 	Samples int    `json:"samples"`
-}
-
-// OemProfile describes Android vendor-specific battery/autostart guidance pages.
-type OemProfile struct {
-	Vendor           string `json:"vendor"`
-	HasAutostartPage bool   `json:"hasAutostartPage"`
-	HasPopupPage     bool   `json:"hasPopupPage"`
-}
-
-// PipStatus mirrors Android MainActivity Picture-in-Picture state.
-type PipStatus struct {
-	OK        bool `json:"ok"`
-	Supported bool `json:"supported"`
-	Enabled   bool `json:"enabled"`
-	InCall    bool `json:"inCall"`
-	Active    bool `json:"active"`
 }
 
 // UsageStatsSnapshot mirrors Android UsageStatsWatcher status/update events.
@@ -112,7 +75,6 @@ type NativeBridge struct {
 	usageThreshHandlers   []func(UsageStatsThresholdEvent)
 	screenEndHandlers     []func(string)
 	hostReadyHandlers     []func()
-	keepAwakeRel          func()
 	hostPresent           bool
 	hostPipSupported      bool
 	hostPipSupportedKnown bool
@@ -561,64 +523,6 @@ func (b *NativeBridge) OnIncomingCall(fn func(IncomingCall)) {
 	}
 }
 
-// SyncAlarms pushes the authoritative server alarm list to the Phase 6 Android
-// AlarmReceiver (or falls back to NSGo native notifications in standalone builds).
-func (b *NativeBridge) SyncAlarms(alarms []NativeAlarm, done func(AlarmCapabilities)) {
-	if b.cx == nil || b.cx.Disposed() {
-		if done != nil {
-			done(AlarmCapabilities{})
-		}
-		return
-	}
-	b.cx.Post(func() {
-		b.cx.CallHost("alarm.sync", map[string]any{"alarms": alarms}, func(res any, err error) {
-			if err != nil {
-				if done != nil {
-					done(AlarmCapabilities{})
-				}
-				return
-			}
-			var caps AlarmCapabilities
-			if raw, mErr := json.Marshal(res); mErr == nil {
-				_ = json.Unmarshal(raw, &caps)
-			}
-			if done != nil {
-				done(caps)
-			}
-		})
-	})
-}
-
-func (b *NativeBridge) AlarmCapabilities(done func(AlarmCapabilities)) {
-	if b.cx == nil || b.cx.Disposed() {
-		if done != nil {
-			done(AlarmCapabilities{})
-		}
-		return
-	}
-	b.cx.Post(func() {
-		b.cx.CallHost("alarm.capabilities", nil, func(res any, err error) {
-			var caps AlarmCapabilities
-			if err == nil {
-				if raw, mErr := json.Marshal(res); mErr == nil {
-					_ = json.Unmarshal(raw, &caps)
-				}
-			}
-			if done != nil {
-				done(caps)
-			}
-		})
-	})
-}
-
-func (b *NativeBridge) OpenExactAlarmSettings() {
-	b.callHostVoid("alarm.openExactSettings", nil)
-}
-
-func (b *NativeBridge) OpenFullScreenIntentSettings() {
-	b.callHostVoid("alarm.openFullScreenSettings", nil)
-}
-
 // ScheduleProactiveCall arms a one-shot Android AlarmManager wake-up for
 // "她主动来电" (isolated from user alarms) so lock-screen calls survive Doze
 // and process kills on android-host builds.
@@ -665,61 +569,6 @@ func (b *NativeBridge) TriggerIncomingCall(title, message, source, alarmID strin
 	})
 }
 
-func (b *NativeBridge) SyncStandbyService(enabled bool) {
-	if enabled {
-		b.callHostVoid("audioBg.startBackground", nil)
-	} else {
-		b.callHostVoid("audioBg.stopBackground", nil)
-	}
-}
-
-func (b *NativeBridge) ActivateBackgroundCapture() {
-	b.callHostVoid("audioBg.activateCapture", nil)
-}
-
-func (b *NativeBridge) DeactivateBackgroundCapture() {
-	b.callHostVoid("audioBg.deactivateCapture", nil)
-}
-
-func (b *NativeBridge) GetOemProfile(done func(OemProfile)) {
-	fallback := OemProfile{Vendor: "other"}
-	if b.cx == nil || b.cx.Disposed() {
-		if done != nil {
-			done(fallback)
-		}
-		return
-	}
-	b.cx.Post(func() {
-		b.cx.CallHost("audioBg.getOemProfile", nil, func(res any, err error) {
-			if err != nil {
-				if done != nil {
-					done(fallback)
-				}
-				return
-			}
-			prof := fallback
-			if raw, mErr := json.Marshal(res); mErr == nil {
-				_ = json.Unmarshal(raw, &prof)
-			}
-			if done != nil {
-				done(prof)
-			}
-		})
-	})
-}
-
-func (b *NativeBridge) RequestBatteryOptimizationExemption() {
-	b.callHostVoid("audioBg.requestBatteryExemption", nil)
-}
-
-func (b *NativeBridge) OpenManufacturerBatterySettings() {
-	b.callHostVoid("audioBg.openManufacturerBattery", nil)
-}
-
-func (b *NativeBridge) OpenBackgroundPopupSettings() {
-	b.callHostVoid("audioBg.openPopupSettings", nil)
-}
-
 // CallHostJSON invokes a named embedded-host handler and returns the JSON-encoded reply.
 func (b *NativeBridge) CallHostJSON(method string, payload any, done func(raw []byte, err error)) {
 	b.CallHostJSONTimeout(method, payload, 0, done)
@@ -755,56 +604,6 @@ func (b *NativeBridge) CallHostJSONTimeout(method string, payload any, timeout t
 	})
 }
 
-func (b *NativeBridge) SetKeepAwake(on bool) {
-	b.mu.Lock()
-	cx := b.cx
-	rel := b.keepAwakeRel
-	if !on {
-		b.keepAwakeRel = nil
-	}
-	b.mu.Unlock()
-
-	if cx == nil || cx.Disposed() {
-		return
-	}
-	cx.Post(func() {
-		if !on {
-			if rel != nil {
-				rel()
-			}
-			return
-		}
-		if rel != nil {
-			return
-		}
-		r := cx.KeepAwake("amadeus-call", core.KeepAwakeOptions{Display: true})
-		b.mu.Lock()
-		b.keepAwakeRel = r
-		b.mu.Unlock()
-	})
-}
-
-func (b *NativeBridge) PlayHaptic(enabled bool, kind mobile.Haptic) {
-	if !enabled || b.cx == nil || b.cx.Disposed() {
-		return
-	}
-	b.cx.Post(func() {
-		mobile.PlayHaptic(b.cx, kind)
-	})
-}
-
-func (b *NativeBridge) OpenURL(u string, done func(bool)) {
-	if b.cx == nil || b.cx.Disposed() || strings.TrimSpace(u) == "" {
-		if done != nil {
-			done(false)
-		}
-		return
-	}
-	b.cx.Post(func() {
-		b.cx.OpenURL(u, done)
-	})
-}
-
 func (b *NativeBridge) callHostVoid(method string, payload any) {
 	if b.cx == nil || b.cx.Disposed() {
 		return
@@ -812,29 +611,4 @@ func (b *NativeBridge) callHostVoid(method string, payload any) {
 	b.cx.Post(func() {
 		b.cx.CallHost(method, payload, func(any, error) {})
 	})
-}
-
-// SanitizePhoneNumber strips unsafe characters and blocks USSD/MMI codes (* and #)
-// before handing a number to tel: (mirrors amadeus-system/src/app/services/mcp/tools/phone.ts).
-func SanitizePhoneNumber(raw string) (string, bool) {
-	s := strings.TrimSpace(raw)
-	if s == "" || strings.ContainsAny(s, "*#") {
-		return "", false
-	}
-	var b strings.Builder
-	for i, r := range s {
-		if r == '+' && i == 0 {
-			b.WriteRune(r)
-			continue
-		}
-		if r >= '0' && r <= '9' {
-			b.WriteRune(r)
-		}
-	}
-	out := b.String()
-	digits := strings.TrimPrefix(out, "+")
-	if len(digits) < 3 || len(digits) > 20 {
-		return "", false
-	}
-	return out, true
 }

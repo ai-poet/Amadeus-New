@@ -4,12 +4,12 @@ import { authApi, type LoginData, type RegisterData } from '@/app/api';
 import {
   clearAuthStorage, clearDeviceSessionStorage, getStorage, getStorageJson, setStorage, setStorageJson,
 } from '@/app/platform/storage';
-import { useAmDeviceStore } from './device';
+import { runSessionResets } from './sessionReset';
 
 function resetDeviceSession() {
   // $reset 会从存储重新初始化 activeDeviceId，必须先删除旧值。
   clearDeviceSessionStorage();
-  useAmDeviceStore().$reset();
+  runSessionResets();
 }
 
 /**
@@ -105,7 +105,7 @@ export const useAmAuthStore = defineStore('am-auth', {
       this.userId = '';
       this.user = null;
       clearAuthStorage();
-      useAmDeviceStore().$reset();
+      runSessionResets();
     },
   },
 });

@@ -1,439 +1,88 @@
 <script setup lang="ts">
-import { ChevronLeft, ImageIcon, PanelRightClose, Volume2, VolumeX, X } from 'lucide-vue-next';
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { ChevronLeft, ImageIcon, X } from 'lucide-vue-next';
+import { nextTick, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
-import { agentApi } from '@/app/api';
 import faceImg from '@/app/assets/ui/avatar-kurisu.webp';
 import ringImg from '@/app/assets/ui/avatar-ring.webp';
 import { AmDialog, AmNavDrawer, AmStatusDot } from '@/app/components/am';
 import ImageLightbox from '@/app/components/chat/ImageLightbox.vue';
 import RineBubble from '@/app/components/chat/RineBubble.vue';
 import SessionSheet from '@/app/components/chat/SessionSheet.vue';
-import { useChatImage } from '@/app/composables/useChatImage';
-import { useTypewriter } from '@/app/composables/useTypewriter';
-import { toast } from '@/app/platform/feedback';
-import { attachFieldFocusRepair, focusTextField } from '@/app/platform/inputFocus';
+import { useRineChat } from '@/app/composables/useRineChat';
 import { clockOf, dayOf } from '@/app/platform/format';
-import { unwrapPaged } from '@/app/platform/http';
-import { prepareChatImage } from '@/app/platform/image';
-import {
-  dialogFocusSeq,
-  isImagePickedFile,
-  onDroppedFiles,
-  readDroppedFile,
-} from '@/app/platform/nsgoDesktopBridge';
-import { activeBackendState } from '@/app/platform/nsgoProviders';
+import { attachFieldFocusRepair, focusTextField } from '@/app/platform/inputFocus';
+import { dialogFocusSeq } from '@/app/platform/nsgoDesktopBridge';
 import { backOrChat } from '@/app/router/backButton';
-import { clearChatRecords } from '@/app/services/chat/clearRecords';
-import { findMatchingTimelineEntry, mergeTimelineEntries } from '@/app/services/chat/chatHistory';
-import {
-  restoreSessionImages,
-  toHistoryMessages,
-  toSessionEntries,
-  toSessionMessages,
-} from '@/app/services/chat/historyMapping';
-import { isLegacySession, migrateLegacyChat } from '@/app/services/chat/legacyChatMigration';
-import { loadHistory as loadLocalHistory } from '@/app/services/chat/localHistory';
-import { mergeSessionRows, type SessionRow } from '@/app/services/chat/sessionList';
-import {
-  listLocalSessions,
-  markAssistantReplaced,
-  onCrossWindowSessionMessage,
-  readSessionEntries,
-  type SessionLogEntry,
-} from '@/app/services/memory/sessionLog';
-import { useAmAuthStore } from '@/app/stores/auth';
-import { useAmChatStore } from '@/app/stores/chat';
-import { useAmDeviceStore } from '@/app/stores/device';
+import { isLegacySession } from '@/app/services/chat/legacyChatMigration';
 
 const props = withDefaults(
   defineProps<{
-    embedded?: boolean;
     /** 桌宠透明小组件的对话态：窄窗、无返回按钮、输入框自聚焦。 */
     compact?: boolean;
   }>(),
-  { embedded: false, compact: false },
+  { compact: false },
 );
-
-const emit = defineEmits<{
-  collapse: [];
-}>();
 
 const router = useRouter();
-const auth = useAmAuthStore();
-const chat = useAmChatStore();
-const device = useAmDeviceStore();
-const previewSrc = ref('');
-
-// In embedded desktop dual-pane mode, allow voice replies by default (when provider supports TTS)
-// so Kurisu speaks and lip-syncs beside the chat pane; user can mute with one click.
-const muteVoiceReply = ref(!props.embedded);
-const effectiveSuppressTts = computed(() => {
-  if (!props.embedded) return true;
-  if (!activeBackendState.supportsTts) return true;
-  return muteVoiceReply.value;
-});
-
-// ---------------------------------------------------------------- 会话切换
-
-const sheetOpen = ref(false);
-const sheetLoading = ref(false);
-const sheetError = ref('');
-const switching = ref(false);
-const rows = ref<SessionRow[]>([]);
-
-async function prepareHistory() {
-  const agentId = device.activeAgentId || await device.ensureAgent();
-  if (auth.isLoggedIn && auth.userId) await migrateLegacyChat(auth.userId, agentId);
-  return agentId;
-}
-
-async function openSheet() {
-  sheetOpen.value = true;
-  if (sheetLoading.value) return;
-  sheetLoading.value = true;
-  sheetError.value = '';
-  try {
-    const agentId = await prepareHistory();
-    const local = await listLocalSessions(60);
-    const server = await agentApi.sessions(agentId, 1, 50).then(unwrapPaged).catch((error) => {
-      if (!local.length) throw error;
-      return [];
-    });
-    rows.value = mergeSessionRows(server, local, chat.sessionId);
-  } catch (error) {
-    sheetError.value = error instanceof Error && error.message ? error.message : '读取会话列表失败';
-  } finally {
-    sheetLoading.value = false;
-  }
-}
-
-async function loadServerEntries(agentId: string, sessionId: string): Promise<SessionLogEntry[]> {
-  const history = await agentApi.history(agentId, sessionId).catch(() => []);
-  return toSessionEntries(toHistoryMessages(history ?? []), sessionId).sort((a, b) => a.at - b.at);
-}
-
-async function loadMessages(sessionId: string): Promise<SessionLogEntry[]> {
-  if (isLegacySession(sessionId)) return readSessionEntries(sessionId, PAGE);
-  const agentId = await device.ensureAgent();
-  const server = await loadServerEntries(agentId, sessionId);
-  return server.length ? server : readSessionEntries(sessionId);
-}
-
-function busyForSwitch(): boolean {
-  if (!busy.value) return false;
-  toast('她正在回复，稍后再切换');
-  return true;
-}
-
-async function switchSession(sessionId?: string) {
-  if (sessionId === '' || switching.value || busyForSwitch()) return;
-  switching.value = true;
-  try {
-    if (sessionId === undefined) {
-      await chat.newSession();
-      resetEntries([], true);
-      sheetOpen.value = false;
-      toast('已新建会话', 'success');
-      return;
-    }
-
-    const list = await loadMessages(sessionId);
-    if (!list.length) {
-      toast('这个会话没有留下内容');
-      return;
-    }
-    if (busyForSwitch()) return;
-    await chat.openSession(sessionId, toSessionMessages(list));
-    resetEntries(list, !isLegacySession(sessionId) || list.length < PAGE);
-    sheetOpen.value = false;
-    stickToBottom.value = true;
-    await scrollToBottom();
-    const title = rows.value.find((s) => s.sessionId === sessionId)?.title;
-    toast(`已切换到「${title || '未命名会话'}」`, 'success');
-  } catch (error) {
-    const fallback = sessionId ? '切换会话失败，请重试' : '新建会话失败，请重试';
-    toast(error instanceof Error && error.message ? error.message : fallback, 'error');
-  } finally {
-    switching.value = false;
-  }
-}
-
-// ---------------------------------------------------------------- 时间线
-
-const PAGE = 120;
-
-const entries = ref<SessionLogEntry[]>([]);
-const loadingTimeline = ref(true);
-const noEarlier = ref(false);
-const loadingEarlier = ref(false);
-const scroller = ref<HTMLElement | null>(null);
-const stickToBottom = ref(true);
-let scrollRaf1 = 0;
-let scrollRaf2 = 0;
-let scrollSeq = 0;
-let unmounted = false;
-
-const keyOf = (e: SessionLogEntry) => `${e.at}|${e.role}|${e.text}`;
-const seen = new Set<string>();
-let timelineVersion = 0;
-
-function cancelScheduledScroll() {
-  if (typeof cancelAnimationFrame === 'undefined') return;
-  if (scrollRaf1) {
-    cancelAnimationFrame(scrollRaf1);
-    scrollRaf1 = 0;
-  }
-  if (scrollRaf2) {
-    cancelAnimationFrame(scrollRaf2);
-    scrollRaf2 = 0;
-  }
-}
-
-function applyScrollToBottom() {
-  const el = scroller.value;
-  if (el) el.scrollTop = el.scrollHeight;
-}
-
-async function scrollToBottom() {
-  const seq = ++scrollSeq;
-  cancelScheduledScroll();
-  await nextTick();
-  if (unmounted || seq !== scrollSeq) return;
-  applyScrollToBottom();
-  if (typeof requestAnimationFrame === 'function') {
-    scrollRaf1 = requestAnimationFrame(() => {
-      scrollRaf1 = 0;
-      if (unmounted || seq !== scrollSeq) return;
-      applyScrollToBottom();
-      scrollRaf2 = requestAnimationFrame(() => {
-        scrollRaf2 = 0;
-        if (unmounted || seq !== scrollSeq) return;
-        applyScrollToBottom();
-      });
-    });
-  }
-}
-
-function onScroll() {
-  if (loadingTimeline.value || loadingEarlier.value) return;
-  stickToBottom.value = nearBottom();
-}
-
-function resetEntries(list: SessionLogEntry[], noMore: boolean) {
-  timelineVersion += 1;
-  loadingTimeline.value = false;
-  entries.value = list;
-  seen.clear();
-  for (const e of list) seen.add(keyOf(e));
-  noEarlier.value = noMore;
-}
-
-function append(list: SessionLogEntry[]) {
-  for (const e of list) {
-    if (e.role === 'user' && e.text !== '[语音输入]') {
-      const idx = entries.value.findIndex(
-        (old) => old.at === e.at && old.role === 'user' && old.text === '[语音输入]',
-      );
-      if (idx !== -1) {
-        seen.delete(keyOf(entries.value[idx]));
-        entries.value.splice(idx, 1);
-      }
-    }
-    const k = keyOf(e);
-    if (seen.has(k)) continue;
-    const nearIdx = findMatchingTimelineEntry(entries.value, e);
-    if (nearIdx !== -1) {
-      const prev = entries.value[nearIdx];
-      if (e.text.length > prev.text.length || (e.image && !prev.image)) {
-        seen.delete(keyOf(prev));
-        const merged: SessionLogEntry = {
-          ...prev,
-          text: e.text.length >= prev.text.length ? e.text : prev.text,
-          ...(e.image || prev.image ? { image: e.image || prev.image } : {}),
-        };
-        entries.value[nearIdx] = merged;
-        seen.add(keyOf(merged));
-      }
-      continue;
-    }
-    seen.add(k);
-    entries.value.push(e);
-  }
-}
-
-function currentSessionStoreEntries(sessionId: string): SessionLogEntry[] {
-  return mergeTimelineEntries([], chat.messages, { sessionId });
-}
-
-async function loadInitial() {
-  const sessionId = chat.sessionId;
-  const initialVersion = timelineVersion;
-  const seeded = currentSessionStoreEntries(sessionId);
-  if (seeded.length && !entries.value.length) {
-    append(seeded);
-    entries.value.sort((a, b) => a.at - b.at);
-    stickToBottom.value = true;
-    void scrollToBottom();
-  }
-  const agentId = await prepareHistory().catch(() => '');
-  if (unmounted || initialVersion !== timelineVersion || sessionId !== chat.sessionId || switching.value) return;
-  const legacy = isLegacySession(sessionId);
-  if (!legacy && chat.messages.some((m) => m.id.startsWith('h-') && !m.hydrated)) {
-    resetEntries(toSessionEntries(chat.messages, sessionId), true);
-  } else {
-    const version = ++timelineVersion;
-    loadingTimeline.value = true;
-    try {
-      const list = await readSessionEntries(sessionId, PAGE);
-      if (unmounted || version !== timelineVersion || sessionId !== chat.sessionId) return;
-      noEarlier.value = list.length < PAGE;
-      const local = list.length
-        ? list
-        : loadLocalHistory(auth.userId, chat.chatAgentId).filter((m) => (m.sessionId ?? '') === sessionId);
-      const source = !legacy && !local.length && agentId && sessionId
-        ? await loadServerEntries(agentId, sessionId)
-        : local;
-      if (unmounted || version !== timelineVersion || sessionId !== chat.sessionId) return;
-      const earliestAt = source.length && !noEarlier.value ? source[0].at : undefined;
-      const merged = mergeTimelineEntries(
-        restoreSessionImages(source, chat.messages),
-        chat.messages,
-        {
-          sessionId,
-          minStoreAt: earliestAt !== undefined ? earliestAt - 120_000 : undefined,
-        },
-      );
-      entries.value = merged;
-      seen.clear();
-      for (const e of merged) seen.add(keyOf(e));
-    } finally {
-      if (version === timelineVersion) loadingTimeline.value = false;
-    }
-  }
-  if (unmounted) return;
-  stickToBottom.value = true;
-  await scrollToBottom();
-
-  const resolvedAgentId = (agentId || device.activeAgentId || chat.agentId).trim();
-  if (resolvedAgentId && !legacy && (!entries.value.length || chat.historySyncedAgentId !== resolvedAgentId)) {
-    void chat.syncCloudHistory(resolvedAgentId);
-  }
-}
-
-async function loadEarlier() {
-  if (loadingEarlier.value || noEarlier.value) return;
-  loadingEarlier.value = true;
-  try {
-    const oldest = entries.value[0]?.at;
-    const version = timelineVersion;
-    const sessionId = chat.sessionId;
-    const older = await readSessionEntries(sessionId, PAGE, oldest);
-    if (version !== timelineVersion || sessionId !== chat.sessionId) return;
-    if (older.length < PAGE) noEarlier.value = true;
-    if (!older.length) return;
-    const el = scroller.value;
-    const beforeH = el?.scrollHeight ?? 0;
-    const fresh = restoreSessionImages(older, chat.messages, oldest).filter((e) => !seen.has(keyOf(e)));
-    fresh.forEach((e) => seen.add(keyOf(e)));
-    entries.value = [...fresh, ...entries.value];
-    await nextTick();
-    if (el) el.scrollTop += el.scrollHeight - beforeH;
-  } finally {
-    loadingEarlier.value = false;
-  }
-}
-
-watch(
-  () => device.activeAgentId || chat.agentId,
-  (id) => {
-    if (!id) return;
-    chat.hydrate(id);
-  },
-  { immediate: true },
-);
-
-watch([() => device.activeAgentId, () => chat.sessionId], ([, sessionId]) => {
-  if (sessionId && !switching.value) void loadInitial();
-}, { immediate: true });
-
-function nearBottom(): boolean {
-  const el = scroller.value;
-  if (!el) return true;
-  return el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-}
-
-watch(
-  () => {
-    const last = chat.messages[chat.messages.length - 1];
-    return [
-      chat.messages.length,
-      last?.id,
-      last?.text.length ?? 0,
-      last?.pending ? 1 : 0,
-      chat.awaitingReply ? 1 : 0,
-    ].join('|');
-  },
-  async () => {
-    if (switching.value) return;
-    const follow = stickToBottom.value || nearBottom();
-    const earliestAt = entries.value.length && !noEarlier.value ? entries.value[0].at : undefined;
-    const tailAt = entries.value[entries.value.length - 1]?.at ?? 0;
-    const minAt = earliestAt !== undefined ? Math.min(earliestAt, tailAt) - 120_000 : tailAt - 120_000;
-    for (const m of chat.messages) {
-      if (m.pending || (!m.text && !m.image)) continue;
-      if (chat.sessionId && m.sessionId && m.sessionId !== chat.sessionId) continue;
-      if (tailAt > 0 && m.at < minAt) continue;
-      append([{ at: m.at, role: m.role, text: m.text, image: m.image, sessionId: chat.sessionId }]);
-    }
-    entries.value.sort((a, b) => a.at - b.at);
-    if (follow && !loadingEarlier.value) await scrollToBottom();
-  },
-);
-
-const typing = computed(() => {
-  const last = chat.messages[chat.messages.length - 1];
-  return last?.role === 'assistant' && last.pending && last.text ? last : null;
-});
-
-const typingText = useTypewriter(() => typing.value?.text ?? '');
-
-watch(
-  () => {
-    const tail = entries.value[entries.value.length - 1];
-    return [
-      entries.value.length,
-      tail?.at ?? 0,
-      tail?.text.length ?? 0,
-      typingText.value.length,
-      chat.awaitingReply ? 1 : 0,
-    ].join('|');
-  },
-  () => {
-    if (loadingEarlier.value || !stickToBottom.value) return;
-    void scrollToBottom();
-  },
-);
-
-function newDay(i: number): boolean {
-  if (i === 0) return true;
-  return dayOf(entries.value[i].at) !== dayOf(entries.value[i - 1].at);
-}
-
-// ---------------------------------------------------------------- 发送与拖拽发图
-
-const draft = ref('');
-const pendingImage = ref('');
 const inputEl = ref<HTMLInputElement | null>(null);
-const { fileInput, processing, selectImage, openImagePicker, onPaste } = useChatImage((dataUrl) => {
-  pendingImage.value = dataUrl;
+let offFocusRepair: (() => void) | null = null;
+
+function focusInput() {
+  focusTextField(inputEl.value);
+}
+
+const {
+  auth,
+  chat,
+  device,
+  previewSrc,
+  draft,
+  pendingImage,
+  fileInput,
+  processing,
+  selectImage,
+  openImagePicker,
+  onPaste,
+  sheetOpen,
+  sheetLoading,
+  sheetError,
+  switching,
+  rows,
+  openSheet,
+  switchSession,
+  entries,
+  loadingTimeline,
+  noEarlier,
+  loadingEarlier,
+  scroller,
+  onScroll,
+  loadEarlier,
+  typing,
+  typingText,
+  busy,
+  newDay,
+  send,
+  onRegenerate,
+  confirmClear,
+  clearing,
+  clearAll,
+} = useRineChat({
+  onMountedHook: async () => {
+    if (props.compact) {
+      // 对话态展开后直接把焦点交给输入框；输入框暂时禁用（连接中）时也能先聚焦外层。
+      offFocusRepair = attachFieldFocusRepair(scroller.value?.parentElement as HTMLElement | null);
+      await nextTick();
+      focusInput();
+    }
+  },
+  onBeforeUnmountHook: () => {
+    offFocusRepair?.();
+    offFocusRepair = null;
+  },
 });
 
 function setPendingImage(dataUrl: string) {
   pendingImage.value = dataUrl;
-}
-function focusInput() {
-  focusTextField(inputEl.value);
 }
 defineExpose({ setPendingImage, focusInput });
 
@@ -444,132 +93,17 @@ function onInputPointer(e: Event) {
   focusTextField(e.currentTarget);
 }
 
-let offFocusRepair: (() => void) | null = null;
-
 watch(dialogFocusSeq, (seq) => {
-  if (!props.embedded && seq > 0) {
+  if (seq > 0) {
     void nextTick(() => focusInput());
   }
 });
-
-let offDrop: (() => void) | null = null;
-let offCrossWindow: (() => void) | null = null;
-
-onMounted(async () => {
-  // 跨窗口同步（主窗口 ↔ 桌宠透明小窗，DEEP-05）：另一扇同源小窗发出/收到消息时
-  // 立刻合入当前时间线，不需要刷新主窗口。
-  offCrossWindow = onCrossWindowSessionMessage((entry) => {
-    if (unmounted || switching.value || isLegacySession(chat.sessionId)) return;
-    const follow = stickToBottom.value || nearBottom();
-    const prevLen = entries.value.length;
-    append([entry]);
-    if (entries.value.length !== prevLen) {
-      entries.value.sort((a, b) => a.at - b.at);
-      if (follow) void scrollToBottom();
-    }
-  });
-
-  // Standalone HistoryView handles dropped images directly; in embedded mode StageView forwards drops here.
-  if (!props.embedded) {
-    offDrop = onDroppedFiles((files) => {
-      const firstImg = files.find(isImagePickedFile);
-      if (!firstImg) return;
-      void (async () => {
-        try {
-          const f = await readDroppedFile(firstImg);
-          const { dataUrl } = await prepareChatImage(f);
-          if (!unmounted) pendingImage.value = dataUrl;
-        } catch (err) {
-          toast(err instanceof Error ? err.message : '读取拖入图片失败', 'error');
-        }
-      })();
-    });
-  }
-
-  if (entries.value.length || typing.value || chat.awaitingReply) {
-    stickToBottom.value = true;
-    void scrollToBottom();
-  }
-  if (!props.embedded) {
-    await chat.ensureSession().catch(() => {});
-  }
-  if (!unmounted && !chat.sessionId && !switching.value) void loadInitial();
-  if (props.compact && !unmounted) {
-    // 对话态展开后直接把焦点交给输入框；输入框暂时禁用（连接中）时也能先聚焦外层。
-    offFocusRepair = attachFieldFocusRepair(scroller.value?.parentElement as HTMLElement | null);
-    await nextTick();
-    focusInput();
-  }
-});
-
-onBeforeUnmount(() => {
-  unmounted = true;
-  scrollSeq += 1;
-  cancelScheduledScroll();
-  offDrop?.();
-  offCrossWindow?.();
-  offCrossWindow = null;
-  offFocusRepair?.();
-  offFocusRepair = null;
-});
-
-const busy = computed(() => chat.awaitingReply || chat.speaking || !!typing.value);
-
-function send() {
-  const t = draft.value.trim();
-  if ((!t && !pendingImage.value) || !chat.isConnected || processing.value) return;
-  if (busy.value) chat.abort();
-  try {
-    stickToBottom.value = true;
-    const opts = { suppressTts: effectiveSuppressTts.value };
-    if (pendingImage.value) chat.sendImage(pendingImage.value, t, opts);
-    else chat.sendText(t, opts);
-    pendingImage.value = '';
-    draft.value = '';
-  } catch (error) {
-    toast(error instanceof Error ? error.message : '发送失败', 'error');
-  }
-}
-
-async function onRegenerate() {
-  const previous = chat.messages[chat.messages.length - 1];
-  if (!chat.regenerateLast({ suppressTts: effectiveSuppressTts.value })) {
-    toast(chat.error || '现在不能重新生成', 'error');
-    return;
-  }
-
-  entries.value = entries.value.filter((e) => e.role !== 'assistant' || e.at !== previous.at);
-  seen.clear();
-  for (const e of entries.value) seen.add(keyOf(e));
-  markAssistantReplaced(previous.at);
-  stickToBottom.value = true;
-  await scrollToBottom();
-}
-
-// ---------------------------------------------------------------- 清空记录
-
-const confirmClear = ref(false);
-const clearing = ref(false);
-
-async function clearAll() {
-  if (clearing.value) return;
-  clearing.value = true;
-  try {
-    const agentId = await device.ensureAgent();
-    await clearChatRecords(agentId, chat, resetEntries);
-    confirmClear.value = false;
-  } catch (error) {
-    toast(error instanceof Error && error.message ? error.message : '清空失败，请重试', 'error');
-  } finally {
-    clearing.value = false;
-  }
-}
 </script>
 
 <template>
-  <div class="rine" :class="{ 'rine--embedded': embedded, 'rine--compact': compact }">
+  <div class="rine" :class="{ 'rine--compact': compact }">
     <header class="rine__bar">
-      <button v-if="!embedded && !compact" class="rine__back" aria-label="返回" @click="backOrChat(router)">
+      <button v-if="!compact" class="rine__back" aria-label="返回" @click="backOrChat(router)">
         <ChevronLeft :size="26" aria-hidden="true" />
       </button>
       <div class="rine__avatar" aria-hidden="true">
@@ -584,29 +118,9 @@ async function clearAll() {
         </div>
       </div>
       <span v-if="!compact" class="rine__brand">RINE</span>
-      <button
-        v-if="embedded && !compact && activeBackendState.supportsTts"
-        type="button"
-        class="rine__icon-act"
-        :title="muteVoiceReply ? '当前静音回复（点击开启语音播报）' : '当前语音播报中（点击切换静音）'"
-        :aria-label="muteVoiceReply ? '开启语音播报' : '静音回复'"
-        @click="muteVoiceReply = !muteVoiceReply"
-      >
-        <component :is="muteVoiceReply ? VolumeX : Volume2" :size="14" aria-hidden="true" />
-      </button>
       <button class="rine__act" aria-label="切换会话" @click="openSheet">会话</button>
-      <button v-if="!embedded && !compact" class="rine__act" @click="router.push({ name: 'session-archive' })">档案</button>
+      <button v-if="!compact" class="rine__act" @click="router.push({ name: 'session-archive' })">档案</button>
       <button v-if="!compact" class="rine__act rine__act--danger" :disabled="loadingTimeline" @click="confirmClear = true">清空</button>
-      <button
-        v-if="embedded"
-        type="button"
-        class="rine__icon-act"
-        title="折叠右侧 RINE 面板"
-        aria-label="折叠对话面板"
-        @click="emit('collapse')"
-      >
-        <PanelRightClose :size="15" aria-hidden="true" />
-      </button>
     </header>
 
     <div ref="scroller" class="rine__scroll" @scroll.passive="onScroll" @paste="onPaste">
@@ -716,7 +230,7 @@ async function clearAll() {
       >{{ processing ? '处理中…' : '送信' }}</button>
     </div>
 
-    <AmNavDrawer v-if="!embedded && !compact" />
+    <AmNavDrawer v-if="!compact" />
     <SessionSheet
       :open="sheetOpen"
       :sessions="rows"
@@ -755,10 +269,6 @@ async function clearAll() {
   flex-direction: column;
   background: var(--bg);
   box-sizing: border-box;
-}
-.rine--embedded {
-  border-left: 1px solid var(--line-gold);
-  background: rgba(8, 7, 10, 0.96);
 }
 /* 桌宠小组件对话态：固定顶栏 + 中间独立滚动 + 底部固定输入栏，暗金浮窗质感 */
 .rine--compact {

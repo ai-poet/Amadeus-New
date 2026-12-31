@@ -44,7 +44,7 @@ type ReminderBackend interface {
 // used as-is and a plain func() bool reads live state. It panics on any other
 // type instead of silently registering an always-enabled gate (a gate that
 // fails to adapt must never fail open).
-func gateOf(src any) Gater {
+func gateOf(caller string, src any) Gater {
 	switch g := src.(type) {
 	case nil:
 		return nil
@@ -53,7 +53,7 @@ func gateOf(src any) Gater {
 	case func() bool:
 		return GateFunc(g)
 	}
-	panic(fmt.Sprintf("mcp: RegisterReminderTools: unsupported enabled type %T (want func() bool, GateFunc, PinningGate or nil)", src))
+	panic(fmt.Sprintf("mcp: %s: unsupported enabled type %T (want func() bool, GateFunc, PinningGate or nil)", caller, src))
 }
 
 // RegisterReminderTools registers self.reminder.create, self.reminder.list, and
@@ -61,7 +61,7 @@ func gateOf(src any) Gater {
 // live state), a Gater, or a PinningGate (resolves against the configuration
 // generation pinned for each MCP request). nil registers the tools ungated.
 func RegisterReminderTools(reg *Registry, svc ReminderBackend, enabled any) {
-	gate := gateOf(enabled)
+	gate := gateOf("RegisterReminderTools", enabled)
 
 	reg.Register(Tool{
 		Name: "self.reminder.create",

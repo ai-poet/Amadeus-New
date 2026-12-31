@@ -88,6 +88,9 @@ describe('输入框不锁死与发送优先打断（StageView / HistoryView）',
     const sfc = readSfc('./HistoryView.vue');
     const script = extractSection(sfc, 'script');
     const template = extractSection(sfc, 'template');
+    const composable = readSfc('../../composables/useRineChat.ts');
+
+    expect(script).toContain('useRineChat(');
 
     const inputSection = template.slice(template.indexOf('class="rine__input"'));
     const field = inputSection.match(/<input\b[^>]*class="rine__field"[^>]*\/>/)?.[0] ?? '';
@@ -103,18 +106,18 @@ describe('输入框不锁死与发送优先打断（StageView / HistoryView）',
     expect(sendBtn).toContain(':disabled="!chat.isConnected || processing"');
     expect(sendBtn).not.toContain('chat.canSend');
 
-    const sendFn = script.match(/function send\(\)\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+    const sendFn = composable.match(/function send\(\)\s*\{[\s\S]*?\n  \}/)?.[0] ?? '';
     expect(sendFn).toContain('!chat.isConnected');
     expect(sendFn).toContain('processing.value');
     expect(sendFn).not.toContain('chat.canSend');
-    expect(script).toContain('const busy = computed(() => chat.awaitingReply || chat.speaking || !!typing.value)');
+    expect(composable).toContain('const busy = computed(() => chat.awaitingReply || chat.speaking || !!typing.value)');
     expect(sendFn).not.toMatch(/if\s*\([^)]*busy\.value[^)]*\)\s*return/);
     expect(sendFn).toMatch(/if\s*\(busy\.value\)\s*chat\.abort\(\);[\s\S]*chat\.sendImage[\s\S]*chat\.sendText/);
     expect(sendFn).toContain('chat.sendImage(pendingImage.value, t, { suppressTts: true })');
     expect(sendFn).toContain('chat.sendText(t, { suppressTts: true })');
-    expect(script).toContain('chat.regenerateLast({ suppressTts: true })');
+    expect(composable).toContain('chat.regenerateLast({ suppressTts: true })');
 
-    const appendFn = script.match(/function append\(list: SessionLogEntry\[\]\)\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+    const appendFn = composable.match(/function append\(list: SessionLogEntry\[\]\)\s*\{[\s\S]*?\n  \}/)?.[0] ?? '';
     expect(appendFn).toContain("e.text !== '[语音输入]'");
     expect(appendFn).toContain("old.text === '[语音输入]'");
     expect(appendFn).toContain('seen.delete(');

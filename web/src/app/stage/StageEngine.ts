@@ -1,5 +1,17 @@
-import { Application, Assets, Container, Sprite, Texture } from 'pixi8';
+import { Application, Container, Sprite, Texture } from 'pixi8';
 import type { Emotion } from '@/app/services/websocket/types';
+import {
+  CLIP_PREFETCH_AHEAD,
+  DEFAULT_CLIP_EXIT_FADE_MS,
+  DEFAULT_CLIP_SUPPRESS,
+  EMOTION_CLIP_MIN_INTERVAL_MS,
+  EMOTION_CLIP_SETTLE_GUARD_MS,
+  EMOTION_TRANSITION_CLIPS,
+  type ActiveClipState,
+  type ClipEndReason,
+  type PlayClipOptions,
+  type TryEmotionClipOptions,
+} from './clipTypes';
 import {
   closedEyesEnabled,
   effectiveSupportsBlink,
@@ -15,6 +27,31 @@ import {
 } from './manifest';
 import { mouthOffsetFor } from './mouthOffsets';
 import { prefersReducedMotion } from './singingFx';
+import {
+  computeStageTopInset,
+  DEFAULT_STAGE_TOP_INSET_PX,
+  FACE_CLEARANCE_PX,
+  FACE_PIVOT_Y_RATIO,
+  HEIGHT_FILL_LANDSCAPE,
+  HEIGHT_FILL_PORTRAIT,
+  MAX_TOP_CROP_RATIO,
+  MAX_WIDTH_FILL_LANDSCAPE,
+  MAX_WIDTH_FILL_PORTRAIT,
+  sanitizeInset,
+  TOP_SAFE_CLEARANCE_PX,
+  type StageTopInsetMeasureInput,
+} from './stageLayout';
+import {
+  EMOTION_POSE_POOL,
+  ENTRY_EXPRESSIONS,
+  getLastEntryLook,
+  mouthKey,
+  mulberry32,
+  posePoolFor,
+  resetEntryMemory,
+  setLastEntryLook,
+} from './stagePoses';
+import { acquireTexture, releaseTexture, retainTextureForSet } from './textureCache';
 import {
   isMotionAction,
   type ClipEntry,
@@ -32,6 +69,21 @@ import {
 } from './types';
 
 export { closedEyesEnabled } from './closedEyes';
+export {
+  EMOTION_CLIP_MIN_INTERVAL_MS,
+  EMOTION_CLIP_SETTLE_GUARD_MS,
+  EMOTION_TRANSITION_CLIPS,
+  type ClipEndReason,
+  type PlayClipOptions,
+  type TryEmotionClipOptions,
+};
+export {
+  computeStageTopInset,
+  DEFAULT_STAGE_TOP_INSET_PX,
+  TOP_SAFE_CLEARANCE_PX,
+  type StageTopInsetMeasureInput,
+};
+export { EMOTION_POSE_POOL, ENTRY_EXPRESSIONS, posePoolFor, resetEntryMemory };
 
 /**
  * 立绘引擎。
@@ -114,89 +166,6 @@ const FADE_EXPRESSION_MS = 150;
 const FADE_POSE_MS = 220;
 
 /**
- * 每个情绪的姿态池，**按贴合度降序**。
- *
- * 第 0 个是这个情绪的代表姿态：情绪一变就摆它，永远确定 ——
- * 「她的姿态是情绪的延伸，不是随机表演」这条没变。后两个只在**同一情绪
- * 持续很久**时才轮到：人站久了会换个站姿，那不是表演，是没在演。
- *
- * 素材侧每个表情正好有 3 个 layered 姿势（共 54 个），此前每个表情只用了
- * 第一个，另外 36 个只有 MCP play_motion 才可能摸到。
- */
-export const EMOTION_POSE_POOL: Record<string, readonly string[]> = {
-  eyes_closed: ['pose-clasped-hands', 'pose-relaxed-folded-arms', 'pose-hand-on-heart'],
-  normal: ['pose-folded-arms', 'pose-explain', 'pose-hand-on-hip'],
-  happy: ['pose-clasped-hands', 'pose-welcome', 'pose-wave'],
-  sad: ['pose-low-clasp', 'pose-hold-opposite-arm', 'pose-hand-on-heart'],
-  annoyed: ['pose-folded-arms', 'pose-dismissive-wave', 'pose-hand-on-hip'],
-  blush: ['pose-shy-clasp', 'pose-fingertips-together', 'pose-small-wave'],
-  disappointed: ['pose-loose-folded-arms', 'pose-low-clasp', 'pose-hold-opposite-arm'],
-  indifferent: ['pose-folded-arms', 'pose-hand-on-hip', 'pose-dismissive-wave'],
-  side: ['pose-folded-arms', 'pose-hand-on-hip', 'pose-explain'],
-  sided_blush: ['pose-shy-clasp', 'pose-fingertips-together', 'pose-small-wave'],
-  sided_eyes_closed: ['pose-clasped-hands', 'pose-relaxed-folded-arms', 'pose-hand-on-heart'],
-  sided_pleasant: ['pose-clasped-hands', 'pose-welcome', 'pose-wave'],
-  sided_surprised: ['pose-hand-on-chest', 'pose-raised-palms', 'pose-raised-hand'],
-  sided_thinking: ['pose-hand-to-chin', 'pose-support-elbow', 'pose-questioning-palm'],
-  sided_worried: ['pose-hand-on-heart', 'pose-hold-opposite-arm', 'pose-low-clasp'],
-  singing: [],
-  winking: ['pose-hand-on-hip', 'pose-v-sign', 'pose-wave'],
-};
-
-/**
- * 开场可用的表情：读起来都是「她只是在那儿」，不带明确情绪指向。
- *
- * 不放 happy/blush 这类有情绪色彩的 —— 刚打开 App 就对着你笑或者脸红，
- * 情绪来得莫名。真实情绪由服务端 emotion 驱动，那条路照常。
- *
- * 每个表情各有 3 个姿态，所以这是 18 种开场组合。顺带给 normal 与
- * sided_eyes_closed 找了个差事：它们没有任何 emotion 映射到，素材一直闲置。
- */
-const ALL_ENTRY_EXPRESSIONS: readonly string[] = [
-  'eyes_closed', 'normal', 'sided_eyes_closed', 'sided_pleasant', 'indifferent', 'side',
-];
-
-export const ENTRY_EXPRESSIONS: readonly string[] = ALL_ENTRY_EXPRESSIONS.filter(
-  (expr) => !isClosedEyesExpression(expr),
-);
-
-/**
- * 某表情的姿态池：先按原名查；皮肤包的表情名带前缀（christmas 的 xmas_<name>），
- * 查不到时逐个剥掉前缀再查（xmas_sided_eyes_closed → sided_eyes_closed），
- * 这样圣诞包不必在表里重复一份键，姿态池仍然按表情生效。
- */
-export function posePoolFor(expression: string): readonly string[] {
-  let name = expression;
-  while (name) {
-    const direct = EMOTION_POSE_POOL[name];
-    if (direct) return direct;
-    const cut = name.indexOf('_');
-    if (cut <= 0) break;
-    name = name.slice(cut + 1);
-  }
-  return [];
-}
-
-/**
- * 上次开场用过的「表情#姿态下标」。
- *
- * 模块级而不是实例级：每次进舞台都是一台新引擎，存实例里等于没存。
- * 纯随机在 18 选 1 里仍有 1/18 会连着重复，而这件事要的正是「不要每次都一样」。
- */
-let lastEntryLook: string | null = null;
-
-/**
- * 忘掉「上次开场用过什么」。
- *
- * 给测试用：挂载要可重复才能验「两台引擎共用同一批贴图、引用计数顶到 2」这类
- * 用例，而 lastEntryLook 会让第二次挂载刻意避开第一次的选择。
- * 生产代码不该调它 —— 避免重复正是这个记忆存在的意义。
- */
-export function resetEntryMemory(): void {
-  lastEntryLook = null;
-}
-
-/**
  * 姿态池的取用理由。
  *   emotion-change 情绪变了 → 回代表姿态（池首），游标重置
  *   rotate         站久了   → 池内往后轮一格，游标推进
@@ -236,176 +205,12 @@ const POSE_MIN_INTERVAL_MS = 9_000;
 /** 说话时不摆新姿势，等这么久之后再看看她说完没有 */
 const POSE_RETRY_MS = 1_200;
 
-/**
- * 自适应布局参数。
- *
- * 人物**底边贴屏幕底**，不再钉在 bottomInset 上沿 —— 素材是齐胸切断的半身像，
- * 那条硬切边钉在 inset 上沿时会悬在半空、清清楚楚地露出来，宽屏尤其明显。
- * 贴到屏底就落到画外/被 UI 盖住，这也是老 amadeus 的观感（锁竖屏 + 图铺满）。
- *
- * 高度填充因此按整个视口算而不是可用区：竖屏拉满，横屏留一点顶部余量给 HUD。
- * 宽度护栏防止她在窄屏被撑得过宽（溢出的部分左右对称裁掉）。
- */
-const HEIGHT_FILL_PORTRAIT = 1.00;
-const HEIGHT_FILL_LANDSCAPE = 0.97;
-const MAX_WIDTH_FILL_PORTRAIT = 1.10;
-const MAX_WIDTH_FILL_LANDSCAPE = 1.45;
-
-/** 张嘴下沿距 bottomInset 上沿的最小余量：下巴就在嘴下面一点，这段要留够 */
-const FACE_CLEARANCE_PX = 24;
-/** 脸部护栏放大人物时，最多允许裁掉视口高度这么多的头顶 */
-const MAX_TOP_CROP_RATIO = 0.08;
-
-/** 顶部安全区余量：在顶部 HUD 下沿之外再留出呼吸起伏与 clip 帧头顶波动空间 */
-export const TOP_SAFE_CLEARANCE_PX = 16;
-/** 主舞台默认顶部安全高度（48px HUD + 16px 余量），供 DOM 尚未量取时的首帧兜底 */
-export const DEFAULT_STAGE_TOP_INSET_PX = 64;
-
-function sanitizeInset(px: number | undefined): number {
-  if (typeof px !== 'number' || !Number.isFinite(px) || px <= 0) return 0;
-  return px;
-}
-
-export interface StageTopInsetMeasureInput {
-  rootHeight: number;
-  rootTop: number;
-  hudBottom?: number | null;
-  hudHeight?: number | null;
-  hudHidden?: boolean;
-  clearancePx?: number;
-  fallbackPx?: number;
-}
-
-/**
- * 由舞台容器与顶部 HUD 实测几何计算传给 StageEngine.setTopInset 的安全高度：
- * - 容器尚未完成布局（rootHeight <= 0）：回退首帧兜底 DEFAULT_STAGE_TOP_INSET_PX
- * - HUD 隐藏/无高度（如全屏隐藏 HUD 态）：仅保留最小顶部余量 TOP_SAFE_CLEARANCE_PX，避免呼吸或 clip 顶边贴 0 被裁
- * - HUD 可见：HUD 底边相对舞台顶部的高度 + TOP_SAFE_CLEARANCE_PX（桌面 48 + 16 = 64px）
- */
-export function computeStageTopInset(input: StageTopInsetMeasureInput): number {
-  const clearance = sanitizeInset(input.clearancePx ?? TOP_SAFE_CLEARANCE_PX);
-  const fallback = sanitizeInset(input.fallbackPx ?? DEFAULT_STAGE_TOP_INSET_PX);
-  if (!Number.isFinite(input.rootHeight) || input.rootHeight <= 0) {
-    return fallback;
-  }
-  const hudHeight = input.hudHeight ?? 0;
-  if (input.hudHidden || !Number.isFinite(hudHeight) || hudHeight <= 0) {
-    return clearance;
-  }
-  const hudBottom = (input.hudBottom ?? input.rootTop) - input.rootTop;
-  const safeHudBottom = Number.isFinite(hudBottom) && hudBottom > 0 ? Math.ceil(hudBottom) : 0;
-  return safeHudBottom + clearance;
-}
-
-/**
- * rig 模式下头部点动的轴心（占画布高的比例）。
- *
- * 面心而不是画布中心 —— 头绕着自己的中心微微点，绕画布中心点就成了整个人在晃。
- * 原值 650/1024 是手调出来的，换算成比例以便画布加高后不用重调。
- */
-const FACE_PIVOT_Y_RATIO = 650 / 1024;
-
-/**
- * 纹理引用计数（全局，按 URL）。
- *
- * PixiJS 的 Assets 缓存是全局的，而路由切换时新旧引擎必然短暂共存：
- * 旧屏的 onBeforeUnmount 里 `await engine.destroy()` —— Vue 并不等待这个
- * promise，于是旧引擎的 unload 循环与新引擎的 load 并发跑在同一份缓存上，
- * 旧的会把新的刚加载好的贴图 destroy 掉。表现就是「从实时通话切回舞台
- * 整屏黑，刷新才好」（刷新重建了缓存）。
- *
- * 所以卸载必须按引用计数：最后一个用它的引擎走了才真的释放。
- * 不能干脆不释放 —— 1360×2048 的贴图解码后约 11MB，攒几十张就是几百 MB。
- */
-const textureRefs = new Map<string, number>();
-
 /** 说话摇摆的角速与幅度：是「活着」不是「摇头」，幅度刻意小 */
 const SWAY_PERIOD_MS = 520;
 const SWAY_MAX_RAD = 0.008;
 const SWAY_MAX_X = 2;
 /** 嘴闭合后摇摆的阻尼归零时长 */
 const SWAY_DECAY_MS = 300;
-
-export type ClipEndReason = 'finished' | 'stopped' | 'cancelled' | 'error';
-
-/**
- * 情绪 → AI 预制过渡片段映射（可选开关式；仅当 manifest 存在对应 clip 且满足防循环规则时触发）。
- * 兼容直接传表情名 'blush' 以及映射到 blush 表情的 embarrassed / loving。
- */
-export const EMOTION_TRANSITION_CLIPS: Readonly<Record<string, string>> = Object.freeze({
-  happy: 'happy_react',
-  laughing: 'happy_react',
-  funny: 'happy_react',
-  surprised: 'surprised_react',
-  blush: 'shy_react',
-  embarrassed: 'shy_react',
-  loving: 'shy_react',
-  sad: 'sad_react',
-  crying: 'sad_react',
-  angry: 'angry_react',
-  silly: 'angry_react',
-});
-
-/** 任意片段结束后允许自动触发情绪过渡片段的最小间隔（ms），避免片段背靠背连播 */
-export const EMOTION_CLIP_MIN_INTERVAL_MS = 3000;
-/** 刚播完某片段落定目标表情后，阻止同目标情绪重复触发过渡片段的保护窗（ms） */
-export const EMOTION_CLIP_SETTLE_GUARD_MS = 10_000;
-
-export interface PlayClipOptions {
-  /** 忽略 cooldownMs（调试或显式重放时使用） */
-  ignoreCooldown?: boolean;
-  /** 忽略系统 prefers-reduced-motion 跳过规则 */
-  ignoreReducedMotion?: boolean;
-  /** 覆盖 manifest 中 clip.loop */
-  loop?: boolean;
-  /** 覆盖 manifest 中 clip.pingpong */
-  pingpong?: boolean;
-  /** 覆盖 manifest 中 clip.interruptOnSpeech（开口说话时立即取消并让位给实时口型） */
-  interruptOnSpeech?: boolean;
-  /** manifest 未声明 enterFadeMs 时的默认淡入时长（ms） */
-  enterFadeMs?: number;
-  /** manifest 未声明 exitFadeMs 时的默认淡出时长（ms） */
-  exitFadeMs?: number;
-  /** 播放结束、手动停止或被打断时的回调 */
-  onComplete?: (reason: ClipEndReason) => void;
-}
-
-export interface TryEmotionClipOptions {
-  /** 覆盖最小间隔（ms），默认 EMOTION_CLIP_MIN_INTERVAL_MS */
-  minIntervalMs?: number;
-  /** 覆盖落定保护窗（ms），默认 EMOTION_CLIP_SETTLE_GUARD_MS */
-  settleGuardMs?: number;
-}
-
-interface ActiveClipState {
-  id: string;
-  entry: ClipEntry;
-  token: number;
-  seq: number;
-  phase: 'entering' | 'playing' | 'exiting';
-  sequence: number[];
-  currentSeqPos: number;
-  currentFrameIdx: number;
-  elapsedMs: number;
-  enterElapsedMs: number;
-  enterFadeMs: number;
-  exitElapsedMs: number;
-  exitFadeMs: number;
-  fps: number;
-  loop: boolean;
-  interruptOnSpeech: boolean;
-  suppress: Set<ClipSuppressLayer>;
-  hidesBaseLayers: boolean;
-  loadedFrames: Map<number, { url: string; texture: Texture }>;
-  inFlightFrames: Set<number>;
-  settled: boolean;
-  forEmotion: string | null;
-  onComplete?: (reason: ClipEndReason) => void;
-}
-
-const DEFAULT_CLIP_SUPPRESS: readonly ClipSuppressLayer[] = ['mouth', 'blink', 'breath'];
-const DEFAULT_CLIP_EXIT_FADE_MS = 160;
-const CLIP_PREFETCH_AHEAD = 2;
 
 export class StageEngine {
   private app: Application | null = null;
@@ -859,14 +664,8 @@ export class StageEngine {
 
   // ---------------------------------------------------------------- 资源
 
-  private async texture(path: string): Promise<Texture> {
-    // 计数必须在 await 之前加上：竞态窗口正是「新引擎发起加载、还没拿到」
-    // 的那一段，等加载完再计数就挡不住旧引擎的 unload
-    if (!this.loaded.has(path)) {
-      this.loaded.add(path);
-      textureRefs.set(path, (textureRefs.get(path) ?? 0) + 1);
-    }
-    return (await Assets.load(path)) as Texture;
+  private texture(path: string): Promise<Texture> {
+    return retainTextureForSet(this.loaded, path);
   }
 
   // ---------------------------------------------------------------- 表情与姿势
@@ -1592,12 +1391,12 @@ export class StageEngine {
       return { expression: resolveExpressionName(this.manifest.fallback.expression), pose: null };
     }
 
-    const fresh = combos.filter((c) => `${c.expression}#${c.index}` !== lastEntryLook);
+    const fresh = combos.filter((c) => `${c.expression}#${c.index}` !== getLastEntryLook());
     const from = fresh.length ? fresh : combos;
     // random() 理论上可以返回 1，夹一下别越界
     const pick = from[Math.min(from.length - 1, Math.floor(this.random() * from.length))];
 
-    lastEntryLook = `${pick.expression}#${pick.index}`;
+    setLastEntryLook(`${pick.expression}#${pick.index}`);
     this.poseCursor.set(pick.expression, pick.index);
     return { expression: pick.expression, pose: this.posePool(pick.expression)[pick.index] ?? null };
   }
@@ -1702,30 +1501,12 @@ export class StageEngine {
     }
   }
 
-  private async acquireClipTexture(url: string): Promise<Texture> {
-    textureRefs.set(url, (textureRefs.get(url) ?? 0) + 1);
-    try {
-      return (await Assets.load(url)) as Texture;
-    } catch (err) {
-      const left = (textureRefs.get(url) ?? 1) - 1;
-      if (left > 0) textureRefs.set(url, left);
-      else textureRefs.delete(url);
-      throw err;
-    }
+  private acquireClipTexture(url: string): Promise<Texture> {
+    return acquireTexture(url);
   }
 
-  private async releaseClipTexture(url: string): Promise<void> {
-    const left = (textureRefs.get(url) ?? 1) - 1;
-    if (left > 0) {
-      textureRefs.set(url, left);
-      return;
-    }
-    textureRefs.delete(url);
-    try {
-      await Assets.unload(url);
-    } catch {
-      // 忽略卸载异常
-    }
+  private releaseClipTexture(url: string): Promise<void> {
+    return releaseTexture(url);
   }
 
   private releaseAllClipFrames(c: ActiveClipState): void {
@@ -2325,34 +2106,10 @@ export class StageEngine {
     // 被摘掉后再 mount 就是在一块游离的 canvas 上渲染 —— 页面上一片空白（点换装立绘消失）。
     this.app?.destroy(false, { children: true });
     this.app = null;
-    // 显存不会自己回收，必须显式卸载 —— 但只卸载没人再用的，见 textureRefs
+    // 显存不会自己回收，必须显式卸载 —— 但只卸载没人再用的，见 textureCache
     for (const path of this.loaded) {
-      const left = (textureRefs.get(path) ?? 1) - 1;
-      if (left > 0) {
-        textureRefs.set(path, left);
-        continue;
-      }
-      textureRefs.delete(path);
-      try {
-        await Assets.unload(path);
-      } catch {
-        // 没加载成功的忽略
-      }
+      await releaseTexture(path);
     }
     this.loaded.clear();
   }
-}
-
-function mouthKey(s: MouthState): 'mouthClosed' | 'mouthSmall' | 'mouthOpen' {
-  return s === 'open' ? 'mouthOpen' : s === 'small' ? 'mouthSmall' : 'mouthClosed';
-}
-
-function mulberry32(seed: number): () => number {
-  let t = seed >>> 0;
-  return () => {
-    t = (t + 0x6D2B79F5) >>> 0;
-    let x = Math.imul(t ^ (t >>> 15), 1 | t);
-    x ^= x + Math.imul(x ^ (x >>> 7), 61 | x);
-    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
-  };
 }

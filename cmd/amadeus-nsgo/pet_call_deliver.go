@@ -12,9 +12,6 @@ import (
 )
 
 const (
-	// petCallNoticeShowDuration is how long the stage call card stays up before
-	// it fades on its own (the frontend also allows closing it).
-	petCallNoticeShowDuration = 45 * time.Second
 	// petCallDedupeWindow suppresses a second delivery (notification press
 	// right after the in-app stage-only delivery) for the same call.
 	petCallDedupeWindow = 8 * time.Second

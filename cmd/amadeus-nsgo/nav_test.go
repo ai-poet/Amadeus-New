@@ -4,8 +4,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-
-	"github.com/nsgo-dev/nsgo/core"
 )
 
 func mustReadFile(t *testing.T, name string) string {
@@ -105,5 +103,3 @@ func TestNavSendUsesInjectJavaScript(t *testing.T) {
 		t.Fatal("nav.go must inject the navigation script via Ref.InjectJavaScript")
 	}
 }
-
-var _ = core.Ref{}

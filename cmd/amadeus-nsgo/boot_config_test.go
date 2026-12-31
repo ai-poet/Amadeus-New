@@ -24,7 +24,7 @@ func TestResolveCloudOverrides(t *testing.T) {
 		wantErr bool
 	}{
 		{
-			name: "defaults stay prod",
+			name:    "defaults stay prod",
 			wantURL: "", wantWS: "",
 		},
 		{

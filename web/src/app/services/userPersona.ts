@@ -1,4 +1,5 @@
 import { AppFilesystem as Filesystem, Directory, Encoding } from '@/app/platform/fs';
+import { createTextFileQueue, isFileMissingError } from './memory/textFileStore';
 
 /**
  * 用户覆盖设定（本机私有）。
@@ -33,15 +34,6 @@ export function onUserPersonaChange(fn: () => void): () => void {
 
 function emit(): void {
   for (const fn of listeners) fn();
-}
-
-/**
- * 区分「文件不存在」与其它读失败。前者是首次启动的正常状态，按空设定处理；
- * 后者（IO 抖动、权限异常）绝不能当空设定 —— 否则下一次 persist 会覆盖磁盘上已有设定。
- */
-function isFileMissingError(e: unknown): boolean {
-  const msg = e instanceof Error ? e.message : String(e);
-  return /does not exist|not exist|not found|ENOENT/i.test(msg);
 }
 
 /**
@@ -87,25 +79,10 @@ function assertReady(): void {
   throw new Error('设定还没从磁盘恢复（上次读取失败），为避免覆盖已有设定，本次修改已拒绝，请稍后再试');
 }
 
-// 落盘串行化：排队执行，避免连续两次修改时旧写盘后完成覆盖新内容
-let persistChain: Promise<void> = Promise.resolve();
+const enqueuePersist = createTextFileQueue('userPersona');
 
 function persist(): void {
-  // 立刻快照。排队等待期间 cache 可能又变，那属于后续 persist 的责任
-  const data = cache;
-  persistChain = persistChain.then(async () => {
-    try {
-      await Filesystem.writeFile({
-        path: FILE,
-        directory: Directory.Data,
-        encoding: Encoding.UTF8,
-        data,
-        recursive: true,
-      });
-    } catch (e) {
-      console.warn('[userPersona] 写盘失败，仅影响持久化', e);
-    }
-  });
+  enqueuePersist(FILE, cache);
 }
 
 /** 同步读取本机覆盖设定 */

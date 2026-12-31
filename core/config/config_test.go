@@ -515,9 +515,9 @@ func TestFunCapabilitiesDefaultsNormalizationAndUnknownFields(t *testing.T) {
 
 	// Unknown fields inside fun (including disallowed user-editable "bubbles") are rejected.
 	for name, raw := range map[string]string{
-		"unknown fun key": `{"apiKey":"fake-key","role":{"systemPrompt":"你好"},"systemCapabilities":{"fun":{"bogus":true}}}`,
-		"petBubbles typo": `{"apiKey":"fake-key","role":{"systemPrompt":"你好"},"systemCapabilities":{"fun":{"petBubbles":{"enabld":false}}}}`,
-		"custom bubbles":  `{"apiKey":"fake-key","role":{"systemPrompt":"你好"},"systemCapabilities":{"fun":{"petBubbles":{"bubbles":{"day":["x"]}}}}}`,
+		"unknown fun key":  `{"apiKey":"fake-key","role":{"systemPrompt":"你好"},"systemCapabilities":{"fun":{"bogus":true}}}`,
+		"petBubbles typo":  `{"apiKey":"fake-key","role":{"systemPrompt":"你好"},"systemCapabilities":{"fun":{"petBubbles":{"enabld":false}}}}`,
+		"custom bubbles":   `{"apiKey":"fake-key","role":{"systemPrompt":"你好"},"systemCapabilities":{"fun":{"petBubbles":{"bubbles":{"day":["x"]}}}}}`,
 		"notifyVoice typo": `{"apiKey":"fake-key","role":{"systemPrompt":"你好"},"systemCapabilities":{"fun":{"notifyVoice":{"enabld":false}}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {

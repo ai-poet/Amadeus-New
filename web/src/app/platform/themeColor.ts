@@ -1,4 +1,5 @@
-import { isNsgoHost, isNsgoMobile, nsgoCall } from './nsgo';
+import { nsgoCall } from './nsgo';
+import { getPlatformCapabilities } from './platformCapabilities';
 
 /**
  * 状态栏与系统栏配色。
@@ -8,27 +9,15 @@ import { isNsgoHost, isNsgoMobile, nsgoCall } from './nsgo';
 
 export type BarMode = 'dark-surface' | 'light-surface';
 
-let current: BarMode = 'dark-surface';
-
 export async function setBarMode(mode: BarMode): Promise<void> {
-  current = mode;
   if (typeof document !== 'undefined') {
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', mode === 'dark-surface' ? '#000000' : '#FFFFFF');
   }
 
-  if (isNsgoHost() && isNsgoMobile()) {
+  const caps = getPlatformCapabilities();
+  if (caps.nativeStatusBar && caps.isMobile) {
     await nsgoCall('statusBar.set', { mode }).catch(() => {});
-  }
-}
-
-export function currentBarMode(): BarMode {
-  return current;
-}
-
-export async function setImmersive(on: boolean): Promise<void> {
-  if (isNsgoHost() && isNsgoMobile()) {
-    await nsgoCall('statusBar.set', { immersive: on }).catch(() => {});
   }
 }
 

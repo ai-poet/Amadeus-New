@@ -57,11 +57,11 @@ func platformPetSupported(cx *core.Scope) bool {
 	return runtime.GOOS == "android"
 }
 
-// attachDesktopServices wires mobile companion services on iOS/Android:
+// attachPlatformServices wires mobile companion services on iOS/Android:
 //   - Home Screen App Widget timeline synchronization (Android + iOS)
 //   - Android floating companion overlay (NSGo mobile.OpenOverlay + petBubbleScheduler)
 //   - Cross-platform proactive incoming calls are wired separately in app.go.
-func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub, showWindow func(), navigateTo func(string), emitEvent func(string, any)) {
+func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub, showWindow func(), navigateTo func(string), emitEvent func(string, any)) {
 	if cx == nil || rt == nil {
 		return
 	}

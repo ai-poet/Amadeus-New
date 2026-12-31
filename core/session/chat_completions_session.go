@@ -17,7 +17,6 @@ import (
 
 	log "github.com/ai-poet/amadeus-system-new/core/internal/diag"
 	util "github.com/ai-poet/amadeus-system-new/core/internal/sentence"
-	"github.com/ai-poet/amadeus-system-new/core/omni"
 	"github.com/ai-poet/amadeus-system-new/core/providers/openaichat"
 	"github.com/ai-poet/amadeus-system-new/core/providers/qwenmt"
 	"github.com/ai-poet/amadeus-system-new/core/providers/tts/openaitts"
@@ -721,6 +720,3 @@ func encodePCM16WAV(pcm []byte, sampleRate, channels int) []byte {
 	copy(buf[44:], pcm)
 	return buf
 }
-
-// Ensure unused omni import does not break compilation if needed.
-var _ = omni.DialectOpenAI

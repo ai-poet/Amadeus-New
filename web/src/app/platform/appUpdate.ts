@@ -1,6 +1,8 @@
 import { isNsgoHost, nsgoCall, onNsgoEvent } from './nsgo';
 import { getPlatformCapabilities } from './platformCapabilities';
-import type { NativeVersion } from './ota';
+import type { NativeUpdateManaged, NativeVersion } from './updateTypes';
+
+export type { NativeUpdateManaged };
 
 /**
  * 客户端自动更新的 JS 桥。
@@ -10,14 +12,6 @@ import type { NativeVersion } from './ota';
  *   与安装包 SHA-256，流式下载并调用系统安装/重启；iOS 走 App Store 链接。
  * - 旧版宿主或非 NSGo 兼容场景仍保留旧版 APK/下载页回退路径。
  */
-
-export type NativeUpdateManaged =
-  | 'unavailable'
-  | 'self'
-  | 'page'
-  | 'development'
-  | 'channel'
-  | 'store';
 
 export type NativeUpdatePhase = 'idle' | 'downloading' | 'installing' | 'ready';
 

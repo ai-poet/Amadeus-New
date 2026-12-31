@@ -48,16 +48,6 @@ export function isNativePlatform(): boolean {
   return false;
 }
 
-export function platformName(): 'android' | 'ios' | 'web' {
-  const np = nsgoPlatform();
-  if (np === 'android' || np === 'ios') return np;
-  return 'web';
-}
-
-export function hostName(): 'nsgo' | 'web' {
-  return isNsgoHost() ? 'nsgo' : 'web';
-}
-
 /** 是否运行在手机端 NSGo 壳内（iOS / Android） */
 export function isMobileHost(): boolean {
   return isNsgoMobile();
@@ -111,41 +101,6 @@ export async function appProfile(): Promise<AppProfile> {
   }
   cachedApp = { version: import.meta.env.VITE_APP_VERSION ?? 'dev', build: '0' };
   return cachedApp;
-}
-
-// ---------------------------------------------------------------- 网络
-
-export type NetworkStatus = { connected: boolean; type: string };
-
-export async function networkStatus(): Promise<NetworkStatus> {
-  if (isNsgoHost()) {
-    try {
-      const s = await nsgoCall<NsgoDeviceStatus>('device.status');
-      return { connected: s.connected !== false, type: s.network || 'unknown' };
-    } catch {
-      return { connected: true, type: 'unknown' };
-    }
-  }
-  const connected = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
-  return { connected, type: connected ? 'unknown' : 'none' };
-}
-
-/** 监听网络变化。返回取消函数 */
-export function onNetworkChange(handler: (s: NetworkStatus) => void): () => void {
-  if (isNsgoHost()) {
-    return onNsgoEvent<{ connected?: boolean; type?: string }>('network.change', (s) => {
-      handler({ connected: s?.connected !== false, type: s?.type ?? 'unknown' });
-    });
-  }
-  if (typeof window === 'undefined') return () => {};
-  const onOnline = () => handler({ connected: true, type: 'unknown' });
-  const onOffline = () => handler({ connected: false, type: 'none' });
-  window.addEventListener('online', onOnline);
-  window.addEventListener('offline', onOffline);
-  return () => {
-    window.removeEventListener('online', onOnline);
-    window.removeEventListener('offline', onOffline);
-  };
 }
 
 // ---------------------------------------------------------------- 前后台

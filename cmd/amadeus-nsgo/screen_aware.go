@@ -31,10 +31,9 @@ import (
 // by default without Scope.ProvideAccess (core/access.go: restrictions are
 // for code the host did not write), so no access declaration is provided.
 const (
-	// screenAwareLaunchFlag / screenAwareLaunchEnv name the two launch
-	// switches (the flag is declared in main.go).
-	screenAwareLaunchFlag = "screen-aware"
-	screenAwareLaunchEnv  = "AMADEUS_SCREEN_AWARE"
+	// screenAwareLaunchEnv names the env launch switch (the -screen-aware flag
+	// is declared in main.go).
+	screenAwareLaunchEnv = "AMADEUS_SCREEN_AWARE"
 )
 
 // screenAwareLaunchEnabled reports whether the launch switch is on:

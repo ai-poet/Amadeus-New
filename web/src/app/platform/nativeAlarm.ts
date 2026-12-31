@@ -1,5 +1,10 @@
 import type { Alarm } from '@/app/types/domain';
-import { hasNsgoAndroidHost, nsgoCall } from './nsgo';
+import { nsgoCall } from './nsgo';
+import { getPlatformCapabilities } from './platformCapabilities';
+
+function hasAndroidHost(): boolean {
+  return getPlatformCapabilities().hasAndroidHost;
+}
 
 /**
  * 闹钟与全屏来电的 JS 桥（仅在 android-host 嵌入壳下激活）。
@@ -29,20 +34,20 @@ export interface NativeAlarm {
 
 export const NativeAlarm: NativeAlarmPlugin = {
   sync: (opts) =>
-    hasNsgoAndroidHost()
+    hasAndroidHost()
       ? nsgoCall<AlarmCapabilities>('alarm.sync', { alarms: opts.alarms })
       : Promise.resolve({ exactAlarm: false, fullScreenIntent: false }),
   getCapabilities: () =>
-    hasNsgoAndroidHost()
+    hasAndroidHost()
       ? nsgoCall<AlarmCapabilities>('alarm.capabilities')
       : Promise.resolve({ exactAlarm: false, fullScreenIntent: false }),
   openExactAlarmSettings: async () => {
-    if (hasNsgoAndroidHost()) {
+    if (hasAndroidHost()) {
       await nsgoCall('alarm.openExactSettings');
     }
   },
   openFullScreenIntentSettings: async () => {
-    if (hasNsgoAndroidHost()) {
+    if (hasAndroidHost()) {
       await nsgoCall('alarm.openFullScreenSettings');
     }
   },

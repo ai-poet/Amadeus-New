@@ -2054,6 +2054,7 @@ it('StageView / TogetherView / HistoryView 接入缓存水合、已完成回复 
   const stage = readFileSync(new URL('../views/chat/StageView.vue', import.meta.url), 'utf8');
   const together = readFileSync(new URL('../views/chat/TogetherView.vue', import.meta.url), 'utf8');
   const history = readFileSync(new URL('../views/chat/HistoryView.vue', import.meta.url), 'utf8');
+  const rineChat = readFileSync(new URL('../composables/useRineChat.ts', import.meta.url), 'utf8');
 
   expect(stage).toContain('chat.hydrate(id)');
   expect(stage).toContain('chat.syncCloudHistory(id)');
@@ -2065,11 +2066,12 @@ it('StageView / TogetherView / HistoryView 接入缓存水合、已完成回复 
   expect(together).toContain('chat.syncCloudHistory(id)');
   expect(together).toContain('instant: () => Boolean(chat.lastAssistant && !chat.lastAssistant.pending)');
 
-  expect(history).toContain('chat.hydrate(id)');
-  expect(history).toContain('mergeTimelineEntries(');
+  expect(history).toContain('useRineChat(');
   expect(history).toContain('@scroll.passive="onScroll"');
-  expect(history).toContain('requestAnimationFrame');
-  expect(history).toContain('cancelScheduledScroll');
+  expect(rineChat).toContain('chat.hydrate(id)');
+  expect(rineChat).toContain('mergeTimelineEntries(');
+  expect(rineChat).toContain('requestAnimationFrame');
+  expect(rineChat).toContain('cancelScheduledScroll');
 });
 
 it('syncCloudHistory：换设备冷启动无本地缓存时回落拉取近期非空会话；显式 newSession 与访客态不反灌旧会话', async () => {

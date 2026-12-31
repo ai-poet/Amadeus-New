@@ -10,6 +10,9 @@ import { http } from './http';
 import { appProfile } from './native';
 import { getPlatformCapabilities } from './platformCapabilities';
 import { getStorage, setStorage } from './storage';
+import type { ApplyResult, NativeVersion, WebBundleUpdate } from './updateTypes';
+
+export type { ApplyResult, NativeVersion, WebBundleUpdate };
 
 /**
  * 版本检查与更新编排。
@@ -25,39 +28,6 @@ const NOTIFIED_NATIVE_KEY = 'ota.notifiedVersionCode';
 
 export function storedBundleVersion(): string {
   return getStorage(BUNDLE_VERSION_KEY) ?? '';
-}
-
-export interface WebBundleUpdate {
-  updateAvailable: boolean;
-  bundleVersion?: string;
-  minNativeVersion?: string | null;
-  url?: string;
-  sha256?: string;
-  signature?: string;
-  size?: number;
-  mandatory?: boolean;
-  releaseNotes?: string | null;
-  publishedAt?: string | null;
-}
-
-export interface NativeVersion {
-  id: string;
-  versionCode: number;
-  versionName: string;
-  downloadUrl: string;
-  fileSize: string;
-  description: string;
-  changelog: string;
-  // NSGo 原生 updater 扩展字段（旧云端版本省略）
-  source?: 'nsgo' | 'cloud';
-  canInstall?: boolean;
-  restart?: boolean;
-  ready?: boolean;
-  managed?: NativeUpdateManaged;
-  store?: string;
-  pageUrl?: string;
-  sizeBytes?: number;
-  installOnQuit?: boolean;
 }
 
 export type AppUpdateCheckKind =
@@ -78,17 +48,6 @@ export interface AppUpdateCheckOutcome {
   pageUrl?: string;
   message: string;
   status?: NativeUpdateStatus;
-}
-
-export interface ApplyResult {
-  applied: boolean;
-  immediate: boolean;
-  version?: string;
-  error?: string;
-}
-
-export async function currentBundleVersion(): Promise<string> {
-  return getStorage(BUNDLE_VERSION_KEY) ?? '';
 }
 
 export async function notifyAppReady(): Promise<void> {}
@@ -319,19 +278,6 @@ export async function checkForAppUpdate(opts?: {
       message: `检查更新失败：${detail}`,
     };
   }
-}
-
-/** 查原生版本。返回 null 表示已是最新、不可更新或查询失败。 */
-export async function checkNativeVersion(): Promise<NativeVersion | null> {
-  const caps = getPlatformCapabilities();
-  if (caps.inNsgo) {
-    const outcome = await checkForAppUpdate({ background: false });
-    if (outcome.kind === 'available' || outcome.kind === 'ready') {
-      return outcome.update ?? null;
-    }
-    return null;
-  }
-  return checkLegacyCloudVersion();
 }
 
 export async function isNewerThanInstalled(latest: NativeVersion): Promise<boolean> {

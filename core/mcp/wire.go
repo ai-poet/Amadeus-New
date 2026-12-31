@@ -10,11 +10,11 @@ import (
 )
 
 const (
-	JSONRPCVersion                 = "2.0"
-	DefaultProtocolVersion         = "2025-06-18"
-	MethodInitialize               = "initialize"
-	MethodToolsList                = "tools/list"
-	MethodToolsCall                = "tools/call"
+	JSONRPCVersion                     = "2.0"
+	DefaultProtocolVersion             = "2025-06-18"
+	MethodInitialize                   = "initialize"
+	MethodToolsList                    = "tools/list"
+	MethodToolsCall                    = "tools/call"
 	MethodNotificationInitialized      = "notifications/initialized"
 	MethodNotificationToolsUpdated     = "notifications/tools/updated"
 	MethodNotificationToolsListChanged = "notifications/tools/list_changed"

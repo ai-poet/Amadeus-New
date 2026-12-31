@@ -13,10 +13,10 @@ import (
 // StageSnapshot is the shared real-time state synchronized between the main
 // WebView window and the native desktop pet window via NSGo Signals.
 type StageSnapshot struct {
-	Skin          string    `json:"skin"`        // "default" | "christmas"
-	Expression    string    `json:"expression"`  // "normal" | "happy" | "blush" | ...
-	Pose          string    `json:"pose"`        // optional pose key
-	Clip          string    `json:"clip"`        // active pre-rendered clip id ("" when idle)
+	Skin          string    `json:"skin"`       // "default" | "christmas"
+	Expression    string    `json:"expression"` // "normal" | "happy" | "blush" | ...
+	Pose          string    `json:"pose"`       // optional pose key
+	Clip          string    `json:"clip"`       // active pre-rendered clip id ("" when idle)
 	ClipSeq       uint64    `json:"clipSeq,omitempty"`
 	Speaking      bool      `json:"speaking"`
 	Recording     bool      `json:"recording"`
@@ -26,7 +26,7 @@ type StageSnapshot struct {
 	FocusSessions int       `json:"focusSessions,omitempty"`
 	FocusPhase    string    `json:"focusPhase,omitempty"` // "idle" | "focus" | "break" | "paused"
 	MouthLevel    float32   `json:"mouthLevel"`           // 0.0 ~ 1.0
-	Subtitle      string    `json:"subtitle"`    // current spoken line for pet bubble
+	Subtitle      string    `json:"subtitle"`             // current spoken line for pet bubble
 	SubtitleAt    time.Time `json:"subtitleAt"`
 	ReminderText  string    `json:"reminderText"`
 	ReminderAt    time.Time `json:"reminderAt"`

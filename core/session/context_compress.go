@@ -129,10 +129,6 @@ func estimateContextTokens(systemPrompt string, history, current []*chatMessage)
 	return countContextTokens(systemPrompt, history, current, "")
 }
 
-func estimateMessageTokens(msg *chatMessage) int {
-	return countMessageTokens(msg, "")
-}
-
 // splitSystemMessages 把历史里的 system 消息与其余消息分开。
 func splitSystemMessages(messages []*chatMessage) (system, rest []*chatMessage) {
 	for _, msg := range messages {

@@ -1,8 +1,8 @@
-import { isAndroid } from './native';
-import { isNsgoHost, nsgoCall, onNsgoEvent } from './nsgo';
+import { nsgoCall, onNsgoEvent } from './nsgo';
+import { getPlatformCapabilities } from './platformCapabilities';
 
 /**
- * 系统导航：Android 物理返回键、软键盘、启动图占位。
+ * 系统导航：Android 物理返回键、启动图占位。
  */
 
 type BackHandler = () => boolean | Promise<boolean>;
@@ -23,7 +23,8 @@ async function runBackHandlers(): Promise<boolean> {
 }
 
 function bindBackButton(): void {
-  if (backBound || !isAndroid() || !isNsgoHost()) return;
+  const caps = getPlatformCapabilities();
+  if (backBound || !caps.inNsgo || !caps.isAndroid) return;
   backBound = true;
   onNsgoEvent('app.backButton', () => {
     void (async () => {
@@ -47,24 +48,6 @@ export function onBackButton(handler: BackHandler): () => void {
     const i = backHandlers.indexOf(handler);
     if (i >= 0) backHandlers.splice(i, 1);
   };
-}
-
-// ---------------------------------------------------------------- 键盘
-
-/** 键盘高度变化（弹出为正、收起为 0）。返回取消监听函数。 */
-export function onKeyboardChange(handler: (height: number) => void): () => void {
-  if (isNsgoHost()) {
-    return onNsgoEvent<{ height?: number }>('keyboard.change', (ev) => {
-      handler(typeof ev?.height === 'number' ? ev.height : 0);
-    });
-  }
-  return () => {};
-}
-
-export async function hideKeyboard(): Promise<void> {
-  if (isNsgoHost()) {
-    await nsgoCall('keyboard.hide').catch(() => {});
-  }
 }
 
 // ---------------------------------------------------------------- 启动图

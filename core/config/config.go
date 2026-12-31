@@ -319,36 +319,7 @@ func (p LocalConfigProvider) SaveSystemCapabilitiesSidecar(sc SystemCapabilities
 
 	configWriteMu.Lock()
 	defer configWriteMu.Unlock()
-	if err := os.MkdirAll(filepath.Dir(sidecarPath), 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(sidecarPath), ".amadeus-caps-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(encoded); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, sidecarPath); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return atomicWriteFile(sidecarPath, encoded, 0o600)
 }
 
 // configWriteMu serialises read-modify-write cycles on config.json across all
@@ -387,33 +358,7 @@ func (p LocalConfigProvider) writeConfigDoc(mutate func(doc map[string]any)) err
 	if info, statErr := os.Stat(path); statErr == nil {
 		mode = info.Mode().Perm()
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".amadeus-config-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(encoded); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return atomicWriteFile(path, encoded, mode)
 }
 
 // DefaultRole returns the fallback Kurisu persona when a custom provider

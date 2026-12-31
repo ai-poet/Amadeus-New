@@ -1,3 +1,4 @@
+import { defaultIsVisible } from '@/app/platform/visibility';
 import type { Emotion } from '@/app/services/websocket/types';
 import {
   isSingingEmotion,
@@ -339,11 +340,6 @@ export function computeIdleClipWeights(
   }
 
   return weights;
-}
-
-function defaultIsVisible(): boolean {
-  if (typeof document === 'undefined') return true;
-  return document.visibilityState !== 'hidden';
 }
 
 function engineHasClip(engine: StageIdleAmbientEngine, id: string): boolean {

@@ -1,6 +1,7 @@
 import { AudioBackground, decodePcmFrame } from '@/app/platform/audioBackground';
 import { getPrefs } from '@/app/platform/prefs';
 import { OpusEncoder } from './OpusEncoder';
+import { concatFloat32 } from './pcm';
 
 /**
  * 原生前台服务采集 → Opus 帧。
@@ -99,7 +100,7 @@ export class NativeAudioRecorder {
     }
 
     // 原生 60ms 帧、目标可能是 20ms：攒进 residual 按编码器帧长重切
-    const merged = this.residual.length ? concat(this.residual, pcm) : pcm;
+    const merged = this.residual.length ? concatFloat32(this.residual, pcm) : pcm;
     const size = encoder.frameSize;
     let offset = 0;
     while (merged.length - offset >= size) {
@@ -162,11 +163,4 @@ export class NativeAudioRecorder {
       // 服务已不在就无所谓
     }
   }
-}
-
-function concat(a: Float32Array, b: Float32Array): Float32Array {
-  const out = new Float32Array(a.length + b.length);
-  out.set(a, 0);
-  out.set(b, a.length);
-  return out;
 }

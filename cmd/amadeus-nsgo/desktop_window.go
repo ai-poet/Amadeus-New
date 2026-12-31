@@ -117,7 +117,7 @@ func platformPetSupported(cx *core.Scope) bool {
 	return desktop.Capabilities(cx).Transparent
 }
 
-func attachDesktopServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub, showWindow func(), navigateTo func(string), emitEvent func(string, any)) {
+func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHub, showWindow func(), navigateTo func(string), emitEvent func(string, any)) {
 	if cx == nil || rt == nil {
 		return
 	}

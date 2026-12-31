@@ -1,3 +1,4 @@
+import { defaultIsVisible } from '@/app/platform/visibility';
 import type { Emotion } from '@/app/services/websocket/types';
 import {
   isSingingEmotion,
@@ -47,11 +48,6 @@ export interface StageVoicePresenceController {
   onEngineReady(): void;
   /** 清理防抖定时器并停止本控制器正在播放的循环片段 */
   dispose(): void;
-}
-
-function defaultIsVisible(): boolean {
-  if (typeof document === 'undefined') return true;
-  return document.visibilityState !== 'hidden';
 }
 
 function engineSupportsClip(engine: StageVoicePresenceEngine, id: string): boolean {

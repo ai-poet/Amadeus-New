@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"math/rand/v2"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -330,10 +329,10 @@ func newPetBubbleScheduler(opts petBubbleOptions) *petBubbleScheduler {
 		showFn:         opts.Show,
 		showWithSlotFn: opts.ShowWithSlot,
 		nowFn:          nowFn,
-		afterFn:      afterFn,
-		intN:         intN,
-		initialDelay: opts.InitialDelay,
-		onLog:        opts.OnLog,
+		afterFn:        afterFn,
+		intN:           intN,
+		initialDelay:   opts.InitialDelay,
+		onLog:          opts.OnLog,
 		state: petBubbleState{
 			LastFired: make(map[string]string),
 			LastText:  make(map[string]string),
@@ -352,21 +351,7 @@ func (s *petBubbleScheduler) currentConfig() config.PetBubblesConfig {
 }
 
 func (s *petBubbleScheduler) resolvedPath() (string, error) {
-	p := strings.TrimSpace(s.statePath)
-	if p == "" {
-		return "", nil
-	}
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		if p == "~" {
-			return home, nil
-		}
-		return filepath.Join(home, p[2:]), nil
-	}
-	return p, nil
+	return expandUserHomePath(s.statePath)
 }
 
 func (s *petBubbleScheduler) Load() error {
@@ -415,41 +400,7 @@ func (s *petBubbleScheduler) persistLocked() {
 	if err != nil || path == "" {
 		return
 	}
-	encoded, err := json.MarshalIndent(s.state, "", "  ")
-	if err != nil {
-		return
-	}
-	encoded = append(encoded, '\n')
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return
-	}
-	tmp, err := os.CreateTemp(dir, ".pet-bubbles-*")
-	if err != nil {
-		return
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return
-	}
-	if _, err := tmp.Write(encoded); err != nil {
-		_ = tmp.Close()
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		return
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return
-	}
-	cleanup = false
+	_ = atomicWriteJSONFile(path, ".pet-bubbles-*", s.state)
 }
 
 func (s *petBubbleScheduler) Start() {

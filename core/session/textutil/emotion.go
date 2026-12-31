@@ -1,3 +1,5 @@
+// Package textutil provides emotion/emoji classification and TTS text
+// sanitization helpers shared across session engines.
 package textutil
 
 import "strings"

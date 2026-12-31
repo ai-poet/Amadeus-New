@@ -3,7 +3,6 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 )
 
@@ -31,22 +30,10 @@ type ScreenCaptureBackend interface {
 	CaptureScreen(ctx context.Context, in ScreenCaptureParams) (ScreenCaptureResult, error)
 }
 
-func screenGateOf(src any) Gater {
-	switch g := src.(type) {
-	case nil:
-		return nil
-	case Gater:
-		return g
-	case func() bool:
-		return GateFunc(g)
-	}
-	panic(fmt.Sprintf("mcp: RegisterScreenTools: unsupported enabled type %T (want func() bool, GateFunc, PinningGate or nil)", src))
-}
-
 // RegisterScreenTools registers self.screen.capture on reg, gated by enabled:
 // a plain func() bool, a Gater, or a PinningGate. nil registers it ungated.
 func RegisterScreenTools(reg *Registry, svc ScreenCaptureBackend, enabled any) {
-	gate := screenGateOf(enabled)
+	gate := gateOf("RegisterScreenTools", enabled)
 
 	reg.Register(Tool{
 		Name: "self.screen.capture",

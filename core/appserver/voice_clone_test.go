@@ -1430,4 +1430,3 @@ func TestVoiceCloneStartWithBuiltinAmadeusKurisuPreset(t *testing.T) {
 		t.Fatalf("unknown builtinPreset = %d %s", rec.Code, rec.Body.String())
 	}
 }
-
