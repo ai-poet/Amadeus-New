@@ -1,0 +1,279 @@
+"""Small, offline release fixtures. Only the Android signer programs are stubbed."""
+import hashlib
+import io
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from zipfile import ZipFile
+
+from build_inputs import verify_aar, verify_fork
+
+GATE = Path(__file__).resolve().with_name("verify-release-artifacts.py")
+VERSION = "2.0.0-alpha-6"
+PREFIX = "amadeus-" + VERSION + "-"
+DMG, EXE, IMAGE, DEB, PKG, APK, AAB = [
+    PREFIX + suffix for suffix in (
+        "macos-arm64.dmg", "windows-x64-setup.exe", "linux-x64.AppImage",
+        "linux-x64.deb", "linux-x64.pkg.tar.gz", "android-arm64.apk", "android-arm64.aab",
+    )
+]
+SMOKE = "63276b97b883383d788fa22e64099e00b459a4d65f621ff50beb4bcdcef1a7cb"
+
+
+def elf(cpu):
+    return b"\x7fELF\x02\x01\x01\0AI\x02" + bytes(7) + cpu.to_bytes(2, "little") + bytes(44)
+
+
+def sidecar(path):
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    path.with_name(path.name + ".sha256").write_text(f"{sha}  {path.name}\n")
+
+
+def android(path, abi="arm64-v8a", cpu=183):
+    bundle = path.suffix == ".aab"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("base/manifest/AndroidManifest.xml" if bundle else "AndroidManifest.xml", b"xml")
+        archive.writestr("base/dex/classes.dex" if bundle else "classes.dex", b"dex")
+        archive.writestr(("base/" if bundle else "") + f"lib/{abi}/libnsgo.so", elf(cpu))
+    sidecar(path)
+
+
+def fixtures(root):
+    root.mkdir()
+    (root / DMG).write_bytes(b"koly" + bytes(508))
+    (root / EXE).write_bytes(b"MZ" + bytes(58) + b"@\0\0\0PE\0\0\x64\x86")
+    (root / IMAGE).write_bytes(elf(62))
+    with tarfile.open(root / PKG, "w:gz") as tar:
+        for name, data in ((".PKGINFO", b"arch = x86_64\n"), ("opt/amadeus/Amadeus", elf(62))):
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            tar.addfile(member, io.BytesIO(data))
+    deb = root.parent / "debian"
+    (deb / "DEBIAN").mkdir(parents=True)
+    (deb / "DEBIAN/control").write_text(
+        "Package: amadeus\nVersion: 1\nArchitecture: amd64\nMaintainer: CI <ci@example.org>\nDescription: fixture\n")
+    (deb / "opt/amadeus").mkdir(parents=True)
+    (deb / "opt/amadeus/Amadeus").write_bytes(elf(62))
+    subprocess.run(["dpkg-deb", "--build", deb, root / DEB], check=True, stdout=subprocess.DEVNULL)
+    for name in (DMG, EXE, IMAGE, PKG, DEB):
+        sidecar(root / name)
+    android(root / APK)
+    android(root / AAB)
+
+
+class ReleaseGate(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.work = Path(temp.name)
+        self.root = self.work / "releases"
+        fixtures(self.root)
+        self.env = dict(os.environ, PATH=f"{self.work}:{os.environ['PATH']}",
+                        AMADEUS_REQUIRE_RELEASE_SIGNING="1", MACOS_SIGNED="true", WINDOWS_SIGNED="true",
+                        ANDROID_SIGNED="true", LINUX_SIGNED="true", ANDROID_CERT_SHA256="a" * 64)
+        self.signers()
+
+    def signers(self, sha="a" * 64, cn="Official", bundle_sha=None, jar="jar verified."):
+        for tool, text in {
+            "apksigner": f"Signer #1 certificate DN: CN={cn}\nSigner #1 certificate SHA-256 digest: {sha}",
+            "jarsigner": jar,
+            "keytool": f"Signer #1:\nOwner: CN={cn}\n SHA256: {bundle_sha or sha}",
+        }.items():
+            path = self.work / tool
+            path.write_text("#!/bin/sh\necho '" + text + "'\n")
+            path.chmod(0o755)
+
+    def gate(self, *args, mode="official", error=None):
+        result = subprocess.run([sys.executable, "-B", GATE, "--dir", self.root,
+                                 "--version", VERSION, "--mode", mode, *args],
+                                cwd=self.work, env=self.env, text=True, capture_output=True)
+        if error is None:
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        else:
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn(error, result.stderr)
+
+    def test_complete_and_tampered_manifest(self):
+        self.gate("--finalize")
+        manifest = self.root / "SHA256SUMS.txt"
+        lines = manifest.read_text().splitlines()
+        self.assertEqual({line[66:] for line in lines}, {p.name for p in self.root.iterdir()} - {manifest.name})
+        self.gate(mode="smoke")
+        self.gate(error="Missing signed release checksums")
+        original = manifest.read_bytes()
+        manifest.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+        self.gate("--finalize", error="Invalid or incomplete")
+        manifest.write_text("\n".join(lines[:-1]))
+        self.gate(error="Invalid or incomplete")
+        manifest.write_text("\n".join(lines + lines[:1]))
+        self.gate(error="Invalid or incomplete")
+
+    def test_tamper_payload(self):
+        self.gate("--finalize")
+        path = self.root / DMG
+        path.write_bytes(path.read_bytes()[:-1] + b"x")
+        self.gate(error="Bad checksum")
+        sidecar(path)
+        self.gate(error="Invalid or incomplete")
+
+    def test_wrong_architecture(self):
+        android(self.root / APK, abi="x86_64")
+        self.gate(error="Expected only lib/arm64-v8a")
+        android(self.root / APK)
+        android(self.root / AAB, cpu=62)
+        self.gate(error="wrong architecture")
+
+    def test_wrong_desktop_format(self):
+        for name, message in [(DMG, "UDIF"), (EXE, "DOS header"), (IMAGE, "invalid ELF"),
+                              (DEB, "dpkg-deb"), (PKG, "gzip")]:
+            with self.subTest(name=name):
+                path = self.root / name
+                data = path.read_bytes()
+                path.write_bytes(bytes(512))
+                self.gate(error=message)
+                path.write_bytes(data)
+
+    def test_unsigned_builds(self):
+        for key in ["AMADEUS_REQUIRE_RELEASE_SIGNING", "MACOS_SIGNED", "WINDOWS_SIGNED", "ANDROID_SIGNED"]:
+            with self.subTest(key=key):
+                value = self.env.pop(key)
+                self.gate(mode="draft", error="signing" if key.startswith("AMADEUS") else "Unsigned")
+                self.env[key] = value
+        self.env["LINUX_SIGNED"] = "false"
+        self.gate("--channel", "direct", "--require-feed", error="Unsigned Linux")
+
+    def test_smoke_isolation(self):
+        self.signers(cn="Amadeus CI Smoke")
+        self.gate(error="Smoke/debug")
+        self.signers(sha=SMOKE)
+        self.gate(error="Smoke/debug")
+        self.env.update(ANDROID_SIGNED="false", MACOS_SIGNED="false", WINDOWS_SIGNED="false")
+        self.gate(mode="smoke")
+        self.signers(jar="jar is unsigned.")
+        self.gate(mode="smoke", error="Unsigned")
+
+    def test_wrong_or_missing_certificate(self):
+        self.signers(bundle_sha="b" * 64)
+        self.gate(error="signers differ")
+        self.signers(sha="c" * 64)
+        self.gate(error="Unexpected Android")
+        self.signers(jar="jar is unsigned.")
+        self.gate(error="Unsigned")
+        self.signers(jar="jar verified.\ncontains unsigned entries")
+        self.gate(error="partially signed")
+        self.signers(sha="")
+        self.gate(error="Missing or ambiguous")
+
+    def test_feed_and_internal_files(self):
+        args = ("--channel", "direct", "--require-feed")
+        self.gate(*args, error="nsgo-update.yaml")
+        feed = self.root / "nsgo-update.yaml"
+        feed.write_text("preflight fixture")
+        sidecar(feed)
+        self.gate(*args, "--finalize")
+        (self.root / "nsgo-update-linux_x64.yaml").write_text("internal")
+        self.gate(*args, error="Unexpected release files")
+
+    def stage(self):
+        (self.work / "release-meta").mkdir()
+        for group in ["macos-arm64", "windows-x64", "linux-x64", "android-arm64", "ios"]:
+            dest = self.work / "input" / ("release-" + group)
+            dest.mkdir(parents=True)
+            if group == "ios":
+                (dest / "ios-status.txt").write_text("skipped")
+            for path in self.root.glob(PREFIX + group + "*"):
+                path.rename(dest / path.name)
+            record = subprocess.check_output([sys.executable, "-B", GATE, "--record", "--dir", dest], text=True)
+            self.env[group.split("-")[0].upper() + "_DIGEST"] = record.strip().removeprefix("digest=")
+        self.root.rmdir()
+
+    def test_stage_and_finalize(self):
+        self.stage()
+        self.gate("--stage-from", "input")
+        self.gate("--finalize")
+
+    def test_duplicate_before_merge(self):
+        self.stage()
+        (self.work / "input/release-ios" / AAB).write_text("collision")
+        self.gate("--stage-from", "input", error="Duplicate artifact")
+
+    def test_direct_stage_then_finalize(self):
+        self.stage()
+        args = ("--channel", "direct", "--require-feed")
+        for target in ("macos_arm64", "windows_x64", "linux_x64"):
+            root = self.work / "input" / ("release-" + target.replace("_", "-"))
+            (root / f"nsgo-update-{target}.yaml").write_text("fixture")
+            if target == "linux_x64":
+                for name in ("install.sh", "install.ps1", PREFIX + "linux-x64.AppImage.zsync",
+                             "nsgo-update-notes-" + VERSION + ".md"):
+                    (root / name).write_text("fixture")
+                    if not name.startswith("install."):
+                        sidecar(root / name)
+            record = subprocess.check_output([sys.executable, "-B", GATE, "--record", "--dir", root], text=True)
+            self.env[target.split("_")[0].upper() + "_DIGEST"] = record.strip().removeprefix("digest=")
+        self.gate(*args, "--stage-from", "input")
+        for path in self.root.glob("nsgo-update-*.yaml"):
+            path.unlink()
+        feed = self.root / "nsgo-update.yaml"
+        feed.write_text("merged")
+        sidecar(feed)
+        self.gate(*args, "--finalize")
+
+    def test_transfer_mismatch(self):
+        self.stage()
+        (self.work / "input/release-linux-x64" / IMAGE).write_bytes(elf(62) + b"x")
+        self.gate("--stage-from", "input", error="size or SHA-256")
+
+    def test_nested_and_empty(self):
+        (self.root / AAB).write_bytes(b"")
+        self.gate(error="Empty")
+        android(self.root / AAB)
+        (self.root / "duplicate").mkdir()
+        shutil.copy(self.root / AAB, self.root / "duplicate" / AAB)
+        self.gate(error="invalid file")
+
+    def test_wrong_web_digest_and_fork(self):
+        inputs = GATE.with_name("build_inputs.py")
+        dist = self.work / "web/dist"
+        dist.mkdir(parents=True)
+        (dist / "index.html").write_text("current")
+        command = [sys.executable, "-B", inputs, "web"]
+        expected = subprocess.check_output(command, cwd=self.work, text=True).strip().removeprefix("digest=")
+        (dist / "index.html").write_text("changed")
+        self.assertNotEqual(subprocess.run(command + [expected], cwd=self.work, capture_output=True).returncode, 0)
+        (self.work / "go.sum").write_text("github.com/ai-poet/nsgo v0.7.0-amadeus.2 h1:wrong")
+        result = subprocess.run([sys.executable, "-B", inputs, "fork"], cwd=self.work, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("go.sum must pin", result.stderr)
+
+    def test_aar_inputs(self):
+        fork = verify_fork()
+        aar = self.work / "Amadeus.aar"
+        with ZipFile(aar, "w") as z:
+            z.write(fork / "runtime/classes.jar", "classes.jar")
+            z.writestr("AndroidManifest.xml", b"xml")
+            z.writestr("jni/arm64-v8a/libnsgo.so", elf(183))
+        verify_aar(fork, aar)
+        with ZipFile(aar, "w") as z:
+            z.writestr("AndroidManifest.xml", b"xml")
+        with self.assertRaisesRegex(SystemExit, "missing or empty classes.jar"):
+            verify_aar(fork, aar)
+
+
+def missing(name):
+    def test(self):
+        (self.root / name).unlink()
+        self.gate(error="Missing ['" + name + "']")
+    return test
+
+
+for package in (DMG, EXE, IMAGE, DEB, PKG, APK, AAB):
+    setattr(ReleaseGate, "test_missing_" + package.split(".")[-1], missing(package))
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

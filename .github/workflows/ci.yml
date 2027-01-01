@@ -16,6 +16,8 @@ jobs:
     name: Web sprites, tests, typecheck & build
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      digest: ${{ steps.web.outputs.digest }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -50,7 +52,21 @@ jobs:
       - name: Build web dist
         run: pnpm --dir web build
 
+      - name: Record web/dist digest
+        id: web
+        run: python3 scripts/build_inputs.py web >> "$GITHUB_OUTPUT"
+
+      - name: Upload web/dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist-${{ github.sha }}
+          path: web/dist
+          include-hidden-files: true
+          retention-days: 3
+          if-no-files-found: error
+
   go:
+    needs: web
     name: Go build, vet, test & Android cross-compile
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -60,12 +76,37 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
+      - name: Remove checked-in web/dist
+        shell: bash
+        run: rm -rf web/dist
+
+      - name: Download built web/dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist-${{ github.sha }}
+          path: web/dist
+
+      - name: Verify same-SHA web/dist contents
+        shell: bash
+        env:
+          WEB_DIGEST: ${{ needs.web.outputs.digest }}
+        run: python3 scripts/build_inputs.py web "$WEB_DIGEST"
+
       - name: Install Go
         uses: actions/setup-go@v6
         with:
           go-version: "1.27.5"
           cache: true
           cache-dependency-path: go.sum
+
+      - name: Verify NSGo fork in go.mod and go.sum
+        run: python3 scripts/build_inputs.py fork
+
+      - name: Verify desktop and mobile Go embed selections
+        run: python3 scripts/build_inputs.py embed
+
+      - name: Test release artifact gate
+        run: bash scripts/verify-release-artifacts.test.sh
 
       - name: Go build
         run: go build ./...
@@ -79,6 +120,9 @@ jobs:
       - name: Verify Android arm64 Go cross-compile
         run: GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build ./web ./internal/platform ./core/... ./cmd/amadeus-nsgo
 
+      - name: Build and verify embedded Android AAR without Gradle or SDK
+        run: bash scripts/build-android-embed.sh none
+
   nsgo-linux-smoke:
     name: NSGo Linux x64 smoke package
     needs: [web, go]
@@ -89,6 +133,22 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+
+      - name: Remove checked-in web/dist
+        shell: bash
+        run: rm -rf web/dist
+
+      - name: Download built web/dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist-${{ github.sha }}
+          path: web/dist
+
+      - name: Verify same-SHA web/dist contents
+        shell: bash
+        env:
+          WEB_DIGEST: ${{ needs.web.outputs.digest }}
+        run: python3 scripts/build_inputs.py web "$WEB_DIGEST"
 
       - name: Install Go
         uses: actions/setup-go@v6

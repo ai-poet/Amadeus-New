@@ -19,11 +19,6 @@ on:
           - direct
           - beta
           - none
-      draft:
-        description: Create or update GitHub Release as draft
-        required: false
-        default: true
-        type: boolean
       allow_unsigned:
         description: Smoke mode (workflow_dispatch only) — allow building without signing/update secrets
         required: false
@@ -34,7 +29,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
@@ -50,7 +45,6 @@ jobs:
       release_channel: ${{ steps.resolve.outputs.release_channel }}
       is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
       allow_unsigned: ${{ steps.resolve.outputs.allow_unsigned }}
-      is_draft: ${{ steps.resolve.outputs.is_draft }}
       published: ${{ steps.published.outputs.published }}
     steps:
       - name: Check out repository
@@ -63,7 +57,6 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_CHANNEL: ${{ inputs.channel }}
-          INPUT_DRAFT: ${{ inputs.draft }}
           INPUT_ALLOW_UNSIGNED: ${{ inputs.allow_unsigned }}
         run: |
           set -euo pipefail
@@ -152,16 +145,10 @@ jobs:
             is_prerelease="true"
           fi
 
-          # Official v* tags NEVER allow unsigned builds and always create a draft release first.
+          # Only explicit manual smoke runs may relax desktop signing. Always draft.
           allow_unsigned="false"
-          is_draft="true"
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            if [ "${INPUT_ALLOW_UNSIGNED:-false}" = "true" ]; then
-              allow_unsigned="true"
-              is_draft="true"
-            elif [ "${INPUT_DRAFT:-true}" = "false" ]; then
-              is_draft="false"
-            fi
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "${INPUT_ALLOW_UNSIGNED:-false}" = "true" ]; then
+            allow_unsigned="true"
           fi
 
           echo "version=${yaml_version}" >> "$GITHUB_OUTPUT"
@@ -171,8 +158,7 @@ jobs:
           echo "release_channel=${release_channel}" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=${is_prerelease}" >> "$GITHUB_OUTPUT"
           echo "allow_unsigned=${allow_unsigned}" >> "$GITHUB_OUTPUT"
-          echo "is_draft=${is_draft}" >> "$GITHUB_OUTPUT"
-          echo "Resolved release version=${yaml_version} tag=v${yaml_version} build=${yaml_build} update_channel=${update_channel} release_channel=${release_channel:-stable} prerelease=${is_prerelease} allow_unsigned=${allow_unsigned} draft=${is_draft}"
+          echo "Resolved release version=${yaml_version} tag=v${yaml_version} build=${yaml_build} update_channel=${update_channel} release_channel=${release_channel:-stable} prerelease=${is_prerelease} allow_unsigned=${allow_unsigned} draft=true"
 
       - name: Guard against overwriting an already published release
         id: published
@@ -244,6 +230,8 @@ jobs:
     if: needs.version.outputs.published != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      digest: ${{ steps.web.outputs.digest }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -270,11 +258,17 @@ jobs:
           pnpm --dir web typecheck
           pnpm --dir web build
 
+      - name: Record web/dist digest
+        id: web
+        run: python3 scripts/build_inputs.py web >> "$GITHUB_OUTPUT"
+
       - name: Upload web/dist artifact
         uses: actions/upload-artifact@v4
         with:
-          name: web-dist
+          name: web-dist-${{ github.sha }}
           path: web/dist
+          include-hidden-files: true
+          retention-days: 3
           if-no-files-found: error
 
   build-macos:
@@ -285,17 +279,28 @@ jobs:
     timeout-minutes: 60
     outputs:
       signed: ${{ steps.secrets.outputs.has_apple_sign }}
+      digest: ${{ steps.inventory.outputs.digest }}
     env:
       CGO_ENABLED: "0"
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
+      - name: Remove checked-in web/dist
+        shell: bash
+        run: rm -rf web/dist
+
       - name: Download built web/dist
         uses: actions/download-artifact@v4
         with:
-          name: web-dist
+          name: web-dist-${{ github.sha }}
           path: web/dist
+
+      - name: Verify same-SHA web/dist contents
+        shell: bash
+        env:
+          WEB_DIGEST: ${{ needs.build-web.outputs.digest }}
+        run: python3 scripts/build_inputs.py web "$WEB_DIGEST"
 
       - name: Download release notes
         uses: actions/download-artifact@v4
@@ -451,11 +456,30 @@ jobs:
 
           go tool nsgo build "${args[@]}"
 
+          dmg="dist/releases/amadeus-${VERSION}-macos-arm64.dmg"
+          mount=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$mount/Amadeus.app"
+          lipo "$app/Contents/MacOS/Amadeus" -verify_arch arm64
+          if [ "$HAS_APPLE_SIGN" = "true" ]; then
+            codesign --verify --strict "$dmg"
+            codesign --verify --deep --strict "$app"
+            codesign -dv --verbose=4 "$app" 2>&1 | grep '^Authority=Developer ID Application:'
+          fi
+          # Linux supplies the shared NSGo scripts and external release notes.
+          rm -f dist/releases/install.{sh,ps1} dist/releases/nsgo-update-notes-*.md{,.sha256}
+
           if [ -f dist/releases/nsgo-update.yaml ]; then
             mv dist/releases/nsgo-update.yaml dist/releases/nsgo-update-macos_arm64.yaml
             rm -f dist/releases/nsgo-update.yaml.sha256
           fi
           ls -la dist/releases/
+
+      - name: Record release file names, sizes and SHA-256
+        id: inventory
+        shell: bash
+        run: python3 -B scripts/verify-release-artifacts.py --record --dir cmd/amadeus-nsgo/dist/releases >> "$GITHUB_OUTPUT"
 
       - name: Upload macOS release artifacts
         uses: actions/upload-artifact@v4
@@ -472,17 +496,28 @@ jobs:
     timeout-minutes: 60
     outputs:
       signed: ${{ steps.secrets.outputs.has_win_sign }}
+      digest: ${{ steps.inventory.outputs.digest }}
     env:
       CGO_ENABLED: "0"
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
+      - name: Remove checked-in web/dist
+        shell: bash
+        run: rm -rf web/dist
+
       - name: Download built web/dist
         uses: actions/download-artifact@v4
         with:
-          name: web-dist
+          name: web-dist-${{ github.sha }}
           path: web/dist
+
+      - name: Verify same-SHA web/dist contents
+        shell: bash
+        env:
+          WEB_DIGEST: ${{ needs.build-web.outputs.digest }}
+        run: python3 scripts/build_inputs.py web "$WEB_DIGEST"
 
       - name: Download release notes
         uses: actions/download-artifact@v4
@@ -583,11 +618,25 @@ jobs:
 
           go tool nsgo build "${args[@]}"
 
+          if [ "$HAS_WIN_SIGN" = "true" ]; then
+            pwsh -NoProfile -Command '
+              $signature = Get-AuthenticodeSignature "dist/releases/amadeus-$env:VERSION-windows-x64-setup.exe"
+              if ($signature.Status -ne "Valid") { throw "Invalid Authenticode signature" }
+            '
+          fi
+          # Linux supplies the shared NSGo scripts and external release notes.
+          rm -f dist/releases/install.{sh,ps1} dist/releases/nsgo-update-notes-*.md{,.sha256}
+
           if [ -f dist/releases/nsgo-update.yaml ]; then
             mv dist/releases/nsgo-update.yaml dist/releases/nsgo-update-windows_x64.yaml
             rm -f dist/releases/nsgo-update.yaml.sha256
           fi
           ls -la dist/releases/
+
+      - name: Record release file names, sizes and SHA-256
+        id: inventory
+        shell: bash
+        run: python3 -B scripts/verify-release-artifacts.py --record --dir cmd/amadeus-nsgo/dist/releases >> "$GITHUB_OUTPUT"
 
       - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v4
@@ -602,17 +651,30 @@ jobs:
     if: needs.version.outputs.published != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      digest: ${{ steps.inventory.outputs.digest }}
+      signed: ${{ steps.linux.outputs.signed }}
     env:
       CGO_ENABLED: "0"
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
+      - name: Remove checked-in web/dist
+        shell: bash
+        run: rm -rf web/dist
+
       - name: Download built web/dist
         uses: actions/download-artifact@v4
         with:
-          name: web-dist
+          name: web-dist-${{ github.sha }}
           path: web/dist
+
+      - name: Verify same-SHA web/dist contents
+        shell: bash
+        env:
+          WEB_DIGEST: ${{ needs.build-web.outputs.digest }}
+        run: python3 scripts/build_inputs.py web "$WEB_DIGEST"
 
       - name: Download release notes
         uses: actions/download-artifact@v4
@@ -630,8 +692,8 @@ jobs:
           set -euo pipefail
           if [ -n "$NSGO_UPDATES_KEY" ]; then
             echo "has_updates_key=true" >> "$GITHUB_OUTPUT"
-          elif [ "$UPDATE_CHANNEL" = "direct" ] && [ "$ALLOW_UNSIGNED" != "true" ]; then
-            echo "::error::NSGO_UPDATES_KEY secret is required for official direct releases"
+          elif [ "$ALLOW_UNSIGNED" != "true" ]; then
+            echo "::error::NSGO_UPDATES_KEY is required for official checksum signatures, including channel=none"
             exit 1
           else
             echo "::warning::Smoke mode: building Linux packages with -channel none"
@@ -646,6 +708,7 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: Build Linux x64 packages via NSGo (.deb, .pkg.tar.gz, .AppImage)
+        id: linux
         working-directory: cmd/amadeus-nsgo
         env:
           VERSION: ${{ needs.version.outputs.version }}
@@ -674,11 +737,28 @@ jobs:
 
           go tool nsgo build "${args[@]}"
 
+          for suffix in AppImage deb pkg.tar.gz; do
+            test -s "dist/releases/amadeus-${VERSION}-linux-x64.$suffix"
+          done
+          if [ "$channel" = "direct" ]; then
+            go tool nsgo publish preflight updates -target linux_x64 -channel direct -installers \
+              -version "$VERSION" -build-number "$BUILD_NUMBER" -release-channel "$RELEASE_CHANNEL" -json
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            # Non-updating official builds are covered by the detached checksum signature.
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
           if [ -f dist/releases/nsgo-update.yaml ]; then
             mv dist/releases/nsgo-update.yaml dist/releases/nsgo-update-linux_x64.yaml
             rm -f dist/releases/nsgo-update.yaml.sha256
           fi
           ls -la dist/releases/
+
+      - name: Record release file names, sizes and SHA-256
+        id: inventory
+        shell: bash
+        run: python3 -B scripts/verify-release-artifacts.py --record --dir cmd/amadeus-nsgo/dist/releases >> "$GITHUB_OUTPUT"
 
       - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v4
@@ -695,17 +775,29 @@ jobs:
     timeout-minutes: 60
     outputs:
       signed: ${{ steps.secrets.outputs.has_android_sign }}
+      digest: ${{ steps.inventory.outputs.digest }}
+      certificate: ${{ steps.android.outputs.certificate }}
     env:
       CGO_ENABLED: "0"
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
+      - name: Remove checked-in web/dist
+        shell: bash
+        run: rm -rf web/dist
+
       - name: Download built web/dist
         uses: actions/download-artifact@v4
         with:
-          name: web-dist
+          name: web-dist-${{ github.sha }}
           path: web/dist
+
+      - name: Verify same-SHA web/dist contents
+        shell: bash
+        env:
+          WEB_DIGEST: ${{ needs.build-web.outputs.digest }}
+        run: python3 scripts/build_inputs.py web "$WEB_DIGEST"
 
       - name: Verify Android signing & update secrets
         id: secrets
@@ -782,11 +874,8 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Build NSGo embedded Amadeus.aar (android_arm64)
-        working-directory: cmd/amadeus-nsgo
+      - name: Build and verify NSGo embedded Amadeus.aar (android_arm64)
         env:
-          VERSION: ${{ needs.version.outputs.version }}
-          BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
           UPDATE_CHANNEL: ${{ needs.version.outputs.update_channel }}
           RELEASE_CHANNEL: ${{ needs.version.outputs.release_channel }}
           HAS_UPDATES_KEY: ${{ steps.secrets.outputs.has_updates_key }}
@@ -797,23 +886,7 @@ jobs:
           if [ "$HAS_UPDATES_KEY" != "true" ]; then
             channel="none"
           fi
-          args=(
-            -embed
-            -target android_arm64
-            -release
-            -channel "$channel"
-            -version "$VERSION"
-            -build-number "$BUILD_NUMBER"
-          )
-          if [ -n "$RELEASE_CHANNEL" ]; then
-            args+=(-release-channel "$RELEASE_CHANNEL")
-          fi
-          go tool nsgo build "${args[@]}"
-
-          aar="dist/Amadeus-${VERSION}-android_arm64/Amadeus.aar"
-          test -f "$aar"
-          mkdir -p ../../android-host/app/libs
-          cp "$aar" ../../android-host/app/libs/Amadeus.aar
+          bash scripts/build-android-embed.sh "$channel"
 
       - name: Decode Android release keystore
         if: steps.secrets.outputs.has_android_sign == 'true'
@@ -863,12 +936,19 @@ jobs:
           done
 
       - name: Stage & verify Android APK and AAB
+        id: android
         env:
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           VERSION: ${{ needs.version.outputs.version }}
           HAS_ANDROID_SIGN: ${{ steps.secrets.outputs.has_android_sign }}
           ALLOW_UNSIGNED: ${{ needs.version.outputs.allow_unsigned }}
         run: |
           set -euo pipefail
+          if [ "$HAS_ANDROID_SIGN" = "true" ]; then
+            expected=$(keytool -exportcert -keystore "$ANDROID_KEYSTORE_PATH" -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS" | sha256sum)
+            echo "certificate=${expected%% *}" >> "$GITHUB_OUTPUT"
+          fi
           mkdir -p dist-android
           apk_out="dist-android/amadeus-${VERSION}-android-arm64.apk"
           aab_out="dist-android/amadeus-${VERSION}-android-arm64.aab"
@@ -932,6 +1012,11 @@ jobs:
           )
           ls -la dist-android/
 
+      - name: Record release file names, sizes and SHA-256
+        id: inventory
+        shell: bash
+        run: python3 -B scripts/verify-release-artifacts.py --record --dir dist-android >> "$GITHUB_OUTPUT"
+
       - name: Upload Android release artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -945,6 +1030,8 @@ jobs:
     if: needs.version.outputs.published != 'true'
     runs-on: macos-latest
     timeout-minutes: 60
+    outputs:
+      digest: ${{ steps.inventory.outputs.digest }}
     env:
       CGO_ENABLED: "0"
     steps:
@@ -973,12 +1060,24 @@ jobs:
             echo "::notice::iOS signing secrets not configured; skipping iOS IPA build (iOS updates via App Store)"
           fi
 
+      - name: Remove checked-in web/dist
+        if: steps.check.outputs.mode != 'skip'
+        shell: bash
+        run: rm -rf web/dist
+
       - name: Download built web/dist
         if: steps.check.outputs.mode != 'skip'
         uses: actions/download-artifact@v4
         with:
-          name: web-dist
+          name: web-dist-${{ github.sha }}
           path: web/dist
+
+      - name: Verify same-SHA web/dist contents
+        if: steps.check.outputs.mode != 'skip'
+        shell: bash
+        env:
+          WEB_DIGEST: ${{ needs.build-web.outputs.digest }}
+        run: python3 scripts/build_inputs.py web "$WEB_DIGEST"
 
       - name: Install Go
         if: steps.check.outputs.mode != 'skip'
@@ -1052,6 +1151,11 @@ jobs:
             echo "built" > ios-status.txt
           )
 
+      - name: Record release file names, sizes and SHA-256
+        id: inventory
+        shell: bash
+        run: python3 -B scripts/verify-release-artifacts.py --record --dir dist-ios >> "$GITHUB_OUTPUT"
+
       - name: Upload iOS artifacts/status
         uses: actions/upload-artifact@v4
         with:
@@ -1069,6 +1173,15 @@ jobs:
       contents: write
     env:
       CGO_ENABLED: "0"
+      VERSION: ${{ needs.version.outputs.version }}
+      ALLOW_UNSIGNED: ${{ needs.version.outputs.allow_unsigned }}
+      UPDATE_CHANNEL: ${{ needs.version.outputs.update_channel }}
+      AMADEUS_REQUIRE_RELEASE_SIGNING: "1"
+      MACOS_SIGNED: ${{ needs.build-macos.outputs.signed }}
+      WINDOWS_SIGNED: ${{ needs.build-windows.outputs.signed }}
+      LINUX_SIGNED: ${{ needs.build-linux.outputs.signed }}
+      ANDROID_SIGNED: ${{ needs.build-android.outputs.signed }}
+      ANDROID_CERT_SHA256: ${{ needs.build-android.outputs.certificate }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -1090,39 +1203,46 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           pattern: release-*
-          path: cmd/amadeus-nsgo/dist/releases
-          merge-multiple: true
+          path: release-input
+          merge-multiple: false
+
+      - name: Install Android verification tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: build-tools;35.0.0
 
       - name: Verify required platform packages landed
         env:
-          VERSION: ${{ needs.version.outputs.version }}
+          MACOS_DIGEST: ${{ needs.build-macos.outputs.digest }}
+          WINDOWS_DIGEST: ${{ needs.build-windows.outputs.digest }}
+          LINUX_DIGEST: ${{ needs.build-linux.outputs.digest }}
+          ANDROID_DIGEST: ${{ needs.build-android.outputs.digest }}
+          IOS_DIGEST: ${{ needs.build-ios.outputs.digest }}
+          HAS_UPDATES_KEY: ${{ secrets.NSGO_UPDATES_KEY != '' }}
         run: |
           set -euo pipefail
-          rel="cmd/amadeus-nsgo/dist/releases"
-          mv "$rel/ios-status.txt" release-meta/ios-status.txt || echo "skipped" > release-meta/ios-status.txt
-          rm -f "$rel/release-notes.md"
-
-          for pattern in \
-            "amadeus-${VERSION}-macos-arm64.dmg" \
-            "amadeus-${VERSION}-windows-x64-setup.exe" \
-            "amadeus-${VERSION}-linux-x64.AppImage" \
-            "amadeus-${VERSION}-android-arm64.apk"; do
-            if [ ! -f "$rel/$pattern" ]; then
-              echo "::error::Missing expected release artifact: $rel/$pattern"
-              ls -la "$rel"
-              exit 1
-            fi
-          done
-          ls -la "$rel"
+          mode=official
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$ALLOW_UNSIGNED" == true ]]; then
+            mode=smoke
+          fi
+          feed=()
+          if [[ "$UPDATE_CHANNEL" == direct && "$HAS_UPDATES_KEY" == true ]]; then
+            feed=(--require-feed)
+          fi
+          export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+          echo "GATE_MODE=$mode" >> "$GITHUB_ENV"
+          echo "FEED_FLAG=${feed[*]}" >> "$GITHUB_ENV"
+          # The verifier owns the seven required names and refuses cross-job collisions.
+          python3 -B scripts/verify-release-artifacts.py --stage-from release-input \
+            --dir cmd/amadeus-nsgo/dist/releases --version "$VERSION" --mode "$mode" \
+            --channel "$UPDATE_CHANNEL" "${feed[@]}"
 
       - name: Merge & sign nsgo-update.yaml and run preflight verification
         env:
-          VERSION: ${{ needs.version.outputs.version }}
           TAG: ${{ needs.version.outputs.tag }}
           BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
-          UPDATE_CHANNEL: ${{ needs.version.outputs.update_channel }}
           RELEASE_CHANNEL: ${{ needs.version.outputs.release_channel }}
-          ALLOW_UNSIGNED: ${{ needs.version.outputs.allow_unsigned }}
           NSGO_UPDATES_KEY: ${{ secrets.NSGO_UPDATES_KEY }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1188,29 +1308,30 @@ jobs:
             mkdir -p "${RUNNER_TEMP}/prev-feed"
             if gh release download "$prev_tag" --repo "$GITHUB_REPOSITORY" -p nsgo-update.yaml -D "${RUNNER_TEMP}/prev-feed" 2>/dev/null; then
               go tool nsgo sign feed -keep 5 -o dist/releases/nsgo-update.yaml \
-                "${RUNNER_TEMP}/prev-feed/nsgo-update.yaml=https://github.com/${GITHUB_REPOSITORY}/releases/download/${prev_tag}/nsgo-update.yaml" \
-                && go tool nsgo publish preflight updates "${preflight_args[@]}" -manifest dist/releases/nsgo-update.yaml
+                "${RUNNER_TEMP}/prev-feed/nsgo-update.yaml=https://github.com/${GITHUB_REPOSITORY}/releases/download/${prev_tag}/nsgo-update.yaml"
+              go tool nsgo publish preflight updates "${preflight_args[@]}" -manifest dist/releases/nsgo-update.yaml
             fi
           fi
 
           (cd dist/releases && sha256sum nsgo-update.yaml > nsgo-update.yaml.sha256)
 
-      - name: Write SHA256SUMS.txt & finalize release-notes.md
+      - name: Verify final assets and write SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          python3 -B scripts/verify-release-artifacts.py --finalize \
+            --dir cmd/amadeus-nsgo/dist/releases --version "$VERSION" --mode "$GATE_MODE" \
+            --channel "$UPDATE_CHANNEL" ${FEED_FLAG:+"$FEED_FLAG"}
+
+      - name: Sign and verify all official checksums including Linux and AAB
+        if: needs.version.outputs.allow_unsigned != 'true'
         env:
-          VERSION: ${{ needs.version.outputs.version }}
-          ALLOW_UNSIGNED: ${{ needs.version.outputs.allow_unsigned }}
-          MACOS_SIGNED: ${{ needs.build-macos.outputs.signed }}
-          WINDOWS_SIGNED: ${{ needs.build-windows.outputs.signed }}
-          ANDROID_SIGNED: ${{ needs.build-android.outputs.signed }}
+          NSGO_UPDATES_KEY: ${{ secrets.NSGO_UPDATES_KEY }}
+        run: go run ./cmd/amadeus-release-sums -sign
+
+      - name: Finalize release-notes.md
         run: |
           set -euo pipefail
           rel="cmd/amadeus-nsgo/dist/releases"
-          (
-            cd "$rel"
-            rm -f SHA256SUMS.txt
-            find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' ! -name '*.sha256' -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS.txt
-          )
-
           ios_state=$(cat release-meta/ios-status.txt 2>/dev/null || echo "skipped")
           has_update_manifest="false"
           if [ -f "$rel/nsgo-update.yaml" ]; then
@@ -1255,10 +1376,27 @@ jobs:
             fi
           } >> release-meta/release-notes.md
 
+      - name: Reject published releases and stale draft assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Updating a draft replaces matching names but leaves any other assets in place.
+          assets=$(find cmd/amadeus-nsgo/dist/releases -maxdepth 1 -type f -printf '%f\n' | jq -Rsc 'split("\n") - [""]')
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -se --arg tag "$TAG" --argjson assets "$assets" '
+              [ .[][] | select(.tag_name == $tag) ] as $matches |
+              if ($matches | length) == 0 then true
+              elif ($matches | length) != 1 or $matches[0].draft != true then error("Published or ambiguous release")
+              else ([$matches[0].assets[].name] - $assets) as $stale |
+                if $stale == [] then true else error("Unexpected assets on draft: " + ($stale | join(", "))) end
+              end'
+
       - name: Create or update draft GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          draft: ${{ needs.version.outputs.is_draft == 'true' }}
+          draft: true
           prerelease: ${{ needs.version.outputs.is_prerelease == 'true' }}
           make_latest: ${{ needs.version.outputs.is_prerelease == 'true' && 'false' || 'legacy' }}
           tag_name: ${{ needs.version.outputs.tag }}
@@ -1268,34 +1406,3 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             cmd/amadeus-nsgo/dist/releases/*.*
-
-      - name: Optional S3/OSS mirror upload (skipped when secrets unset)
-        env:
-          S3_BUCKET: ${{ secrets.S3_BUCKET }}
-          S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
-          S3_REGION: ${{ secrets.S3_REGION }}
-          S3_PREFIX: ${{ secrets.S3_PREFIX }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
-          TAG: ${{ needs.version.outputs.tag }}
-          IS_PRERELEASE: ${{ needs.version.outputs.is_prerelease }}
-        run: |
-          set -euo pipefail
-          if [ -z "$S3_BUCKET" ] || [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
-            echo "S3/OSS mirror secrets not configured; using GitHub Releases (releases/latest/download/) as the default update feed."
-            exit 0
-          fi
-          prefix="${S3_PREFIX:-amadeus-releases}"
-          prefix="${prefix#/}"
-          prefix="${prefix%/}"
-          endpoint_args=()
-          if [ -n "$S3_ENDPOINT" ]; then
-            endpoint_args+=(--endpoint-url "$S3_ENDPOINT")
-          fi
-          export AWS_DEFAULT_REGION="${S3_REGION:-us-east-1}"
-          aws s3 sync cmd/amadeus-nsgo/dist/releases/ "s3://${S3_BUCKET}/${prefix}/${TAG}/" "${endpoint_args[@]}" --no-progress
-          if [ "$IS_PRERELEASE" != "true" ]; then
-            aws s3 sync cmd/amadeus-nsgo/dist/releases/ "s3://${S3_BUCKET}/${prefix}/latest/" "${endpoint_args[@]}" --no-progress
-          else
-            echo "Prerelease ${TAG}: skipping S3/OSS ${prefix}/latest/ overwrite."
-          fi
