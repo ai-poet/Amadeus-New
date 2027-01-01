@@ -88,9 +88,10 @@ type wsClient struct {
 	listen    string
 
 	// Per-connection WebView MCP bridge + composite MCP client (DEEP-03).
-	mcpPeer        *wsMCPPeer
-	mcpClient      *mcp.Client
-	mcpClientClose func()
+	memoryConnection string
+	mcpPeer          *wsMCPPeer
+	mcpClient        *mcp.Client
+	mcpClientClose   func()
 
 	// audioMu serializes downlink opus framing and event ordering across
 	// realtime and TTS callbacks.
@@ -223,7 +224,12 @@ func (h *Handler) handleWS(w http.ResponseWriter, r *http.Request) {
 			"payload":    payload,
 		})
 	}, nil)
-	client.mcpClient, client.mcpClientClose = newCompositeMCPClient(h.opts.SessionOptions.MCP, client.mcpPeer)
+	var bindMemory func(context.Context) context.Context
+	if h.opts.BindMemory != nil {
+		client.memoryConnection = uuid.NewString()
+		bindMemory = h.opts.BindMemory(client.memoryConnection)
+	}
+	client.mcpClient, client.mcpClientClose = newCompositeMCPClient(h.opts.SessionOptions.MCP, client.mcpPeer, bindMemory)
 
 	h.connMu.Lock()
 	if h.closed {
@@ -604,12 +610,13 @@ func (c *wsClient) handleHello(msg wsInbound) {
 	}
 
 	_ = c.sendJSON(map[string]any{
-		"type":       "hello",
-		"session_id": sid,
-		"agentId":    agentID,
-		"agent_id":   agentID,
-		"version":    1,
-		"transport":  "websocket",
+		"type":             "hello",
+		"memoryConnection": c.memoryConnection,
+		"session_id":       sid,
+		"agentId":          agentID,
+		"agent_id":         agentID,
+		"version":          1,
+		"transport":        "websocket",
 		"audio_params": wsAudioParams{
 			Format:        "opus",
 			SampleRate:    opusSampleRate,

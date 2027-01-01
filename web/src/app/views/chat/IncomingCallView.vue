@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { recordActivity } from '@/app/stores/companion';
 import { answerQuote, quote, clearQuotes, subjectGeneration } from '@/app/platform/quoteProjection';
 import { useRoute, useRouter } from 'vue-router';
 import { AmLogo, AmStatusBar } from '@/app/components/am';
@@ -155,6 +156,7 @@ onUnmounted(() => {
 function accept() {
   if (callPhase.value !== 'ringing') return;
   if (!answerQuote(ringingQuote)) { dismiss(true); return; }
+  if (ringingQuote) recordActivity('answered', 'call-' + ringingQuote.occurrenceId);
   callPhase.value = 'connecting';
   clearTimers();
   void stopRingFeedback();
@@ -169,7 +171,10 @@ function accept() {
 
 function dismiss(immediate = false) {
   if (callPhase.value !== 'ringing') return;
-  if (ringingQuote && quote.value === ringingQuote) clearQuotes();
+  if (ringingQuote && quote.value === ringingQuote) {
+    recordActivity('missed', 'call-' + ringingQuote.occurrenceId);
+    clearQuotes();
+  }
   callPhase.value = 'dismissed';
   clearTimers();
   void stopRingFeedback();

@@ -1,3 +1,4 @@
+import { endMusic, musicPlaying } from './companion';
 import { clearQuotes } from '@/app/platform/quoteProjection';
 import { requestLocalConfirmation } from '@/app/services/mcp/toolConfirm';
 import {
@@ -794,9 +795,11 @@ export const useAmChatStore = defineStore('am-chat', {
         player = new AudioPlayer({
           onLevel: (v) => {
             // 播放中才让它驱动口型，避免录音电平和 TTS 包络打架
+            if (this.speaking && v > 0 && isSingingEmotion(this.emotion)) musicPlaying();
             if (this.speaking) this.level = v;
           },
           onPlaybackEnd: () => {
+            endMusic();
             const hadStoppedTts = stoppedTts !== null;
             // 句间短暂断流也可能排空播放器；等服务端确认结束再退唱歌态。
             if (hadStoppedTts) this.finishSinging();
@@ -1044,6 +1047,7 @@ export const useAmChatStore = defineStore('am-chat', {
 
     /** 更新立绘情绪；同值 sing 重申时递增 emotionSeq，触发组件重新 apply；空闲时尝试播情绪过渡片段 */
     setEmotion(e: Emotion) {
+      if (isSingingEmotion(this.emotion)) endMusic();
       if (this.emotion === e && isSingingEmotion(e)) this.emotionSeq += 1;
       this.emotion = e;
       if (!this.speaking && !this.recording && !isSingingEmotion(e)) {
@@ -1058,6 +1062,7 @@ export const useAmChatStore = defineStore('am-chat', {
 
     /** 唱歌只属于当前轮次；不覆盖新表情，也不在思考结束后恢复旧歌。 */
     finishSinging() {
+      endMusic();
       if (isSingingEmotion(this.emotion)) this.emotion = 'neutral';
       if (isSingingEmotion(emotionBeforeThinking)) emotionBeforeThinking = 'neutral';
     },

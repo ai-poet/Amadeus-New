@@ -6,6 +6,11 @@ import EasterEggGalleryModal from '@/app/components/am/EasterEggGalleryModal.vue
 import WindowTransitionOverlay from '@/app/components/WindowTransitionOverlay.vue';
 import { activeToolConfirm, settleToolConfirm } from '@/app/services/mcp/toolConfirm';
 import { downloadAndInstall, onNativeUpdateStatus } from '@/app/platform/appUpdate';
+import sha256 from 'crypto-js/sha256';
+import { activityOwner, bindProfile, profilePort } from '@/app/platform/profile';
+import { connectArchive, refreshArchive } from '@/app/services/memory/localMemory';
+import { resetMemoryPolicy } from '@/app/services/memory/modelContext';
+import { useCompanionStore } from '@/app/stores/companion';
 import { revokeProjection, acceptProjection, answerQuote, bindQuotes, clearQuotes, publishSubtitle, quote, subjectGeneration, type QuoteProjection } from '@/app/platform/quoteProjection';
 import { stopWebMedia } from '@/app/platform/mediaLease';
 import { syncStandbyService } from '@/app/platform/audioBackground';
@@ -197,6 +202,21 @@ function onBootLogoDone() {
 
 const account = computed(() => auth.isLoggedIn && auth.userId && device.activeAgentId
   ? JSON.stringify([activeBackendState.mode, activeBackendState.profileId, auth.userId, device.activeAgentId]) : '');
+if (isPetChatBoot) {
+  void connectArchive();
+} else {
+  const companion = useCompanionStore();
+  cleanups.push(onNsgoEvent('companion.changed', () => { void companion.refresh(); }),
+    onNsgoEvent('archive.changed', () => { void refreshArchive(); }));
+  watch(account, id => {
+    activityOwner.value = id ? sha256(id).toString() : '';
+    resetMemoryPolicy();
+    void connectArchive();
+    void bindProfile(!!id && activeBackendState.mode === 'local' && auth.userId === 'local' && device.activeAgentId === 'local').then(() => {
+      if (account.value === id && profilePort.value) void connectArchive(profilePort.value);
+    }).catch(() => {});
+  }, { immediate: true, flush: 'sync' });
+}
 let boundAt = Date.now();
 let lookGeneration = 0;
 watch([account, () => auth.expireAt], ([id, expires], old) => {

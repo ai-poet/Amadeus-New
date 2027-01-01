@@ -194,6 +194,11 @@ func (h *ScopeHost) setupBroker(ctx context.Context, reg *mcp.Registry, emit fun
 		return true
 	}, func(id, reason string) {
 		if reason == "policy" || reason == "profile" {
+			if id == "memory.local" || id == "" {
+				if s := h.profiles.current.Load(); s != nil {
+					s.grant.Store(nil)
+				}
+			}
 			if id == "" || id == "realtime.voice" || id == "vision.video" || id == "vision.camera" {
 				h.stopMedia()
 			}

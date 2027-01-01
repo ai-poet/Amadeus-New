@@ -1,4 +1,9 @@
-import { AppFilesystem as Filesystem, Directory, Encoding } from '@/app/platform/fs';
+import { ref, shallowRef } from 'vue';
+import { randomId } from '@/app/platform/uuid';
+import type { ProfilePort } from '@/app/platform/profile';
+import { migrateArchive } from './migrate';
+
+import { AppFilesystem as Filesystem, Directory, Encoding, legacyClaim } from '@/app/platform/fs';
 import { createTextFileQueue, isFileMissingError, serialQueue, writeFailure } from './textFileStore';
 
 // 旧版双档案仅供本机用户维护。模型走单独的授权出口。
@@ -89,10 +94,28 @@ function assertReady(): void {
 }
 
 const enqueuePersist = createTextFileQueue();
-const edit = serialQueue();
+const queueEdit = serialQueue();
+function edit(run: () => Promise<void>) {
+  const epoch = archiveOwner.value;
+  return queueEdit(async () => {
+    if (epoch !== archiveOwner.value) throw Error('FORBIDDEN');
+    try {
+      await run();
+    } catch (error) {
+      if (epoch === archiveOwner.value && archiveState.value === 'primary') {
+        const code = (error as Error).message;
+        if (['LOCKED', 'CORRUPT', 'NOT_READY', 'IO_ERROR', 'FORBIDDEN'].includes(code)) lockArchive();
+        else if (code === 'CONFLICT') await refreshArchive();
+      }
+      throw error;
+    }
+  });
+}
 
 async function commit(target: MemoryTarget, next: string) {
-  await enqueuePersist(FILES[target], next, cache[target]);
+  if (archiveState.value === 'primary' && port) await savePrimary(port, target, next);
+  else if (archiveState.value === 'legacy') await enqueuePersist(FILES[target], next, cache[target]);
+  else throw Error('旧档案只读');
   cache[target] = next;
   emit();
 }
@@ -117,7 +140,16 @@ export function getMemory(target: MemoryTarget): string {
 export function clearMemory(action: '确认清空长期档案') {
   return edit(async () => {
     assertReady();
+
     if (action !== '确认清空长期档案') throw new Error('NEED_CONFIRMATION');
+    if (archiveState.value === 'primary' && port) {
+      const epoch = archiveOwner.value;
+      const client = port;
+      await client('clear', {revision});
+      await reloadPrimary(client,epoch);
+      return;
+    }
+    if (archiveState.value !== 'legacy') throw Error('旧档案只读');
     try {
       await Filesystem.writeBatch((['user', 'notes'] as const).map(t => ({
         path: FILES[t], data: '', expected: cache[t],
@@ -130,6 +162,7 @@ export function clearMemory(action: '确认清空长期档案') {
 
 /** 按条目检索，保留档案归属，不匹配渲染时附加的容量头。 */
 export function searchMemory(query: string): string[] {
+  if (!['primary','legacy'].includes(archiveState.value)) return [];
   const needle = query.trim().toLowerCase();
   if (!needle) return [];
   return (['user', 'notes'] as const).flatMap((target) =>
@@ -201,4 +234,167 @@ export function renderMemory(): string {
     parts.push(`[${TARGET_LABEL[target]} ${percent}% ${used}/${limit}字]\n${body}`);
   }
   return parts.join('\n\n');
+}
+
+export const archiveState = ref<'legacy' | 'readonly' | 'primary' | 'locked' | 'migrating'>('legacy');
+let port: ProfilePort | undefined;
+let alias = '';
+let revision = 0;
+const revisions = { user: 0, notes: 0 };
+export const notesModified = ref(0);
+export const archiveDiff = shallowRef<{
+  title: string;
+  before: string;
+  after: string;
+  resolve: (ok: boolean) => void;
+}>();
+export function decideArchiveChange(ok: boolean) {
+  const diff = archiveDiff.value;
+  archiveDiff.value = undefined;
+  diff?.resolve(ok);
+}
+export const legacyVisible = ref(false);
+export const archiveOwner = ref(0);
+let legacy: typeof cache;
+
+// Installed by the application shell even for pure Web. The standalone
+// legacy adapter stays available for reading and testing old-format files.
+export async function connectArchive(next?: ProfilePort) {
+  decideArchiveChange(false);
+  const epoch = ++archiveOwner.value;
+  if (!legacy) legacy = { ...cache };
+  port = next;
+  alias = '';
+  notesModified.value = 0;
+  archiveState.value = 'readonly';
+  legacyVisible.value = false;
+  cache.notes = cache.user = '';
+  emit();
+  try {
+    const existing = await legacyClaim();
+    if (epoch !== archiveOwner.value) return;
+    if (!next) {
+      if (!existing) {
+        legacyVisible.value = true;
+        Object.assign(cache, legacy);
+        emit();
+      }
+      return;
+    }
+    const status = await next<{ primary: boolean; alias: string }>('status');
+    if (epoch !== archiveOwner.value) return;
+    alias = status.alias;
+    legacyVisible.value = !existing || existing === alias;
+    if (!status.primary) {
+      if (legacyVisible.value) Object.assign(cache, legacy);
+      emit();
+      return;
+    }
+    await reloadPrimary(next, epoch);
+  } catch {
+    if (epoch === archiveOwner.value) lockArchive();
+  }
+}
+function lockArchive() {
+  if (port) void port('revoke').catch(() => {});
+  decideArchiveChange(false);
+  archiveState.value = 'locked';
+  cache.notes = cache.user = '';
+  notesModified.value = 0;
+  emit();
+}
+async function reloadPrimary(client: ProfilePort, epoch: number) {
+  const loaded = { notes: '', user: '' };
+  const rev = { notes: 0, user: 0 };
+  let modified = 0;
+  const start = await client<{ primary: boolean; revision: number }>('status');
+  if (!start.primary) throw Error('LOCKED');
+  for (const t of ['notes', 'user'] as const) {
+    try {
+      const doc = await client<{ content: string; fileRevision: number; modifiedAtMs: number }>('read', {
+        tool: 'memory_read',
+        input: { path: FILES[t] },
+      });
+      loaded[t] = doc.content;
+      rev[t] = doc.fileRevision;
+      if (t === 'notes' && doc.fileRevision > 1) modified = doc.modifiedAtMs;
+    } catch (e) {
+      if ((e as Error).message !== 'NOT_FOUND') throw e;
+    }
+  }
+  const end = await client<{ revision: number }>('status');
+  if (epoch !== archiveOwner.value || start.revision !== end.revision) throw Error('CONFLICT');
+  revision = end.revision;
+  Object.assign(cache, loaded);
+  Object.assign(revisions, rev);
+  notesModified.value = modified;
+  archiveState.value = 'primary';
+  ready = true;
+  emit();
+}
+
+export async function claimArchive() {
+  if (!port || archiveState.value !== 'readonly') throw Error('NOT_READY');
+  const client = port;
+  const epoch = archiveOwner.value;
+  archiveState.value = 'migrating';
+  try {
+    if (!alias) throw Error('LOCKED');
+    const key = 'memory.pending.v2.' + alias;
+    const pending = JSON.parse(localStorage.getItem(key) || 'null') ?? {
+      migrationId: randomId(),
+      exportedAt: new Date().toISOString(),
+    };
+    localStorage.setItem(key, JSON.stringify(pending));
+    const fresh = !legacyVisible.value;
+    await migrateArchive(client, true, {
+      alias,
+      expected: fresh ? undefined : legacy,
+      ...(fresh ? { snapshot: async () => new Map<string, string>(), freeze: async () => {} } : {}),
+      migrationId: pending.migrationId,
+      exportedAt: pending.exportedAt,
+    });
+    await reloadPrimary(client, epoch);
+    localStorage.removeItem(key);
+  } catch (e) {
+    if (epoch === archiveOwner.value) lockArchive();
+    throw e;
+  }
+}
+
+async function savePrimary(client: ProfilePort, target: MemoryTarget, next: string) {
+  const epoch = archiveOwner.value;
+  const previous = cache[target];
+  const ifRevision = revisions[target];
+  const input = { path: FILES[target], content: next, ifRevision, requestId: randomId() };
+  if (ifRevision || target === 'user') {
+    const confirmed = await new Promise<boolean>((resolve) => {
+      archiveDiff.value = {
+        title: TARGET_LABEL[target] + ' · 修订 ' + ifRevision,
+        before: previous,
+        after: next,
+        resolve,
+      };
+    });
+    if (!confirmed) throw Error('已取消');
+    if (epoch !== archiveOwner.value || revisions[target] !== ifRevision) throw Error('档案已变更，请重新核对');
+  }
+  const result = await client<{ fileRevision: number; modifiedAtMs: number; revision: number }>(
+    ifRevision || target === 'user' ? 'approve' : 'write',
+    { tool: 'memory_write', input },
+  );
+  if (epoch !== archiveOwner.value) throw Error('FORBIDDEN');
+  revision = result.revision;
+  revisions[target] = result.fileRevision;
+  if (target === 'notes') notesModified.value = result.modifiedAtMs;
+}
+
+export async function refreshArchive() {
+  if (archiveState.value !== 'primary' || !port) return;
+  const epoch = archiveOwner.value;
+  try {
+    await reloadPrimary(port, epoch);
+  } catch {
+    if (epoch === archiveOwner.value) lockArchive();
+  }
 }

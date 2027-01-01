@@ -8,9 +8,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ai-poet/amadeus-system-new/core/companion"
 	"github.com/ai-poet/amadeus-system-new/core/config"
 	"github.com/ai-poet/amadeus-system-new/core/host"
 	"github.com/ai-poet/amadeus-system-new/internal/platform"
+	"github.com/google/uuid"
 )
 
 type videoWatchTier string
@@ -269,6 +271,7 @@ func videoWatchReactionFor(tier videoWatchTier, late bool) (emotion, clipID stri
 }
 
 type mobileVideoWatchOptions struct {
+	Profiles         *profileRuntime
 	Supported        bool
 	SupportedFn      func() bool
 	Config           func() config.VideoWatchConfig
@@ -288,6 +291,12 @@ type mobileVideoWatchOptions struct {
 // duration perception, threshold alerts (overlay bubble or notification + return
 // summary), and live status/config sync.
 type mobileVideoWatchController struct {
+	profiles         *profileRuntime
+	videoOwner       *profileSession
+	videoElapsed     int64
+	videoLease       string
+	videoAllowed     bool
+	videoQueue       sync.Mutex
 	supported        bool
 	supportedFn      func() bool
 	configFn         func() config.VideoWatchConfig
@@ -326,6 +335,7 @@ func newMobileVideoWatchController(opts mobileVideoWatchOptions) *mobileVideoWat
 		intN = rand.IntN
 	}
 	c := &mobileVideoWatchController{
+		profiles:          opts.Profiles,
 		supported:         opts.Supported,
 		supportedFn:       opts.SupportedFn,
 		configFn:          opts.Config,
@@ -386,6 +396,15 @@ func (c *mobileVideoWatchController) setLease(d time.Duration) {
 		c.leaseTimer.Stop()
 	}
 	c.leaseUntil = c.nowFn().Add(d)
+	if c.profiles != nil && d > 0 {
+		c.videoAllowed = false
+		c.videoOwner = c.profiles.current.Load()
+		c.videoLease = uuid.NewString() + "-"
+		c.videoElapsed = 0
+	}
+	if d <= 0 {
+		c.countVideoLocked(platform.UsageStatsSnapshot{})
+	}
 	if d > 0 {
 		c.leaseTimer = time.AfterFunc(d, c.SyncConfig)
 	}
@@ -410,6 +429,9 @@ func (c *mobileVideoWatchController) SyncConfig() {
 		c.leaseUntil = time.Time{}
 	}
 	remaining := c.leaseUntil.Sub(c.nowFn()).Milliseconds()
+	if remaining <= 0 {
+		c.countVideoLocked(platform.UsageStatsSnapshot{})
+	}
 	c.mu.Unlock()
 	payload := map[string]any{
 		"leaseMs":    max(remaining, 0),
@@ -450,6 +472,7 @@ func (c *mobileVideoWatchController) applySnapshotLocked(snap platform.UsageStat
 		clear(c.firedInStreak)
 	}
 	c.snap = snap
+	c.countVideoLocked(snap)
 }
 
 // HandleUsageUpdate processes a live snapshot pushed by Kotlin UsageStatsWatcher.
@@ -703,4 +726,61 @@ func (c *mobileVideoWatchController) CapabilitySnapshot() *host.VideoWatchCap {
 		LastAlertText:     st.LastAlertText,
 		LastAlertAt:       st.LastAlertAt,
 	}
+}
+
+// Called under c.mu. Never copy the package, app name, page or thresholds.
+// Only count observed deltas within the current lease, never the pre-lease
+// portion of the OS daily total. Revoke stale work before showing a card.
+func (c *mobileVideoWatchController) countVideoLocked(snap platform.UsageStatsSnapshot) {
+	if c.profiles == nil || c.videoOwner == nil {
+		return
+	}
+	s := c.videoOwner
+	lease := c.videoLease
+	allowed := s == c.profiles.current.Load() && c.nowFn().Before(c.leaseUntil) && snap.Enabled && snap.Permission == "granted" && snap.PermissionGranted
+	if !allowed {
+		c.videoElapsed = 0
+		c.videoAllowed = false
+		c.videoOwner = nil
+		go func() {
+			c.videoQueue.Lock()
+			defer c.videoQueue.Unlock()
+			c.profiles.record(s, companion.Event{Kind: "revokeVideo", ActivityID: lease})
+		}()
+		return
+	}
+	seconds := snap.TodayVideoSeconds
+	if !c.videoAllowed || seconds < c.videoElapsed {
+		c.videoElapsed = seconds
+		c.videoAllowed = true
+		return
+	}
+	delta := seconds - c.videoElapsed
+	if delta < 60 {
+		return
+	}
+	c.videoElapsed = seconds
+	at := c.nowFn().UnixMilli()
+	go func() {
+		c.videoQueue.Lock()
+		defer c.videoQueue.Unlock()
+		c.mu.Lock()
+		valid := c.videoAllowed && c.videoLease == lease && c.videoOwner == s && c.nowFn().Before(c.leaseUntil)
+		c.mu.Unlock()
+		if valid {
+			c.profiles.record(s, companion.Event{EventID: uuid.NewString(), ActivityID: lease + uuid.NewString(), Kind: "video", Source: "video", Zone: "Local", At: at, Result: int(delta)})
+		}
+	}()
+}
+
+func (c *mobileVideoWatchController) authorizedVideo(s *profileSession) string {
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.videoOwner == s && c.videoAllowed && c.nowFn().Before(c.leaseUntil) {
+		return c.videoLease
+	}
+	return ""
 }

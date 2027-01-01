@@ -229,7 +229,12 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 		cx.OnHostEvent("overlay.control", overlayCtrl.handleHostControl)
 	}
 
+	var profiles *profileRuntime
+	if rt.scopeHost != nil {
+		profiles = &rt.scopeHost.profiles
+	}
 	videoWatchCtrl := newMobileVideoWatchController(mobileVideoWatchOptions{
+		Profiles:  profiles,
 		Supported: hasAndroidHost,
 		SupportedFn: func() bool {
 			return nb != nil && nb.HasEmbeddedHost()

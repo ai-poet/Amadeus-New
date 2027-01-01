@@ -417,6 +417,8 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 			return "连接中…"
 		case c.mutedSig.Get():
 			return "已静音"
+		case snap.CompanionStep != "":
+			return snap.CompanionStep
 		default:
 			return "在线就绪"
 		}

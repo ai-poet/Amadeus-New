@@ -93,6 +93,9 @@ func (h *StageStateHub) clearQuote(rev uint64) {
 		h.mu.Unlock()
 		return
 	}
+	if h.snap.Quote.Kind == "call" && h.onCall != nil {
+		h.onCall(h.snap.Quote.OccurrenceID, false)
+	}
 	h.snap.ReminderText = ""
 	h.snap.Subtitle = ""
 	h.projectLocked(QuoteProjection{}, "")
@@ -308,6 +311,9 @@ func (h *StageStateHub) finishInvitation(ev QuoteProjection, answer bool) bool {
 	if !h.snap.validQuote(h.now()) || q.Kind != "call" || ev.Subject != q.Subject || ev.OccurrenceID != q.OccurrenceID || ev.Revision != expected || ev.ActionID != q.ActionID || ev.InvitationID != q.InvitationID {
 		h.mu.Unlock()
 		return false
+	}
+	if h.onCall != nil {
+		h.onCall(q.OccurrenceID, answer)
 	}
 	h.projectLocked(QuoteProjection{}, "")
 	h.snap.ReminderText = ""

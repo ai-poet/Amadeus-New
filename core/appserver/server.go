@@ -64,6 +64,9 @@ type SessionStarter func(ctx context.Context, req SessionRequest, output transpo
 
 // Options configures the local HTTP/WS server.
 type Options struct {
+	// BindMemory captures the native profile generation for this connection.
+	// The connection ID is generated here, never taken from a hello request.
+	BindMemory     func(string) func(context.Context) context.Context
 	ConfigProvider config.UserConfigProvider
 	// ConfigPath overrides where PUT /xiaozhi/api/skin-config/selection writes
 	// the optional "skin" key. When empty and ConfigProvider is a

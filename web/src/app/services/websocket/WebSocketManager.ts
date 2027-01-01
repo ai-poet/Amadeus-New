@@ -1,3 +1,4 @@
+import { shallowRef } from 'vue';
 import { nsgoCall, nsgoNative } from '@/app/platform/nsgoCore';
 import { mcpEndpoint } from '@/app/services/mcp/McpEndpoint';
 import {
@@ -96,6 +97,8 @@ export class WebSocketManager {
   private lastAliveAt = 0;
 
   private sessionId = '';
+  private readonly memoryBinding = shallowRef('');
+  get memoryConnection() { return this.memoryBinding.value; }
   private audioParams: AudioParams = DEFAULT_AUDIO_PARAMS;
   private listenMode: ListenMode = 'manual';
   /** 服务端首次握手会连发两次 hello，靠它做幂等 */
@@ -237,6 +240,7 @@ export class WebSocketManager {
     // 任一时刻至多存在一条 socket —— 有残留的先摘回调关掉
     this.closeCurrentSocket();
     this.helloAt = null;
+    this.memoryBinding.value = '';
     this.selfClosed = false;
     this.setState(this.attempt === 0 ? 'connecting' : 'reconnecting');
 
@@ -293,6 +297,7 @@ export class WebSocketManager {
     ws.onclose = (ev: CloseEvent) => {
       if (this.ws !== ws) return;
       this.stopHeartbeat();
+      this.memoryBinding.value = '';
       mcpEndpoint.detach();
       this.ws = null;
       if (this.manualClose) {
@@ -371,6 +376,7 @@ export class WebSocketManager {
     this.helloAt = Date.now();
 
     this.sessionId = hello.session_id ?? '';
+    this.memoryBinding.value = hello.memoryConnection ?? '';
     // 只有新建才采用分配的号。服务端可能另发物理会话号，重连仍请求原来的会话。
     if (this.opts && !this.opts.sessionId) {
       this.opts = { ...this.opts, sessionId: this.sessionId };
@@ -541,6 +547,7 @@ export class WebSocketManager {
   }
 
   disconnect(silent = false): void {
+    this.memoryBinding.value = '';
     this.revision = null;
     this.ticket = '';
     this.manualClose = true;

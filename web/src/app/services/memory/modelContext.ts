@@ -1,3 +1,4 @@
+import { profilePort } from '@/app/platform/profile';
 import { ref } from 'vue';
 import { searchMemory } from './localMemory';
 
@@ -5,6 +6,7 @@ export const CONTEXT_LIMIT = 1500;
 export type Scope = 'archive' | 'history';
 let principal = () => '';
 let notify: () => void = () => {};
+export const appendConnection = ref('');
 const consent = ref({ owner: '', archive: false, history: false });
 
 // 用户主动授权仅在当前页面、账号、角色和后端有效，不给旧文件写入账号标记。
@@ -14,10 +16,13 @@ export function bindMemoryPolicy(resolve: () => string, onChange: () => void = (
   resetMemoryPolicy();
 }
 export function resetMemoryPolicy() {
+  appendConnection.value = '';
+  if (consent.value.archive) void profilePort.value?.('revoke').catch(() => {});
   consent.value = { owner: '', archive: false, history: false };
   notify();
 }
 export function allowContext(scope: Scope, allowed: boolean) {
+  if (scope === 'archive' && !allowed) appendConnection.value = '';
   const owner = principal();
   if (!owner || owner !== consent.value.owner) resetMemoryPolicy();
   if (owner) {

@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -39,6 +40,7 @@ type MemoryChange struct {
 	Paths    []string
 }
 type Store struct {
+	fault    func(*os.Root, string) error
 	root     string
 	keys     KeyProvider
 	now      func() time.Time
@@ -75,6 +77,7 @@ type audit struct {
 	Confirmed           bool
 }
 type commit struct {
+	MigrationID     string `json:",omitempty"`
 	SchemaVersion   int
 	Profile, Parent string
 	Revision        uint64
@@ -88,6 +91,7 @@ type snapshot struct {
 	root  *os.Root
 	vault Vault
 	id    string
+	fault func(*os.Root, string) error
 }
 
 var profileRE = regexp.MustCompile(`^[a-zA-Z0-9_-]{16,64}$`)
@@ -105,7 +109,11 @@ func privateRoot(root, profile string) (*os.Root, error) {
 	}
 	defer func() { r.Close() }()
 	for _, segment := range []string{"memory", "v2", profile} {
-		if err = r.Mkdir(segment, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		if err = r.Mkdir(segment, 0700); err == nil {
+			if err = syncDir(r, "."); err != nil {
+				return nil, err
+			}
+		} else if !errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
 		if fi, e := r.Lstat(segment); e != nil || !fi.IsDir() {
@@ -174,6 +182,9 @@ func immutable(r *os.Root, dir, name string, data []byte) error {
 func (v *snapshot) load(profile string) error {
 	head, e := read(v.root, "HEAD", 36)
 	if errors.Is(e, os.ErrNotExist) {
+		if _, err := v.root.Lstat("published"); !errors.Is(err, os.ErrNotExist) {
+			return Code("LOCKED")
+		}
 		v.commit = &commit{SchemaVersion: 2, Profile: profile, Files: map[string]document{}, Trash: map[string]tombstone{}, Receipts: map[string]receipt{}}
 		return nil
 	}
@@ -233,8 +244,26 @@ func (v *snapshot) save(ctx context.Context) error {
 	if e = immutable(v.root, "commits", id+".json", b); e != nil {
 		return e
 	}
+	if v.fault != nil {
+		if e = v.fault(v.root, id); e != nil {
+			return e
+		}
+	}
+	// Verify the bytes actually persisted, including the authenticated commit.
+	disk, err := read(v.root, "commits/"+id+".json", 32<<20)
+	var sealed []byte
+	if err != nil || json.Unmarshal(disk, &sealed) != nil {
+		return Code("CORRUPT")
+	}
+	plain, err := v.vault.Open(sealed, aad(v.Profile, "commit", id, 0))
+	if err != nil || !bytes.Equal(raw, plain) {
+		return Code("CORRUPT")
+	}
 	if e = immutable(v.root, "staging", id, []byte(id)); e != nil {
 		return e
+	}
+	if ptr, err := read(v.root, "staging/"+id, 36); err != nil || string(ptr) != id {
+		return Code("CORRUPT")
 	}
 	if e := checkAccess(ctx); e != nil {
 		return e
@@ -242,7 +271,15 @@ func (v *snapshot) save(ctx context.Context) error {
 	if e = v.root.Rename("staging/"+id, "HEAD"); e != nil {
 		return e
 	}
-	return syncDir(v.root, ".")
+	if e = syncDir(v.root, "."); e != nil {
+		return e
+	}
+	if v.id == "" {
+		if e = immutable(v.root, ".", "published", []byte("2")); e != nil {
+			return e
+		}
+	}
+	return nil
 }
 
 func errorResult(e error) Object {
@@ -285,7 +322,7 @@ func (s *Store) transaction(ctx context.Context, p Principal, fn func(*snapshot)
 	if lock(f) != nil {
 		return Error("BUSY")
 	}
-	v := &snapshot{root: root, vault: vault}
+	v := &snapshot{root: root, vault: vault, fault: s.fault}
 	if e = v.load(p.ProfileID); e != nil {
 		return errorResult(e)
 	}

@@ -115,6 +115,7 @@ export const EMOTIONS = [
 export type Emotion = (typeof EMOTIONS)[number];
 
 export interface ServerHello {
+  memoryConnection?: string;
   type: 'hello';
   session_id: string;
   agentId?: string;

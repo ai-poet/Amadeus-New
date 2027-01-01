@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Pencil, Trash2 } from 'lucide-vue-next';
-import { computed, onUnmounted, ref } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
 import { agentApi } from '@/app/api';
 import {
   AmButton,
@@ -25,14 +25,16 @@ import {
 } from '@/app/services/userPersona';
 import {
   addEntry, clearMemory, memoryReady,
-  getMemory,
+  getMemory, archiveDiff, decideArchiveChange, legacyVisible, archiveState, archiveOwner, claimArchive, connectArchive,
   memoryUsage,
   onMemoryChange,
   setMemory,
   type MemoryTarget,
 } from '@/app/services/memory/localMemory';
+import { wsManager } from '@/app/services/websocket';
+import { profilePort } from '@/app/platform/profile';
 import { storageState, storageMessage, onStorageState } from '@/app/platform/fs';
-import { allowContext, mayShare, type Scope } from '@/app/services/memory/modelContext';
+import { allowContext, appendConnection, mayShare, type Scope } from '@/app/services/memory/modelContext';
 import { inventory, downloadBackup, previewFile } from '@/app/services/memory/migrate';
 import { useAmDeviceStore } from '@/app/stores/device';
 
@@ -147,7 +149,7 @@ async function saveEdit() {
 
 const state = ref(storageState());
 onUnmounted(onStorageState(s => { state.value = s; }));
-const action = ref<'clear' | 'export' | null>(null);
+const action = ref<'clear' | 'export' | 'claim' | null>(null);
 const history = ref(false);
 const report = ref('');
 const busy = ref(false);
@@ -155,9 +157,27 @@ const scopes: Array<{ id: Scope; label: string }> = [
   { id: 'archive', label: '允许发送与问题相关的长期档案片段' },
   { id: 'history', label: '允许模型按关键词查询本机会话原文' },
 ];
+const appendAllowed = computed({
+  get: () => !!wsManager.memoryConnection && appendConnection.value === wsManager.memoryConnection,
+  set: (allowed: boolean) => { appendConnection.value = allowed ? wsManager.memoryConnection : ''; },
+});
+async function updateGrant() {
+  const client = profilePort.value;
+  if (!client || archiveState.value !== 'primary') return;
+  const grant = mayShare('archive') && !!wsManager.memoryConnection;
+  if (!grant) appendAllowed.value = false;
+  try { await client(grant ? 'grant' : 'revoke', {connection:wsManager.memoryConnection,value: appendAllowed.value ? 'append' : 'read'}); }
+  catch {
+    if (client !== profilePort.value) return;
+    allowContext('archive', false);
+    await client('revoke').catch(() => {});
+    toast('本次授权未生效，请重新确认连接和权限。', 'error');
+  }
+}
 function toggle(scope: Scope, event: Event) {
   const input = event.target as HTMLInputElement;
   allowContext(scope, input.checked);
+  if (scope === 'archive') void updateGrant();
   if (input.checked && !mayShare(scope)) {
     input.checked = false;
     toast('请先登录、选择角色并开启记忆权限', 'error');
@@ -170,7 +190,10 @@ function receipt(message: string) {
 async function confirmAction() {
   busy.value = true;
   try {
-    if (action.value === 'clear') {
+    if (action.value === 'claim') {
+      await claimArchive();
+      report.value = '已核验并启用加密档案，旧副本保留只读。';
+    } else if (action.value === 'clear') {
       await clearMemory('确认清空长期档案');
       receipt('已清空本机两份档案');
     } else if (action.value === 'export') {
@@ -222,6 +245,7 @@ const offMemory = onMemoryChange(() => {
   }
 });
 onUnmounted(offMemory);
+onUnmounted(() => decideArchiveChange(false));
 
 function usageText(target: MemoryTarget): string {
   const u = memoryUsage(target);
@@ -261,6 +285,13 @@ async function addLocalEntry(target: MemoryTarget) {
   if (!localDirty.value[target]) localDrafts.value[target] = getMemory(target);
   receipt('已添加到本机');
 }
+watch(archiveOwner, () => {
+  localDirty.value = {notes:false,user:false};
+  addDraft.value = {notes:'',user:''};
+  appendAllowed.value = false;
+  report.value = '';
+  action.value = null;
+}, {flush:'sync'});
 </script>
 
 <template>
@@ -336,11 +367,18 @@ async function addLocalEntry(target: MemoryTarget) {
       <template v-else-if="tab === 'local'">
         <AmCard variant="hint">
           用户档案写对方的事。角色设定请在「设定」中修改。
-          此设备旧记忆未绑定账号，默认仅设备内可见。勾选后，本次打开应用期间允许将片段发送给当前角色的模型（可能在云端）。切换账号后需重新授权。
+          {{archiveState === 'primary' ? '本机加密档案已启用。' : '旧档案未绑定账号，仅供本人只读预览或备份。'}}勾选后，本次打开应用期间允许将片段发送给当前角色的模型（可能在云端）。切换账号后需重新授权。
           <label v-for="scope in scopes" :key="scope.id" class="choice">
-            <input type="checkbox" :checked="mayShare(scope.id)" @change="toggle(scope.id, $event)" />
+            <input type="checkbox" :disabled="scope.id === 'archive' && archiveState !== 'primary'" :checked="mayShare(scope.id)" @change="toggle(scope.id, $event)" />
             {{ scope.label }}
           </label>
+          <label v-if="archiveState==='primary' && mayShare('archive') && wsManager.memoryConnection" class="choice">
+            <input type="checkbox" v-model="appendAllowed" @change="updateGrant" />允许模型在本次会话新建和追加笔记
+          </label>
+          <p v-if="archiveState==='locked'">档案锁定或迁移中断，已停止写入。请检查身份和密钥。</p>
+          <p v-else-if="!profilePort">当前没有可验证的本机密钥，活动仅本次可用。</p>
+          <AmButton v-if="profilePort && archiveState==='readonly'" :disabled="busy" @click="action='claim'">{{ legacyVisible ? '认领并启用加密档案' : '启用独立加密档案' }}</AmButton>
+          <AmButton v-if="profilePort && archiveState==='locked'" @click="connectArchive(profilePort)">重新核验</AmButton>
         </AmCard>
         <p role="status" class="over__tip">{{ !memoryReady() ? storageMessage['read-error'] : storageMessage[state] }}</p>
 
@@ -352,6 +390,7 @@ async function addLocalEntry(target: MemoryTarget) {
           <div class="local__bar"><i :style="{ width: `${usagePercent(doc.target)}%` }" /></div>
           <textarea
             v-model="localDrafts[doc.target]"
+            :readonly="archiveState!=='primary'"
             :aria-label="doc.label"
             class="editor editor--local"
             rows="6"
@@ -362,13 +401,14 @@ async function addLocalEntry(target: MemoryTarget) {
             <AmButton
               variant="primary"
               size="md"
-              :disabled="!localDirty[doc.target]"
+              :disabled="!localDirty[doc.target] || archiveState!=='primary'"
               @click="saveLocal(doc.target)"
             >
               保存到本机
             </AmButton>
           </div>
           <!-- 逐条追加：走 addEntry，空内容/重复/超限都会报错并提示，不静默截断 -->
+          <div v-if="archiveState==='primary'">
           <div class="local__add">
             <input
               v-model="addDraft[doc.target]"
@@ -387,8 +427,10 @@ async function addLocalEntry(target: MemoryTarget) {
               添加
             </AmButton>
           </div>
+          </div>
         </template>
-        <AmSectionTitle>本机备份</AmSectionTitle>
+        <template v-if="legacyVisible">
+        <AmSectionTitle>旧库本机备份</AmSectionTitle>
         <AmCard variant="hint">
           备份包含两份 Markdown 档案和校验清单。导入仅预览，遇到同名文件会跳过。
           <label class="choice"><input v-model="history" type="checkbox" />附加脱敏会话记录（隐藏正文、标题和会话标识）</label>
@@ -399,9 +441,10 @@ async function addLocalEntry(target: MemoryTarget) {
           <label>校验备份或预览 GLOBAL.md、YYYY-MM-DD.md
             <input class="backup" type="file" accept=".json,.md" @change="preview" />
           </label>
-          <p role="status" class="report">{{ report }}</p>
         </AmCard>
-        <AmButton variant="ghost" size="md" :disabled="busy || localDirty.user || localDirty.notes"
+        </template>
+        <p role="status" class="report">{{ report }}</p>
+        <AmButton v-if="archiveState==='primary'" variant="ghost" size="md" :disabled="busy || localDirty.user || localDirty.notes"
           @click="action = 'clear'">清空长期档案</AmButton>
       </template>
 
@@ -444,10 +487,17 @@ async function addLocalEntry(target: MemoryTarget) {
     </div>
     <AmFooterNote>本机档案不会自动跨设备同步</AmFooterNote>
     <AmNavDrawer />
+    <AmDialog :open="!!archiveDiff" danger :title="archiveDiff?.title ?? '核对本机档案'"
+      confirm-text="确认保存" @confirm="decideArchiveChange(true)" @cancel="decideArchiveChange(false)">
+      <div v-if="archiveDiff" class="archive-diff">
+        <strong>原文</strong><p>{{ archiveDiff.before || '空' }}</p>
+        <strong>修改后</strong><p>{{ archiveDiff.after }}</p>
+      </div>
+    </AmDialog>
     <AmDialog :open="action !== null" danger :loading="busy"
-      :title="action === 'clear' ? '清空本机长期档案？' : '导出明文备份？'"
-      :message="action === 'clear' ? '将同时清空用户档案和她的笔记，无法撤销。会话记录和设定保留。' : '任何拿到文件的人都能阅读内容。请保存在安全位置。'"
-      :confirm-text="action === 'clear' ? '清空两份档案' : '导出明文'"
+      :title="action === 'claim' ? (legacyVisible ? '认领此来源的两份旧档案？' : '启用独立加密档案？') : action === 'clear' ? '清空本机长期档案？' : '导出明文备份？'"
+      :message="action === 'claim' ? (legacyVisible ? '请确认上方内容属于你。旧窗口将停止写入，原文留在本机。如果来源或端口已变，请先回原来源导出。' : '该来源已被认领，将为当前身份新建空档案。') : action === 'clear' ? '将同时清空用户档案和她的笔记，无法撤销。会话记录和设定保留。' : '任何拿到文件的人都能阅读内容。请保存在安全位置。'"
+      :confirm-text="action === 'claim' ? '确认属于我' : action === 'clear' ? '清空两份档案' : '导出明文'"
       @confirm="confirmAction" @cancel="action = null" />
 
     <AmDialog
@@ -464,6 +514,7 @@ async function addLocalEntry(target: MemoryTarget) {
 </template>
 
 <style scoped>
+.archive-diff { max-height: 48dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .choice { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .backup { display: block; max-width: 100%; margin-top: 8px; }
 .report { white-space: pre-wrap; overflow-wrap: anywhere; }

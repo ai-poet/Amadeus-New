@@ -217,6 +217,9 @@ func buildCompanionWidgetEntry(sprites *petSpriteLibrary, snap StageSnapshot, at
 	defaults := widgetSlotDefaults(slot)
 	focusBadge, compactMetric, footer := widgetFocusTexts(snap)
 	badge := defaults.Badge
+	if snap.CompanionStep != "" {
+		badge = snap.CompanionStep
+	}
 	badgeColor := widget.RGB(0xFFD700)
 	if focusBadge != "" {
 		badge = focusBadge
@@ -479,32 +482,34 @@ func buildCompanionWidgetTimeline(sprites *petSpriteLibrary, snap StageSnapshot,
 }
 
 type widgetDigest struct {
-	projection    QuoteProjection
-	skin          string
-	expr          string
-	scenePlace    string
-	sceneTime     string
-	focus         bool
-	focusMinutes  int
-	focusSessions int
-	focusPhase    string
-	subtitle      string
-	reminder      string
+	companionRevision uint64
+	projection        QuoteProjection
+	skin              string
+	expr              string
+	scenePlace        string
+	sceneTime         string
+	focus             bool
+	focusMinutes      int
+	focusSessions     int
+	focusPhase        string
+	subtitle          string
+	reminder          string
 }
 
 func digestForWidget(snap StageSnapshot) widgetDigest {
 	return widgetDigest{
-		projection:    snap.Quote,
-		skin:          snap.Skin,
-		expr:          snap.Expression,
-		scenePlace:    snap.ScenePlace,
-		sceneTime:     snap.SceneTime,
-		focus:         snap.Focus,
-		focusMinutes:  snap.FocusMinutes,
-		focusSessions: snap.FocusSessions,
-		focusPhase:    snap.FocusPhase,
-		subtitle:      snap.Subtitle,
-		reminder:      snap.ReminderText,
+		companionRevision: snap.CompanionRevision,
+		projection:        snap.Quote,
+		skin:              snap.Skin,
+		expr:              snap.Expression,
+		scenePlace:        snap.ScenePlace,
+		sceneTime:         snap.SceneTime,
+		focus:             snap.Focus,
+		focusMinutes:      snap.FocusMinutes,
+		focusSessions:     snap.FocusSessions,
+		focusPhase:        snap.FocusPhase,
+		subtitle:          snap.Subtitle,
+		reminder:          snap.ReminderText,
 	}
 }
 

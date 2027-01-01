@@ -194,6 +194,15 @@ meta.call=function(op,args){
     try{
       var packet={id:id,op:op,args:args||{}};
       if(op==="quote.sync")packet.uiProof=proof;
+      if(op==="profile.data"){
+        packet.args=JSON.parse(JSON.stringify(packet.args));
+        var action=packet.args.action;
+        if(["progress","claim","grant","approve","write","resume","close","delete","clear","choose","pause"].includes(action)){
+          if(document.hidden||!gestureUntil||performance.now()>gestureUntil)throw new Error("请在本机页面点击操作");
+          if(["claim","grant","approve","write","clear"].includes(action)&&(location.hash.slice(1).split("?")[0]||location.pathname)!=="/memory")throw new Error("请在记忆页面操作");
+        }
+        packet.uiProof=proof;
+      }
       if(ticket&&op==="system.capabilities"){
         packet.ticket=ticket;
         packet.account=localStorage.getItem("CapacitorStorage.userId")||"";

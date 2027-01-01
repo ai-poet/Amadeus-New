@@ -268,6 +268,22 @@ func bootEmbeddedRuntime(
 		}
 	}, petSupported)
 	mcpReg.BeforeCall = scopeHost.prepareTool
+	scopeHost.profiles.registry = mcpReg
+	scopeHost.profiles.broker = scopeHost.broker
+	scopeHost.profiles.hub = stageHub
+	if stageHub != nil {
+		stageHub.mu.Lock()
+		stageHub.onCall = scopeHost.profiles.call
+		stageHub.mu.Unlock()
+	}
+	mcp.RegisterMemoryTools(mcpReg, &scopeHost.profiles, &scopeHost.profiles)
+	bindProfile := func(ev appserver.BackendChangedEvent) {
+		profile := ""
+		if providerMgr != nil {
+			profile = checkpointProfile(ev, providerMgr.ActiveProfile())
+		}
+		scopeHost.profiles.bind(ctx, hostStateDir(dataRoot), profile, keychainStore)
+	}
 	scopeHost.registerSummary(mcpReg)
 	captureCaps := func() any {
 		if st := capsHolder.Load(); st != nil {
@@ -365,11 +381,13 @@ func bootEmbeddedRuntime(
 		CloudManagerURL: opts.CloudManagerURL,
 		CloudWSURL:      opts.CloudWSURL,
 		SessionOptions:  session.Options{MCP: mcpClient},
+		BindMemory:      scopeHost.profiles.bindMemory,
 		Platform:        host.CurrentPlatform(),
 		OnBackendChanged: func(ev appserver.BackendChangedEvent) {
 			if stageHub != nil {
 				stageHub.SetBackendName(ev.ProfileName)
 			}
+			bindProfile(ev)
 			scopeHost.startPermissionSession(ev)
 			scopeHost.broker.Invalidate("profile")
 			if onBackendChanged != nil {
@@ -399,6 +417,7 @@ func bootEmbeddedRuntime(
 			resumeCheckpoint(ctx, hostStateDir(dataRoot), keychainStore, profile)
 		}
 	}
+	bindProfile(activeEv)
 	scopeHost.startPermissionSession(activeEv)
 	if stageHub != nil && activeEv.ProfileName != "" {
 		stageHub.SetBackendName(activeEv.ProfileName)

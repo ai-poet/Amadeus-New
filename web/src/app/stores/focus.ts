@@ -1,3 +1,5 @@
+import { activityOwner } from '@/app/platform/profile';
+import { recordActivity } from './companion';
 import { defineStore } from 'pinia';
 import { isNsgoHost, syncStageState } from '@/app/platform/nsgo';
 
@@ -52,6 +54,7 @@ export const FOCUS_RESUME_QUOTES: readonly string[] = [
 ] as const;
 
 export interface PersistedFocusState {
+  activityOwner?: string;
   phase: FocusPhase;
   paused: boolean;
   startedAt: number | null;
@@ -258,6 +261,7 @@ export function resetFocusRuntimeForTests(): void {
  */
 export const useAmFocusStore = defineStore('am-focus', {
   state: () => ({
+    activityOwner: '',
     phase: 'idle' as FocusPhase,
     paused: false,
     startedAt: null as number | null,
@@ -320,6 +324,7 @@ export const useAmFocusStore = defineStore('am-focus', {
 
     persistState(): void {
       const payload: PersistedFocusState = {
+        activityOwner: this.activityOwner,
         phase: this.phase,
         paused: this.paused,
         startedAt: this.startedAt,
@@ -385,6 +390,7 @@ export const useAmFocusStore = defineStore('am-focus', {
       }
 
       const saved = readJson<Partial<PersistedFocusState>>(FOCUS_STATE_STORAGE_KEY);
+      this.activityOwner = saved?.activityOwner ?? '';
       this.focusMinutes = clampMinutes(saved?.focusMinutes, DEFAULT_FOCUS_MINUTES, 1, 180);
       this.breakMinutes = clampMinutes(saved?.breakMinutes, DEFAULT_BREAK_MINUTES, 1, 60);
 
@@ -460,6 +466,7 @@ export const useAmFocusStore = defineStore('am-focus', {
 
       // 离开/刷新期间已到点
       if (phase === 'focus') {
+        if (this.activityOwner && this.activityOwner === activityOwner.value) recordActivity('focus', 'focus-' + endsAt, durationSec, endsAt);
         if (formatLocalDayKey(endsAt) === today) {
           this.todayFocusSeconds += durationSec;
           this.sessions += 1;
@@ -527,6 +534,7 @@ export const useAmFocusStore = defineStore('am-focus', {
 
       const durSec = this.focusMinutes * 60;
       this.phase = 'focus';
+      this.activityOwner = activityOwner.value;
       this.paused = false;
       this.startedAt = now;
       this.endsAt = now + durSec * 1000;
@@ -609,6 +617,7 @@ export const useAmFocusStore = defineStore('am-focus', {
     enterFocusFromBreak(now: number): FocusTransitionEvent {
       const durSec = this.focusMinutes * 60;
       this.phase = 'focus';
+      this.activityOwner = activityOwner.value;
       this.paused = false;
       this.startedAt = now;
       this.endsAt = now + durSec * 1000;
@@ -641,6 +650,8 @@ export const useAmFocusStore = defineStore('am-focus', {
     enterBreakFromFocus(now: number): FocusTransitionEvent {
       this.ensureDayRollover(now);
       const completedSec = this.durationSeconds;
+      const end = this.endsAt ?? now;
+      if (this.activityOwner && this.activityOwner === activityOwner.value) recordActivity('focus', 'focus-' + end, completedSec, end);
       this.todayFocusSeconds += completedSec;
       this.sessions += 1;
       this.persistStats();

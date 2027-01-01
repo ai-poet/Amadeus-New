@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import DailyCard from './DailyCard.vue';
+import { recordActivity } from '@/app/stores/companion';
 import { answerQuote, clearQuotes, quote, subjectGeneration } from '@/app/platform/quoteProjection';
 import {
   Armchair,
@@ -254,6 +256,7 @@ async function selectSkin(id: SkinId) {
   skinSaving.value = id;
   try {
     await skin.select(id);
+    recordActivity('outfit');
     void tapFeedback();
     skinPickerOpen.value = false;
   } catch (err) {
@@ -315,6 +318,15 @@ function syncStageTopInset() {
   stageEngine?.setTopInset(next);
 }
 
+function continueDaily(kind: string) {
+  if (kind === 'focus') focusPanelOpen.value = true;
+  else if (kind === 'quiz') void router.push({ name: 'quiz' });
+  else if (kind === 'music') {
+    if (!draft.value.trim()) draft.value = '一起听首歌吧';
+    void focusStageInput();
+  }
+}
+
 async function focusStageInput() {
   await nextTick();
   if (isGuest.value) {
@@ -374,7 +386,9 @@ onBeforeUnmount(() => {
 
 /** 接听她的来电：收起卡片并进通话屏（与来电屏「接通」同一落点）。 */
 function answerStageCall() {
+  const id = quote.value?.occurrenceId;
   if (!answerQuote(quote.value)) return;
+  if (id) recordActivity('answered', 'call-' + id);
   clearStageCallNotice();
   void router.push({ name: 'voice', query: { from: 'call' } });
 }
@@ -648,6 +662,7 @@ const handTouchHandler = createStageHandTouchHandler({
   isRecording: () => chat.recording,
   isMuted: () => chat.muted || chat.realtimeCall || !!stageCallNotice.value,
   onTriplePokeUnlock: (title) => {
+    if (!isGuest.value) recordActivity('egg');
     toast(`解锁 S;G 彩蛋：${title}`, 'success', 3200);
   },
   onSubtitle: (text, fading) => {
@@ -655,6 +670,7 @@ const handTouchHandler = createStageHandTouchHandler({
     petTouchFading.value = fading;
   },
   onRipple: ({ x, y, gesture }) => {
+    if (gesture === 'pet' && !isGuest.value) recordActivity('pet');
     petTouchRipple.value = { id: ++rippleSeq, x, y, gesture };
     if (rippleTimer !== null) clearTimeout(rippleTimer);
     rippleTimer = setTimeout(() => {
@@ -2327,6 +2343,8 @@ function cancelLonerPress(e?: PointerEvent) {
       </Transition>
     </div>
 
+    <DailyCard v-if="!isGuest && !stageCallNotice && !chat.realtimeCall && !focusPanelOpen"
+      @start="continueDaily" />
     <!-- 右侧边换装入口与 S;G 彩蛋图鉴入口：贴屏幕右边中段，不遮挡立绘与输入框 -->
     <button
       ref="skinTriggerEl"
@@ -2442,7 +2460,7 @@ function cancelLonerPress(e?: PointerEvent) {
             type="button"
             class="stage__reminder-close"
             aria-label="稍后再接"
-            @click="clearQuotes(); clearStageCallNotice()"
+            @click="quote?.kind === 'call' && recordActivity('missed', 'call-' + quote.occurrenceId); clearQuotes(); clearStageCallNotice()"
           >
             <X :size="13" aria-hidden="true" />
           </button>

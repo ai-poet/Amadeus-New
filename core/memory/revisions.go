@@ -159,6 +159,9 @@ func (v *snapshot) put(path, body string, at int64) (document, error) {
 	if e := immutable(v.root, "objects", doc.ID+".bin", data); e != nil {
 		return document{}, e
 	}
+	if got, e := v.body(doc); e != nil || got != body {
+		return document{}, Code("CORRUPT")
+	}
 	v.Files[path] = doc
 	return doc, nil
 }

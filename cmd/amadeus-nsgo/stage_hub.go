@@ -13,36 +13,38 @@ import (
 // StageSnapshot is the shared real-time state synchronized between the main
 // WebView window and the native desktop pet window via NSGo Signals.
 type StageSnapshot struct {
-	Subject       string          `json:"-"`
-	Quote         QuoteProjection `json:"-"`
-	webAuthored   bool
-	Owner         string       `json:"owner"`
-	OwnerEpoch    uint64       `json:"ownerEpoch"`
-	Cue           host.PlayCue `json:"cue"`
-	StageBusy     bool         `json:"stageBusy"`
-	LowPower      bool         `json:"lowPower"`
-	PetBusy       bool         `json:"petBusy"`
-	Skin          string       `json:"skin"`       // "default" | "christmas"
-	Expression    string       `json:"expression"` // "normal" | "happy" | "blush" | ...
-	Pose          string       `json:"pose"`       // optional pose key
-	Clip          string       `json:"clip"`       // active pre-rendered clip id ("" when idle)
-	ClipSeq       uint64       `json:"clipSeq,omitempty"`
-	Speaking      bool         `json:"speaking"`
-	Recording     bool         `json:"recording"`
-	InCall        bool         `json:"inCall"`
-	Focus         bool         `json:"focus"`
-	FocusMinutes  int          `json:"focusMinutes,omitempty"`
-	FocusSessions int          `json:"focusSessions,omitempty"`
-	FocusPhase    string       `json:"focusPhase,omitempty"` // "idle" | "focus" | "break" | "paused"
-	MouthLevel    float32      `json:"mouthLevel"`           // 0.0 ~ 1.0
-	Subtitle      string       `json:"subtitle"`             // current spoken line for pet bubble
-	SubtitleAt    time.Time    `json:"subtitleAt"`
-	ReminderText  string       `json:"reminderText"`
-	ReminderAt    time.Time    `json:"reminderAt"`
-	Connection    string       `json:"connection"`  // "connected" | "connecting" | "offline"
-	BackendName   string       `json:"backendName"` // active Provider name
-	ScenePlace    string       `json:"scenePlace"`  // "desk" | "lounge"
-	SceneTime     string       `json:"sceneTime"`   // "noon" | "night"
+	CompanionRevision uint64          `json:"-"`
+	CompanionStep     string          `json:"-"`
+	Subject           string          `json:"-"`
+	Quote             QuoteProjection `json:"-"`
+	webAuthored       bool
+	Owner             string       `json:"owner"`
+	OwnerEpoch        uint64       `json:"ownerEpoch"`
+	Cue               host.PlayCue `json:"cue"`
+	StageBusy         bool         `json:"stageBusy"`
+	LowPower          bool         `json:"lowPower"`
+	PetBusy           bool         `json:"petBusy"`
+	Skin              string       `json:"skin"`       // "default" | "christmas"
+	Expression        string       `json:"expression"` // "normal" | "happy" | "blush" | ...
+	Pose              string       `json:"pose"`       // optional pose key
+	Clip              string       `json:"clip"`       // active pre-rendered clip id ("" when idle)
+	ClipSeq           uint64       `json:"clipSeq,omitempty"`
+	Speaking          bool         `json:"speaking"`
+	Recording         bool         `json:"recording"`
+	InCall            bool         `json:"inCall"`
+	Focus             bool         `json:"focus"`
+	FocusMinutes      int          `json:"focusMinutes,omitempty"`
+	FocusSessions     int          `json:"focusSessions,omitempty"`
+	FocusPhase        string       `json:"focusPhase,omitempty"` // "idle" | "focus" | "break" | "paused"
+	MouthLevel        float32      `json:"mouthLevel"`           // 0.0 ~ 1.0
+	Subtitle          string       `json:"subtitle"`             // current spoken line for pet bubble
+	SubtitleAt        time.Time    `json:"subtitleAt"`
+	ReminderText      string       `json:"reminderText"`
+	ReminderAt        time.Time    `json:"reminderAt"`
+	Connection        string       `json:"connection"`  // "connected" | "connecting" | "offline"
+	BackendName       string       `json:"backendName"` // active Provider name
+	ScenePlace        string       `json:"scenePlace"`  // "desk" | "lounge"
+	SceneTime         string       `json:"sceneTime"`   // "noon" | "night"
 }
 
 // IsBusyForProactive reports whether proactive desktop pet interruptions
@@ -61,6 +63,7 @@ type stageListenerEntry struct {
 // concurrency-safe mirror so background goroutines can publish updates cleanly.
 type StageStateHub struct {
 	quotes quoteState
+	onCall func(string, bool)
 	cx     *core.Scope
 	sig    *core.Signal[StageSnapshot]
 

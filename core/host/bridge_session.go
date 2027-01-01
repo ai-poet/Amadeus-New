@@ -188,6 +188,9 @@ func (b *Bridge) PrepareMessage(parent context.Context, origin, data string, mai
 	b.v2.Lock()
 	p := b.v2.page
 	b.v2.Unlock()
+	if header.Op == "profile.data" && len(data) > MaxBridgeFrame {
+		return drop
+	}
 	if header.V == nil && header.Epoch == nil && header.Kind == nil && header.Payload == nil && header.Seq == nil {
 		return func() ([]byte, bool) {
 			b.v2.Lock()

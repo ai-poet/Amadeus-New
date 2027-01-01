@@ -38,6 +38,8 @@ func (b *Bridge) dispatchContext(ctx context.Context, req Request) Response {
 	}
 
 	switch req.Op {
+	case "profile.data":
+		return b.profile(req)
 	case "quote.sync":
 		m, ok := b.host.(interface {
 			SyncQuote(QuoteProjection) QuoteProjection

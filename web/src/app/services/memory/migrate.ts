@@ -1,6 +1,9 @@
+import { randomId } from '@/app/platform/uuid';
+import type { ProfilePort } from '@/app/platform/profile';
+
 import { inspectMemoryJSON } from '@/app/platform/memoryWire';
 import sha256 from 'crypto-js/sha256';
-import { legacySnapshot, storageState } from '@/app/platform/fs';
+import { freezeLegacy, legacySnapshot, storageState } from '@/app/platform/fs';
 import { bytes, pathAllowed, topic } from '@/app/platform/memoryClient';
 
 const MAX_BYTES = 100 * 1024 * 1024;
@@ -115,4 +118,122 @@ export async function previewFile(file: File) {
   const data = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
   const paths = new Set((await legacySnapshot()).keys());
   return file.name.endsWith('.md') ? previewMarkdown(file.name, data, paths) : previewBundle(data, paths);
+}
+
+export function verifySource(snapshot: Map<string, string>) {
+  const checks = [];
+  for (const [path, data] of snapshot) {
+    let normalized = data.replace(/\r\n?/g, '\n');
+    if (session.test(path)) {
+      const rows = jsonl(data, false)
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      const seen = new Set<string>();
+      const replaced = new Set<string>();
+      for (const row of rows) {
+        if (row.role) {
+          if (row.role === 'assistant' || row.text === '[语音输入]') seen.add(row.role + row.at);
+        } else {
+          const key =
+            'replacedAssistantAt' in row ? 'assistant' + row.replacedAssistantAt : 'user' + row.replacedUserAt;
+          if (!seen.has(key) || replaced.has(key)) throw Error('会话替换顺序不符');
+          replaced.add(key);
+        }
+      }
+      normalized = JSON.stringify(rows.filter((r) => r.role && !replaced.has(r.role + r.at)));
+    } else if (!['memories/notes.md', 'memories/user.md'].includes(path)) throw Error('PATH_DENIED');
+    const lines = normalized
+      .normalize('NFC')
+      .split('\n')
+      .filter((v) => v.trim());
+    const term = Array.from(lines[0]?.trim() ?? '')
+      .slice(0, 8)
+      .join('');
+    checks.push([
+      entry(path, data),
+      sha256(normalized).toString(),
+      lines.length,
+      lines
+        .filter((v) => v.includes(term))
+        .slice(0, 3)
+        .map((v) => sha256(v).toString()),
+    ]);
+  }
+  return sha256(JSON.stringify(checks)).toString();
+}
+
+// Binary slices avoid splitting a UTF-8 character into replacement characters.
+// Base64 costs 4/3. Leave 8 KiB for the bridge envelope, IDs and proofs.
+export function migrationFrames(raw: string, migrationId: string) {
+  const data = new TextEncoder().encode(raw);
+  const size = 42 * 1024;
+  const count = Math.ceil(data.length / size);
+  if (!count || count > 4) throw Error('TOO_LARGE');
+  const sha = sha256(raw).toString();
+  return Array.from({ length: count }, (_, index) => {
+    const chunk = data.slice(index * size, (index + 1) * size);
+    return {
+      migrationId,
+      count,
+      index,
+      sha256: sha,
+      data: btoa(Array.from(chunk, (c) => String.fromCharCode(c)).join('')),
+    };
+  });
+}
+
+export async function migrateArchive(
+  port: ProfilePort,
+  claimed: boolean,
+  options: {
+    freeze?: typeof freezeLegacy;
+    snapshot?: typeof legacySnapshot;
+    signal?: AbortSignal;
+    migrationId?: string;
+    exportedAt?: string;
+    alias?: string;
+    expected?: { notes: string; user: string };
+  } = {},
+) {
+  if (!claimed) throw Error('FORBIDDEN');
+  const id = options.migrationId ?? randomId();
+  const read = options.snapshot ?? legacySnapshot;
+  const check = () => {
+    if (options.signal?.aborted) throw Error('CANCELLED');
+  };
+  check();
+  await port('claim', { value: id });
+  const source = await read();
+  if (source.size > MAX_FILES || [...source.values()].reduce((n, v) => n + bytes(v), 0) > MAX_BYTES)
+    throw Error('TOO_LARGE');
+  const expected = options.expected;
+  if (
+    expected &&
+    (['notes', 'user'] as const).some((t) => (source.get('memories/' + t + '.md') ?? '') !== expected[t])
+  )
+    throw Error('CONFLICT');
+  const proof = verifySource(source);
+  await (options.freeze ?? freezeLegacy)(options.alias);
+  const bundle = exportBundle(source);
+  if (options.exportedAt) bundle.manifest.exportedAt = options.exportedAt;
+  const raw = JSON.stringify(bundle);
+  if (bundle.files.length && previewBundle(raw).some((e) => e.status !== '仅预览')) throw Error('TOO_LARGE');
+  const frames = migrationFrames(raw, id);
+  const { migrationId, count, sha256: hash } = frames[0];
+  const control = { migrationId, count, sha256: hash, index: 0 };
+  try {
+    for (const migration of frames) {
+      check();
+      await port('chunk', { migration });
+    }
+    if (verifySource(await read()) !== proof) throw Error('CONFLICT');
+    check();
+    await port('publish', { migration: control });
+  } catch (e) {
+    if (options.signal?.aborted || (e as Error).message === 'CONFLICT') {
+      await port('cancel', { migration: control }).catch(() => {});
+    }
+    throw e;
+  }
 }

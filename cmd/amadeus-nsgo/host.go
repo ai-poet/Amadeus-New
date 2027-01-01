@@ -121,6 +121,7 @@ var allPermissionNames = []string{
 // scopeOps isolates NSGo *core.Scope calls behind plain function hooks so
 
 type ScopeHost struct {
+	profiles         profileRuntime
 	media            appserver.MediaLeases
 	audioMu          sync.Mutex
 	mediaEvent       func(string, any)

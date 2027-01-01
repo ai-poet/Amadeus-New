@@ -279,8 +279,9 @@ func canonicalRPCID(raw json.RawMessage) string {
 // compositeMCPTransport presents built-in Go MCP tools and per-connection WebView
 // MCP tools as one unified mcp.Transport for session.Options.MCP.
 type compositeMCPTransport struct {
-	builtin *mcp.Client
-	peer    *wsMCPPeer
+	bindMemory func(context.Context) context.Context
+	builtin    *mcp.Client
+	peer       *wsMCPPeer
 
 	recv chan []byte
 	done chan struct{}
@@ -292,8 +293,9 @@ type compositeMCPTransport struct {
 	builtinNames map[string]struct{}
 }
 
-func newCompositeMCPClient(builtin *mcp.Client, peer *wsMCPPeer) (*mcp.Client, func()) {
+func newCompositeMCPClient(builtin *mcp.Client, peer *wsMCPPeer, bindMemory func(context.Context) context.Context) (*mcp.Client, func()) {
 	tr := &compositeMCPTransport{
+		bindMemory:   bindMemory,
 		builtin:      builtin,
 		peer:         peer,
 		recv:         make(chan []byte, 64),
@@ -484,6 +486,9 @@ func (t *compositeMCPTransport) handleRequest(ctx context.Context, raw []byte) {
 		} else if legacyMemory(params.Name) && (t.peer == nil || !t.peer.staticMemory.Load()) {
 			res = mcp.MemoryError("FORBIDDEN")
 		} else if isBuiltin && t.builtin != nil {
+			if contracts.IsTool(params.Name) && t.bindMemory != nil {
+				ctx = t.bindMemory(ctx)
+			}
 			res, err = t.builtin.CallTool(ctx, params.Name, params.Arguments)
 		} else if t.peer != nil && t.peer.isInitialized() {
 			res, err = t.peer.CallTool(ctx, params.Name, params.Arguments)

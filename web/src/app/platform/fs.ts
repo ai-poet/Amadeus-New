@@ -55,7 +55,7 @@ function openDB(): Promise<IDBDatabase | null> {
     const fallback = () => { report('volatile'); resolve(null); };
     try {
       if (!globalThis.indexedDB) return fallback();
-      const req = globalThis.indexedDB.open(DB_NAME, 1);
+      const req = globalThis.indexedDB.open(DB_NAME);
       let created = false;
       req.onupgradeneeded = () => {
         created = true;
@@ -132,6 +132,7 @@ async function writeBatch(updates: Update[], append = false) {
   await files('readwrite', async s => {
     for (const u of updates) {
       const key = normalizePath(u.path);
+      if (s.transaction.db.version >= 2 && /^memories\/(notes|user)\.md$/.test(key)) throw Error('FROZEN');
       const old = append || u.expected !== undefined ? checkedText(await requestValue(s.get(key))) : undefined;
       await requestValue(s.put(next(u, old), key));
     }
@@ -144,13 +145,19 @@ async function writeBatch(updates: Update[], append = false) {
   });
 }
 function idbDelete(key: string) {
-  return files('readwrite', s => requestValue(s.delete(key)), () => { memoryFiles.delete(key); });
+  return files('readwrite', s => {
+    if (s.transaction.db.version >= 2 && /^memories\/(notes|user)\.md$/.test(key)) throw Error('FROZEN');
+    return requestValue(s.delete(key));
+  }, () => { memoryFiles.delete(key); });
 }
 function idbKeys() {
   return files('readonly', async s => (await requestValue(s.getAllKeys())).map(String), () => [...memoryFiles.keys()]);
 }
 
 // 盘点只读取指定域，所有值取自同一个事务快照。
+export async function legacyClaim() {
+  return idbGet('migration.v2.owner');
+}
 export async function legacySnapshot() {
   const allowed = (k: string) => /^(memories\/(user|notes)\.md|sessions\/\d{4}-\d{2}\.jsonl)$/.test(k);
   return files('readonly', async s => {
@@ -235,3 +242,47 @@ export const AppFilesystem = {
     await idbDelete(normalizePath(opts.path));
   },
 };
+
+// A version change closes cooperating windows. Old binaries explicitly
+// opening v1 cannot write after the upgrade. A blocked request must abort
+// even if a late window eventually releases its connection.
+async function upgradeLegacy() {
+  const db = await openDB();
+  if (!db || !['persistent', 'missing'].includes(state)) throw Error('NOT_READY');
+  if (db.version === 2) return;
+  if (db.version !== 1) throw Error('UNSUPPORTED_VERSION');
+  db.close();
+  dbPromise = null;
+  await new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, 2);
+    let blocked = false;
+    request.onblocked = () => {
+      blocked = true;
+      reject(Error('BUSY'));
+    };
+    request.onupgradeneeded = () => {
+      if (blocked) request.transaction?.abort();
+    };
+    request.onerror = () => reject(Error('BUSY'));
+    request.onsuccess = () => {
+      request.result.close();
+      resolve();
+    };
+  });
+}
+
+// The alias is derived in the host, independent of usernames and device keys.
+// Claim in a read/write transaction so two accounts cannot win the same origin.
+export async function freezeLegacy(alias?: string) {
+  await upgradeLegacy();
+  if (!alias) return;
+  const db = await openDB();
+  if (!db || db.version !== 2) throw Error('LOCKED');
+  await transaction(db, [STORE_NAME], 'readwrite', async (tx) => {
+    const store = tx.objectStore(STORE_NAME);
+    const key = 'migration.v2.owner';
+    const existing = await requestValue(store.get(key));
+    if (existing !== undefined && existing !== alias) throw Error('FORBIDDEN');
+    if (existing === undefined) await requestValue(store.add(alias, key));
+  });
+}
