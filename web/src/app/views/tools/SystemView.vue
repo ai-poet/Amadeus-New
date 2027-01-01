@@ -1261,10 +1261,10 @@ onUnmounted(() => {
             bare
             title="她可以打给我"
             :desc="caps.isDesktop
-              ? '每天在可打扰时段里随机挑一个时刻，她会主动打来（系统通知，点开进舞台接听）；通话中、播报中或免打扰时段会跳过并重排'
+              ? '还需在设置中开启本机自发邀约，她会在允许时段内来电（系统通知，点开进舞台接听）；通话中、播报中或免打扰时段会跳过，不补响'
               : caps.mobileLockScreenCall
-                ? '每天在可打扰时段里随机挑一个时刻，她会主动打来（Android 支持锁屏全屏来电）；通话中、专注或免打扰时段会跳过并重排'
-                : '每天在可打扰时段里随机挑一个时刻，她会主动打来（以系统通知送达，点开即可接听）；通话中、专注或免打扰时段会跳过并重排'"
+                ? '还需在设置中开启本机自发邀约，她会在允许时段内来电（Android 支持锁屏全屏来电）；通话中、专注或免打扰时段会跳过，不补响'
+                : '还需在设置中开启本机自发邀约，她会在允许时段内来电（以系统通知送达，点开即可接听）；通话中、专注或免打扰时段会跳过，不补响'"
           >
             <AmSwitch
               :model-value="snapshot.capabilities.fun.callMe.enabled"
@@ -1333,7 +1333,7 @@ onUnmounted(() => {
             data-testid="call-me-exact-alarm-hint"
           >
             <span class="pet-restricted__lead">未开启「精确闹钟」：</span>
-            当前离线兜底已降级为系统非精确闹钟，在息屏省电（Doze）模式下可能延迟数分钟送达；开启后可在杀进程/息屏时准时兜底唤醒。
+            本人预约会使用非精确闹钟，息屏省电时可能延迟，不能保证准点。自发来电只在应用运行时发起。
             <div class="screen-capture-acts" style="margin-top: 8px">
               <AmButton size="sm" variant="outline" data-testid="call-me-exact-alarm-btn" @click="openAndroidExactAlarmSettings">
                 开启精确闹钟

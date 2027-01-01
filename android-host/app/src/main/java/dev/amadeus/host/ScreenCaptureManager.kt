@@ -135,6 +135,7 @@ object ScreenCaptureManager {
         p
     }
 
+    internal fun contactBusy(): Boolean = synchronized(lock) { pending != null || stopping || unconfirmed }
     internal fun isCurrent(generation: String): Boolean = synchronized(lock) { currentLocked(generation) != null }
 
     private fun clearPendingLocked(): Pending? {

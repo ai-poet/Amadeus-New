@@ -38,6 +38,7 @@ object AlarmScheduler {
     private const val PROACTIVE_REQUEST_CODE = 41099
     const val PROACTIVE_ALARM_ID = "amadeus:callme"
     const val EXTRA_PROACTIVE = "amadeus_proactive"
+    const val CHANNEL_REMINDER = "amadeus_appointment"
     const val CHANNEL_CALL = "amadeus_incoming_call"
     const val ACTION_USER_ALARM = "dev.amadeus.host.ACTION_USER_ALARM"
     const val ACTION_PROACTIVE_CALL = "dev.amadeus.host.ACTION_PROACTIVE_CALL"
@@ -52,6 +53,7 @@ object AlarmScheduler {
         if (clean.isEmpty() || clean == PROACTIVE_ALARM_ID) {
             return IncomingCallActivity.NOTIFICATION_ID
         }
+        if (clean.startsWith("appointment:")) return 0x40000000 or (clean.hashCode() and 0x3fffffff)
         return 41100 + (clean.hashCode() and 0x7fff)
     }
 
@@ -73,6 +75,14 @@ object AlarmScheduler {
 
     fun sync(context: Context, alarms: List<AlarmRecord>) {
         val prev = loadAll(context)
+        val delivered = context.getSharedPreferences("alarm_deliveries_v1", Context.MODE_PRIVATE)
+        val changed = delivered.edit()
+        for (old in prev) {
+            val next = alarms.find { it.id == old.id }
+            if (next == null || !next.enabled || old.hour != next.hour || old.minute != next.minute ||
+                old.repeatDays != next.repeatDays) changed.remove(old.id)
+        }
+        changed.commit()
         for (old in prev) {
             cancelOne(context, old.id)
             if (alarms.none { it == old }) CallQuotes.cancel(context, notificationIdFor(old.id))
@@ -93,10 +103,12 @@ object AlarmScheduler {
         }
     }
 
-    fun scheduleOne(context: Context, alarm: AlarmRecord) {
-        val triggerAt = computeNextTriggerMillis(alarm) ?: return
+    fun scheduleOne(context: Context, alarm: AlarmRecord, fixed: Long? = null) {
+        if (fixed == null && alarm.repeatDays.isBlank() &&
+            context.getSharedPreferences("alarm_deliveries_v1", Context.MODE_PRIVATE).contains(alarm.id)) return
+        val triggerAt = fixed ?: computeNextTriggerMillis(alarm) ?: return
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val pi = buildBroadcastPendingIntent(context, alarm)
+        val pi = buildBroadcastPendingIntent(context, alarm, triggerAt)
         val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             am.canScheduleExactAlarms()
         } else {
@@ -246,11 +258,14 @@ object AlarmScheduler {
         source: String,
         subject: String = "",
         projection: Map<*, *>? = null,
+        appointment: Map<String, Any>? = null,
+        fullScreen: Boolean = true,
     ) {
+        if (Appointments.busy(context) || !context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) return
         ensureCallChannel(context)
-        val entry = CallQuotes.create(context, notificationIdFor(alarmId), subject, message, projection) ?: return
+        val entry = CallQuotes.create(context, notificationIdFor(alarmId), subject, message, projection, appointment) ?: return
         val cleanTitle = if (entry.subject.isEmpty()) "Amadeus" else plainCallText(title).ifBlank { "牧瀬红莉栖" }
-        val cleanMessage = entry.text
+        val cleanMessage = if (fullScreen) entry.text else "预约提醒，点按回到聊天"
         val cleanSource = source.ifBlank { "alarm" }
 
         val notifId = notificationIdFor(alarmId)
@@ -276,24 +291,34 @@ object AlarmScheduler {
         } else {
             "Amadeus · $cleanTitle"
         }
-        val notif = NotificationCompat.Builder(context, CHANNEL_CALL)
+        val notif = NotificationCompat.Builder(context, if (fullScreen) CHANNEL_CALL else CHANNEL_REMINDER)
             .setSmallIcon(R.drawable.ic_stat_amadeus)
             .setContentTitle(notifTitle)
             .setContentText(cleanMessage)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(if (fullScreen) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(if (fullScreen) NotificationCompat.CATEGORY_CALL else NotificationCompat.CATEGORY_REMINDER)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setOngoing(true)
+            .setOngoing(fullScreen)
             .setOnlyAlertOnce(true)
-            .setFullScreenIntent(fullScreenPi, true)
+            .apply { if (fullScreen) setFullScreenIntent(fullScreenPi, true) }
             .setTimeoutAfter((entry.expiresAt - System.currentTimeMillis()).coerceAtLeast(1L))
             .setContentIntent(PendingIntent.getActivity(context, notifId,
-                Intent(Intent.ACTION_VIEW, Uri.parse("amadeus://chat"), context, MainActivity::class.java),
+                Intent(Intent.ACTION_VIEW, Uri.parse("amadeus://chat"), context, MainActivity::class.java).apply {
+                    if (appointment != null) {
+                        putExtra("appointmentId", entry.occurrenceId)
+                        putExtra(IncomingCallActivity.EXTRA_CALL_DISPATCH_ID, entry.actionId)
+                    }
+                },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             .build()
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(notifId, notif)
+        try {
+            nm.notify(notifId, notif)
+        } catch (_: SecurityException) {
+            Appointments.event(context, entry, "expired")
+            CallQuotes.cancel(context, notifId)
+        }
     }
 
     fun openExactAlarmSettings(context: Context) {
@@ -333,10 +358,11 @@ object AlarmScheduler {
         ).apply {
             description = "锁屏全屏来电与定时提醒"
             enableVibration(true)
-            setBypassDnd(true)
+            setBypassDnd(false)
             lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
         }
         nm.createNotificationChannel(ch)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL_REMINDER, "Amadeus 预约提醒", NotificationManager.IMPORTANCE_DEFAULT))
     }
 
     private fun userAlarmBaseIntent(context: Context, alarmId: String): Intent =
@@ -351,11 +377,12 @@ object AlarmScheduler {
             data = Uri.parse("amadeus-alarm://proactive")
         }
 
-    private fun buildBroadcastPendingIntent(context: Context, alarm: AlarmRecord): PendingIntent {
+    private fun buildBroadcastPendingIntent(context: Context, alarm: AlarmRecord, triggerAt: Long): PendingIntent {
         val intent = userAlarmBaseIntent(context, alarm.id).apply {
             putExtra(IncomingCallActivity.EXTRA_ALARM_ID, alarm.id)
             putExtra(IncomingCallActivity.EXTRA_MESSAGE, alarm.message)
             putExtra(IncomingCallActivity.EXTRA_SOURCE, "alarm")
+            putExtra("triggerAt", triggerAt)
             putExtra("subject", alarm.subject)
             putExtra("repeatDays", alarm.repeatDays)
             putExtra("hour", alarm.hour)
@@ -465,13 +492,19 @@ class AlarmReceiver : BroadcastReceiver() {
         val proactive = intent.getBooleanExtra(AlarmScheduler.EXTRA_PROACTIVE, false)
 
         val subject = intent.getStringExtra("subject").orEmpty()
+        val triggerAt = intent.getLongExtra("triggerAt", 0L)
+        if (Appointments.receive(context, alarmId, triggerAt)) return
         if (!proactive && AlarmScheduler.loadAll(context).none {
                 it.enabled && it.id == alarmId && it.subject == subject && it.message == message
             }) return
         if (proactive) {
-            // One-shot proactive call fired: clear stored backup entry.
+            // Old releases may have left an unbudgeted backup alarm.
             AlarmScheduler.cancelProactiveCall(context)
-        } else if (repeatDays.isNotBlank() && alarmId.isNotBlank()) {
+            return
+        }
+        val prefs = context.getSharedPreferences("alarm_deliveries_v1", Context.MODE_PRIVATE)
+        if (triggerAt <= prefs.getLong(alarmId, 0L) || !prefs.edit().putLong(alarmId, triggerAt).commit()) return
+        if (repeatDays.isNotBlank() && alarmId.isNotBlank()) {
             // Reschedule repeating alarms immediately.
             AlarmScheduler.scheduleOne(
                 context,
@@ -494,6 +527,7 @@ class AlarmReceiver : BroadcastReceiver() {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         AlarmScheduler.rescheduleAll(context)
-        AlarmScheduler.rescheduleProactiveCall(context)
+        AlarmScheduler.cancelProactiveCall(context)
+        Appointments.reboot(context)
     }
 }

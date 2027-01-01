@@ -415,6 +415,7 @@ onUnmounted(() => {
                   {{ repeatLabel(r.repeat, r.weekday) }}
                 </AmBadge>
                 <AmBadge v-if="onceOutcome(r) === 'delivered'" tone="neutral">已完成</AmBadge>
+                <AmBadge v-if="r.deliveryStatus === 'skipped'" tone="neutral">已跳过，不补发</AmBadge>
                 <AmBadge v-if="r.deliveryStatus === 'failed'" tone="danger">{{ r.repeat === 'once' && isFinishedOnce(r) ? '未送达' : '通知未送达' }}</AmBadge>
               </div>
               <div class="item__body">{{ r.body }}</div>

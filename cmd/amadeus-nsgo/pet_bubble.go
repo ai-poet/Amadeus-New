@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"math/rand/v2"
 	"os"
@@ -266,13 +267,38 @@ type petBubbleRuntimeStatus struct {
 	FiredToday int
 }
 
+// A queued UI job must still own its lease when the engine runs it.
+// Only clear the bubble we actually painted, never a later user response.
+type bubbleReceipt struct {
+	context.Context
+	settle func(string)
+}
+
+func (l *contactLedger) bubbleReceipt(r contactRecord) bubbleReceipt {
+	if l == nil {
+		return bubbleReceipt{context.Background(), func(string) {}}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), petBubbleShowDuration)
+	if l.stopBubble != nil {
+		l.stopBubble()
+	}
+	l.stopBubble = cancel
+	if r.Owner != l.owner || !permits(l.prefs, "bubble", l.now()) || l.prefs.Meeting {
+		cancel()
+	}
+	return bubbleReceipt{ctx, func(state string) { go l.mark(r.ContactIDs, state) }}
+}
+
 type petBubbleOptions struct {
+	Ledger       *contactLedger
 	StatePath    string
 	Config       func() config.PetBubblesConfig
 	Busy         func() bool
 	Focus        func() bool
 	Show         func(text, emotion string, dur time.Duration)
-	ShowWithSlot func(slot petBubbleSlot, text, emotion string, dur time.Duration)
+	ShowWithSlot func(slot petBubbleSlot, text, emotion string, dur time.Duration, receipt bubbleReceipt)
 	Now          func() time.Time
 	After        func(d time.Duration, fn func()) (stop func())
 	IntN         func(n int) int
@@ -284,12 +310,13 @@ type petBubbleOptions struct {
 // timer and persists per-slot lastFired / daily counts so restarts do not
 // duplicate greetings.
 type petBubbleScheduler struct {
+	ledger         *contactLedger
 	statePath      string
 	configFn       func() config.PetBubblesConfig
 	busyFn         func() bool
 	focusFn        func() bool
 	showFn         func(text, emotion string, dur time.Duration)
-	showWithSlotFn func(slot petBubbleSlot, text, emotion string, dur time.Duration)
+	showWithSlotFn func(slot petBubbleSlot, text, emotion string, dur time.Duration, receipt bubbleReceipt)
 	nowFn          func() time.Time
 	afterFn        func(d time.Duration, fn func()) (stop func())
 	intN           func(n int) int
@@ -322,6 +349,7 @@ func newPetBubbleScheduler(opts petBubbleOptions) *petBubbleScheduler {
 		intN = rand.IntN
 	}
 	return &petBubbleScheduler{
+		ledger:         opts.Ledger,
 		statePath:      strings.TrimSpace(opts.StatePath),
 		configFn:       opts.Config,
 		busyFn:         opts.Busy,
@@ -347,6 +375,9 @@ func (s *petBubbleScheduler) currentConfig() config.PetBubblesConfig {
 	}
 	sc := def
 	sc.Fun.PetBubbles = s.configFn()
+	if !s.ledger.enabled("bubble") {
+		sc.Fun.PetBubbles.Enabled = false
+	}
 	return sc.Normalized().Fun.PetBubbles
 }
 
@@ -385,7 +416,7 @@ func (s *petBubbleScheduler) Load() error {
 	if st.LastFired == nil {
 		st.LastFired = make(map[string]string)
 	}
-	if st.LastText == nil {
+	if st.LastText == nil || s.ledger != nil {
 		st.LastText = make(map[string]string)
 	}
 	s.mu.Lock()
@@ -400,7 +431,11 @@ func (s *petBubbleScheduler) persistLocked() {
 	if err != nil || path == "" {
 		return
 	}
-	_ = atomicWriteJSONFile(path, ".pet-bubbles-*", s.state)
+	st := s.state
+	if s.ledger != nil {
+		st.LastText = nil
+	}
+	_ = atomicWriteJSONFile(path, ".pet-bubbles-*", st)
 }
 
 func (s *petBubbleScheduler) Start() {
@@ -703,6 +738,9 @@ func (s *petBubbleScheduler) onTimer(gen uint64) {
 	// Check busy/focus status outside s.mu to keep lock ordering clean.
 	busy := s.isBusy()
 
+	contactBusy := s.ledger.isBusy()
+
+	var ticket contactRecord
 	var emitSlot petBubbleSlot
 	var emitText, emitEmotion string
 
@@ -730,6 +768,12 @@ func (s *petBubbleScheduler) onTimer(gen uint64) {
 		s.armAtLocked(now, s.clampCandidateLocked(nextQuietHoursEnd(now, cfg.QuietHours), cfg))
 	case s.state.DayCount >= cfg.MaxPerDay:
 		s.armAtLocked(now, s.clampCandidateLocked(nextBubbleDayStart(now), cfg))
+	case s.ledger != nil && (busy || !contactTimerDue(s.state.NextAt, now)):
+		slot := petBubbleSlotAt(now)
+		if isFixedPetBubbleSlot(slot) {
+			s.state.LastFired[string(slot)] = petBubbleSlotDateKey(slot, now)
+		}
+		s.armAtLocked(now, s.computeNextWakeLocked(now, cfg))
 	case busy:
 		retryAt := s.clampCandidateLocked(now.Add(petBubbleBusyRetry), cfg)
 		s.armAtLocked(now, retryAt)
@@ -743,6 +787,15 @@ func (s *petBubbleScheduler) onTimer(gen uint64) {
 			}
 			s.armAtLocked(now, s.clampCandidateLocked(afterWin, cfg))
 		} else {
+			var allowed bool
+			ticket, allowed = s.ledger.reserveChecked("bubble", s.state.NextAt, "overlay", contactBusy)
+			if !allowed {
+				if isFixedPetBubbleSlot(slot) {
+					s.state.LastFired[string(slot)] = slotDate
+				}
+				s.armAtLocked(now, s.computeNextWakeLocked(now, cfg))
+				break
+			}
 			emitSlot = slot
 			emitText = pickPetBubbleQuote(slot, s.state.LastText[string(slot)], s.intN)
 			emitEmotion = petBubbleEmotionForSlot(slot)
@@ -760,11 +813,17 @@ func (s *petBubbleScheduler) onTimer(gen uint64) {
 	showWithSlotFn := s.showWithSlotFn
 	s.mu.Unlock()
 
-	if emitText != "" {
-		if showWithSlotFn != nil {
-			showWithSlotFn(emitSlot, emitText, emitEmotion, petBubbleShowDuration)
-		} else if showFn != nil {
-			showFn(emitText, emitEmotion, petBubbleShowDuration)
-		}
+	if emitText == "" {
+		return
+	}
+	receipt := s.ledger.bubbleReceipt(ticket)
+	if !s.ledger.mark(ticket.ContactIDs, "posted") {
+		return
+	}
+	if showWithSlotFn != nil {
+		showWithSlotFn(emitSlot, emitText, emitEmotion, petBubbleShowDuration, receipt)
+	} else if showFn != nil {
+		showFn(emitText, emitEmotion, petBubbleShowDuration)
+		s.ledger.mark(ticket.ContactIDs, "shown")
 	}
 }

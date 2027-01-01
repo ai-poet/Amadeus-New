@@ -12,6 +12,7 @@ import (
 type QuoteProjection = host.QuoteProjection
 
 type quoteState struct {
+	profile         string
 	redacted        bool
 	bindingRevision uint64
 	alarmRevision   uint64
@@ -105,7 +106,7 @@ func (h *StageStateHub) clearQuote(rev uint64) {
 func (h *StageStateHub) syncQuote(in QuoteProjection) QuoteProjection {
 	h.mu.Lock()
 	now := h.now().UnixMilli()
-	if in.Revision <= h.quotes.input || len(in.Subject) > 128 || len(in.OccurrenceID) > 160 || in.Kind != "bind" && in.Subject != h.snap.Subject {
+	if len(in.Profile) > 64 || in.Revision <= h.quotes.input || len(in.Subject) > 128 || len(in.OccurrenceID) > 160 || in.Kind != "bind" && in.Subject != h.snap.Subject {
 		h.mu.Unlock()
 		return QuoteProjection{}
 	}
@@ -113,6 +114,7 @@ func (h *StageStateHub) syncQuote(in QuoteProjection) QuoteProjection {
 	switch in.Kind {
 	case "bind":
 		h.snap.Subject = in.Subject
+		h.quotes.profile = in.Profile
 		h.quotes.redacted = in.Redacted
 		h.quotes.alarmRevision = 0
 		h.quotes.alarmOccurrence = ""
@@ -153,6 +155,14 @@ func (h *StageStateHub) localQuote(kind, id, text string, ttl time.Duration) Quo
 }
 
 func (h *StageStateHub) localNotice(kind, id, title, text string, ttl time.Duration) QuoteProjection {
+	return h.contactNotice(kind, id, title, text, ttl, host.ContactIDs{})
+}
+func (h *StageStateHub) quoteAlarmID() string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.quotes.alarmOccurrence
+}
+func (h *StageStateHub) contactNotice(kind, id, title, text string, ttl time.Duration, ids host.ContactIDs) QuoteProjection {
 	h.mu.Lock()
 	// Do not replace a ringing occurrence while the OS has yet to
 	// acknowledge it. Its original notification ID must remain live.
@@ -169,6 +179,11 @@ func (h *StageStateHub) localNotice(kind, id, title, text string, ttl time.Durat
 	if kind == "call" {
 		q.InvitationID = occurrence
 		q.ActionID = "answer-" + occurrence
+	}
+	if ids.OccurrenceID != "" {
+		q.OccurrenceID = ids.OccurrenceID
+		q.InvitationID = ids.InvitationID
+		q.ActionID = ids.ActionID
 	}
 	h.projectLocked(q, id)
 	if h.snap.validQuote(h.now()) {
@@ -192,6 +207,9 @@ func (h *ScopeHost) SyncQuote(in host.QuoteProjection) host.QuoteProjection {
 	q := hub.syncQuote(in)
 	if q.Revision > 0 && (in.Kind == "bind" || in.Kind == "clear") {
 		h.syncCurrentQuoteBinding()
+		if in.Kind == "bind" && h.contacts != nil {
+			_ = h.contacts.configure(q.Subject, in.Profile, host.ContactPrefs{}, false)
+		}
 	}
 	return q
 }
@@ -203,6 +221,7 @@ func (h *StageStateHub) quoteBinding() QuoteProjection {
 	defer h.mu.RUnlock()
 	b := QuoteProjection{Kind: "bind", Revision: h.quotes.bindingRevision, Redacted: true}
 	if h.snap.Subject != "" && h.quotes.authUntil > h.now().UnixMilli() {
+		b.Profile = h.quotes.profile
 		b.Subject, b.ExpiresAt, b.Redacted = h.snap.Subject, h.quotes.authUntil, h.quotes.redacted
 	}
 	return b

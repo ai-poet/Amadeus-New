@@ -15,12 +15,16 @@ var errRemindersDisabled = errors.New("reminders are disabled")
 // switch is turned off.
 var errRemindersMasterOff = errors.New("提醒总开关已关闭")
 
+// ErrDeliverySkipped is a final no-op. Retrying it would bypass a busy or quiet period.
+var ErrDeliverySkipped = errors.New("reminder skipped")
+
 // deliveryJob identifies one notification to deliver. The notification content
 // is re-read from the reminder at delivery time (under s.mu) so a reminder
 // deleted, disabled or edited while queued is honoured or skipped.
 type deliveryJob struct {
-	id      string
-	pending *missedReminder // nil for a scheduled (timer) or manual retry delivery
+	scheduledAt string
+	id          string
+	pending     *missedReminder // nil for a scheduled (timer) or manual retry delivery
 	// gen is the occurrence generation (pending.gen for catch-up, s.nextGen for
 	// scheduled deliveries) — a result for a superseded occurrence is ignored.
 	gen uint64
@@ -154,6 +158,13 @@ func (s *ReminderService) deliverJob(job deliveryJob) error {
 		return errRemindersDisabled
 	}
 	n := s.notificationFor(r)
+	n.Occurrence = job.scheduledAt
+	if n.Occurrence == "" {
+		n.Occurrence = r.At
+	}
+	if job.retry {
+		n.Occurrence = s.now().Format(time.RFC3339Nano)
+	}
 	s.mu.Unlock()
 
 	err := func() (err error) {
@@ -172,6 +183,9 @@ func (s *ReminderService) deliverJob(job deliveryJob) error {
 }
 
 func deliveryLabel(err error) (status, msg string) {
+	if errors.Is(err, ErrDeliverySkipped) {
+		return "skipped", ""
+	}
 	if err == nil {
 		return "delivered", ""
 	}
@@ -263,7 +277,7 @@ func (s *ReminderService) handleDeliveryResult(job deliveryJob, err error) {
 		// signal a failure even when the status text did not change (e.g. a
 		// daily reminder refused twice with the same error).
 		notifyChange = true
-		failedSignal = err != nil
+		failedSignal = err != nil && status != "skipped"
 		onChange := s.onChange
 		onFailed := s.onDeliveryFailed
 		s.mu.Unlock()
@@ -289,6 +303,14 @@ func (s *ReminderService) handleDeliveryResult(job deliveryJob, err error) {
 	}
 	pm.inFlight = false
 	switch {
+	case status == "skipped":
+		delete(s.pendingMissed, job.id)
+		r.Enabled = false
+		r.NextAt = ""
+		r.DeliveryStatus = status
+		r.DeliveryError = ""
+		changed = true
+		notifyChange = true
 	case err == nil:
 		// Catch-up delivered: consume the one-time reminder.
 		delete(s.pendingMissed, job.id)

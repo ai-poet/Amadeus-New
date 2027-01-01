@@ -72,6 +72,17 @@ func (b *bootedRuntime) close() {
 	if b == nil {
 		return
 	}
+	if b.scopeHost != nil && b.scopeHost.contacts != nil {
+		l := b.scopeHost.contacts
+		l.mu.Lock()
+		if l.stopBubble != nil {
+			l.stopBubble()
+		}
+		if l.wake != nil {
+			l.wake.Stop()
+		}
+		l.mu.Unlock()
+	}
 	if b.petBubbles != nil {
 		b.petBubbles.Close()
 	}
@@ -229,6 +240,12 @@ func bootEmbeddedRuntime(
 
 	reminderHost := host.NewReminderHost(scopeHost)
 	bubbleHost := newReminderBubbleHost(reminderHost, stageHub)
+	scopeHost.contacts = &contactLedger{now: time.Now, busy: scopeHost.contactBusy}
+	if dir := hostStateDir(dataRoot); dir != "" {
+		scopeHost.contacts.path = filepath.Join(dir, "contacts.v1.json")
+	}
+	scopeHost.contacts.bound = func(subject string) bool { return stageHub != nil && stageHub.quoteBinding().Subject == subject }
+	bubbleHost.ledger = scopeHost.contacts
 	boot := prepareReminders(ctx, reminderBootOptions{
 		provider:           provider,
 		host:               bubbleHost,
@@ -356,6 +373,21 @@ func bootEmbeddedRuntime(
 		platform:      host.CurrentPlatform(),
 		configInvalid: boot.configInvalid,
 		configProblem: boot.configProblem,
+	}
+	scopeHost.contacts.reload = sysHost.notifyFunChanged
+	scopeHost.contacts.revoke = func(kind string) {
+		if kind != "call" {
+			return
+		}
+		if stageHub != nil {
+			snap := stageHub.Snapshot()
+			if snap.Quote.Kind == "call" && snap.Quote.OccurrenceID != stageHub.quoteAlarmID() {
+				stageHub.clearQuote(snap.Quote.Revision)
+			}
+		}
+		if nativeBridge != nil {
+			nativeBridge.CancelProactiveCall()
+		}
 	}
 	sysHost.setMCPState(mcpInitOK, mcpLastErr)
 	onRemChanged = sysHost.emitRemindersChanged
@@ -490,6 +522,7 @@ func bootEmbeddedRuntime(
 }
 
 type reminderBubbleHost struct {
+	ledger *contactLedger
 	system.Host
 	hub *StageStateHub
 }
@@ -499,20 +532,30 @@ func newReminderBubbleHost(h system.Host, hub *StageStateHub) *reminderBubbleHos
 }
 
 func (r *reminderBubbleHost) Notify(n system.Notification) error {
+	rsv, ok := r.ledger.reserve("reminder", n.ID+"@"+n.Occurrence, "notification")
+	if !ok || !r.ledger.mark(rsv.ContactIDs, "posted") {
+		return system.ErrDeliverySkipped
+	}
 	kind, ttl := "reminder", 30*time.Minute
 	if n.ID == petCallNotificationID {
 		kind, ttl = "call", time.Minute
 	}
 	var q QuoteProjection
 	if r.hub != nil {
-		q = r.hub.localNotice(kind, n.ID, n.Title, n.Body, ttl)
+		q = r.hub.contactNotice(kind, n.ID, n.Title, n.Body, ttl, rsv.ContactIDs)
 	}
 	n.Title = "Amadeus"
 	n.Body = q.Text
 	if n.Body == "" {
 		n.Body = "有一条提醒"
 	}
-	return r.Host.Notify(n)
+	err := r.Host.Notify(n)
+	if err == nil {
+		r.ledger.mark(rsv.ContactIDs, "shown")
+	} else {
+		r.ledger.mark(rsv.ContactIDs, "unknown")
+	}
+	return err
 }
 
 func (r *reminderBubbleHost) Call() (string, string, bool) {

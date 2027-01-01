@@ -25,6 +25,8 @@ import {
   type NativeVersion,
 } from '@/app/platform/ota';
 import { usePlatformCapabilities } from '@/app/platform/platformCapabilities';
+import { subjectGeneration } from '@/app/platform/quoteProjection';
+import { contactStatus, pauseContacts, localTopics, saveLocalTopics, refreshContactStatus } from '@/app/platform/contacts';
 import { getPrefs, nextSwitchValue, setPrefs, type AppPrefs } from '@/app/platform/prefs';
 import { setStorage } from '@/app/platform/storage';
 import { playSfx, RINGTONES, stopSfx } from '@/app/services/audio/sfx';
@@ -108,6 +110,26 @@ function save(patch: Partial<AppPrefs>) {
   prefs.value = setPrefs(patch);
 }
 
+const personalTopics = ref(localTopics());
+function readTopics() {
+  prefs.value = getPrefs();
+  personalTopics.value = localTopics();
+  if (personalTopics.value.day !== new Date().toDateString()) personalTopics.value.weather = '';
+}
+watch(subjectGeneration, readTopics, { immediate: true });
+function saveTopics() {
+  saveLocalTopics(personalTopics.value.birthday, personalTopics.value.weather);
+}
+const contactSummary = computed(() => {
+  const p = prefs.value;
+  if (!p.invitations) return '已全部关闭';
+  if (p.contactMode === 'quiet') return '安静档';
+  if (p.quietUntil > Date.now()) return '今天安静';
+  if (contactStatus.value.paused) return '连续两次未回应，已暂停到手动恢复';
+  const until = contactStatus.value.cooldown ?? 0;
+  if (until > Date.now()) return '暂停至 ' + new Date(until).toLocaleString();
+  return '仅当前身份在本机发起，每 24 小时最多两次，至少间隔四小时';
+});
 function updateHour12(switchValue?: boolean) {
   save({ hour12: nextSwitchValue(prefs.value.hour12, switchValue) });
 }
@@ -354,6 +376,7 @@ async function refreshSpriteCount() {
 }
 
 onMounted(async () => {
+  void refreshContactStatus();
   // 版本号走 platform 层（Web 降级也在那里处理），view 不直接依赖宿主细节
   const { version, build } = await appProfile();
   if (version) appVersion.value = build && build !== '0' ? `${version} (${build})` : version;
@@ -514,9 +537,53 @@ function logout() {
           </section>
 
           <section class="settings-sec">
+            <AmSectionTitle>主动互动与免扰</AmSectionTitle>
+            <AmCard class="group">
+              <AmListRow title="本机自发邀约" :desc="contactSummary">
+                <AmSwitch label="本机自发邀约" :model-value="prefs.invitations" @update:model-value="v => save({ invitations: v })" />
+              </AmListRow>
+              <AmListRow title="会议中" desc="预约和自发互动都跳过，结束后不补响">
+                <AmSwitch label="会议中" :model-value="prefs.meeting" @update:model-value="v => save({ meeting: v })" />
+              </AmListRow>
+              <div class="contact-controls">
+                <label>互动档位
+                  <select v-model="prefs.contactMode" @change="save({ contactMode: prefs.contactMode })">
+                    <option value="quiet">安静</option><option value="normal">正常</option><option value="active">活跃</option>
+                  </select>
+                </label>
+                <div v-if="prefs.contactMode === 'active'" @change="save({ contactTopics: [...prefs.contactTopics] })">
+                  <label><input v-model="prefs.contactTopics" type="checkbox" value="time" />问候</label>
+                  <label><input v-model="prefs.contactTopics" type="checkbox" value="break" />休息</label>
+                  <label><input v-model="prefs.contactTopics" type="checkbox" value="quiz" />猜梗</label>
+                  <label><input v-model="prefs.contactTopics" type="checkbox" value="calendar" />元旦</label>
+                  <label><input v-model="prefs.contactTopics" type="checkbox" value="birthday" />生日</label>
+                  <label><input v-model="prefs.contactTopics" type="checkbox" value="weather" />天气</label>
+                  <label v-if="prefs.contactTopics.includes('birthday')">生日（月-日）
+                    <input v-model="personalTopics.birthday" maxlength="5" placeholder="03-15" @change="saveTopics" />
+                  </label>
+                  <label v-if="prefs.contactTopics.includes('weather')">今天的天气
+                    <select v-model="personalTopics.weather" @change="saveTopics">
+                      <option value="">不提供</option><option v-for="w in ['晴','阴','雨','雪']" :key="w">{{ w }}</option>
+                    </select>
+                  </label>
+                  <p>只在本机选题，天气由你填写，当天有效。不会读取位置。</p>
+                </div>
+                <label>可打扰时段
+                  <input v-model="prefs.contactStart" aria-label="开始" type="time" @change="save({ contactStart: prefs.contactStart })" />
+                  至 <input v-model="prefs.contactEnd" aria-label="结束" type="time" @change="save({ contactEnd: prefs.contactEnd })" />
+                </label>
+                <p>22:00 到次日 08:00 始终安静。来电还需在系统能力中开启，仅限 10:00 到 21:00。本人预约不占额度。</p>
+                <button @click="prefs = pauseContacts('today')">今天安静</button>
+                <button @click="prefs = pauseContacts('call')">{{ prefs.pauseCalls ? '来电已暂停' : '暂停来电' }}</button>
+                <button @click="prefs = pauseContacts('greeting')">{{ prefs.pauseGreetings ? '搭话已暂停' : '暂停搭话' }}</button>
+                <button @click="prefs = pauseContacts('bubble')">{{ prefs.pauseBubbles ? '气泡已暂停' : '暂停气泡' }}</button>
+                <button @click="prefs = pauseContacts('all')">全部关闭</button>
+                <button @click="prefs = pauseContacts('resume')">解除暂停</button>
+              </div>
+            </AmCard>
             <AmSectionTitle>对话</AmSectionTitle>
             <AmCard class="group">
-              <AmListRow title="空闲时主动搭话" desc="超过 2 小时无互动">
+              <AmListRow title="空闲时主动搭话" desc="开启本机自发邀约后，空闲两小时显示一张本地卡片">
                 <!-- label 会映射成 aria-label：开关本体无文字，缺了读屏只能念「开关」 -->
                 <AmSwitch :model-value="prefs.idleGreeting" label="空闲时主动搭话" @update:model-value="(v) => save({ idleGreeting: v })" />
               </AmListRow>
@@ -699,6 +766,12 @@ function logout() {
 </template>
 
 <style scoped>
+.contact-controls { padding: 12px 16px; line-height: 1.6; font-size: 14px; }
+.contact-controls label { display: inline-block; margin-right: 8px; }
+.contact-controls button, .contact-controls select, .contact-controls input[type=time] {
+  color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 8px; padding: 8px;
+  margin: 4px; min-height: 40px;
+}
 .page__body { display: flex; flex-direction: column; }
 /* 滚动由全局 .page__body 负责，卡片不能收缩裁掉内部的行。 */
 .page__body > * { flex: 0 0 auto; }

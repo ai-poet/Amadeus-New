@@ -193,7 +193,7 @@ meta.call=function(op,args){
     pending[id]={resolve:resolve,reject:reject,timer:timer};
     try{
       var packet={id:id,op:op,args:args||{}};
-      if(op==="quote.sync")packet.uiProof=proof;
+      if(op==="quote.sync"||(op==="stage.syncState"&&args&&args.contact)||(op==="alarm.sync"&&args&&args.appointment))packet.uiProof=proof;
       if(op==="profile.data"){
         packet.args=JSON.parse(JSON.stringify(packet.args));
         var action=packet.args.action;

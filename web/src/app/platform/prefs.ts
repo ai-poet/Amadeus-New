@@ -1,3 +1,4 @@
+import { contactProfile } from './quoteProjection';
 import { getStorageJson, setStorageJson } from './storage';
 
 /**
@@ -9,7 +10,19 @@ import { getStorageJson, setStorageJson } from './storage';
  * 开关拨下去必须有真实行为跟着变。
  */
 
+export type ContactMode = 'quiet' | 'normal' | 'active';
+export type ContactTopic = 'time' | 'break' | 'quiz' | 'calendar' | 'birthday' | 'weather';
 export interface AppPrefs {
+  contactMode: ContactMode;
+  invitations: boolean;
+  contactStart: string;
+  contactEnd: string;
+  quietUntil: number;
+  pauseCalls: boolean;
+  pauseBubbles: boolean;
+  pauseGreetings: boolean;
+  meeting: boolean;
+  contactTopics: ContactTopic[];
   /** 空闲超时后由她主动搭话 */
   idleGreeting: boolean;
   /** 锁屏后继续听：录音走原生前台服务采集，而不是 WebView getUserMedia */
@@ -47,11 +60,21 @@ export interface AppPrefs {
 const KEY = 'appPrefs';
 
 const DEFAULTS: AppPrefs = {
-  idleGreeting: true,
+  contactMode: 'normal',
+  invitations: false,
+  contactStart: '08:00',
+  contactEnd: '22:00',
+  quietUntil: 0,
+  pauseCalls: false,
+  pauseBubbles: false,
+  pauseGreetings: false,
+  meeting: false,
+  contactTopics: ['time'],
+  idleGreeting: false,
   keepAlive: true,
   persistentNotification: true,
-  dndStart: '00:30',
-  dndEnd: '07:00',
+  dndStart: '22:00',
+  dndEnd: '08:00',
   vibration: true,
   showSubtitles: true,
   hour12: false,
@@ -68,12 +91,18 @@ const listeners = new Set<(p: AppPrefs) => void>();
 
 export function getPrefs(): AppPrefs {
   // 与默认值合并：老版本存的 JSON 缺新字段时回落默认，而不是 undefined
-  return { ...DEFAULTS, ...getStorageJson<Partial<AppPrefs>>(KEY, {}) };
+  const stored = getStorageJson<Partial<AppPrefs> & { invitationOwner?: string }>(KEY, {});
+  const { invitationOwner, ...prefs } = stored;
+  // Only the profile that explicitly opted in may initiate on this device.
+  return { ...DEFAULTS, ...prefs, invitations: !!invitationOwner && invitationOwner === contactProfile() };
 }
 
 export function setPrefs(patch: Partial<AppPrefs>): AppPrefs {
-  const next = { ...getPrefs(), ...patch };
-  setStorageJson(KEY, next);
+  const stored = getStorageJson<{ invitationOwner?: string }>(KEY, {});
+  const invitationOwner = patch.invitations === undefined ? stored.invitationOwner :
+    patch.invitations ? contactProfile() : '';
+  const next = { ...getPrefs(), ...patch, invitations: !!invitationOwner && invitationOwner === contactProfile() };
+  setStorageJson(KEY, { ...next, invitationOwner });
   for (const fn of listeners) fn(next);
   return next;
 }
@@ -114,4 +143,13 @@ export function isInDndPeriod(p: AppPrefs = getPrefs(), at: Date = new Date()): 
   if (start === null || end === null || start === end) return false;
   const now = at.getHours() * 60 + at.getMinutes();
   return start < end ? now >= start && now < end : now >= start || now < end;
+}
+
+export function contactPolicy(p = getPrefs()) {
+  return {
+    mode: p.contactMode, enabled: p.invitations,
+    start: toMinutes(p.contactStart) ?? -1, end: toMinutes(p.contactEnd) ?? -1,
+    quiet: p.dndStart + '-' + p.dndEnd, until: p.quietUntil, meeting: p.meeting,
+    calls: !p.pauseCalls, bubbles: !p.pauseBubbles, greeting: p.idleGreeting && !p.pauseGreetings && (p.contactMode !== 'active' || p.contactTopics.length > 0),
+  };
 }

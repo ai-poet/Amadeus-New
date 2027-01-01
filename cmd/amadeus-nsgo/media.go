@@ -52,6 +52,9 @@ func (h *ScopeHost) mediaStartContext(q host.MediaRequest) context.Context {
 }
 
 func (h *ScopeHost) MediaCommand(op string, q host.MediaRequest) (any, error) {
+	if op != "media.check" && h.contacts != nil {
+		defer func() { go h.syncContactBusy() }()
+	}
 	if (q.Resource != "mic" && q.Resource != "camera") || len(q.SessionID) > 128 || q.SessionID == "" {
 		return nil, appserver.ErrMediaBusy
 	}

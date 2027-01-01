@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { syncNativeAlarms } from '@/app/services/syncNativeAlarms';
 import { Plus } from 'lucide-vue-next';
-import { computed, ref } from 'vue';
+import { NativeAlarm, syncAppointment, type Appointment } from '@/app/platform/nativeAlarm';
+import { subjectGeneration } from '@/app/platform/quoteProjection';
+import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { alarmApi, buildAlarmPayload } from '@/app/api';
 import {
@@ -33,11 +35,34 @@ const router = useRouter();
 const device = useAmDeviceStore();
 
 const alarms = ref<Alarm[]>([]);
+const appointments = ref<Appointment[]>([]);
+const states: Record<string, string> = { scheduled: '已预约', posted: '已投递', shown: '已展示', accepted: '已接听',
+  connected: '已接通', expired: '已过期或跳过', missed: '未接', declined: '已拒接', cancelled: '已撤销', failed: '排程失败' };
+let request = 0;
+async function loadLocal(cancel?: Appointment) {
+  const seq = ++request;
+  try {
+    const items = cancel ? await syncAppointment('cancel', cancel) : (await NativeAlarm.getCapabilities()).appointments;
+    if (seq === request) appointments.value = items ?? [];
+  } catch {
+    if (seq === request) toast('无法核对本机预约，请刷新后确认', 'error');
+  }
+}
+watch(subjectGeneration, () => { appointments.value = []; alarms.value = []; void loadLocal(); });
+function formatLocal(a: Appointment) {
+  return new Date(a.triggerAt).toLocaleString('zh-CN', { timeZone: a.zone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+}
 
 const { loading, error, load, refresh } = useAsyncResource(async () => {
+  void loadLocal();
+  const generation = subjectGeneration.value;
   const mac = device.activeMac;
-  if (!mac) return '尚未绑定设备，无法读取闹钟';
-  alarms.value = await alarmApi.byDevice(mac);
+  if (!mac) {
+    alarms.value = [];
+    return;
+  }
+  const items = await alarmApi.byDevice(mac);
+  if (generation === subjectGeneration.value) alarms.value = items;
 });
 
 const WEEK = ['一', '二', '三', '四', '五', '六', '日'];
@@ -96,6 +121,17 @@ function openEditor(a: Alarm) {
         </template>
       </AmPageHeader>
 
+      <div v-if="appointments.length" class="page__list">
+        <AmCard v-for="a in appointments" :key="a.occurrenceId">
+          <div class="al">
+            <div class="al__main">
+              <strong>{{ formatLocal(a) }} · {{ a.method === 'call' ? '来电' : '通知' }}</strong>
+              <div class="al__meta">本机 · {{ a.zone }} · {{ a.state === 'accepted' && a.method === 'notification' ? '已打开' : states[a.state] || '待核对' }}</div>
+            </div>
+            <button v-if="['scheduled','posted','shown','accepted'].includes(a.state)" class="page__back" @click="loadLocal(a)">撤销预约</button>
+          </div>
+        </AmCard>
+      </div>
       <AmSkeleton v-if="loading" :rows="3" />
       <AmEmpty
         v-else-if="error"
@@ -104,7 +140,7 @@ function openEditor(a: Alarm) {
         @retry="load"
       />
       <AmEmpty
-        v-else-if="!sorted.length"
+        v-else-if="!sorted.length && !appointments.length"
         art="alarm"
         title="还没有闹钟"
         hint="你也可以直接跟她说「明天七点叫我」，她会自己建。"
@@ -150,7 +186,7 @@ function openEditor(a: Alarm) {
       </div>
       </AmPullRefresh>
     </div>
-    <AmFooterNote>闹钟在手机与桌面终端之间同步</AmFooterNote>
+    <AmFooterNote>本机预约只在这台设备提醒，其他闹钟按设备同步</AmFooterNote>
     <AmNavDrawer />
   </div>
 </template>

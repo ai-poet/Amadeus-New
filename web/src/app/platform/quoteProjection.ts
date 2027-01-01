@@ -19,7 +19,9 @@ export const quoteEnabled = ref(false);
 export const subjectGeneration = ref(0);
 let preferenceKey = '';
 let subject = '';
+let profile = '';
 export function projectionSubject() { return subject; }
+export function contactProfile() { return profile; }
 let until = 0;
 let input = 0;
 let revision = 0;
@@ -66,7 +68,7 @@ export function acceptProjection(q: QuoteProjection) {
 }
 
 function send(kind: 'bind' | 'clear' | 'subtitle', occurrenceId = '', text = '', expiresAt = until) {
-  const request = { subject, redacted: !quoteEnabled.value, kind, occurrenceId, text, expiresAt, revision: ++input };
+  const request = { subject, ...(kind === 'bind' ? { profile } : {}), redacted: !quoteEnabled.value, kind, occurrenceId, text, expiresAt, revision: ++input };
   if (nsgoCapabilities()?.quoteProjection) {
     const generation = subjectGeneration.value;
     if (kind === 'clear') clearing = request.revision;
@@ -95,6 +97,9 @@ export function bindQuotes(account: string, authUntil: number) {
   quoteEnabled.value = !!preferenceKey && until > Date.now() && getStorage(preferenceKey) === '1';
   // Never send the account, role, token, or message history to the OS.
   subject = preferenceKey && until > Date.now() ? randomId() : '';
+  const localKey = 'contact.profile.' + preferenceKey;
+  profile = subject ? getStorage(localKey) || randomId() : '';
+  if (profile && !getStorage(localKey)) void setStorage(localKey, profile);
   send('bind');
   if (account && authUntil) {
     const check = () => {

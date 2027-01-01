@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import DailyCard from './DailyCard.vue';
 import { recordActivity } from '@/app/stores/companion';
+import { contactEvent, contactStatus, greetingText, pauseContacts } from '@/app/platform/contacts';
 import { answerQuote, clearQuotes, quote, subjectGeneration } from '@/app/platform/quoteProjection';
 import {
   Armchair,
@@ -363,6 +364,9 @@ watch(
 );
 
 // 2-1 他主动来电卡片：60 秒没人理自动收起（与来电屏的自动挂断一致，免得卡片一直挂着）。
+watch(() => contactStatus.value.unread?.actionId, id => {
+  if (id && !document.hidden) contactEvent('shown', contactStatus.value.unread);
+}, { immediate: true, flush: 'post' });
 let callHideTimer: ReturnType<typeof setTimeout> | null = null;
 watch(
   stageCallNotice,
@@ -372,6 +376,7 @@ watch(
       callHideTimer = null;
     }
     if (notice) {
+      contactEvent('shown', quote.value);
       callHideTimer = setTimeout(() => {
         callHideTimer = null;
         clearStageCallNotice();
@@ -386,9 +391,11 @@ onBeforeUnmount(() => {
 
 /** 接听她的来电：收起卡片并进通话屏（与来电屏「接通」同一落点）。 */
 function answerStageCall() {
-  const id = quote.value?.occurrenceId;
+  const current = quote.value;
+  const id = current?.occurrenceId;
   if (!answerQuote(quote.value)) return;
   if (id) recordActivity('answered', 'call-' + id);
+  contactEvent('accepted', current);
   clearStageCallNotice();
   void router.push({ name: 'voice', query: { from: 'call' } });
 }
@@ -2444,6 +2451,15 @@ function cancelLonerPress(e?: PointerEvent) {
       </button>
     </div>
 
+    <div v-if="contactStatus.unread && !stageCallNotice && greetingText()" class="stage__reminder" role="status">
+      <p class="stage__reminder-text">{{ greetingText() }}</p>
+      <div class="stage__reminder-acts">
+        <button class="stage__reminder-link" @click="contactEvent('accepted', contactStatus.unread); focusStageInput()">聊两句</button>
+        <button class="stage__reminder-link" @click="pauseContacts('greeting')">暂停此类</button>
+        <button class="stage__reminder-link" @click="pauseContacts('all')">全部关闭</button>
+        <button class="stage__reminder-link" @click="pauseContacts('today')">今天安静</button>
+      </div>
+    </div>
     <!-- 2-1 她主动来电：点系统通知 amadeus:callme 或应用在前台时直接推到舞台的来电卡片 -->
     <div v-if="stageCallNotice" class="stage__reminder stage__call" role="status" aria-live="polite" data-testid="stage-call-card">
       <div class="stage__reminder-head">
@@ -2459,14 +2475,19 @@ function cancelLonerPress(e?: PointerEvent) {
           <button
             type="button"
             class="stage__reminder-close"
-            aria-label="稍后再接"
-            @click="quote?.kind === 'call' && recordActivity('missed', 'call-' + quote.occurrenceId); clearQuotes(); clearStageCallNotice()"
+            aria-label="拒接并暂停七天"
+            @click="quote?.kind === 'call' && recordActivity('missed', 'call-' + quote.occurrenceId); contactEvent('declined', quote); clearQuotes(); clearStageCallNotice()"
           >
             <X :size="13" aria-hidden="true" />
           </button>
         </div>
       </div>
       <p class="stage__reminder-text">{{ stageCallNotice.text }}</p>
+      <div class="stage__reminder-acts">
+        <button class="stage__reminder-link" @click="pauseContacts('call')">暂停此类</button>
+        <button class="stage__reminder-link" @click="pauseContacts('today')">今天安静</button>
+        <button class="stage__reminder-link" @click="pauseContacts('all')">全部关闭</button>
+      </div>
     </div>
 
     <!-- 点提醒通知唤起后的舞台提醒气泡（双栏/单栏均可见，保留 /reminders 兜底入口） -->

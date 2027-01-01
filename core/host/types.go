@@ -260,17 +260,23 @@ type AlarmRecord struct {
 
 // AlarmCapabilities reports Android exact-alarm and full-screen-intent permissions.
 type AlarmCapabilities struct {
-	ExactAlarm       bool `json:"exactAlarm"`
-	FullScreenIntent bool `json:"fullScreenIntent"`
+	Appointments      []Appointment `json:"appointments,omitempty"`
+	LocalAppointments bool          `json:"localAppointments,omitempty"`
+	Notifications     *bool         `json:"notifications,omitempty"`
+	ExactAlarm        bool          `json:"exactAlarm"`
+	FullScreenIntent  bool          `json:"fullScreenIntent"`
 }
 
 // IncomingCallPayload carries a cold/warm full-screen incoming call event.
 type IncomingCallPayload struct {
-	Pending  bool   `json:"pending"`
-	Message  string `json:"message"`
-	Source   string `json:"source"`
-	AlarmID  string `json:"alarmId"`
-	Answered bool   `json:"answered,omitempty"`
+	ContactIDs
+	Local     bool   `json:"local,omitempty"`
+	ExpiresAt int64  `json:"expiresAt,omitempty"`
+	Pending   bool   `json:"pending"`
+	Message   string `json:"message"`
+	Source    string `json:"source"`
+	AlarmID   string `json:"alarmId"`
+	Answered  bool   `json:"answered,omitempty"`
 }
 
 // AudioBgStatus mirrors the Android foreground audio service state.
@@ -314,30 +320,31 @@ type AndroidHostBackend interface {
 
 // StageStatePayload carries throttled stage/pet/widget sync fields posted by the frontend.
 type StageStatePayload struct {
-	Cue           *PlayCue     `json:"cue,omitempty"`
-	MainVisible   *bool        `json:"mainVisible,omitempty"`
-	IdleEnabled   *bool        `json:"idleEnabled,omitempty"`
-	StageBusy     *bool        `json:"stageBusy,omitempty"`
-	History       *IdleHistory `json:"history,omitempty"`
-	OwnerEpoch    uint64       `json:"ownerEpoch,omitempty"`
-	Pull          bool         `json:"pull,omitempty"`
-	Skin          string       `json:"skin,omitempty"`
-	Expression    string       `json:"expression,omitempty"`
-	Pose          string       `json:"pose,omitempty"`
-	Clip          string       `json:"clip,omitempty"`
-	Speaking      *bool        `json:"speaking,omitempty"`
-	Recording     *bool        `json:"recording,omitempty"`
-	InCall        *bool        `json:"inCall,omitempty"`
-	Focus         *bool        `json:"focus,omitempty"`
-	FocusMinutes  *int         `json:"focusMinutes,omitempty"`
-	FocusSessions *int         `json:"focusSessions,omitempty"`
-	FocusPhase    string       `json:"focusPhase,omitempty"`
-	MouthLevel    *float32     `json:"mouthLevel,omitempty"`
-	Subtitle      *string      `json:"subtitle,omitempty"`
-	Connection    string       `json:"connection,omitempty"`
-	BackendName   string       `json:"backendName,omitempty"`
-	ScenePlace    string       `json:"scenePlace,omitempty"`
-	SceneTime     string       `json:"sceneTime,omitempty"`
+	Contact       *ContactCommand `json:"contact,omitempty"`
+	Cue           *PlayCue        `json:"cue,omitempty"`
+	MainVisible   *bool           `json:"mainVisible,omitempty"`
+	IdleEnabled   *bool           `json:"idleEnabled,omitempty"`
+	StageBusy     *bool           `json:"stageBusy,omitempty"`
+	History       *IdleHistory    `json:"history,omitempty"`
+	OwnerEpoch    uint64          `json:"ownerEpoch,omitempty"`
+	Pull          bool            `json:"pull,omitempty"`
+	Skin          string          `json:"skin,omitempty"`
+	Expression    string          `json:"expression,omitempty"`
+	Pose          string          `json:"pose,omitempty"`
+	Clip          string          `json:"clip,omitempty"`
+	Speaking      *bool           `json:"speaking,omitempty"`
+	Recording     *bool           `json:"recording,omitempty"`
+	InCall        *bool           `json:"inCall,omitempty"`
+	Focus         *bool           `json:"focus,omitempty"`
+	FocusMinutes  *int            `json:"focusMinutes,omitempty"`
+	FocusSessions *int            `json:"focusSessions,omitempty"`
+	FocusPhase    string          `json:"focusPhase,omitempty"`
+	MouthLevel    *float32        `json:"mouthLevel,omitempty"`
+	Subtitle      *string         `json:"subtitle,omitempty"`
+	Connection    string          `json:"connection,omitempty"`
+	BackendName   string          `json:"backendName,omitempty"`
+	ScenePlace    string          `json:"scenePlace,omitempty"`
+	SceneTime     string          `json:"sceneTime,omitempty"`
 }
 
 // StageSyncBackend is an optional Backend extension for syncing main-window
@@ -644,6 +651,7 @@ type MediaRequest struct {
 // QuoteProjection is local-only. Subject is an opaque per-account/role key.
 // Deadlines are Unix milliseconds. Clears retain the revision as a tombstone.
 type QuoteProjection struct {
+	Profile      string `json:"profile,omitempty"`
 	Redacted     bool   `json:"redacted"`
 	Subject      string `json:"subject"`
 	OccurrenceID string `json:"occurrenceId"`

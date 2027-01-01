@@ -43,11 +43,12 @@ func (e ValidationError) Error() string { return e.Msg }
 // error = it refused or the call failed); the desktop adapter waits for NSGo's
 // done callback before returning, so the contract is synchronous.
 type Notification struct {
-	ID        string
-	Title     string
-	Body      string
-	Silent    bool
-	SoundName string
+	Occurrence string
+	ID         string
+	Title      string
+	Body       string
+	Silent     bool
+	SoundName  string
 }
 
 // Host abstracts OS-level capabilities required by system services.
@@ -1095,6 +1096,7 @@ func (s *ReminderService) fireLockedOrDirect(id string, expectedGen uint64, forc
 	}
 
 	now := s.now()
+	scheduledAt := r.At
 	shouldNotify := s.isEnabled()
 	// New occurrence generation for this firing: a late result from an earlier
 	// occurrence of the same ID (before a reload/re-arm) no longer matches.
@@ -1135,7 +1137,7 @@ func (s *ReminderService) fireLockedOrDirect(id string, expectedGen uint64, forc
 	if shouldNotify {
 		// deliverJob emits OnChange once the delivery status is known (a single
 		// event per firing).
-		s.deliverJob(deliveryJob{id: id, gen: occ})
+		s.deliverJob(deliveryJob{id: id, gen: occ, scheduledAt: scheduledAt})
 		return
 	}
 	if changed && onChange != nil {

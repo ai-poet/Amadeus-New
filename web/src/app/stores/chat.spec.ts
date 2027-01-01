@@ -2124,3 +2124,20 @@ it('syncCloudHistory：换设备冷启动无本地缓存时回落拉取近期非
   expect(fetchMock).not.toHaveBeenCalled();
   expect(guestChat.messages).toEqual([]);
 });
+
+it('预约点回原会话时不播放第二遍拨号音，不自动开麦，不切换已清除的会话', async () => {
+  const chat = useAmChatStore();
+  chat.clearedSessionId = 'cleared';
+  await chat.returnToAppointment('cleared');
+  expect(sockets).toHaveLength(0);
+  vi.mocked(playSfx).mockClear();
+  const opened = chat.returnToAppointment('booked');
+  await vi.waitFor(() => expect(sockets).toHaveLength(1));
+  sockets[0].hello('booked');
+  await opened;
+  expect(chat.sessionId).toBe('booked');
+  expect(chat.recording).toBe(false);
+  expect(chat.realtimeCall).toBe(false);
+  expect(playSfx).not.toHaveBeenCalledWith('call-tone.ogg', expect.anything());
+  expect(sockets[0].send.mock.calls.some(([s]) => typeof s === 'string' && s.includes('"listen"'))).toBe(false);
+});

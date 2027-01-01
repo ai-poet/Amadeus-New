@@ -84,7 +84,11 @@ func (h *ScopeHost) AlarmCapabilities() (host.AlarmCapabilities, error) {
 	if !h.HasAndroidHost() {
 		return out, nil
 	}
-	err := h.callAndroidHost("alarm.capabilities", nil, &out)
+	subject := h.quoteSubject()
+	err := h.callAndroidHost("alarm.capabilities", map[string]any{"subject": subject}, &out)
+	if subject != h.quoteSubject() {
+		return host.AlarmCapabilities{}, errContact
+	}
 	return out, err
 }
 
@@ -106,6 +110,24 @@ func (h *ScopeHost) ConsumePendingCall() (*host.IncomingCallPayload, error) {
 	nb := h.getNativeBridge()
 	if nb == nil {
 		return &host.IncomingCallPayload{Pending: false}, nil
+	}
+	// An older Android host treats every alarm.sync as full replacement.
+	// Never send it a command without an alarms array.
+	caps, err := h.AlarmCapabilities()
+	if err != nil {
+		return nil, err
+	}
+	if subject := h.quoteSubject(); subject != "" && caps.LocalAppointments {
+		var local host.IncomingCallPayload
+		if err := h.callAndroidHost("alarm.sync", map[string]any{"subject": subject, "consumePending": true}, &local); err != nil {
+			return nil, err
+		}
+		if subject != h.quoteSubject() {
+			return nil, errContact
+		}
+		if local.Pending && local.Local {
+			return &local, nil
+		}
 	}
 	if pending := nb.ConsumePendingCall(); pending != nil {
 		return &host.IncomingCallPayload{
@@ -682,4 +704,25 @@ func (h *ScopeHost) SetMobileScreenSessionPrefs(req host.MobileScreenSessionPref
 		return host.MobileScreenStatusResult{Supported: false}, nil
 	}
 	return ctrl.SetSessionPrefs(req), nil
+}
+
+func (h *ScopeHost) SyncAppointment(subject string, a host.Appointment) (host.AlarmCapabilities, error) {
+	var out host.AlarmCapabilities
+	if subject == "" || subject != h.quoteSubject() || !h.HasAndroidHost() || a.OccurrenceID == "" || a.InvitationID == "" || a.ActionID == "" ||
+		a.OccurrenceID == a.InvitationID || a.InvitationID == a.ActionID || a.ActionID == a.OccurrenceID ||
+		(a.Op != "book" && a.Op != "cancel" && a.Op != "connected") {
+		return out, errContact
+	}
+	if a.Op == "book" && (a.TriggerAt <= time.Now().UnixMilli() || a.Zone == "" || a.Method != "notification" && a.Method != "call") {
+		return out, errContact
+	}
+	caps, err := h.AlarmCapabilities()
+	if err != nil || !caps.LocalAppointments || subject != h.quoteSubject() {
+		return out, errContact
+	}
+	err = h.callAndroidHost("alarm.sync", map[string]any{"subject": subject, "appointment": a}, &out)
+	if subject != h.quoteSubject() {
+		return host.AlarmCapabilities{}, errContact
+	}
+	return out, err
 }

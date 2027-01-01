@@ -25,6 +25,7 @@ internal object CallQuotes {
     var changed: (() -> Unit)? = null
     var ended: ((Entry, Boolean) -> Unit)? = null
     var started: ((Entry) -> Unit)? = null
+    var shown: ((Entry) -> Unit)? = null
 
     fun owns(owner: String): Boolean = owner.isNotBlank() && owner == subject && until > System.currentTimeMillis()
 
@@ -37,15 +38,19 @@ internal object CallQuotes {
         revision = next
         bindingRevision = next
         subject = data["subject"] as? String ?: ""
+        Appointments.bind(context, data["profile"] as? String ?: "", (data["expiresAt"] as? Number)?.toLong() ?: 0)
         redacted = data["redacted"] != false
         until = (data["expiresAt"] as? Number)?.toLong() ?: 0
-        active.values.toList().forEach { finish(context, it, false) }
+        // Same-profile local appointments have neutral copy and independent IDs.
+        // A subtitle clear must not dismiss a ringing appointment.
+        val keep = Appointments.liveNotifications(context)
+        active.values.toList().filterNot { it.notificationId in keep }.forEach { finish(context, it, false) }
         val nm = context.getSystemService(NotificationManager::class.java)
-        nm.activeNotifications.filter { it.notification.channelId == AlarmScheduler.CHANNEL_CALL }
-            .forEach { nm.cancel(it.id) }
+        nm.activeNotifications.filter { it.notification.channelId == AlarmScheduler.CHANNEL_CALL || it.notification.channelId == AlarmScheduler.CHANNEL_REMINDER }
+            .filterNot { it.id in keep }.forEach { nm.cancel(it.id) }
     }
 
-    fun create(context: Context, id: Int, owner: String, message: String, projection: Map<*, *>?): Entry? {
+    fun create(context: Context, id: Int, owner: String, message: String, projection: Map<*, *>?, appointment: Map<String, Any>? = null): Entry? {
         val now = System.currentTimeMillis()
         val current = subject.isNotBlank() && subject == owner && now < until
         val remoteRevision = (projection?.get("revision") as? Number)?.toLong()
@@ -53,13 +58,13 @@ internal object CallQuotes {
                 listOf("occurrenceId", "invitationId", "actionId").any { (projection[it] as? String).isNullOrBlank() } ||
                 (projection["expiresAt"] as? Number)?.toLong()?.let { it > now } != true)) return null
         if (remoteRevision != null) revision = remoteRevision
-        val occurrence = projection?.get("occurrenceId")?.toString()?.ifBlank { null } ?: UUID.randomUUID().toString()
+        val occurrence = appointment?.get("occurrenceId") as? String ?: projection?.get("occurrenceId")?.toString()?.ifBlank { null } ?: UUID.randomUUID().toString()
         val expiry = if (current) minOf(until, now + 60_000, (projection?.get("expiresAt") as? Number)?.toLong() ?: Long.MAX_VALUE) else now + 60_000
         if (expiry <= now) return null
         val line = if (current && !redacted) plainCallText(projection?.get("text") as? String ?: message) else ""
         val entry = Entry(if (current) subject else "", occurrence,
-            projection?.get("invitationId") as? String ?: occurrence,
-            projection?.get("actionId") as? String ?: UUID.randomUUID().toString(),
+            appointment?.get("invitationId") as? String ?: projection?.get("invitationId") as? String ?: UUID.randomUUID().toString(),
+            appointment?.get("actionId") as? String ?: projection?.get("actionId") as? String ?: UUID.randomUUID().toString(),
             remoteRevision ?: ++alarmSequence, bindingRevision, line.ifBlank { "有一通来电" }, expiry, id)
         active[id]?.let { finish(context, it, false) }
         active[id] = entry
@@ -76,7 +81,9 @@ internal object CallQuotes {
     fun finish(context: Context, entry: Entry, answer: Boolean): Boolean {
         if (active[entry.notificationId] != entry) return false
         if (answer && current(entry.notificationId, entry.occurrenceId) != entry) return false
+        if (answer && !Appointments.event(context, entry, "accepted")) return false
         active.remove(entry.notificationId)
+        if (!answer) Appointments.event(context, entry, "missed")
         context.getSystemService(NotificationManager::class.java).cancel(entry.notificationId)
         ended?.invoke(entry, answer)
         changed?.invoke()

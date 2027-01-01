@@ -579,19 +579,49 @@ class AmadeusApp : Application() {
                 "invitationId" to entry.invitationId, "actionId" to entry.actionId, "revision" to entry.revision,
                 "bindingRevision" to entry.bindingRevision, "expiresAt" to entry.expiresAt, "text" to entry.text))
         }
+        CallQuotes.shown = { entry ->
+            view.send("call.shown", mapOf("subject" to entry.subject, "occurrenceId" to entry.occurrenceId,
+                "invitationId" to entry.invitationId, "actionId" to entry.actionId, "revision" to entry.revision))
+        }
         CallQuotes.ended = { entry, answer ->
             view.send("call.ended", mapOf("subject" to entry.subject, "occurrenceId" to entry.occurrenceId,
                 "invitationId" to entry.invitationId, "actionId" to entry.actionId, "revision" to entry.revision,
-                "expiresAt" to entry.expiresAt, "answered" to answer))
+                "expiresAt" to entry.expiresAt, "answered" to answer, "missed" to (System.currentTimeMillis() >= entry.expiresAt)))
         }
         view.handle("quote.sync") { data, reply ->
-            CallQuotes.sync(applicationContext, data as? Map<*, *> ?: emptyMap<String, Any>())
+            val m = data as? Map<*, *> ?: emptyMap<String, Any>()
+            val busy = m["contactBusy"] as? Boolean
+            if (busy != null) {
+                if (CallQuotes.owns(m["subject"] as? String ?: "")) Appointments.setBusy(applicationContext, busy)
+            } else CallQuotes.sync(applicationContext, m)
             reply.resolve(mapOf("ok" to true))
         }
+        fun capabilities(owner: String): Map<String, Any> = AlarmScheduler.capabilitiesMap(applicationContext) + mapOf(
+            "busy" to Appointments.busy(applicationContext),
+            "notifications" to getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled(),
+            "localAppointments" to true,
+            "appointments" to if (CallQuotes.owns(owner)) Appointments.list(applicationContext) else emptyList(),
+        )
         view.handle("alarm.sync") { data, reply ->
             val owner = (data as? Map<*, *>)?.get("subject") as? String ?: ""
             if (owner.isNotEmpty() && !CallQuotes.owns(owner)) {
                 reply.reject("闹钟所属会话已结束")
+                return@handle
+            }
+            val m = data as? Map<*, *>
+            if (m?.get("consumePending") == true) {
+                if (CallQuotes.owns(owner)) reply.resolve(Appointments.consumePending(applicationContext))
+                else reply.reject("会话已结束")
+                return@handle
+            }
+            val appointment = m?.get("appointment") as? Map<*, *>
+            if (appointment != null) {
+                if (CallQuotes.owns(owner) && Appointments.sync(applicationContext, appointment)) reply.resolve(capabilities(owner))
+                else reply.reject("本机预约未生效，请检查时间和会话")
+                return@handle
+            }
+            if (m?.get("alarms") !is List<*>) {
+                reply.reject("缺少闹钟列表")
                 return@handle
             }
             val alarms = parseAlarmRecords(data)
@@ -599,8 +629,8 @@ class AmadeusApp : Application() {
             reply.resolve(AlarmScheduler.capabilitiesMap(applicationContext))
         }
 
-        view.handle("alarm.capabilities") { _, reply ->
-            reply.resolve(AlarmScheduler.capabilitiesMap(applicationContext))
+        view.handle("alarm.capabilities") { data, reply ->
+            reply.resolve(capabilities((data as? Map<*, *>)?.get("subject") as? String ?: ""))
         }
 
         view.handle("alarm.openExactSettings") { _, reply ->
@@ -628,6 +658,7 @@ class AmadeusApp : Application() {
         }
 
         view.handle("call.cancelProactive") { _, reply ->
+            CallQuotes.cancel(applicationContext, IncomingCallActivity.NOTIFICATION_ID)
             AlarmScheduler.cancelProactiveCall(applicationContext)
             reply.resolve(mapOf("ok" to true))
         }

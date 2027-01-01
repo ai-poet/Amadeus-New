@@ -37,8 +37,13 @@ func (q *audioCommandQueue) enqueue(command func()) {
 
 func isQuoteCommand(data string) bool {
 	var req host.Request
-	return (strings.Contains(data, "quote.sync") || strings.Contains(data, "alarm.sync")) &&
-		json.Unmarshal([]byte(data), &req) == nil && (req.Op == "quote.sync" || req.Op == "alarm.sync")
+	if !strings.Contains(data, "quote.sync") && !strings.Contains(data, "alarm.") && !strings.Contains(data, "call.consumePending") && !strings.Contains(data, "contact") {
+		return false
+	}
+	if json.Unmarshal([]byte(data), &req) != nil {
+		return false
+	}
+	return req.Op == "quote.sync" || req.Op == "alarm.sync" || req.Op == "alarm.capabilities" || req.Op == "call.consumePending" || req.Op == "stage.syncState"
 }
 
 func isAudioCommand(data string) bool {
@@ -243,16 +248,38 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 				stageHub.startAlarmInvitation(ev.QuoteProjection, ev.BindingRevision)
 			}
 		})
+		cx.OnHostEvent("call.shown", func(data any) {
+			var ev QuoteProjection
+			raw, _ := json.Marshal(data)
+			q := stageHub.Snapshot().Quote
+			if json.Unmarshal(raw, &ev) != nil || q.Kind != "call" || q.Subject != ev.Subject || q.Revision != ev.Revision || q.OccurrenceID != ev.OccurrenceID || q.InvitationID != ev.InvitationID || q.ActionID != ev.ActionID {
+				return
+			}
+			if rt := ownedRT.Load(); rt != nil && rt.scopeHost != nil && rt.scopeHost.contacts != nil {
+				go rt.scopeHost.contacts.mark(host.ContactIDs{OccurrenceID: ev.OccurrenceID, InvitationID: ev.InvitationID, ActionID: ev.ActionID}, "shown")
+			}
+		})
 		cx.OnHostEvent("call.ended", func(data any) {
 			var ev struct {
 				QuoteProjection
 				Answered bool `json:"answered"`
+				Missed   bool `json:"missed"`
 			}
 			raw, _ := json.Marshal(data)
 			if json.Unmarshal(raw, &ev) != nil {
 				return
 			}
-			stageHub.finishInvitation(ev.QuoteProjection, ev.Answered)
+			if stageHub.finishInvitation(ev.QuoteProjection, ev.Answered) {
+				if rt := ownedRT.Load(); rt != nil && rt.scopeHost != nil && rt.scopeHost.contacts != nil {
+					state := "declined"
+					if ev.Answered {
+						state = "accepted"
+					} else if ev.Missed {
+						state = "missed"
+					}
+					go rt.scopeHost.contacts.mark(host.ContactIDs{OccurrenceID: ev.OccurrenceID, InvitationID: ev.InvitationID, ActionID: ev.ActionID}, state)
+				}
+			}
 		})
 		nativeBridge.OnDeepLink(func(path string) {
 			if path == "/voice" {

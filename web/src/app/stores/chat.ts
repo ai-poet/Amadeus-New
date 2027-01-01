@@ -1,5 +1,6 @@
 import { endMusic, musicPlaying } from './companion';
-import { clearQuotes } from '@/app/platform/quoteProjection';
+import { contactEnabled, requestGreeting } from '@/app/platform/contacts';
+import { clearQuotes, projectionSubject } from '@/app/platform/quoteProjection';
 import { requestLocalConfirmation } from '@/app/services/mcp/toolConfirm';
 import {
   DEFAULT_AUDIO_PARAMS,
@@ -37,7 +38,7 @@ import { playSfx, stopSfx } from '@/app/services/audio/sfx';
 import { stageBus } from '@/app/stage/bus';
 import { isSingingEmotion } from '@/app/stage/singingFx';
 import { unwrapPaged } from '@/app/platform/http';
-import { getPrefs, isInDndPeriod } from '@/app/platform/prefs';
+import { contactPolicy, getPrefs, isInDndPeriod } from '@/app/platform/prefs';
 import { getStorage, removeStorage, setStorage, setStorageJson } from '@/app/platform/storage';
 import { useAmAuthStore } from '@/app/stores/auth';
 import { useAmDeviceStore } from '@/app/stores/device';
@@ -51,7 +52,6 @@ import {
   GESTURE_UNPOSED_CHANCE,
   GESTURE_UNPOSED_COOLDOWN_MS,
   IDLE_MS,
-  IDLE_PROMPT,
   isQuotaErrorFrame,
   isQuotaExhaustedPrompt,
   listenStartFrame,
@@ -546,7 +546,7 @@ export const useAmChatStore = defineStore('am-chat', {
      * 视觉/沉浸屏时 WS 已断（全是死屏），切个 Tab 回来就是全新 session。
      * 页面挂载不指定目标，沿用现有连接。显式切换必须带着新目标重新握手。
      */
-    async ensureSession(sessionId?: string): Promise<void> {
+    async ensureSession(sessionId?: string, fromAppointment = false): Promise<void> {
       const version = disconnectVersion;
       if (this.authBlocked && sessionId !== '') return;
       if (sessionId === '') this.authBlocked = false;
@@ -558,7 +558,7 @@ export const useAmChatStore = defineStore('am-chat', {
         if (version !== disconnectVersion) return;
         // 旧任务可能刚刚才发起连接，不能让它的 hello 在下一次设备准备期间改写会话号。
         if (!sessionInFlight) wsManager.disconnect();
-        return this.ensureSession(sessionId);
+        return this.ensureSession(sessionId, fromAppointment);
       }
       const device = useAmDeviceStore();
       if (sessionId === undefined && device.activeAgentId) {
@@ -570,7 +570,7 @@ export const useAmChatStore = defineStore('am-chat', {
       const promise = (async () => {
         // 老版的加载态就是拨号音：不显示 spinner，音响着 = 在连接。
         // 音量放低当氛围，接通（connected 回调里）或失败即停
-        playSfx('call-tone.ogg', { loop: true, volume: 0.35 });
+        if (!fromAppointment) playSfx('call-tone.ogg', { loop: true, volume: 0.35 });
         try {
           const auth = useAmAuthStore();
           await device.loadAgents();
@@ -584,7 +584,7 @@ export const useAmChatStore = defineStore('am-chat', {
           if (version !== disconnectVersion) return;
           const mac = device.activeMac;
           if (!mac) throw new Error(`设备 ${d.id} 没有合法 MAC，无法建立会话`);
-          const cachedLocation = getCachedClientLocation();
+          const cachedLocation = fromAppointment ? undefined : getCachedClientLocation();
           await this.connect({
             deviceId: mac,
             clientId: device.clientId(),
@@ -595,7 +595,7 @@ export const useAmChatStore = defineStore('am-chat', {
             ...(cachedLocation ? { location: cachedLocation } : {}),
           });
           // 不阻塞建连：后台预热定位缓存，尚未发 hello 或下次重连/换会话时自动带上
-          void requestClientLocation().then((loc) => {
+          if (!fromAppointment) void requestClientLocation().then((loc) => {
             if (loc) wsManager.updateLocation(loc);
           });
         } catch (e) {
@@ -619,7 +619,16 @@ export const useAmChatStore = defineStore('am-chat', {
       await this.replaceSession('', []);
     },
 
-    async replaceSession(sessionId: string, messages: ChatMessage[]): Promise<void> {
+    async returnToAppointment(sessionId: string) {
+      if (!sessionId || sessionId === this.sessionId || sessionId === this.clearedSessionId ||
+          this.recording || this.realtimeCall || this.awaitingReply || this.authBlocked) return;
+      const id = this.resolveAgentId();
+      if (!id || id !== useAmDeviceStore().activeAgentId) return;
+      const messages = loadPersistedChatMessages(id, sessionId, nextId).filter(m => m.sessionId === sessionId);
+      await this.replaceSession(sessionId, messages, true);
+    },
+
+    async replaceSession(sessionId: string, messages: ChatMessage[], fromAppointment = false): Promise<void> {
       const version = disconnectVersion;
       const previous = {
         messages: this.messages,
@@ -653,7 +662,7 @@ export const useAmChatStore = defineStore('am-chat', {
           ).text
         : '';
       try {
-        await this.ensureSession(sessionId);
+        await this.ensureSession(sessionId, fromAppointment);
         if (version !== disconnectVersion) throw new Error('会话已断开');
         await waitForSession();
         if (!this.sessionId) throw new Error('服务端未分配会话号，请重试');
@@ -1522,6 +1531,12 @@ export const useAmChatStore = defineStore('am-chat', {
      */
     resetIdleTimer() {
       if (idleTimer) clearTimeout(idleTimer);
+      // A connection may become ready before the main WebView binds.
+      // Keep its initial idle check, but only an opted-in owner can rearm it.
+      if (projectionSubject() && (!contactEnabled() || !contactPolicy().greeting)) {
+        idleTimer = null;
+        return;
+      }
       idleTimer = setTimeout(() => {
         idleTimer = null;
         const prefs = getPrefs();
@@ -1534,10 +1549,10 @@ export const useAmChatStore = defineStore('am-chat', {
           !this.recording &&
           !isSingingEmotion(this.emotion)
         ) {
-          this.sendSilentText(IDLE_PROMPT);
+          if (!this.realtimeCall && typeof document !== 'undefined' && !document.hidden) void requestGreeting();
         }
-        // 无论这次发没发，都继续计时 —— 免打扰结束后的下一个周期还该有机会
-        this.resetIdleTimer();
+        // 新周期使用新的发生号，不补发刚刚跳过的邀约。
+        if (projectionSubject() && contactEnabled(prefs)) this.resetIdleTimer();
       }, IDLE_MS);
     },
 

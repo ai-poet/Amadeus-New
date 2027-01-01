@@ -1,3 +1,5 @@
+import { projectionSubject } from './quoteProjection';
+import type { Occurrence } from './nativeAlarm';
 import { isNsgoHost, nsgoCall, onNsgoEvent } from './nsgo';
 
 /**
@@ -5,6 +7,7 @@ import { isNsgoHost, nsgoCall, onNsgoEvent } from './nsgo';
  */
 
 export interface IncomingCall {
+  appointment?: Occurrence & { expiresAt: number };
   message: string;
   source: string;
   alarmId: string;
@@ -12,7 +15,9 @@ export interface IncomingCall {
   answered?: boolean;
 }
 
-interface PendingCallResult extends Partial<IncomingCall> {
+interface PendingCallResult extends Partial<IncomingCall>, Partial<Occurrence> {
+  local?: boolean;
+  expiresAt?: number;
   pending: boolean;
 }
 
@@ -36,11 +41,22 @@ export function callSoundForSource(src: string): 'alarm' | 'tone' {
   return 'tone';
 }
 
+const seen = new Set<string>();
+
 /** 取走冷启动时暂存的那一通来电。返回 null 表示普通启动。 */
 export async function consumePendingCall(): Promise<IncomingCall | null> {
   if (!isNsgoHost()) return null;
   try {
+    const subject = projectionSubject();
     const r = await nsgoCall<PendingCallResult>('call.consumePending');
+    if (subject !== projectionSubject()) return null;
+    if (r?.local) {
+      const { occurrenceId, invitationId, actionId } = r;
+      if (!subject || !r.pending || !r.answered || !occurrenceId || !invitationId || !actionId ||
+          !r.expiresAt || r.expiresAt <= Date.now() || seen.has(actionId)) return null;
+      seen.add(actionId);
+      return { ...normalize(r), appointment: { occurrenceId, invitationId, actionId, expiresAt: r.expiresAt } };
+    }
     return r?.pending ? normalize(r) : null;
   } catch {
     return null;

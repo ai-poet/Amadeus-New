@@ -333,6 +333,7 @@ class MainActivity : AppCompatActivity() {
         intent.removeExtra(IncomingCallActivity.EXTRA_ALARM_ID)
         intent.removeExtra(IncomingCallActivity.EXTRA_MESSAGE)
         intent.removeExtra(IncomingCallActivity.EXTRA_ANSWERED)
+        intent.removeExtra("appointmentId")
         intent.removeExtra(IncomingCallActivity.EXTRA_CALL_DISPATCH_ID)
         setIntent(intent)
     }
@@ -355,6 +356,12 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        val appointmentId = intent.getStringExtra("appointmentId")
+        if (appointmentId != null && (!isAmadeusUri || dataUri?.host != "chat" ||
+                !Appointments.openNotification(this, appointmentId, intent.getStringExtra(IncomingCallActivity.EXTRA_CALL_DISPATCH_ID).orEmpty()))) {
+            markIntentConsumed(intent)
+            return
+        }
         val targetLink = if (isAmadeusUri) {
             // Single dispatch via openLink (carries source/alarmId/answered in amadeus://call query)
             // to avoid double-delivering incoming calls alongside NsgoView.send("amadeusIncomingCall").

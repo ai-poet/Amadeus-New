@@ -59,8 +59,10 @@ const (
 
 // petCallNotice is the call copy: title = her name, body = her voice.
 type petCallNotice struct {
-	Title string `json:"title"`
-	Body  string `json:"body"`
+	ledger *contactLedger
+	ticket contactRecord
+	Title  string `json:"title"`
+	Body   string `json:"body"`
 }
 
 // Built-in Kurisu-voiced call lines (each <= 40 runes, not user-editable).
@@ -152,6 +154,8 @@ type petCallRuntimeStatus struct {
 }
 
 type petCallOptions struct {
+	Surface   func() string
+	Ledger    *contactLedger
 	StatePath string
 	Config    func() config.CallMeConfig
 	// QuietHours returns the bubble quiet hours shared with pet bubbles.
@@ -186,6 +190,8 @@ type petCallOptions struct {
 // petCallScheduler arms one timer for the next random call moment inside the
 // waking window and persists its state so restarts keep the same schedule.
 type petCallScheduler struct {
+	surface    func() string
+	ledger     *contactLedger
 	statePath  string
 	configFn   func() config.CallMeConfig
 	quietFn    func() string
@@ -228,6 +234,7 @@ func newPetCallScheduler(opts petCallOptions) *petCallScheduler {
 		intN = rand.IntN
 	}
 	return &petCallScheduler{
+		ledger: opts.Ledger, surface: opts.Surface,
 		statePath:  strings.TrimSpace(opts.StatePath),
 		configFn:   opts.Config,
 		quietFn:    opts.QuietHours,
@@ -250,6 +257,9 @@ func (s *petCallScheduler) currentConfig() config.CallMeConfig {
 	if s.configFn != nil {
 		sc := def
 		sc.Fun.CallMe = s.configFn()
+		if !s.ledger.enabled("call") {
+			sc.Fun.CallMe.Enabled = false
+		}
 		return sc.Normalized().Fun.CallMe
 	}
 	return def.Fun.CallMe
@@ -315,6 +325,10 @@ func (s *petCallScheduler) loadUnlocked() error {
 		s.mu.Unlock()
 		return nil
 	}
+	if s.ledger != nil {
+		// Legacy state may contain copy from a previous identity.
+		st.PendingText, st.LastText, st.History = "", "", nil
+	}
 	s.mu.Lock()
 	s.state = st
 	s.loaded = true
@@ -327,7 +341,13 @@ func (s *petCallScheduler) persistLocked() {
 	if err != nil || path == "" {
 		return
 	}
-	_ = atomicWriteJSONFile(path, ".pet-calls-*", s.state)
+	st := s.state
+	if s.ledger != nil {
+		st.History = nil
+		st.PendingText = ""
+		st.LastText = ""
+	}
+	_ = atomicWriteJSONFile(path, ".pet-calls-*", st)
 }
 
 type petCallScheduleUpdate struct {
@@ -1020,6 +1040,8 @@ func (s *petCallScheduler) onTimer(gen uint64) {
 	focus := s.focusFn != nil && s.focusFn()
 	skipNow := s.skipNowFn != nil && s.skipNowFn()
 
+	contactBusy := s.ledger.isBusy()
+
 	var fire *petCallNotice
 	var schedUpd petCallScheduleUpdate
 
@@ -1041,6 +1063,9 @@ func (s *petCallScheduler) onTimer(gen uint64) {
 	s.rollDayCountLocked(now)
 
 	switch {
+	case s.ledger != nil && (busy || focus || skipNow || !contactTimerDue(s.state.NextAt, now)):
+		s.state.PendingText = ""
+		schedUpd = s.armAtLocked(now, s.computeNextWakeLocked(nextBubbleDayStart(now), cfg))
 	case busy || focus || skipNow:
 		// 不打断：通话中 / 说话中 / 录着音 / 专注模式中：跳过这次并重排（这段可打扰时段里稍后随机，时段已过则跳过去）。
 		sm, em, _ := parseCallWindow(cfg.WakingHours)
@@ -1073,7 +1098,16 @@ func (s *petCallScheduler) onTimer(gen uint64) {
 		}
 		s.state.PendingText = ""
 		if body != "" {
-			n := petCallNotice{Title: title, Body: body}
+			surface := "card"
+			if s.surface != nil {
+				surface = s.surface()
+			}
+			ticket, allowed := s.ledger.reserveChecked("call", s.state.NextAt, surface, contactBusy)
+			if !allowed {
+				schedUpd = s.armAtLocked(now, s.computeNextWakeLocked(nextBubbleDayStart(now), cfg))
+				break
+			}
+			n := petCallNotice{Title: title, Body: body, ledger: s.ledger, ticket: ticket}
 			fire = &n
 			s.state.LastText = body
 			s.state.DayCount++

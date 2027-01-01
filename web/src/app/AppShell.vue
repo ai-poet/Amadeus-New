@@ -14,6 +14,8 @@ import { useCompanionStore } from '@/app/stores/companion';
 import { revokeProjection, acceptProjection, answerQuote, bindQuotes, clearQuotes, publishSubtitle, quote, subjectGeneration, type QuoteProjection } from '@/app/platform/quoteProjection';
 import { stopWebMedia } from '@/app/platform/mediaLease';
 import { syncStandbyService } from '@/app/platform/audioBackground';
+import { attachContacts, contactEvent, contactConnected } from '@/app/platform/contacts';
+import { syncAppointment, takeAppointmentSession, type Occurrence } from '@/app/platform/nativeAlarm';
 import { consumePendingCall, onIncomingCall, type IncomingCall } from '@/app/platform/fullScreenCall';
 import { deviceProfile, onAppStateChange } from '@/app/platform/native';
 import { hideSplash } from '@/app/platform/navigation';
@@ -241,12 +243,23 @@ watch(() => [chat.lastAssistant?.id, chat.lastAssistant?.text, chat.lastAssistan
   }
   if (!m.pending) publishSubtitle(m.id, m.text, m.at);
 });
-watch(quote, q => {
+watch(quote, () => {
   clearStageCallNotice();
   clearStageReminderNotice();
-  if (q?.kind === 'call' && route.name !== 'call') setStageCallNotice({ text: q.text });
+  // Only pet.callNotice opens the foreground card. A projected lock-screen call stays on its chosen surface.
 }, { flush: 'sync' });
 watch(subjectGeneration, () => { clearStageReminderNotice(); clearStageCallNotice(); }, { flush: 'sync' });
+let appointment: (Occurrence & { expiresAt: number }) | undefined;
+watch(subjectGeneration, () => { appointment = undefined; });
+watch(() => chat.realtimeCall && chat.recording && chat.isConnected, connected => {
+  if (!connected) return;
+  contactConnected();
+  if (appointment && appointment.expiresAt > Date.now()) {
+    const { occurrenceId, invitationId, actionId } = appointment;
+    void syncAppointment('connected', { occurrenceId, invitationId, actionId }).catch(() => {});
+    appointment = undefined;
+  }
+});
 const pendingCalls = ref(0);
 watch(() => pendingCalls.value > 0 || !!stageCallNotice.value || chat.realtimeCall ||
   route.name === 'call' || route.name === 'voice', setEasterEggCallActive,
@@ -256,6 +269,17 @@ cleanups.push(() => setEasterEggCallActive(false));
 async function goToCall(call: IncomingCall) {
   pendingCalls.value++;
   try {
+    if (call.appointment) {
+      const owner = subjectGeneration.value;
+      const session = takeAppointmentSession(call.appointment);
+      if (session) await chat.returnToAppointment(session).catch(() => {
+        if (owner === subjectGeneration.value) toast('原会话暂时无法连接，已返回聊天', 'error');
+      });
+      if (owner !== subjectGeneration.value) return;
+      appointment = call.appointment;
+      await router.replace({ name: 'chat' });
+      return;
+    }
     if (call.answered) {
       // H5: 原生锁屏页已点「接听 CONNECT」，直达通话页避免二次响铃。
       await router.replace({ name: 'voice', query: { from: 'call' } });
@@ -299,9 +323,14 @@ onMounted(() => {
     cleanups.push(() => window.removeEventListener('keydown', onKeydown));
   }
 
-  void consumePendingCall().then((call) => {
-    if (call) goToCall(call);
-  });
+  const takeCall = () => {
+    if (!isPetChatBoot) void consumePendingCall().then(call => { if (call) void goToCall(call); });
+  };
+  if (!isPetChatBoot) {
+    cleanups.push(attachContacts(chat));
+    cleanups.push(watch(subjectGeneration, takeCall));
+    takeCall();
+  }
   cleanups.push(onIncomingCall(goToCall));
 
   let blockVoiceNavUntil = 0;
@@ -309,6 +338,7 @@ onMounted(() => {
 
   cleanups.push(
     onNativeNavigate((path) => {
+      if (path === '/chat') takeCall();
       if (path === '/voice' && Date.now() < blockVoiceNavUntil && !activeBackendState.supportsVoiceInput) {
         ackNativeNavigate(path);
         return;
@@ -334,7 +364,7 @@ onMounted(() => {
       onNsgoEvent<QuoteProjection>('quote.answered', ev => {
         const q = quote.value;
         if (q && ev.subject === q.subject && ev.revision === q.revision && ev.occurrenceId === q.occurrenceId &&
-            ev.invitationId === q.invitationId && ev.actionId === q.actionId) answerQuote(q);
+            ev.invitationId === q.invitationId && ev.actionId === q.actionId) { contactEvent('accepted', q); answerQuote(q); }
       }),
       onNsgoEvent<{ projection?: QuoteProjection }>('reminder.stageNotice', (ev) => {
         if (!ev || typeof ev !== 'object') return;

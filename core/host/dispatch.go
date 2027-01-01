@@ -561,6 +561,19 @@ func (b *Bridge) dispatchStageAndPet(req Request) Response {
 		if err := unmarshalArgs(req.Args, &args); err != nil {
 			return errResp("invalid_args", err.Error())
 		}
+		if args.Contact != nil {
+			contacts, ok := b.host.(interface {
+				Contact(ContactCommand) (ContactStatus, error)
+			})
+			if !req.localUI || !ok {
+				return errResp("denied", "local contact required")
+			}
+			result, err := contacts.Contact(*args.Contact)
+			if err != nil {
+				return errResp("failed", "contact unavailable")
+			}
+			return Response{OK: true, Result: result}
+		}
 		if err := syncer.SyncStageState(args); err != nil {
 			return errResp("failed", err.Error())
 		}
@@ -872,15 +885,24 @@ func (b *Bridge) dispatchAndroidHost(ctx context.Context, req Request) Response 
 			return errResp("denied", "local alarm required")
 		}
 		var args struct {
-			Subject string        `json:"subject"`
-			Alarms  []AlarmRecord `json:"alarms"`
+			Subject     string        `json:"subject"`
+			Alarms      []AlarmRecord `json:"alarms"`
+			Appointment *Appointment  `json:"appointment,omitempty"`
 		}
 		if err := unmarshalArgs(req.Args, &args); err != nil {
 			return errResp("invalid_args", err.Error())
 		}
 		var caps AlarmCapabilities
 		var err error
-		if scoped, ok := ah.(interface {
+		if args.Appointment != nil {
+			local, ok := ah.(interface {
+				SyncAppointment(string, Appointment) (AlarmCapabilities, error)
+			})
+			if !req.localUI || !ok || args.Alarms != nil {
+				return errResp("denied", "local appointment required")
+			}
+			caps, err = local.SyncAppointment(args.Subject, *args.Appointment)
+		} else if scoped, ok := ah.(interface {
 			AlarmSyncFor(string, []AlarmRecord) (AlarmCapabilities, error)
 		}); ok {
 			caps, err = scoped.AlarmSyncFor(args.Subject, args.Alarms)
@@ -892,6 +914,9 @@ func (b *Bridge) dispatchAndroidHost(ctx context.Context, req Request) Response 
 		}
 		return Response{OK: true, Result: caps}
 	case "alarm.capabilities":
+		if req.remote {
+			return errResp("denied", "local alarm required")
+		}
 		caps, err := ah.AlarmCapabilities()
 		if err != nil {
 			return errResp("failed", err.Error())
@@ -908,6 +933,9 @@ func (b *Bridge) dispatchAndroidHost(ctx context.Context, req Request) Response 
 		}
 		return Response{OK: true, Result: map[string]any{"ok": true}}
 	case "call.consumePending":
+		if req.remote {
+			return errResp("denied", "local call required")
+		}
 		call, err := ah.ConsumePendingCall()
 		if err != nil {
 			return errResp("failed", err.Error())

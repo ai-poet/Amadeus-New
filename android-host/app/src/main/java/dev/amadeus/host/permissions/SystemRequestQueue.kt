@@ -24,6 +24,7 @@ class SystemRequestQueue(
     private val waiting = mutableListOf<Turn>()
     private val seen = linkedSetOf<String>()
     private var active: Turn? = null
+    val inProgress get() = active != null
     private var serial = 0x5100
 
     fun submit(key: String, id: String, settings: Boolean, reply: (ProbeResult, Boolean) -> Unit) {

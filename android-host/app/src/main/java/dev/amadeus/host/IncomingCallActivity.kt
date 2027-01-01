@@ -59,7 +59,7 @@ class IncomingCallActivity : AppCompatActivity() {
     private var ringtone: Ringtone? = null
     private var vibrator: Vibrator? = null
     private val handler = Handler(Looper.getMainLooper())
-    private val autoDismiss = Runnable { dismissCall() }
+    private val autoDismiss = Runnable { entry?.let { Appointments.event(this, it, "missed") }; dismissCall() }
     private var ringStartedElapsedMs: Long = 0L
 
     private val countdownTick = object : Runnable {
@@ -128,6 +128,7 @@ class IncomingCallActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (entry != null && entry?.occurrenceId == intent.getStringExtra("occurrenceId")) return
         setIntent(intent)
         bindIncomingIntent(intent)
     }
@@ -150,6 +151,9 @@ class IncomingCallActivity : AppCompatActivity() {
 
         val owned = CallQuotes.current(currentNotificationId, incoming?.getStringExtra("occurrenceId").orEmpty())
         if (owned == null) { finish(); return }
+        if (Appointments.busy(this)) { CallQuotes.finish(this, owned, false); finish(); return }
+        if (!Appointments.event(this, owned, "shown")) { finish(); return }
+        CallQuotes.shown?.invoke(owned)
         entry = owned
         CallQuotes.changed = invalidated
         currentMessage = owned.text
@@ -756,7 +760,7 @@ class IncomingCallActivity : AppCompatActivity() {
         val source = currentSource
         val alarmId = currentAlarmId
         val owned = entry ?: return
-        val dispatchId = "${System.currentTimeMillis()}-${alarmId.ifBlank { source }}"
+        val dispatchId = owned.actionId
         val launch = {
             if (!answered && entry === owned && CallQuotes.finish(this, owned, true)) {
                 answered = true
@@ -766,11 +770,14 @@ class IncomingCallActivity : AppCompatActivity() {
 
                 val deepLink = Uri.Builder()
                     .scheme("amadeus")
-                    .authority("call")
-                    .appendQueryParameter("source", source)
-                    .appendQueryParameter("alarmId", alarmId)
-
-                    .appendQueryParameter("answered", "1")
+                    .authority(if (alarmId.startsWith("appointment:")) "chat" else "call")
+                    .apply {
+                        if (!alarmId.startsWith("appointment:")) {
+                            appendQueryParameter("source", source)
+                            appendQueryParameter("alarmId", alarmId)
+                            appendQueryParameter("answered", "1")
+                        }
+                    }
                     .build()
                 val intent = Intent(Intent.ACTION_VIEW, deepLink, this, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -821,6 +828,7 @@ class IncomingCallActivity : AppCompatActivity() {
 
     private fun dismissCall() {
         if (visualState == IncomingCallVisualState.DISMISSED) return
+        entry?.let { Appointments.event(this, it, "declined") }
         updateCallState(IncomingCallVisualState.DISMISSED)
         stopTimers()
         stopVisualAnimations()
@@ -847,6 +855,9 @@ class IncomingCallActivity : AppCompatActivity() {
     }
 
     private fun startAlerting() {
+        // An appointment's notification is its sole audible alert. Reopening
+        // the activity (including keyguard retries) must not start another.
+        if (currentAlarmId.startsWith("appointment:")) return
         runCatching {
             // L11: Match system alert stream/sound to source: scheduled alarms use TYPE_ALARM
             // + USAGE_ALARM while proactive incoming calls use TYPE_RINGTONE + USAGE_NOTIFICATION_RINGTONE.

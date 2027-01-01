@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -637,7 +638,7 @@ func (c *desktopPetController) showLocalBubbleWithSlotOnEngine(slot petBubbleSlo
 	}
 }
 
-func (c *desktopPetController) showLocalBubbleWithSlot(slot petBubbleSlot, text, emotion string, d time.Duration) {
+func (c *desktopPetController) showLocalBubbleWithSlot(slot petBubbleSlot, text, emotion string, d time.Duration, receipt bubbleReceipt) {
 	if c == nil || c.cx == nil || c.cx.Disposed() {
 		return
 	}
@@ -645,7 +646,24 @@ func (c *desktopPetController) showLocalBubbleWithSlot(slot petBubbleSlot, text,
 		if c.cx.Disposed() {
 			return
 		}
+		if receipt.Err() != nil || c.hub != nil && c.hub.Snapshot().IsBusyForProactive() {
+			receipt.settle("skipped")
+			return
+		}
 		c.showLocalBubbleWithSlotOnEngine(slot, text, emotion, d)
+		at := c.localBubbleAt.GetUntracked()
+		receipt.settle("shown")
+		context.AfterFunc(receipt, func() {
+			if !c.cx.Disposed() {
+				c.cx.Post(func() {
+					if !c.cx.Disposed() && c.localBubbleAt.GetUntracked() == at {
+						c.localBubbleSig.Set("")
+						c.localEmotionSig.Set("")
+						c.bubbleExpireSig.Set(time.Time{})
+					}
+				})
+			}
+		})
 	})
 }
 

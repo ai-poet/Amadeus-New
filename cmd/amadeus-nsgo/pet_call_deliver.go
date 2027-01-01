@@ -47,9 +47,8 @@ type proactiveCallHost interface {
 
 // attachProactiveCallService wires the cross-platform "她主动来电" (fun.callMe)
 // scheduler on both desktop and mobile. On desktop it delivers via the stage
-// card or OS notification; on Android embedded hosts (android-host) it also
-// mirrors the next call into AlarmScheduler and uses IncomingCallActivity when
-// the app is backgrounded/locked.
+// card or OS notification. Android uses IncomingCallActivity in background.
+// With the ledger active only this process may initiate a spontaneous call.
 func attachProactiveCallService(
 	cx *core.Scope,
 	rt *bootedRuntime,
@@ -62,7 +61,20 @@ func attachProactiveCallService(
 	if cx == nil || rt == nil || rt.sysHost == nil {
 		return nil
 	}
+	var ledger *contactLedger
+	if rt.scopeHost != nil {
+		ledger = rt.scopeHost.contacts
+	}
 	callSched := newPetCallScheduler(petCallOptions{
+		Ledger: ledger, Surface: func() string {
+			if inFront != nil && inFront() {
+				return "card"
+			}
+			if nativeHost != nil && nativeHost.HasEmbeddedHost() {
+				return "lock"
+			}
+			return "notification"
+		},
 		StatePath: rt.petCallStatePath,
 		Config: func() config.CallMeConfig {
 			return rt.sysHost.currentCaps().Fun.CallMe
@@ -82,6 +94,10 @@ func attachProactiveCallService(
 		},
 		OnSchedule: func(nextAt time.Time, n petCallNotice) {
 			if nativeHost == nil || !nativeHost.HasEmbeddedHost() {
+				return
+			}
+			// A native backup cannot arbitrate the shared budget while Go sleeps.
+			if ledger != nil && !nextAt.IsZero() {
 				return
 			}
 			if nextAt.IsZero() {
@@ -137,7 +153,7 @@ func deliverPetCall(cx *core.Scope, hub *StageStateHub, emitEvent func(string, a
 // deliverPetCallWithHost sends one proactive call out:
 //   - app in front → only the in-app stage card (pet.callNotice);
 //   - background on Android android-host → IncomingCallActivity full-screen call
-//     (falls back to standard OS notification if the host declines);
+//     (no second surface for a reserved occurrence);
 //   - otherwise → system notification ID amadeus:callme; pressing it opens the
 //     stage with the call card.
 func deliverPetCallWithHost(
@@ -172,15 +188,24 @@ func deliverPetCallWithHostAndFront(
 	petCallDeliverMu.Lock()
 	recent := time.Since(petCallLastDeliver) < petCallDedupeWindow
 	petCallDeliverMu.Unlock()
-	if recent {
+	if recent && n.ledger == nil {
 		return nil
 	}
 
 	if hub == nil {
 		return nil
 	}
-	projection := hub.localNotice("call", petCallNotificationID, title, body, time.Minute)
+	ids := n.ticket.ContactIDs
+	if !n.ledger.mark(ids, "posted") {
+		return nil
+	}
+	projection := hub.contactNotice("call", petCallNotificationID, title, body, time.Minute, ids)
 	if projection.Kind != "call" {
+		n.ledger.mark(ids, "skipped")
+		return nil
+	}
+	if n.ledger != nil && !n.ledger.enabled("call") {
+		hub.clearQuote(projection.Revision)
 		return nil
 	}
 	title, body = quoteText(title), projection.Text
@@ -192,6 +217,14 @@ func deliverPetCallWithHostAndFront(
 		isFront = inFrontFn()
 	} else {
 		isFront = petCallInAppFront(cx)
+	}
+	if n.ledger != nil {
+		if n.ticket.Surface == "lock" && (nativeHost == nil || !nativeHost.HasEmbeddedHost()) {
+			n.ledger.mark(ids, "skipped")
+			hub.clearQuote(projection.Revision)
+			return nil
+		}
+		isFront = n.ticket.Surface == "card"
 	}
 	if isFront {
 		petCallDeliverMu.Lock()
@@ -209,10 +242,9 @@ func deliverPetCallWithHostAndFront(
 		return nil
 	}
 
-	// Android embedded host (android-host): prefer native lock-screen
-	// IncomingCallActivity via FullScreenIntent, falling back to NSGo
-	// ShowNotification if the host bridge declines or times out.
-	if nativeHost != nil && nativeHost.HasEmbeddedHost() {
+	// A charged native handoff never fans out to a second surface.
+	// Only legacy unreserved callers may fall back on explicit refusal.
+	if nativeHost != nil && nativeHost.HasEmbeddedHost() && (n.ledger == nil || n.ticket.Surface == "lock") {
 		handledCh := make(chan bool, 1)
 		deliver := nativeHost.TriggerIncomingCall
 		if projected, ok := nativeHost.(interface {
@@ -236,7 +268,13 @@ func deliverPetCallWithHostAndFront(
 				petCallDeliverMu.Unlock()
 				return nil
 			}
+			if n.ledger != nil {
+				n.ledger.mark(ids, "unknown")
+				return nil
+			}
 		case <-time.After(uiCallTimeout):
+			n.ledger.mark(ids, "unknown")
+			return nil
 		}
 	}
 
@@ -259,6 +297,7 @@ func deliverPetCallWithHostAndFront(
 		}
 	})
 	if err != nil {
+		n.ledger.mark(ids, "unknown")
 		diag.Warn("call", "notify_failed")
 		return err
 	}
@@ -268,13 +307,16 @@ func deliverPetCallWithHostAndFront(
 		select {
 		case shown := <-shownCh:
 			if shown {
+				n.ledger.mark(ids, "shown")
 				petCallDeliverMu.Lock()
 				petCallLastDeliver = time.Now()
 				petCallDeliverMu.Unlock()
 			} else {
+				n.ledger.mark(ids, "skipped")
 				diag.Warn("call", "notify_refused")
 			}
 		case <-time.After(uiCallTimeout):
+			n.ledger.mark(ids, "unknown")
 		}
 	}()
 	return nil

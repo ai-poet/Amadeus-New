@@ -156,18 +156,19 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 	var sched *petBubbleScheduler
 	if petCtrl != nil && rt.sysHost != nil {
 		sched = newPetBubbleScheduler(petBubbleOptions{
+			Ledger:    rt.scopeHost.contacts,
 			StatePath: rt.petBubbleStatePath,
 			Config: func() config.PetBubblesConfig {
 				return rt.sysHost.currentCaps().Fun.PetBubbles
 			},
 			Busy: func() bool {
-				return hub != nil && hub.Snapshot().IsBusyForProactive()
+				return !petCtrl.Status().Visible || hub != nil && hub.Snapshot().IsBusyForProactive()
 			},
 			Focus: func() bool {
 				return hub != nil && hub.Snapshot().Focus
 			},
-			ShowWithSlot: func(slot petBubbleSlot, text, emotion string, dur time.Duration) {
-				petCtrl.showLocalBubbleWithSlot(slot, text, emotion, dur)
+			ShowWithSlot: func(slot petBubbleSlot, text, emotion string, dur time.Duration, receipt bubbleReceipt) {
+				petCtrl.showLocalBubbleWithSlot(slot, text, emotion, dur, receipt)
 			},
 			InitialDelay: 3 * time.Second,
 			OnLog:        diag.Callback("bubble"),

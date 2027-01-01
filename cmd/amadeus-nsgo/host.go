@@ -122,6 +122,9 @@ var allPermissionNames = []string{
 
 type ScopeHost struct {
 	profiles         profileRuntime
+	contacts         *contactLedger
+	dialogs          atomic.Int32
+	contactSync      sync.Mutex
 	media            appserver.MediaLeases
 	audioMu          sync.Mutex
 	mediaEvent       func(string, any)
@@ -310,7 +313,11 @@ func (h *ScopeHost) SyncStageState(payload host.StageStatePayload) error {
 	hub := h.stageHub
 	h.mu.RUnlock()
 	if hub != nil {
+		before := hub.Snapshot()
 		hub.ApplyPatch(payload)
+		if payload.Focus != nil && *payload.Focus != before.Focus || payload.Recording != nil && *payload.Recording != before.Recording || payload.InCall != nil && *payload.InCall != before.InCall {
+			h.syncContactBusy()
+		}
 	}
 	return nil
 }
@@ -465,9 +472,16 @@ func (h *ScopeHost) authorizing() func() {
 	h.mu.RLock()
 	change := h.authorization
 	h.mu.RUnlock()
-	if change == nil {
-		return func() {}
+	h.dialogs.Add(1)
+	if change != nil {
+		change(1)
 	}
-	change(1)
-	return func() { change(-1) }
+	go h.syncContactBusy()
+	return func() {
+		h.dialogs.Add(-1)
+		if change != nil {
+			change(-1)
+		}
+		go h.syncContactBusy()
+	}
 }

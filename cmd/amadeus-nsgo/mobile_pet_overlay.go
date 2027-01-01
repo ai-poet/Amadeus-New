@@ -1124,7 +1124,7 @@ func (c *mobilePetOverlayController) showLocalBubbleOnEngine(text, emotion strin
 	}
 }
 
-func (c *mobilePetOverlayController) ShowBubbleWithSlot(slot petBubbleSlot, text, emotion string, d time.Duration) {
+func (c *mobilePetOverlayController) ShowBubbleWithSlot(slot petBubbleSlot, text, emotion string, d time.Duration, receipt bubbleReceipt) {
 	if c == nil || c.cx == nil || c.cx.Disposed() {
 		return
 	}
@@ -1137,9 +1137,27 @@ func (c *mobilePetOverlayController) ShowBubbleWithSlot(slot petBubbleSlot, text
 		muted := c.prefs.Muted
 		c.mu.RUnlock()
 		if !open || muted {
+			receipt.settle("skipped")
+			return
+		}
+		if receipt.Err() != nil || c.hub != nil && c.hub.Snapshot().IsBusyForProactive() {
+			receipt.settle("skipped")
 			return
 		}
 		c.showLocalBubbleOnEngine(text, emotion, d, false)
+		at := c.localBubbleAt.GetUntracked()
+		receipt.settle("shown")
+		context.AfterFunc(receipt, func() {
+			if !c.cx.Disposed() {
+				c.cx.Post(func() {
+					if !c.cx.Disposed() && c.localBubbleAt.GetUntracked() == at {
+						c.localBubbleSig.Set("")
+						c.localEmotionSig.Set("")
+						c.bubbleExpireSig.Set(time.Time{})
+					}
+				})
+			}
+		})
 		if c.hub != nil && c.sprites != nil {
 			snap := c.hub.Snapshot()
 			if !snap.IsBusyForProactive() && !snap.Focus && snap.Clip == "" {
