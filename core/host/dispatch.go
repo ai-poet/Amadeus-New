@@ -34,6 +34,10 @@ func (b *Bridge) dispatchContext(ctx context.Context, req Request) Response {
 		return errResp("unavailable", "capabilities unavailable")
 	}
 
+	if req.Op == "diagnostics.local" {
+		return b.localDiagnostics(req)
+	}
+
 	if b.host == nil {
 		return errResp("unavailable", "host backend unavailable")
 	}

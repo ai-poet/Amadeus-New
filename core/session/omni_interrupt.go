@@ -226,6 +226,9 @@ func (s *OmniSession) close(notify bool, reason TurnEndReason, turnErr error) {
 	)
 	s.closeOnce.Do(func() {
 		didClose = true
+		if reason == TurnEndedUpstreamTimeout {
+			diag.Warn("call", "timeout")
+		}
 		s.toolBridge.Close()
 		s.pcmMu.Lock()
 		s.transcriptMu.Lock()

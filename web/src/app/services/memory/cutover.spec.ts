@@ -138,3 +138,25 @@ it('新库写入错钥立刻锁定并撤回授权，不从旧库读取', async (
   expect(local.getMemory('user')).toBe('');
   expect(actions.at(-1)).toBe('revoke');
 });
+
+it('清空回执待核时只读回最新修订，不换号重发', async () => {
+  vi.resetModules();
+  const local = await import('./localMemory');
+  const clears: unknown[] = [];
+  const port: ProfilePort = async <T>(action: string, args?: Record<string, unknown>) => {
+    if (action === 'status') return { primary: true, revision: clears.length ? 4 : 3 } as T;
+    if (action === 'read' && !clears.length) return { content: '旧档案', fileRevision: 3, modifiedAtMs: 1 } as T;
+    if (action === 'read') throw Error('NOT_FOUND');
+    if (action === 'clear') {
+      clears.push(args);
+      throw Error('RESULT_UNKNOWN');
+    }
+    throw Error('unexpected');
+  };
+  await local.connectArchive(port);
+  expect(local.getMemory('user')).toBe('旧档案');
+  await expect(local.clearMemory('确认清空长期档案')).rejects.toThrow('结果待核');
+  expect(clears).toEqual([{ revision: 3, requestId: expect.stringMatching(/^[a-f0-9-]{36}$/) }]);
+  expect(local.archiveState.value).toBe('primary');
+  expect(local.getMemory('user')).toBe('');
+});

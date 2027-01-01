@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/ai-poet/amadeus-system-new/core/appserver"
+	"github.com/ai-poet/amadeus-system-new/core/diag"
 	"github.com/ai-poet/amadeus-system-new/core/host"
 )
 
@@ -192,10 +193,12 @@ func (h *ScopeHost) releaseNative(stop bool) (host.AudioBgStatus, error) {
 		method = "audioBg.stopBackground"
 	}
 	if err := h.callAndroidHost(method, l, &out); err != nil {
+		diag.Warn("bridge", "unavailable")
 		return out, err
 	}
 	status, err := h.AudioBgGetStatus()
 	if err != nil || !audioReleased(l, out, status) {
+		diag.Warn("bridge", "unavailable")
 		return out, appserver.ErrMediaBusy
 	}
 	if l.Epoch != 0 {

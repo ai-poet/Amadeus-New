@@ -143,3 +143,22 @@ it('旧代释放状态和未释放状态均须等待服务停止回执', async (
   });
   await replacement.close();
 });
+
+it('采集无帧超时只停一次，过期代次不能延长占用', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const onError = vi.fn();
+  const onFrame = vi.fn();
+  const recorder = new NativeAudioRecorder({ onFrame, onError });
+  await recorder.start();
+  await vi.advanceTimersByTimeAsync(9999);
+  listeners.get('pcmFrame')!({ message: '', epoch: 4 });
+  expect(recorder.isRecording).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(recorder.isRecording).toBe(false);
+  expect(onError).toHaveBeenCalledWith(expect.objectContaining({ name: 'TimeoutError' }));
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(onError).toHaveBeenCalledOnce();
+  expect(AudioBackground.deactivateCapture).toHaveBeenCalledOnce();
+  expect(onFrame).not.toHaveBeenCalled();
+  await recorder.destroy();
+});

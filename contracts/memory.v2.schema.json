@@ -180,6 +180,7 @@
             "CONFLICT",
             "CURSOR_STALE",
             "IDEMPOTENCY_MISMATCH",
+            "RESULT_UNKNOWN",
             "QUOTA_EXCEEDED",
             "BUSY",
             "CORRUPT",

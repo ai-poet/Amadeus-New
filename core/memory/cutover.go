@@ -192,12 +192,33 @@ func (s *Store) Migrate(ctx context.Context, p Principal, op string, m Migration
 // ClearArchive is an atomic UI-only action. It targets exactly the two
 // documents shown in the confirmation, never topics, history or persona.
 func (s *Store) ClearArchive(ctx context.Context, p Principal, rev uint64) Object {
+	return s.ClearArchiveAction(ctx, p, rev, "")
+}
+
+func (s *Store) ClearArchiveAction(ctx context.Context, p Principal, rev uint64, id string) Object {
 	if p.Actor != "ui" || rev == 0 {
 		return Error("FORBIDDEN")
 	}
+	// Older local clients confirmed a specific archive revision without an ID.
+	if id == "" {
+		id = digest("legacy-clear", rev)
+	}
+	if !profileRE.MatchString(id) {
+		return Error("INVALID_ARGUMENT")
+	}
 	return s.transaction(ctx, p, func(v *snapshot) (Object, error) {
+		action, replay := s.lookupAction(v, p, "memory.clear", id, Object{"revision": rev})
+		if replay != nil {
+			if replay["code"] == "IDEMPOTENCY_MISMATCH" {
+				return Error("CONFLICT"), nil
+			}
+			return replay, nil
+		}
 		if v.MigrationID == "" || v.Revision != rev {
 			return nil, Code("CONFLICT")
+		}
+		if err := action.begin(ctx, v); err != nil {
+			return nil, err
 		}
 		paths := []string{"memories/user.md", "memories/notes.md"}
 		for _, path := range paths {
@@ -205,10 +226,11 @@ func (s *Store) ClearArchive(ctx context.Context, p Principal, rev uint64) Objec
 		}
 		v.Revision++
 		v.record(p, "clear", paths, s.now(), true)
-		if err := v.save(ctx); err != nil {
+		out := Object{"ok": true, "revision": v.Revision}
+		if err := action.finish(ctx, v, s.now(), out); err != nil {
 			return nil, err
 		}
 		s.notify(p.ProfileID, v.Revision, paths)
-		return Object{"ok": true, "revision": v.Revision}, nil
+		return out, nil
 	})
 }

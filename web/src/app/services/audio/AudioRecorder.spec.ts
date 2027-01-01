@@ -223,3 +223,35 @@ describe('AudioRecorder 失败和取消', () => {
     expect(recorder.isRecording).toBe(false);
   });
 });
+
+it('静音帧延续采集，断帧后只释放一次且不补编码尾帧', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const stop = vi.fn();
+  openMicrophone.mockResolvedValueOnce({ getTracks: () => [{ stop }] });
+  const processor = { connect: vi.fn(), disconnect: vi.fn(), onaudioprocess: null as ((e: AudioProcessingEvent) => void) | null };
+  vi.stubGlobal('AudioContext', vi.fn(() => ({
+    state: 'running', sampleRate: 16000, close: async () => {},
+    createMediaStreamSource: () => ({ connect: vi.fn(), disconnect: vi.fn() }),
+    createGain: () => ({ gain: {}, connect: vi.fn(), disconnect: vi.fn() }),
+    createScriptProcessor: () => processor,
+  })));
+  const onFrame = vi.fn();
+  const onError = vi.fn();
+  const recorder = new AudioRecorder({ onFrame, onError });
+  try {
+    await recorder.start();
+    recorder.setMuted(true);
+    await vi.advanceTimersByTimeAsync(9000);
+    processor.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array(960) } } as unknown as AudioProcessingEvent);
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(recorder.isRecording).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(recorder.isRecording).toBe(false);
+    expect(onError).toHaveBeenCalledOnce();
+    expect(onFrame).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledOnce();
+  } finally {
+    await recorder.destroy();
+    vi.useRealTimers();
+  }
+});

@@ -29,6 +29,27 @@ export class MicrophoneSession {
     }, !!interrupted);
   }
 
+  // Silence still produces encoded frames. Check progress without allocating
+  // a new timer for every frame. Closing the session retires its own timer.
+  private lastFrame = 0;
+
+  frameReceived() {
+    this.lastFrame = performance.now();
+  }
+
+  watchFrames(fail: (error: Error) => void) {
+    const limit = 10_000;
+    this.frameReceived();
+    const check = () => {
+      if (this.cancelled) return;
+      const remaining = limit - (performance.now() - this.lastFrame);
+      if (remaining > 0) timer = setTimeout(check, remaining);
+      else fail(new DOMException('麦克风采集超时，请重新开启。', 'TimeoutError'));
+    };
+    let timer = setTimeout(check, limit);
+    this.controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  }
+
   get cancelled(): boolean {
     return this.controller.signal.aborted;
   }

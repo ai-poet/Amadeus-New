@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ai-poet/amadeus-system-new/core/diag"
 	"github.com/ai-poet/amadeus-system-new/core/host"
 )
 
@@ -160,6 +161,13 @@ func (c *mobileScreenCommentaryController) completeStop(op *projectionStop, r pr
 	}
 	c.finishStopLocked(op, r, released)
 	c.mu.Unlock()
+	if !released {
+		if r.Reason == host.ScreenCaptureErrTimeout {
+			diag.Warn("screen", "timeout")
+		} else {
+			diag.Warn("screen", "unavailable")
+		}
+	}
 }
 
 func (c *mobileScreenCommentaryController) finishStopLocked(op *projectionStop, r projectionReceipt, released bool) {

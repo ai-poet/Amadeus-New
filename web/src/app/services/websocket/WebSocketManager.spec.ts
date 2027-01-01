@@ -369,3 +369,19 @@ it('does not retry a stalled handshake in a background WebView or replay a parti
   expect(JSON.parse(sockets[2].send.mock.calls[1][0]).text).toBe('second');
   manager.disconnect();
 });
+
+it('通话连接半开时主动断开，不等旧连接的关闭通知', () => {
+  vi.useFakeTimers();
+  const manager = new WebSocketManager();
+  manager.connect(resumeOpts);
+  sockets[0].open();
+  sockets[0].serverHello();
+  vi.advanceTimersByTime(50_000);
+  expect(manager.currentState).toBe('connected');
+  vi.advanceTimersByTime(25_000);
+  expect(sockets[0].close).toHaveBeenCalledWith(1000, 'heartbeat timeout');
+  expect(manager.currentState).toBe('reconnecting');
+  vi.advanceTimersByTime(800);
+  expect(sockets).toHaveLength(2);
+  manager.disconnect();
+});

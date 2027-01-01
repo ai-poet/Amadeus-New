@@ -55,12 +55,25 @@ func RegisterMemoryTools(r *Registry, s MemoryStore, gate Gater) {
 				ctx = memory.WithAuthorization(ctx, gate.Enabled)
 			}
 			data, e := s.Run(ctx, p, name, raw)
+			_, writing := args["requestId"]
+			if gate != nil && !gate.Enabled() {
+				return MemoryError("FORBIDDEN"), nil
+			}
 			if e != nil {
+				if writing {
+					return MemoryError("RESULT_UNKNOWN"), nil
+				}
 				return MemoryError("IO_ERROR"), nil
 			}
 			var result memory.Object
 			if json.Unmarshal(data, &result) != nil || !contracts.ValidRecord(name, args, result) {
+				if writing {
+					return MemoryError("RESULT_UNKNOWN"), nil
+				}
 				return MemoryError("CORRUPT"), nil
+			}
+			if writing && result["code"] == "IDEMPOTENCY_MISMATCH" {
+				return MemoryError("CONFLICT"), nil
 			}
 			if result["ok"] != true {
 				// Never forward a backend's free-text diagnostic to a model.

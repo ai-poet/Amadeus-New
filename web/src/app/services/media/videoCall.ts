@@ -23,6 +23,8 @@ interface VideoCallOptions {
 function cameraError(cause: unknown): Error {
   if (cause instanceof Error && cause.message === MEDIA_UNAVAILABLE) return cause;
   switch ((cause as { name?: string } | null)?.name) {
+    case 'TimeoutError':
+      return new Error('摄像头启动超时，请重试。', { cause });
     case 'NotAllowedError':
     case 'PermissionDeniedError':
       return new Error('摄像头权限被拒绝，请在浏览器或系统设置中允许使用摄像头。', { cause });
@@ -60,6 +62,21 @@ export class VideoCall {
 
   /** 每路采集独立管理监听与资源，切换时旧画面继续供定时器使用。 */
   private async openCamera(mode: FacingMode, controller: AbortController): Promise<CameraSource | null> {
+    // Cover permission, metadata and playback. Both callers abort their own
+    // controller on rejection, so a late stream cannot start sending frames.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<null>((resolve, reject) => {
+      controller.signal.addEventListener('abort', () => resolve(null), { once: true });
+      timer = setTimeout(() => reject(new DOMException('', 'TimeoutError')), 30_000);
+    });
+    try {
+      return await Promise.race([this.prepareCamera(mode, controller), deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async prepareCamera(mode: FacingMode, controller: AbortController): Promise<CameraSource | null> {
     const { signal } = controller;
     const devices = getMediaDevices();
     if (!devices) throw new Error(MEDIA_UNAVAILABLE);

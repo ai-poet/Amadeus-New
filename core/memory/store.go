@@ -61,6 +61,7 @@ type document struct {
 	Modified int64
 }
 type receipt struct {
+	State  string `json:",omitempty"`
 	Digest string
 	Until  int64
 	Result Object
@@ -77,6 +78,7 @@ type audit struct {
 	Confirmed           bool
 }
 type commit struct {
+	ReceiptBinding  string `json:",omitempty"`
 	MigrationID     string `json:",omitempty"`
 	SchemaVersion   int
 	Profile, Parent string
@@ -279,6 +281,7 @@ func (v *snapshot) save(ctx context.Context) error {
 			return e
 		}
 	}
+	v.id = id
 	return nil
 }
 
@@ -336,10 +339,23 @@ func (s *Store) transaction(ctx context.Context, p Principal, fn func(*snapshot)
 	return result
 }
 func (s *Store) Run(ctx context.Context, p Principal, name string, raw json.RawMessage) (json.RawMessage, error) {
+	data, _, err := s.run(ctx, p, name, raw, false)
+	return data, err
+}
+
+// RunAction applies B2 error codes at the host boundary. The second result
+// distinguishes a new commit from a replay for one-shot UI notifications.
+func (s *Store) RunAction(ctx context.Context, p Principal, name string, raw json.RawMessage) (json.RawMessage, bool, error) {
+	return s.run(ctx, p, name, raw, true)
+}
+
+func (s *Store) run(ctx context.Context, p Principal, name string, raw json.RawMessage, business bool) (json.RawMessage, bool, error) {
 	a, code := Parse(name, raw)
 	if code != "" {
-		return json.Marshal(Error(code))
+		data, err := json.Marshal(Error(code))
+		return data, false, err
 	}
+	changed := false
 	result := s.transaction(ctx, p, func(v *snapshot) (Object, error) {
 		path, _ := a["path"].(string)
 		switch name {
@@ -357,13 +373,20 @@ func (s *Store) Run(ctx context.Context, p Principal, name string, raw json.RawM
 		case "memory_list", "memory_search":
 			return s.page(ctx, p, v, name, a)
 		default:
-			return s.change(ctx, p, v, name, a)
+			before := v.Revision
+			out, err := s.change(ctx, p, v, name, a)
+			changed = err == nil && out["ok"] == true && v.Revision > before
+			return out, err
 		}
 	})
 	if e := checkAccess(ctx); e != nil {
-		return json.Marshal(errorResult(e))
+		result = errorResult(e)
+		changed = false
+	} else if business && result["code"] == "IDEMPOTENCY_MISMATCH" {
+		result = Error("CONFLICT")
 	}
-	return json.Marshal(result)
+	data, err := json.Marshal(result)
+	return data, changed, err
 }
 
 func (s *Store) Watch(ctx context.Context, p Principal, after uint64) (<-chan MemoryChange, error) {

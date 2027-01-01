@@ -106,6 +106,7 @@ export class NativeAudioRecorder {
     }
     this.epoch = active.epoch;
     this.recording = true;
+    this.session.watchFrames(error => this.fail(error));
   }
 
   private fail(error: Error): void {
@@ -134,7 +135,10 @@ export class NativeAudioRecorder {
     let offset = 0;
     while (merged.length - offset >= size) {
       const encoded = encoder.encode(merged.subarray(offset, offset + size));
-      if (encoded) this.opts.onFrame(encoded);
+      if (encoded) {
+        this.session.frameReceived();
+        this.opts.onFrame(encoded);
+      }
       offset += size;
     }
     this.residual = merged.slice(offset);

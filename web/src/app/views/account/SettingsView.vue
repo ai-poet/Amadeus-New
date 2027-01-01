@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import LocalDiagnostics from './LocalDiagnostics.vue';
 import { useRouter } from 'vue-router';
 import { authApi } from '@/app/api';
 import { AmButton, AmCard, AmDialog, AmInput, AmListRow, AmPageHeader, AmSectionTitle, AmStatusBar, AmSwitch } from '@/app/components/am';
@@ -641,6 +642,8 @@ function logout() {
               <AmListRow title="立绘素材" :desc="cacheSize" />
             </AmCard>
           </section>
+
+          <LocalDiagnostics />
 
           <section class="settings-sec">
             <AmSectionTitle>账户与关于</AmSectionTitle>

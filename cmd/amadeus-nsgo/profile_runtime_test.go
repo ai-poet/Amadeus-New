@@ -211,3 +211,84 @@ func TestProgressForTransfer(t *testing.T) {
 		t.Fatal(summary)
 	}
 }
+
+func TestMemoryBusinessReceiptsThroughProfile(t *testing.T) {
+	h, secure, root := testProfile(t)
+	ctx := t.Context()
+	r := &h.profiles
+	s := r.current.Load()
+	const conn = "99999999-0000-4000-a000-000000000000"
+	data := []byte(`{"manifest":{"schemaVersion":2,"exportedAt":"2027-01-01T00:00:00.000Z","entries":[]},"files":[]}`)
+	items, _ := memory.Inventory(map[string][]byte{"memories/user.md": data})
+	m := memory.Migration{ID: "00000000-0000-4000-a000-000000000000", Count: 1, Data: data, SHA256: items[0].SHA256}
+	for _, action := range []string{"claim", "chunk", "publish", "grant"} {
+		value := m.ID
+		if action == "grant" {
+			value = "append"
+		}
+		if res := h.ProfileData(ctx, host.ProfileRequest{Session: s.principal.SessionID, Action: action, Value: value, Migration: m, Connection: conn}).(memory.Object); res["ok"] != true {
+			t.Fatal(action, res)
+		}
+	}
+	changed := 0
+	r.hub.emit = func(name string, _ any) {
+		if name == "archive.changed" {
+			changed++
+		}
+	}
+	const create = `{"path":"memories/notes.md","requestId":"request_000000001","content":"first","ifRevision":0}`
+	write := func(c context.Context, input, code string) string {
+		t.Helper()
+		res, err := r.registry.Call(c, "memory_write", json.RawMessage(input))
+		text := mcp.ResultText(res)
+		var out memory.Object
+		if err != nil || json.Unmarshal([]byte(text), &out) != nil || res.IsError != (code != "") || code != "" && out["code"] != code {
+			t.Fatal("MCP receipt", code, err)
+		}
+		return text
+	}
+	orig := r.bindMemory(conn)(ctx)
+	first := write(orig, create, "")
+	write(orig, strings.Replace(create, "first", "different", 1), "CONFLICT")
+	if write(orig, create, "") != first || changed != 1 {
+		t.Fatal("duplicate change event")
+	}
+	r.bind(ctx, root, s.principal.ProfileID, secure)
+	next := r.current.Load()
+	for _, action := range []string{"status", "grant"} {
+		if res := h.ProfileData(ctx, host.ProfileRequest{Session: next.principal.SessionID, Action: action, Value: "append", Connection: conn}).(memory.Object); res["ok"] != true {
+			t.Fatal(res)
+		}
+	}
+	write(orig, create, "FORBIDDEN")
+	if write(r.bindMemory(conn)(ctx), create, "") != first || changed != 1 {
+		t.Fatal("replayed side effect after rebind")
+	}
+	// A different actor needs its own confirmation even with the same ID.
+	q := host.ProfileRequest{Session: next.principal.SessionID, Tool: "memory_write", Action: "write", Input: json.RawMessage(strings.Replace(create, `"ifRevision":0`, `"ifRevision":2`, 1))}
+	ui := func(code string) string {
+		t.Helper()
+		raw := h.ProfileData(ctx, q).(json.RawMessage)
+		var out memory.Object
+		if json.Unmarshal(raw, &out) != nil || code == "" && out["ok"] != true || code != "" && out["code"] != code {
+			t.Fatal("ui receipt", code)
+		}
+		return string(raw)
+	}
+	ui("NEED_CONFIRMATION")
+	q.Action = "approve"
+	committed := ui("")
+	q.Action = "write"
+	if ui("") != committed {
+		t.Fatal("UI replay")
+	}
+	q.Input = bytes.Replace(q.Input, []byte("first"), []byte("different"), 1)
+	ui("CONFLICT")
+	if err := secure.Delete("receipt.v2." + next.principal.ProfileID); err != nil {
+		t.Fatal(err)
+	}
+	ui("LOCKED")
+	if _, err := provision(root, next.principal.ProfileID, secure); err != memory.Code("LOCKED") {
+		t.Fatal("missing receipt key was replaced")
+	}
+}

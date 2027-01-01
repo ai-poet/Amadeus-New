@@ -69,6 +69,12 @@ func provision(root, profile string, secure config.SecretStore) (profileKeys, er
 			if _, err = r.Lstat(path); !os.IsNotExist(err) {
 				return k, memory.Code("LOCKED")
 			}
+			// Memory action receipts live inside the encrypted document HEAD.
+			if kind == "receipt.v2" {
+				if _, err = r.Lstat("memory/v2/" + profile + "/HEAD"); !os.IsNotExist(err) {
+					return k, memory.Code("LOCKED")
+				}
+			}
 			key := make([]byte, 32)
 			rand.Read(key)
 			if err = secure.Set(name, hex.EncodeToString(key)); err != nil {

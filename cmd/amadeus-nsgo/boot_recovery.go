@@ -115,7 +115,12 @@ func (w *webSurface) render(cx *core.Scope) core.Node {
 				a.tryRebuild()
 			})
 			view.Effect(func() { a.foreground(front.Get()) })
-			a.first = view.AfterFunc(firstFrameLimit, func() { a.fail("页面加载超时，请重新打开。", false) })
+			a.first = view.AfterFunc(firstFrameLimit, func() {
+				if a.live() && !a.running {
+					diag.Warn("webview", "timeout")
+					a.fail("页面加载超时，请重新打开。", false)
+				}
+			})
 			return w.mount(a)
 		},
 	}

@@ -11,6 +11,7 @@ import (
 
 // Local-only data plane. No caller-supplied account, file name or key.
 type ProfileRequest struct {
+	RequestID  string           `json:"requestId,omitempty"`
 	Connection string           `json:"connection,omitempty"`
 	Action     string           `json:"action"`
 	Session    string           `json:"session,omitempty"`
@@ -29,7 +30,7 @@ func (b *Bridge) profile(req Request) Response {
 	h, ok := b.host.(ProfileBackend)
 	var q ProfileRequest
 	if !ok || req.remote || !req.localUI || b.v2.role != "main" || req.ctx == nil || req.ctx.Err() != nil || len(req.Args) > 60<<10 ||
-		strict.Unmarshal(req.Args, &q, strict.RejectUnknownMembers(true)) != nil {
+		strict.Unmarshal(req.Args, &q, strict.RejectUnknownMembers(true)) != nil || (q.RequestID != "" && q.Action != "clear") {
 		return errResp("denied", "local profile required")
 	}
 	return success(h.ProfileData(req.ctx, q))

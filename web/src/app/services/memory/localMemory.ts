@@ -105,7 +105,8 @@ function edit(run: () => Promise<void>) {
       if (epoch === archiveOwner.value && archiveState.value === 'primary') {
         const code = (error as Error).message;
         if (['LOCKED', 'CORRUPT', 'NOT_READY', 'IO_ERROR', 'FORBIDDEN'].includes(code)) lockArchive();
-        else if (code === 'CONFLICT') await refreshArchive();
+        else if (code === 'CONFLICT' || code === 'RESULT_UNKNOWN') await refreshArchive();
+        if (code === 'RESULT_UNKNOWN') throw Error('记忆操作结果待核，请核对档案，勿重复提交。');
       }
       throw error;
     }
@@ -145,7 +146,7 @@ export function clearMemory(action: '确认清空长期档案') {
     if (archiveState.value === 'primary' && port) {
       const epoch = archiveOwner.value;
       const client = port;
-      await client('clear', {revision});
+      await client('clear', { revision, requestId: randomId() });
       await reloadPrimary(client,epoch);
       return;
     }

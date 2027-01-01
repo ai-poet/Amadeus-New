@@ -496,3 +496,30 @@ describe('VideoCall', () => {
     }
   });
 });
+
+it('摄像头元数据卡住时释放，迟到的首帧不能恢复上行', async () => {
+  const { call, video, tracks, messages } = setup();
+  video.readyState = 0;
+  const pending = expect(call.start()).rejects.toThrow('摄像头启动超时');
+  await vi.advanceTimersByTimeAsync(30_000);
+  await pending;
+  video.dispatchEvent(new Event('loadedmetadata'));
+  expect(messages).toEqual([start, stop]);
+  expect(call.active).toBe(false);
+  expect(video.play).not.toHaveBeenCalled();
+  for (const track of tracks) expect(track.stop).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('播放卡住时挂断立即撤销看门狗并结束等待', async () => {
+  const { call, video, messages, tracks } = setup();
+  video.play.mockReturnValueOnce(new Promise(() => {}));
+  const pending = call.start();
+  await Promise.resolve();
+  expect(video.play).toHaveBeenCalledOnce();
+  call.stop();
+  await pending;
+  expect(vi.getTimerCount()).toBe(0);
+  expect(messages).toEqual([start, stop]);
+  for (const track of tracks) expect(track.stop).toHaveBeenCalledOnce();
+});

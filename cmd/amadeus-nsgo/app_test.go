@@ -788,6 +788,19 @@ assert.throws(()=>api.postV2('{"v":2,"kind":"request","op":"bridge.writer","uiPr
 api.call("system.capabilities",{});
 assert.equal(packets[1].account,"person");
 hooks.message({data:{id:packets[1].id,ok:true,result:{}}});
+const diagnostic = action => api.call("diagnostics.local",{action});
+assert.rejects(diagnostic("export"));
+location.hash="#/settings";
+document.hidden=true;
+assert.rejects(diagnostic("clear"));
+document.hidden=false;
+hooks.click({isTrusted:true});
+diagnostic("export");
+assert.equal(packets.length,3);
+assert.equal(packets[2].uiProof,"gesture");
+hooks.message({data:{id:packets[2].id,ok:true,result:{}}});
+assert.rejects(diagnostic("export"));
+assert.equal(packets.length,3);
 `
 	if out, err := exec.Command(node, "-e", test).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)

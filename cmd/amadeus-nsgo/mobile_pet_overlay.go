@@ -719,6 +719,7 @@ func (c *mobilePetOverlayController) tryOpen(epoch uint64, remaining int) bool {
 	c.cx.Run(func() {
 		c.visibleStop = c.cx.AfterFunc(time.Second, func() {
 			if c.epoch == epoch && c.win == opened && c.actual == "" {
+				diag.Warn("overlay", "timeout")
 				c.handleOverlayEndedOnEngine(opened, core.OverlayEndFailed)
 			}
 		})
@@ -1324,6 +1325,7 @@ func (c *mobilePetOverlayController) sendTimedOut(seq uint64) {
 	if c.cx.Disposed() || seq != c.sendSeq || !c.sendingSig.GetUntracked() {
 		return
 	}
+	diag.Warn("overlay", "timeout")
 	c.restoreFailedDraft()
 	c.clearSendWaitOnEngine()
 	c.panelErrorSig.Set("暂未收到回复，可点击「打开主界面」检查连接状态")

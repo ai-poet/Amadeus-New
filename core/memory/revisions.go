@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ai-poet/amadeus-system-new/contracts"
+	"github.com/ai-poet/amadeus-system-new/core/internal/actionreceipt"
 	"github.com/google/uuid"
 )
 
@@ -50,12 +51,10 @@ func (s *Store) change(ctx context.Context, p Principal, v *snapshot, name strin
 	path := a["path"].(string)
 	id := a["requestId"].(string)
 	expected := uint64(a["ifRevision"].(float64))
-	key := digest(p.ProfileID, p.Actor, name, id)
-	if rec, ok := v.Receipts[key]; ok && rec.Until > now.UnixMilli() {
-		if rec.Digest != digest(a) {
-			return Error("IDEMPOTENCY_MISMATCH"), nil
-		}
-		return rec.Result, nil
+	action, replay := s.lookupAction(v, p, name, id, a)
+	if replay != nil {
+		delete(s.tickets, digest(p, name, a))
+		return replay, nil
 	}
 	doc, exists := v.Files[path]
 	if exists && expected == 0 {
@@ -89,17 +88,9 @@ func (s *Store) change(ctx context.Context, p Principal, v *snapshot, name strin
 	if v.Revision >= 1<<53-1 {
 		return Error("TOO_LARGE"), nil
 	}
-	v.Revision++
 	paths := []string{path}
-	var out Object
-	if name == "memory_delete" {
-		deletion := uuid.NewString()
-		until := now.Add(30 * day).UnixMilli()
-		v.Trash[deletion] = tombstone{path, doc, until}
-		delete(v.Files, path)
-		out = Object{"deleteId": deletion, "restoreUntilMs": until, "path": path}
-	} else {
-		var body string
+	var body string
+	if name != "memory_delete" {
 		if name == "memory_rename" {
 			to := a["to"].(string)
 			if _, exists := v.Files[to]; exists {
@@ -110,7 +101,6 @@ func (s *Store) change(ctx context.Context, p Principal, v *snapshot, name strin
 			if e != nil {
 				return nil, e
 			}
-			delete(v.Files, path)
 			path = to
 			paths = append(paths, to)
 		} else {
@@ -129,9 +119,26 @@ func (s *Store) change(ctx context.Context, p Principal, v *snapshot, name strin
 		if code := checkBody(path, body); code != "" {
 			return Error(code), nil
 		}
+	}
+	delete(s.tickets, ticket)
+	if err := action.begin(ctx, v); err != nil {
+		return nil, err
+	}
+	v.Revision++
+	var out Object
+	if name == "memory_delete" {
+		deletion := uuid.NewString()
+		until := now.Add(30 * day).UnixMilli()
+		v.Trash[deletion] = tombstone{path, doc, until}
+		delete(v.Files, path)
+		out = Object{"deleteId": deletion, "restoreUntilMs": until, "path": path}
+	} else {
+		if name == "memory_rename" {
+			delete(v.Files, paths[0])
+		}
 		updated, e := v.put(path, body, now.UnixMilli())
 		if e != nil {
-			return nil, e
+			return nil, Code("RESULT_UNKNOWN")
 		}
 		out = updated.meta(path)
 		if name == "memory_rename" {
@@ -142,14 +149,12 @@ func (s *Store) change(ctx context.Context, p Principal, v *snapshot, name strin
 	out["revision"] = v.Revision
 	out["requestId"] = id
 	if !contracts.ValidRecord(name, a, out) {
-		return Error("CORRUPT"), nil
+		return Error("RESULT_UNKNOWN"), nil
 	}
-	v.Receipts[key] = receipt{digest(a), now.Add(7 * day).UnixMilli(), out}
 	v.record(p, name, paths, now, dangerous)
-	if e := v.save(ctx); e != nil {
+	if e := action.finish(ctx, v, s.now(), out); e != nil {
 		return nil, e
 	}
-	delete(s.tickets, ticket)
 	s.notify(v.Profile, v.Revision, paths)
 	return out, nil
 }
@@ -167,7 +172,7 @@ func (v *snapshot) put(path, body string, at int64) (document, error) {
 }
 func (v *snapshot) record(p Principal, name string, paths []string, now time.Time, confirmed bool) {
 	for k, r := range v.Receipts {
-		if r.Until <= now.UnixMilli() {
+		if actionreceipt.Expired(r.state(), r.Until, now.UnixMilli()) {
 			delete(v.Receipts, k)
 		}
 	}

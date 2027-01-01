@@ -163,6 +163,7 @@ export class AudioRecorder {
     }
 
     this.recording = true;
+    this.session.watchFrames(error => this.fail(error));
   }
 
   private fail(error: Error): void {
@@ -207,7 +208,10 @@ export class AudioRecorder {
     while (merged.length - offset >= size) {
       const frame = merged.subarray(offset, offset + size);
       const encoded = encoder.encode(frame);
-      if (encoded) this.opts.onFrame(encoded);
+      if (encoded) {
+        this.session.frameReceived();
+        this.opts.onFrame(encoded);
+      }
       offset += size;
     }
     this.residual = merged.slice(offset);

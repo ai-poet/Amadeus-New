@@ -22,6 +22,11 @@ export async function bindProfile(local: boolean) {
       ...args,
       session,
       action,
+    }).catch((error: unknown) => {
+      if (generation !== profileGeneration.value) throw Error('FORBIDDEN');
+      if (['write', 'approve', 'clear'].includes(action) && error instanceof Error &&
+          error.message === 'bridge timeout: profile.data') throw Error('RESULT_UNKNOWN');
+      throw error;
     });
     if (generation !== profileGeneration.value) throw Error('FORBIDDEN');
     if (!response?.ok) throw Error(response?.code || 'LOCKED');

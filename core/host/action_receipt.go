@@ -8,8 +8,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
+
+	"github.com/ai-poet/amadeus-system-new/core/internal/actionreceipt"
 )
 
 // Kept under the same lock and in the same replacement file as local policy.
@@ -32,16 +33,9 @@ func digest(parts ...string) string {
 	raw, _ := json.Marshal(parts)
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
-func retention(op string) time.Duration {
-	if strings.HasPrefix(op, "memory.") || strings.HasPrefix(op, "self.memory.") {
-		return 7 * 24 * time.Hour
-	}
-	return 24 * time.Hour
-}
-func (r actionReceipt) final() bool {
-	return r.State == "committed" || r.State == "cancelled" || r.State == "handedOff"
-}
-func uncertain() Response { return errResp("RESULT_UNKNOWN", "结果待核，请先查询回执") }
+func retention(op string) time.Duration { return actionreceipt.Retention(op) }
+func (r actionReceipt) final() bool     { return actionreceipt.Final(r.State) }
+func uncertain() Response               { return errResp("RESULT_UNKNOWN", "结果待核，请先查询回执") }
 func (r actionReceipt) replay() Response {
 	if !r.final() {
 		return uncertain()
@@ -64,7 +58,7 @@ func (b *PermissionBroker) restoreReceipts(rows map[string]actionReceipt) error 
 		default:
 			return errors.New("invalid receipt state")
 		}
-		if !row.final() || row.Until > b.now().UnixMilli() {
+		if !actionreceipt.Expired(row.State, row.Until, b.now().UnixMilli()) {
 			b.receipts[key] = row
 		}
 	}
@@ -126,7 +120,7 @@ func (b *PermissionBroker) lookupReceipt(session, role, op, id string, args json
 		return uncertain()
 	}
 	row, ok := b.receipts[digest(b.profile, b.backend, b.account, role, op, id)]
-	if ok && args != nil && row.Fingerprint != fingerprint(args) && (!row.final() || row.Until > b.now().UnixMilli()) {
+	if ok && args != nil && row.Fingerprint != fingerprint(args) && !actionreceipt.Expired(row.State, row.Until, b.now().UnixMilli()) {
 		return errResp("CONFLICT", "业务编号已绑定其他参数")
 	}
 	if !ok || !row.final() || row.Until <= b.now().UnixMilli() {
@@ -148,13 +142,16 @@ func (b *PermissionBroker) reserve(ctx context.Context, session, role string, f 
 	}
 	now := b.now()
 	for k, v := range b.receipts {
-		if v.final() && v.Until <= now.UnixMilli() {
+		if actionreceipt.Expired(v.State, v.Until, now.UnixMilli()) {
 			delete(b.receipts, k)
 		}
 	}
 	key := digest(b.profile, b.backend, b.account, role, f.Op, f.RequestID)
 	if old, ok := b.receipts[key]; ok {
-		if old.Fingerprint != hash {
+		switch actionreceipt.Check(old.State, old.Fingerprint, hash) {
+		case "RESULT_UNKNOWN":
+			return empty, uncertain()
+		case "CONFLICT":
 			return empty, errResp("CONFLICT", "业务编号已绑定其他参数")
 		}
 		return empty, old.replay()

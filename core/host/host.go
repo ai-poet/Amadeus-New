@@ -7,10 +7,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ai-poet/amadeus-system-new/core/diag"
 )
 
 // BridgeOptions configures a WebView message Bridge.
 type BridgeOptions struct {
+	Diagnostics             *diag.Store
 	Ticket, Role, RuntimeID string
 	Takeover                func(context.Context, string, int64) (string, bool)
 	Broker                  *PermissionBroker
@@ -37,6 +40,7 @@ type queuedBridgeEvent struct {
 // Bridge validates origins, decodes bridge requests, dispatches ops to Host,
 // and encodes replies with source:"bridge".
 type Bridge struct {
+	diagnostics        *diag.Store
 	v2                 bridgeSession
 	broker             *PermissionBroker
 	uiProof            string
@@ -69,6 +73,7 @@ func NewBridge(opts BridgeOptions) *Bridge {
 		opts.RuntimeID = opaqueID()
 	}
 	b := &Bridge{v2: bridgeSession{ticket: opts.Ticket, role: opts.Role, runtime: opts.RuntimeID, window: opaqueID(), takeover: opts.Takeover}, broker: opts.Broker, uiProof: opts.UIProof,
+		diagnostics:        opts.Diagnostics,
 		host:               opts.Host,
 		capabilities:       opts.Capabilities,
 		send:               opts.Send,

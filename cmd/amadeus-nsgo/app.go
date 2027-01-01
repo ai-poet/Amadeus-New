@@ -314,6 +314,7 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			emitEvent("system.capabilities", map[string]any{"changed": true})
 		})
 
+		var diagnostics *diag.Store
 		mountWebView := func(scope *core.Scope, pageURL string, initJS func() string, scopeHost *ScopeHost, sysHost *shellSystemHost, reminders reminderStarter) core.Node {
 			if scopeHost == nil {
 				scopeHost = newScopeHost(nil)
@@ -354,7 +355,7 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 					}
 					return scopeHost.server.WriterTicket(ctx, sid, rev)
 				},
-				Broker: scopeHost.broker, UIProof: scopeHost.uiProof,
+				Broker: scopeHost.broker, UIProof: scopeHost.uiProof, Diagnostics: diagnostics,
 				Capabilities:       capsFn,
 				AllowedOrigins:     allowedOrigins,
 				EnableReplayBuffer: true,
@@ -550,7 +551,7 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 				return
 			}
 			if !manual || acquiring {
-				configureDiagnostics(dataRoot, opts.LocalDiagnostics)
+				diagnostics = configureDiagnostics(dataRoot, opts.LocalDiagnostics)
 				opts.journal.reportResume()
 			}
 			if !manual && opts.journal.repeated {

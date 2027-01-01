@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -85,5 +86,56 @@ func TestLocalDiagnosticsBootAndBridge(t *testing.T) {
 				t.Errorf("missing %q in %q", want, b)
 			}
 		}
+	}
+}
+
+func TestDiagnosticsSettings(t *testing.T) {
+	const local, remote = "http://localhost:8080", "https://outside.test"
+	s := configureDiagnostics(t.TempDir(), false)
+	defer func() { diag.SetStore(nil); _ = s.Clear() }()
+	call := func(role, origin, proof, args string, ok bool) string {
+		t.Helper()
+		b := host.NewBridge(host.BridgeOptions{Role: role, UIProof: "proof", Diagnostics: s, AllowedOrigins: []string{local, remote}})
+		raw, _ := b.HandleMessage(origin, fmt.Sprintf(`{"op":"diagnostics.local","id":"1","uiProof":%q,"args":%s}`, proof, args))
+		var res struct {
+			OK     bool
+			Result struct {
+				Enabled bool
+				Events  string
+			}
+		}
+		if json.Unmarshal(raw, &res) != nil || res.OK != ok || ok && res.Result.Enabled != s.Enabled() || bytes.Contains(raw, []byte("SECRET_MARKER")) {
+			t.Fatal("unexpected response")
+		}
+		return res.Result.Events
+	}
+	ui := func(args string) string { return call("main", local, "proof", args, true) }
+	const enable = `{"action":"setEnabled","enabled":true}`
+	call("pet", local, "proof", enable, false)
+	call("main", remote, "proof", enable, false)
+	call("main", local, "", enable, false)
+	call("main", local, "proof", `{"action":"setEnabled","enabled":true,"url":"SECRET_MARKER"}`, false)
+	call("main", local, "proof", `{"action":"status","action":"clear"}`, false)
+	if ui(`{"action":"status"}`) != "" || s.Enabled() {
+		t.Fatal("unexpected opt-in")
+	}
+	ui(enable)
+	diag.Callback("call")("timeout", "SECRET_MARKER")
+	diag.Callback("screen")("SECRET_MARKER")
+	preview := ui(`{"action":"preview"}`)
+	if !strings.Contains(preview, "timeout") || strings.Contains(preview, "build") || preview != ui(`{"action":"export"}`) {
+		t.Fatal("bad snapshot")
+	}
+	for _, op := range []string{`{"action":"clear"}`, `{"action":"setEnabled","enabled":false}`} {
+		ui(op)
+		if s.Enabled() {
+			t.Fatal("still collecting")
+		}
+		diag.Warn("screen", "timeout")
+		ui(enable)
+		if ui(`{"action":"export"}`) != "" {
+			t.Fatal("backfill")
+		}
+		diag.Warn("call", "timeout")
 	}
 }

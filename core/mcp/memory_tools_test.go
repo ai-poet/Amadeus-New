@@ -50,6 +50,8 @@ func TestMemoryRegistry(t *testing.T) {
 	check(ctx, "delete", `{"agent_id":"x"}`, "INVALID_ARGUMENT")
 	check(ctx, "delete", `{"path":"memories/notes.md","ifRevision":1,"requestId":"request_12345678"}`, "PATH_DENIED")
 	check(ctx, "write", `{"path":"memories/topics/x.md","ifRevision":0,"requestId":"request_12345678","content":"important"}`, "")
+	check(ctx, "write", `{"content":"important","requestId":"request_12345678","path":"memories/topics/x.md","ifRevision":0}`, "")
+	check(ctx, "write", `{"content":"changed","requestId":"request_12345678","path":"memories/topics/x.md","ifRevision":0}`, "CONFLICT")
 	check(ctx, "read", `{"path":"memories/topics/x.md"}`, "")
 	check(ctx, "list", "{}", "")
 	check(ctx, "search", `{"query":"important"}`, "")

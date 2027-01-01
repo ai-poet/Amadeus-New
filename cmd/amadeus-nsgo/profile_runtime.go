@@ -120,8 +120,8 @@ func (r *profileRuntime) Run(ctx context.Context, p memory.Principal, name strin
 	if g == nil || p.SessionID != g.session || !g.append && name != "memory_search" && name != "memory_read" && name != "memory_list" {
 		return json.Marshal(memory.Error("FORBIDDEN"))
 	}
-	data, err := s.store.Run(memory.WithAuthorization(ctx, func() bool { return s == r.current.Load() && g == s.grant.Load() && r.Enabled() }), p, name, raw)
-	if r.hub != nil && r.hub.emit != nil && (name == "memory_append" || name == "memory_write") {
+	data, changed, err := s.store.RunAction(memory.WithAuthorization(ctx, func() bool { return s == r.current.Load() && g == s.grant.Load() && r.Enabled() }), p, name, raw)
+	if changed && r.hub != nil && r.hub.emit != nil && (name == "memory_append" || name == "memory_write") {
 		r.hub.emit("archive.changed", nil)
 	}
 	return data, err
@@ -229,7 +229,7 @@ func (h *ScopeHost) ProfileData(page context.Context, q host.ProfileRequest) any
 		if !s.primary.Load() {
 			return memory.Error("NOT_READY")
 		}
-		return s.store.ClearArchive(ctx, p, q.Revision)
+		return s.store.ClearArchiveAction(ctx, p, q.Revision, q.RequestID)
 	case "read", "write", "approve":
 		if !s.primary.Load() {
 			return memory.Error("NOT_READY")
@@ -243,7 +243,7 @@ func (h *ScopeHost) ProfileData(page context.Context, q host.ProfileRequest) any
 				return memory.Error("INVALID_ARGUMENT")
 			}
 		}
-		data, err := s.store.Run(ctx, p, q.Tool, q.Input)
+		data, _, err := s.store.RunAction(ctx, p, q.Tool, q.Input)
 		if err != nil {
 			return memory.Error("IO_ERROR")
 		}
