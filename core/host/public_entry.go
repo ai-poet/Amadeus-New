@@ -249,11 +249,11 @@ func (b *Bridge) executePublic(req Request) Response {
 		if q.TargetRef == "" {
 			ref := publicRef{id: req.ID, op: e.Operation, policyRevision: grant.scope.PolicyRevision, until: b.nowFn().Add(5 * time.Minute)}
 			if w != nil && e.Operation == "window.focus" {
-				ref.until = b.nowFn().Add(2 * time.Hour)
 				ref.window, err = w.SelectWindow(ctx)
 				if err != nil || ref.window.Window == 0 || ref.window.PID == 0 || ref.window.Created == 0 {
 					return denied
 				}
+				ref.until = b.nowFn().Add(2 * time.Hour)
 			}
 			b.v2.Lock()
 			if ctx.Err() == nil {
