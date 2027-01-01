@@ -230,6 +230,7 @@ func (h *ScopeHost) registerSummary(reg *mcp.Registry) {
 			bound, _ := json.Marshal(map[string]any{"fields": q.Fields})
 			o, err := h.broker.Prepare(ctx, host.Invocation{RequestID: q.RequestID, Ability: "device.summary", Operation: "read", Args: bound})
 			if err == nil && o.Reason == "confirm" {
+				defer h.authorizing()()
 				h.requestDecision(map[string]any{"operation": "self.device.summary", "target": strings.Join(q.Fields, ", "), "outcome": o})
 				consent, err := h.broker.AwaitDecision(ctx, o.ContinuationID)
 				if err == nil && consent.State == "ready" && ctx.Err() == nil {
@@ -284,6 +285,7 @@ func (h *ScopeHost) prepareTool(ctx context.Context, name string, args json.RawM
 		if len(target) > 256 {
 			return mcp.NewTextResult("目标无效", true), false
 		}
+		defer h.authorizing()()
 		h.requestDecision(map[string]any{"operation": name, "target": target, "outcome": out})
 		out, err = h.broker.AwaitDecision(ctx, out.ContinuationID)
 		if err != nil {

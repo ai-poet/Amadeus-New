@@ -120,6 +120,7 @@ var allPermissionNames = []string{
 // scopeOps isolates NSGo *core.Scope calls behind plain function hooks so
 
 type ScopeHost struct {
+	authorization    func(int)
 	broker           *host.PermissionBroker
 	uiProof          string
 	policyDir        string
@@ -419,4 +420,17 @@ func postAndWait[T any](h *ScopeHost, timeout time.Duration, timeoutMsg string, 
 	case <-time.After(timeout):
 		return zero, errors.New(timeoutMsg)
 	}
+}
+
+// Count overlapping OS dialogs, including the broker and legacy paths.
+// The callback posts to the owning graph, so workers never touch signals.
+func (h *ScopeHost) authorizing() func() {
+	h.mu.RLock()
+	change := h.authorization
+	h.mu.RUnlock()
+	if change == nil {
+		return func() {}
+	}
+	change(1)
+	return func() { change(-1) }
 }

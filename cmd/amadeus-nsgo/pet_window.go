@@ -525,9 +525,9 @@ func (c *desktopPetController) openWindowOnEngine() {
 	c.winOpen.Store(!win.Closed())
 
 	win.OnClose(c.cx, func() {
-		c.winOpen.Store(false)
 		c.mu.Lock()
 		if c.win == win {
+			c.winOpen.Store(false)
 			c.win = nil
 		}
 		c.mu.Unlock()

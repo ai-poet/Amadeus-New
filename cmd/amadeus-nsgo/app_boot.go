@@ -21,6 +21,7 @@ import (
 )
 
 type appOptions struct {
+	journal *bootJournal
 	// Self-boot mode (default in production across desktop & mobile):
 	// makeApp starts appserver + reminders + MCP using cx.DataDir() on mobile.
 	LocalDiagnostics bool
@@ -51,7 +52,7 @@ type reminderStarter interface {
 type bootedRuntime struct {
 	srv                *appserver.Server
 	url                string
-	initJS             string
+	initJS             func() string
 	scopeHost          *ScopeHost
 	sysHost            *shellSystemHost
 	reminderSvc        *system.ReminderService
@@ -93,15 +94,9 @@ func (b *bootedRuntime) close() {
 
 // The desktop data root is independent of user-supplied config and web paths.
 func configureDiagnostics(dataRoot string, enabled bool) *diag.Store {
+	dataRoot = hostStateDir(dataRoot)
 	if dataRoot == "" {
-		if runtime.GOOS == "android" || runtime.GOOS == "ios" {
-			return nil
-		}
-		path, err := (config.LocalConfigProvider{}).ResolvedPath()
-		if err != nil {
-			return nil
-		}
-		dataRoot = filepath.Dir(path)
+		return nil
 	}
 	store := diag.NewStore(dataRoot)
 	if enabled {
@@ -121,6 +116,7 @@ func bootEmbeddedRuntime(
 	petSupported bool,
 	onBackendChanged func(appserver.BackendChangedEvent),
 ) (*bootedRuntime, error) {
+	opts.journal.stage(bootWebFS)
 	webFS := opts.WebFS
 	if webFS == nil {
 		var err error
@@ -130,6 +126,7 @@ func bootEmbeddedRuntime(
 		}
 	}
 
+	opts.journal.stage(bootConfig)
 	cfgPath, defaultRemindersPath := resolvePlatformPaths(opts.ConfigPath, dataRoot)
 	provider := config.LocalConfigProvider{Path: cfgPath}
 
@@ -262,6 +259,7 @@ func bootEmbeddedRuntime(
 	mcpReg := mcp.NewRegistry()
 	scopeHost.uiProof, err = host.NewToken()
 	if err != nil {
+		reminderSvc.Close()
 		return nil, err
 	}
 	scopeHost.policyDir = filepath.Dir(petCallStatePath)
@@ -356,6 +354,7 @@ func bootEmbeddedRuntime(
 		listen = defaultListenAddr
 	}
 
+	opts.journal.stage(bootServer)
 	srv, resolvedListen, err := startAppServer(ctx, listen, appserver.Options{
 		ConfigProvider:  provider,
 		ProviderManager: providerMgr,
@@ -380,14 +379,20 @@ func bootEmbeddedRuntime(
 		},
 	})
 	if err != nil {
+		pickedStore.Close()
 		_ = mcpClient.Close()
 		reminderSvc.Close()
 		return nil, err
 	}
 
 	activeEv := srv.ActiveBackendEvent()
+	if opts.journal != nil && providerMgr != nil && activeEv.Mode == appserver.BackendModeLocal {
+		profile := checkpointProfile(activeEv, providerMgr.ActiveProfile())
+		if opts.journal.bindSubject(profile) {
+			resumeCheckpoint(ctx, hostStateDir(dataRoot), keychainStore, profile)
+		}
+	}
 	scopeHost.startPermissionSession(activeEv.ProfileID)
-	activeMode := activeEv.Mode
 	if stageHub != nil && activeEv.ProfileName != "" {
 		stageHub.SetBackendName(activeEv.ProfileName)
 	}
@@ -404,28 +409,35 @@ func bootEmbeddedRuntime(
 		}
 	}
 
-	bridgeJS := NativeBridgeScript(BridgeScriptOptions{UIProof: scopeHost.uiProof,
-		Version:                host.FormatVersion,
-		Platform:               host.CurrentPlatform(),
-		Token:                  token,
-		OS:                     runtime.GOOS,
-		AppVersion:             appVersion,
-		AppBuild:               appBuild,
-		DeviceID:               "amadeus-nsgo",
-		BackendMode:            activeMode,
-		ProfileID:              activeEv.ProfileID,
-		ProfileName:            activeEv.ProfileName,
-		ProviderKind:           string(activeEv.Kind),
-		SupportsVoiceInput:     activeEv.SupportsVoiceInput,
-		SupportsTTS:            activeEv.SupportsTTS,
-		TTSMode:                string(activeEv.TTSMode),
-		AndroidHost:            androidHost,
-		PetSupported:           petSupported,
-		ScreenCaptureSupported: scopeHost.ScreenCaptureSupported(),
-	})
-	initJS := bridgeJS
-	if activeMode == appserver.BackendModeLocal {
-		initJS = srv.AutoLoginScript() + "\n" + bridgeJS
+	// Rebuild from the live backend. A renderer may have switched
+	// profiles since boot, including switching out of local auto-login.
+	initJS := func() string {
+		activeEv := srv.ActiveBackendEvent()
+		activeMode := activeEv.Mode
+		bridgeJS := NativeBridgeScript(BridgeScriptOptions{UIProof: scopeHost.uiProof,
+			Version:                host.FormatVersion,
+			Platform:               host.CurrentPlatform(),
+			Token:                  token,
+			OS:                     runtime.GOOS,
+			AppVersion:             appVersion,
+			AppBuild:               appBuild,
+			DeviceID:               "amadeus-nsgo",
+			BackendMode:            activeMode,
+			ProfileID:              activeEv.ProfileID,
+			ProfileName:            activeEv.ProfileName,
+			ProviderKind:           string(activeEv.Kind),
+			SupportsVoiceInput:     activeEv.SupportsVoiceInput,
+			SupportsTTS:            activeEv.SupportsTTS,
+			TTSMode:                string(activeEv.TTSMode),
+			AndroidHost:            androidHost,
+			PetSupported:           petSupported,
+			ScreenCaptureSupported: scopeHost.ScreenCaptureSupported(),
+		})
+		if activeMode == appserver.BackendModeLocal {
+			return srv.AutoLoginScript() + "\n" + bridgeJS
+		}
+
+		return bridgeJS
 	}
 
 	return &bootedRuntime{

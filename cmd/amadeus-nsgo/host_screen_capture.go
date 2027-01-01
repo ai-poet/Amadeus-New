@@ -32,6 +32,7 @@ func (h *ScopeHost) ScreenCaptureCapability(platformName, screenPerm string) scr
 // engine goroutine without blocking it, encoding the first BGRA frame to a
 // <=190 KiB JPEG, and awaiting the result with context/timeout cancellation.
 func (h *ScopeHost) CaptureScreen(ctx context.Context, req host.ScreenCaptureRequest) (host.ScreenCaptureResult, error) {
+	defer h.authorizing()()
 	h.mu.RLock()
 	ctrl := h.mobileScreenCtrl
 	h.mu.RUnlock()

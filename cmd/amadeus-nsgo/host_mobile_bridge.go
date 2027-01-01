@@ -31,6 +31,7 @@ func (h *ScopeHost) callAndroidHost(method string, payload any, dst any) error {
 	ch := make(chan res, 1)
 	timeout := h.timeout
 	if method == "permissions.request/v1" || method == "permissions.openSettings/v1" {
+		defer h.authorizing()()
 		timeout = 125 * time.Second
 	}
 	hostWait := time.Duration(0)
@@ -171,6 +172,7 @@ func (h *ScopeHost) AudioBgIsBatteryOptimizationExempt() (bool, error) {
 }
 
 func (h *ScopeHost) AudioBgRequestBatteryOptimizationExemption() (host.AudioBgStatus, error) {
+	defer h.authorizing()()
 	var out host.AudioBgStatus
 	if !h.HasAndroidHost() {
 		return out, nil
@@ -243,6 +245,7 @@ func (h *ScopeHost) OverlayPermission() (host.OverlayPermissionResult, error) {
 }
 
 func (h *ScopeHost) RequestOverlayPermission() (host.OverlayPermissionResult, error) {
+	defer h.authorizing()()
 	if h.HasAndroidHost() {
 		cur, _ := h.OverlayPermission()
 		if cur.Status == "granted" {
@@ -288,6 +291,7 @@ func (h *ScopeHost) RequestOverlayPermission() (host.OverlayPermissionResult, er
 }
 
 func (h *ScopeHost) OpenOverlaySettings(preferSystem bool) (bool, error) {
+	defer h.authorizing()()
 	if h.HasAndroidHost() {
 		var out struct {
 			Opened bool `json:"opened"`

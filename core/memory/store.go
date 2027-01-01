@@ -364,3 +364,48 @@ func (s *Store) notify(profile string, rev uint64, paths []string) {
 		}
 	}
 }
+
+// Recover validates the authenticated HEAD under the same writer lock as
+// ordinary reads. A crash before Rename can leave a candidate pointer in
+// staging. Never roll it forward, scan other profiles, or repair a bad HEAD.
+func (s *Store) Recover(ctx context.Context, p Principal) error {
+	result := s.transaction(ctx, p, func(v *snapshot) (Object, error) {
+		if v.id == "" {
+			return nil, Code("NOT_READY")
+		}
+		dir, err := v.root.Open("staging")
+		if err != nil {
+			return nil, err
+		}
+		defer dir.Close()
+		for {
+			names, err := dir.Readdirnames(32)
+			for _, name := range names {
+				if !validID(name) {
+					continue
+				}
+				data, e := read(v.root, "staging/"+name, 36)
+				if e != nil || string(data) != name {
+					continue
+				}
+				if e = checkAccess(ctx); e != nil {
+					return nil, e
+				}
+				if e = v.root.Remove("staging/" + name); e != nil {
+					return nil, e
+				}
+			}
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		return Object{"ok": true}, nil
+	})
+	if result["ok"] != true {
+		return Code(result["code"].(string))
+	}
+	return nil
+}

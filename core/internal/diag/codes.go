@@ -28,7 +28,7 @@ func safeReason(v string) string {
 		"load_failed", "manual_mode", "mcp_init_failed", "mcp_list_failed", "mcp_ready",
 		"mcp_refresh_failed", "mcp_update_failed", "notify_failed", "notify_refused",
 		"origin_denied", "panic", "peer_initialized", "permission_denied", "persist_failed",
-		"policy_changed", "port_busy", "provider_init_failed", "recovery_exhausted",
+		"policy_changed", "port_busy", "probe_failed", "rebuilt", "recovery_page", "resume_after_crash", "provider_init_failed", "recovery_exhausted",
 		"rejected_cancelled", "reload_pending", "renderer_ended", "response_created",
 		"response_done", "response_rejected", "reverse_request_dropped",
 		"screen_fallback_ignored", "server_error", "settings_read_failed", "shutdown_failed",

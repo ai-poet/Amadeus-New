@@ -152,11 +152,7 @@ func newRoot(url, initJS string, opts ...webviewOpt) func(*core.Scope) core.Node
 			OnLoad:         cfg.OnLoad,
 			Ref:            cfg.Ref,
 			OnError: func(err error) {
-				if errors.Is(err, core.ErrWebProcessGone) {
-					diag.Crash("webview", "renderer_ended")
-				} else {
-					diag.Warn("webview", "load_failed")
-				}
+				reportWebError(err)
 				if cfg.OnError != nil {
 					cfg.OnError(err)
 				}
@@ -193,5 +189,13 @@ func newRoot(url, initJS string, opts ...webviewOpt) func(*core.Scope) core.Node
 			}
 		}
 		return root
+	}
+}
+
+func reportWebError(err error) {
+	if errors.Is(err, core.ErrWebProcessGone) {
+		diag.Crash("webview", "renderer_ended")
+	} else {
+		diag.Warn("webview", "load_failed")
 	}
 }

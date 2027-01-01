@@ -33,8 +33,10 @@ func main() {
 	diag.Configure(appBuild, host.CurrentPlatform(), os.Stderr)
 	// Third-party default loggers can include request data and source paths.
 	log.SetOutput(io.Discard)
+	var journal *bootJournal
 	defer func() {
 		if recover() != nil {
+			journal.fail("panic")
 			diag.Crash("boot", "panic")
 			os.Exit(1)
 		}
@@ -81,7 +83,13 @@ func main() {
 		os.Exit(2)
 	}
 
+	// Mobile obtains its private DataDir only once NSGo has started.
+	if !isMobileOS() {
+		journal = beginBoot(hostStateDir(""))
+		journal.stage(bootLibs)
+	}
 	if err := desktopLibsCheck(); err != nil {
+		journal.fail("desktop_libs_missing")
 		diag.Crash("boot", "desktop_libs_missing")
 		os.Exit(1)
 	}
@@ -90,6 +98,7 @@ func main() {
 	}
 
 	nsgo.Run(makeApp(appOptions{
+		journal:          journal,
 		ConfigPath:       *configPath,
 		LocalDiagnostics: *localDiagnostics,
 		WebDir:           *webDir,

@@ -192,3 +192,6 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 		rt.sysHost.hotkeysFn = menuMgr.Capabilities
 	}
 }
+
+// Quit directly, bypassing the main window's hide-to-tray close action.
+func platformRecoveryExit(cx *core.Scope) { cx.Quit() }

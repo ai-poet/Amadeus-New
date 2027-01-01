@@ -1,8 +1,8 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"net/url"
 	"runtime"
 	"strings"
@@ -55,10 +55,12 @@ func isAudioCommand(data string) bool {
 // frontend inside core.WebView with full native capability bridging.
 func makeApp(opts appOptions) func(cx *core.Scope) {
 	return func(cx *core.Scope) {
-		ref := &core.Ref{}
+		var visiblePage atomic.Pointer[webAttempt]
+		pip := core.NewSignal(cx, false)
+		authorizations := core.NewSignal(cx, 0)
 		nav := newNavDispatcher()
 		stageHub := newStageStateHub(cx)
-		recovery := newWebProcessRecovery()
+
 		var audioCommands audioCommandQueue
 		var trayOK atomic.Bool
 		trayVisible := func() bool { return trayOK.Load() }
@@ -82,11 +84,14 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 		})
 		navigateTo := func(path string) {
 			nav.set(path)
-			nav.send(ref)
+			if a := visiblePage.Load(); a != nil {
+				nav.send(&a.ref)
+			}
 		}
 
 		var ownedRT atomic.Pointer[bootedRuntime]
 
+		exitRecovery := func() { platformRecoveryExit(cx) }
 		showWindow := attachPlatformChrome(cx, opts.NoTray, navigateTo, func() {
 			emitEvent("app.backButton", map[string]any{"source": "android"})
 		}, &trayOK)
@@ -266,6 +271,7 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			})
 		})
 		nativeBridge.OnPipModeChanged(func(active bool) {
+			cx.Post(func() { pip.Set(active) })
 			if rt := ownedRT.Load(); rt != nil && rt.scopeHost != nil {
 				rt.scopeHost.UpdateCachedPipActive(active)
 			}
@@ -287,17 +293,23 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			emitEvent("system.capabilities", map[string]any{"changed": true})
 		})
 
-		mountWebView := func(pageURL, initJS string, scopeHost *ScopeHost, sysHost *shellSystemHost, reminders reminderStarter) core.Node {
-			if scopeHost != nil {
-				scopeHost.SetNativeBridge(nativeBridge)
-				scopeHost.SetStageHub(stageHub)
-				scopeHost.SetDropQueuedEvent(func(ev string) {
-					if b := bridgePtr.Load(); b != nil {
-						b.DropQueuedEvent(ev)
-					}
-				})
-				scopeHost.Attach(opsFromScopeFor(cx, scopeHost, trayVisible))
+		mountWebView := func(scope *core.Scope, pageURL string, initJS func() string, scopeHost *ScopeHost, sysHost *shellSystemHost, reminders reminderStarter) core.Node {
+			if scopeHost == nil {
+				scopeHost = newScopeHost(nil)
 			}
+			scopeHost.mu.Lock()
+			scopeHost.authorization = func(delta int) {
+				cx.Post(func() { authorizations.Set(authorizations.GetUntracked() + delta) })
+			}
+			scopeHost.mu.Unlock()
+			scopeHost.SetNativeBridge(nativeBridge)
+			scopeHost.SetStageHub(stageHub)
+			scopeHost.SetDropQueuedEvent(func(ev string) {
+				if b := bridgePtr.Load(); b != nil {
+					b.DropQueuedEvent(ev)
+				}
+			})
+			scopeHost.Attach(opsFromScopeFor(cx, scopeHost, trayVisible))
 			if sysHost != nil && sysHost.mcpRegistry != nil {
 				sysHost.mcpRegistry.Refresh()
 			}
@@ -318,20 +330,31 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 				AllowedOrigins:     allowedOrigins,
 				EnableReplayBuffer: true,
 				SendLookFrame: func(id string, msg []byte) {
-					cx.Post(func() {
+					a := visiblePage.Load()
+					if a == nil {
+						return
+					}
+					a.scope.Post(func() {
+						if !a.live() {
+							return
+						}
 						scopeHost.mu.RLock()
 						ctrl := scopeHost.mobileScreenCtrl
 						scopeHost.mu.RUnlock()
 						if ctrl != nil {
-							ctrl.sendClaimedFrame(id, func() { ref.PostMessage(string(msg)) })
+							ctrl.sendClaimedFrame(id, func() { a.ref.PostMessage(string(msg)) })
 						}
 					})
 				},
 				Send: func(msg []byte) {
 					payload := string(msg)
-					cx.Post(func() {
-						ref.PostMessage(payload)
-					})
+					if a := visiblePage.Load(); a != nil {
+						a.scope.Post(func() {
+							if a.live() {
+								a.ref.PostMessage(payload)
+							}
+						})
+					}
 				},
 				OnLog: diag.Callback("bridge"),
 			})
@@ -344,167 +367,186 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 				go reminders.Start()
 			}
 
-			wvOpts := []webviewOpt{
-				withWebViewRef(ref),
-				withWebViewMessageOrigins(allowedOrigins),
-				withWebViewMessageFrom(func(msg core.WebMessage) {
-					if nav.handleMessage(msg.Data) {
-						return
-					}
-					if isAudioCommand(msg.Data) {
-						audioCommands.enqueue(func() { b.HandleMessage(msg.Origin, msg.Data) })
-						return
-					}
-					go b.HandleMessage(msg.Origin, msg.Data)
-				}),
-				withWebViewOnLoad(func(_ core.WebNavigation) {
-					nav.send(ref)
-				}),
-				withWebViewOnError(func(err error) {
-					if !errors.Is(err, core.ErrWebProcessGone) {
-						return
-					}
-					// A crashed JS context can't run its microphone teardown.
-					if scopeHost != nil && scopeHost.HasAndroidHost() {
-						audioCommands.enqueue(func() { _, _ = scopeHost.AudioBgDeactivateCapture() })
-					}
-					delay, ok := recovery.nextDelay()
-					if !ok {
-						diag.Crash("webview", "recovery_exhausted")
-						return
-					}
-					diag.Warn("webview", "reload_pending")
+			surface := &webSurface{
+				journal: opts.journal, exit: exitRecovery,
+				paused: func() bool { return pip.Get() || authorizations.Get() > 0 },
+				retire: func(a *webAttempt) {
+					visiblePage.CompareAndSwap(a, nil)
 					b.ResetReady()
-					cx.AfterFunc(delay, func() {
-						if !cx.Disposed() {
-							ref.Reload()
-						}
-					})
-				}),
-				withWebViewOpenWindow(func(req core.WebWindowRequest) {
-					if req.UserInitiated && host.AllowedURL(req.URL) {
-						cx.OpenURL(req.URL, nil)
+					// The lost JS context cannot release its microphone. Drain
+					// preceding audio commands before letting a new page start.
+					if !cx.Disposed() && scopeHost.HasAndroidHost() {
+						audioCommands.enqueue(a.writer(func() { _, _ = scopeHost.AudioBgDeactivateCapture() }))
 					}
-				}),
+				},
 			}
-			if !isMobileOS() && scopeHost != nil {
-				wvOpts = append(wvOpts, withWebViewFileDrop(
-					func(uris []string) {
-						emitEvent("file.dragState", map[string]any{"active": false})
-						go handleDroppedFiles(scopeHost, uris, emitEvent)
-					},
-					func() {
-						emitEvent("file.dragState", map[string]any{"active": true})
-					},
-					func() {
-						emitEvent("file.dragState", map[string]any{"active": false})
-					},
-				))
-			}
+			surface.mount = func(a *webAttempt) core.Node {
+				b.ResetReady()
+				visiblePage.Store(a)
+				wvOpts := []webviewOpt{
+					withWebViewRef(&a.ref),
+					withWebViewMessageOrigins(allowedOrigins),
+					withWebViewMessageFrom(func(msg core.WebMessage) {
+						if !a.live() || nav.handleMessage(msg.Data) {
+							return
+						}
+						handle := a.writer(func() { b.HandleMessage(msg.Origin, msg.Data) })
+						if isAudioCommand(msg.Data) {
+							audioCommands.enqueue(handle)
+							return
+						}
+						go handle()
+					}),
+					withWebViewOnLoad(func(n core.WebNavigation) {
+						if a.live() && !n.Loading && n.URL != "about:blank" {
+							a.loaded()
+							nav.send(&a.ref)
+						}
+					}),
+					withWebViewOnError(a.loadError),
+					withWebViewOpenWindow(func(req core.WebWindowRequest) {
+						if a.live() && req.UserInitiated && host.AllowedURL(req.URL) {
+							cx.OpenURL(req.URL, nil)
+						}
+					}),
+				}
+				if !isMobileOS() {
+					wvOpts = append(wvOpts, withWebViewFileDrop(
+						func(uris []string) {
+							if !a.live() {
+								return
+							}
+							emitEvent("file.dragState", map[string]any{"active": false})
+							go a.writer(func() { handleDroppedFiles(scopeHost, uris, emitEvent) })()
+						},
+						func() {
+							emitEvent("file.dragState", map[string]any{"active": true})
+						},
+						func() {
+							emitEvent("file.dragState", map[string]any{"active": false})
+						},
+					))
+				}
 
-			return newRoot(pageURL, initJS, wvOpts...)(cx)
+				return newRoot(pageURL, initJS(), wvOpts...)(a.scope)
+			}
+			return surface.render(scope)
 		}
 
 		// Pre-wired mode (unit tests): mount WebView synchronously.
 		if opts.URL != "" {
 			nsgo.SetMainView(cx, func(scope *core.Scope) core.Node {
 				applyDefaultWindowTitle(scope)
-				return mountWebView(opts.URL, opts.InitJS, opts.ScopeHost, opts.SysHost, opts.Reminders)
+				return mountWebView(scope, opts.URL, func() string { return opts.InitJS }, opts.ScopeHost, opts.SysHost, opts.Reminders)
 			})
 			return
 		}
 
 		// Production self-boot mode: boot appserver + reminders + MCP off the engine goroutine.
 		type readyPayload struct {
-			rt  *bootedRuntime
-			err error
+			rt      *bootedRuntime
+			message string
 		}
 		readySig := core.NewSignal[*readyPayload](cx, nil)
 		dataRoot := defaultDataRoot(cx)
+		stateDir := hostStateDir(dataRoot)
 		appCtx := cx.Context()
 		keychainStore := cx.Secrets()
 		petSupported := platformPetSupported(cx)
-
+		if opts.journal == nil {
+			opts.journal = beginBoot(stateDir)
+		}
+		// Keep the writer lock through shutdown, even if the host closes
+		// while the background boot is still acquiring resources.
+		var bootDone <-chan struct{}
 		cx.Cleanup(func() {
-			if rt := ownedRT.Swap(nil); rt != nil {
-				rt.close()
+			closeRuntime := func() {
+				ownedRT.Swap(nil).close()
+				opts.journal.close(true)
 			}
+			if bootDone != nil {
+				select {
+				case <-bootDone:
+				default:
+					go func() { <-bootDone; closeRuntime() }()
+					return
+				}
+			}
+			closeRuntime()
 		})
 
-		go func() {
-			configureDiagnostics(dataRoot, opts.LocalDiagnostics)
-			rt, err := bootEmbeddedRuntime(
-				appCtx,
-				opts,
-				dataRoot,
-				nativeBridge,
-				keychainStore,
-				stageHub,
-				petSupported,
-				func(ev appserver.BackendChangedEvent) {
-					emitEvent("backend.changed", ev)
-				},
-			)
-			if err != nil {
-				diag.Crash("boot", "startup_failed")
+		start := func(manual bool) {
+			acquiring := manual && opts.journal.busy
+			if acquiring {
+				opts.journal = beginBoot(stateDir)
+			}
+			if opts.journal.busy {
+				readySig.Set(&readyPayload{message: "Amadeus 仍在运行，请先退出原来的应用。"})
+				return
+			}
+			if !manual || acquiring {
+				configureDiagnostics(dataRoot, opts.LocalDiagnostics)
+				opts.journal.reportResume()
+			}
+			if !manual && opts.journal.repeated {
+				opts.journal.fail("recovery_page")
+				diag.Warn("boot", "recovery_page")
+				readySig.Set(&readyPayload{message: "上次启动异常，请重新打开。"})
+				return
+			}
+			done := make(chan struct{})
+			bootDone = done
+			go func() {
+				defer close(done)
+				attemptCtx, cancel := context.WithCancel(appCtx)
+				rt, err := bootEmbeddedRuntime(
+					attemptCtx, opts, dataRoot, nativeBridge, keychainStore, stageHub, petSupported,
+					func(ev appserver.BackendChangedEvent) { emitEvent("backend.changed", ev) },
+				)
+				if err != nil {
+					cancel()
+					opts.journal.fail("startup_failed")
+					diag.Crash("boot", "startup_failed")
+					diag.Warn("boot", "recovery_page")
+					cx.Post(func() {
+						readySig.Set(&readyPayload{message: "启动异常，请重新打开。"})
+					})
+					return
+				}
+				ownedRT.Store(rt)
 				cx.Post(func() {
-					readySig.Set(&readyPayload{err: err})
+					cx.Cleanup(cancel)
+					pendingCallsMu.Lock()
+					pendingCalls := append([]string(nil), pendingExternalCallBodies...)
+					pendingExternalCallBodies = nil
+					pendingCallsMu.Unlock()
+					attachProactiveCallService(cx, rt, stageHub, nativeBridge, emitEvent, appInFront.Load, pendingCalls)
+					attachPlatformServices(cx, rt, stageHub, showWindow, navigateTo, emitEvent)
+					readySig.Set(&readyPayload{rt: rt})
 				})
-				return
-			}
-			if cx.Disposed() {
-				rt.close()
-				return
-			}
-			ownedRT.Store(rt)
-			cx.Post(func() {
-				pendingCallsMu.Lock()
-				pendingCalls := append([]string(nil), pendingExternalCallBodies...)
-				pendingExternalCallBodies = nil
-				pendingCallsMu.Unlock()
-				attachProactiveCallService(cx, rt, stageHub, nativeBridge, emitEvent, appInFront.Load, pendingCalls)
-				attachPlatformServices(cx, rt, stageHub, showWindow, navigateTo, emitEvent)
-				readySig.Set(&readyPayload{rt: rt})
-			})
-		}()
-
+			}()
+		}
+		start(false)
 		nsgo.SetMainView(cx, func(scope *core.Scope) core.Node {
-			// 必须在主视图挂载作用域内调用（cx.tree() 非空），否则 SetTitle 会被静默丢弃。
 			applyDefaultWindowTitle(scope)
 			return core.Show{
 				When: func() bool { return readySig.Get() != nil },
 				Then: func(s *core.Scope) core.Node {
 					p := readySig.GetUntracked()
-					if p == nil || p.err != nil {
-						msg := "Amadeus 启动失败"
-						if p != nil && p.err != nil {
-							msg += ": " + p.err.Error()
-						}
-						return core.View{
-							Style: core.Style{
-								Width:      core.Pct(100),
-								Height:     core.Pct(100),
-								Background: core.RGB(0x010004),
-								Padding:    core.All(core.Points(24)),
-							},
-							Children: []core.Node{
-								core.Text{
-									Content: msg,
-									Style:   core.Style{Color: core.RGB(0xF49717)},
-								},
-							},
-						}
+					if p.rt == nil {
+						return recoveryPage(s, p.message, false, func() {
+							if readySig.GetUntracked() != p {
+								return
+							}
+							readySig.Set(nil)
+							start(true)
+						}, exitRecovery)
 					}
-					return mountWebView(p.rt.url, p.rt.initJS, p.rt.scopeHost, p.rt.sysHost, p.rt.reminders)
+					rt := p.rt
+					return mountWebView(s, rt.url, rt.initJS, rt.scopeHost, rt.sysHost, rt.reminders)
 				},
 				Else: func(*core.Scope) core.Node {
-					return core.View{
-						Style: core.Style{
-							Width:      core.Pct(100),
-							Height:     core.Pct(100),
-							Background: core.RGB(0x010004),
-						},
-					}
+					return core.View{Style: core.Style{Width: core.Pct(100), Height: core.Pct(100), Background: core.RGB(0x010004)}}
 				},
 			}
 		})

@@ -151,3 +151,29 @@ func TestPetChatButtonAndLayerAvoidWindowDrag(t *testing.T) {
 		t.Fatal("chat layer must not declare a drag region")
 	}
 }
+
+func TestPetWebViewRecoveryStaysInPetWindow(t *testing.T) {
+	webFS, err := web.Dist()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainOpened := 0
+	var ctrl *desktopPetController
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		ctrl = newDesktopPetController(cx, webFS, newStageStateHub(cx), func() { mainOpened++ }, func(string) {}, func(string, any) {})
+		ctrl.setChatPageURL(testPage)
+		return ctrl.renderPetContent(cx)
+	}, petTestEnv(), nsgotest.Size(petTestWindowWidth, petTestWindowHeight))
+	app.Press("id:pet-chat-toggle")
+	app.Advance(8 * time.Second)
+	if !app.Exists("text:页面加载超时") || !app.Exists("role:button 返回桌宠") {
+		t.Fatal(app.Dump())
+	}
+	app.Press("id:boot-retry")
+	app.EndWebProcess("id:pet-chat-webview")
+	app.Advance(time.Second)
+	app.Press("id:boot-exit")
+	if mainOpened != 0 || app.Quits != 0 || !app.Exists("id:pet-sprite-state") {
+		t.Fatal("pet failure escaped secondary surface")
+	}
+}

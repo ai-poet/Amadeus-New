@@ -357,3 +357,12 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 		})
 	}
 }
+
+func platformRecoveryExit(cx *core.Scope) {
+	// iOS does not let an application dismiss itself.
+	if cx.Env().OS() == core.OSIOS {
+		cx.ShowAlert(core.AlertConfig{Title: "退出应用", Message: "请打开应用切换器，向上轻扫 Amadeus 预览卡片。"}, nil)
+		return
+	}
+	cx.Quit()
+}

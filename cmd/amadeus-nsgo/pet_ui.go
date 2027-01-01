@@ -911,21 +911,29 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 				if p := c.chatBridgeJS.Load(); p != nil {
 					shim = *p
 				}
-				chatRef := &core.Ref{}
-				screenChild = core.WebView{
-					TestID:                          "pet-chat-webview",
-					Source:                          core.WebSrc(url),
-					InjectedJavaScriptBeforeContent: shim,
-					MessageOrigins:                  []string{origin},
-					Ref:                             chatRef,
-					OnMessageFrom: func(msg core.WebMessage) {
-						c.handleChatBridgeMessage(chatScope, chatRef, msg.Data)
-					},
-					Style: core.Style{
-						Width:  core.Pct(100),
-						Height: core.Pct(100),
-					},
+				surface := &webSurface{pet: true, exit: func() { open := false; c.SetChatOpen(&open) }}
+				surface.mount = func(a *webAttempt) core.Node {
+					return core.WebView{
+						TestID:                          "pet-chat-webview",
+						Source:                          core.WebSrc(url),
+						InjectedJavaScriptBeforeContent: shim,
+						MessageOrigins:                  []string{origin},
+						Ref:                             &a.ref,
+						OnLoad: func(n core.WebNavigation) {
+							if !n.Loading && n.URL != "about:blank" {
+								a.loaded()
+							}
+						},
+						OnError: func(err error) { reportWebError(err); a.loadError(err) },
+						OnMessageFrom: func(msg core.WebMessage) {
+							if a.live() {
+								c.handleChatBridgeMessage(a, msg.Data)
+							}
+						},
+						Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+					}
 				}
+				screenChild = surface.render(chatScope)
 			}
 			frameNodes := phoneFrameNodes(
 				"pet-chat-phone-frame",
@@ -1105,7 +1113,8 @@ func (c *desktopPetController) chatSwitchNode(isChatVisible func() bool) core.No
 // handleChatBridgeMessage answers the chat page's window.nsgo calls
 // (bridge.ready, pet.control) by evaluating deliverPetChatBridgeReply in the
 // page. Runs on the engine goroutine (WebView OnMessage).
-func (c *desktopPetController) handleChatBridgeMessage(chatScope *core.Scope, ref *core.Ref, data string) {
+func (c *desktopPetController) handleChatBridgeMessage(a *webAttempt, data string) {
+	chatScope, ref := a.scope, &a.ref
 	var req struct {
 		ID   string          `json:"id"`
 		Op   string          `json:"op"`
@@ -1122,7 +1131,7 @@ func (c *desktopPetController) handleChatBridgeMessage(chatScope *core.Scope, re
 	case "pet.control":
 		var r host.PetControlRequest
 		_ = json.Unmarshal(req.Args, &r)
-		go func() {
+		go a.writer(func() {
 			st, err := c.Control(r)
 			if err != nil {
 				reply["ok"] = false
@@ -1137,7 +1146,7 @@ func (c *desktopPetController) handleChatBridgeMessage(chatScope *core.Scope, re
 			chatScope.Post(func() {
 				ref.Evaluate(deliverPetChatBridgeReply(reply), func(string, error) {})
 			})
-		}()
+		})()
 	default:
 		reply["ok"] = false
 		reply["error"] = map[string]any{"message": "bridge op not available in pet window: " + req.Op}

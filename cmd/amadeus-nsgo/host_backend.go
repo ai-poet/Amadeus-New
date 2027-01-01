@@ -134,6 +134,7 @@ func (h *ScopeHost) NotificationPermission() (string, error) {
 }
 
 func (h *ScopeHost) RequestNotificationPermission() (string, error) {
+	defer h.authorizing()()
 	if state, ok := h.legacyGrant("notifications", true); ok {
 		return state, nil
 	}
@@ -189,6 +190,7 @@ func (h *ScopeHost) PermissionStatus(name string) (string, error) {
 }
 
 func (h *ScopeHost) RequestPermission(name string) (string, error) {
+	defer h.authorizing()()
 	if state, ok := h.legacyGrant(name, true); ok {
 		return state, nil
 	}
@@ -229,6 +231,7 @@ func (h *ScopeHost) RequestPermission(name string) (string, error) {
 }
 
 func (h *ScopeHost) OpenPermissionSettings(name string) (bool, error) {
+	defer h.authorizing()()
 	if name == "overlay" {
 		return h.OpenOverlaySettings(false)
 	}
