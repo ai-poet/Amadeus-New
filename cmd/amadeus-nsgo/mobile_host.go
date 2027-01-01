@@ -203,6 +203,7 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 	if nb != nil {
 		hostCaller = nb.CallHostJSONTimeout
 		overlayCtrl.callHost = hostCaller
+		overlayCtrl.boundControls = hasAndroidHost
 		cx.OnHostEvent("overlay.control", overlayCtrl.handleHostControl)
 	}
 

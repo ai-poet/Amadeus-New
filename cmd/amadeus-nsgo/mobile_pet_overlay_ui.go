@@ -24,11 +24,17 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		return layoutState{env.Display(), env.KeyboardHeight(), c.recording() || c.projectionActiveSig.Get()}
 	}, func(_ layoutState) {
 		if epoch == c.epoch && c.win != nil {
+			if c.draggingOnEngine && c.cancelGesture != nil {
+				c.cancelGesture()
+			}
 			c.restoreLayout()
 		}
 	})
 
 	back := func() bool {
+		if epoch != c.epoch {
+			return false
+		}
 		if c.panelOpenSig.GetUntracked() {
 			if overlayScope.Env().KeyboardHeight() > 0 {
 				overlayScope.DismissKeyboard()
@@ -68,19 +74,11 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		dragging:       func() bool { return c.draggingOnEngine },
 	})
 
-	// Keep visibleMirror in sync with overlay window visibility changes on engine goroutine.
+	// Only reportWindow publishes visibility. The requested Visible bit alone
+	// can already be true before the platform commits content.
 	overlayScope.Effect(func() {
-		c.mu.RLock()
-		w := c.win
-		c.mu.RUnlock()
-		if w != nil && !w.Closed() {
-			vis := w.Visible()
-			anim.setVisible(vis)
-			c.mu.Lock()
-			if c.win == w {
-				c.visibleMirror = vis
-			}
-			c.mu.Unlock()
+		if epoch == c.epoch && c.win != nil && !c.win.Closed() {
+			anim.setVisible(c.win.Visible() && overlayScope.Env().Lifecycle() != core.LifecycleBackground)
 		}
 	})
 
@@ -91,17 +89,17 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 	var animStop func() bool
 	var scheduleTick func()
 	scheduleTick = func() {
-		if overlayScope.Disposed() {
+		if epoch != c.epoch || overlayScope.Disposed() {
 			return
 		}
 		overlayScope.Run(func() {
 			animStop = overlayScope.AfterFunc(mobileOverlayAnimTick, func() {
-				if overlayScope.Disposed() {
+				if epoch != c.epoch || overlayScope.Disposed() {
 					return
 				}
 				now := anim.step()
 
-				if until := c.bubbleExpireSig.GetUntracked(); !until.IsZero() && now.After(until) {
+				if until := c.bubbleExpireSig.GetUntracked(); !until.IsZero() && !now.Before(until) {
 					c.localBubbleSig.Set("")
 					c.localBubbleForcedSig.Set(false)
 					c.localEmotionSig.Set("")
@@ -135,6 +133,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 	overlayScope.Cleanup(func() {
 		if epoch == c.epoch {
 			c.draggingOnEngine = false
+			c.cancelGesture = nil
 		}
 		if animStop != nil {
 			animStop()
@@ -191,7 +190,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		local := strings.TrimSpace(c.localBubbleSig.Get())
 		localForced := c.localBubbleForcedSig.Get()
 		localAt := c.localBubbleAt.Get()
-		if until := c.bubbleExpireSig.Get(); !until.IsZero() && now.After(until) {
+		if until := c.bubbleExpireSig.Get(); !until.IsZero() && !now.Before(until) {
 			local = ""
 			localForced = false
 		}
@@ -214,7 +213,11 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 	// Android locks the pointer and reports cumulative raw-screen displacement.
 	// Keep the original frame even if a late position report arrives mid-pan.
 	var origin core.WindowFrame
-	var pending, dragging, consumed bool
+	var pending, dragging, consumed, cancelled bool
+	var owner string
+	var firstID int
+	var downAt core.Point
+	var tracking bool
 	var lastAvatarTapAt time.Time
 	panActivation := core.PanActivation{ActiveOffsetX: mobileOverlayDragSlop, ActiveOffsetY: mobileOverlayDragSlop}
 	startFrame := func() core.WindowFrame {
@@ -224,51 +227,121 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		}
 		return f
 	}
-	onPressDownGuard := func(core.PressEvent) {
-		origin = startFrame()
-		pending = true
-		dragging = false
-		consumed = false
+	cancel := func() {
+		if epoch != c.epoch {
+			return
+		}
+		pending, dragging, consumed, cancelled = false, false, true, true
 		c.draggingOnEngine = false
+		c.resetTapBurstOnEngine()
 	}
-	consumePressSuppressed := func(ev core.PressEvent) bool {
+	c.cancelGesture = cancel
+	if c.hub != nil && c.hub.Signal() != nil {
+		inCall := c.hub.Snapshot().InCall
+		core.Watch(overlayScope, func() bool { return c.hub.Signal().Get().InCall }, func(now bool) {
+			if now && !inCall {
+				cancel()
+			}
+			inCall = now
+		})
+	}
+	// Observe without claiming the responder. Native selection and scrolling
+	// remain with their controls. Only OnPan uses raw-screen displacement.
+	touch := func(ev core.TouchEvent) {
+		if epoch != c.epoch {
+			return
+		}
+		if ev.Phase == core.TouchCancel || len(ev.Touches) != 1 {
+			cancel()
+			return
+		}
+		finger := ev.Touches[0]
+		if ev.Phase == core.TouchStart {
+			firstID, downAt, tracking = finger.ID, finger.PagePosition, true
+			owner, pending, dragging, consumed, cancelled = "", false, false, false, false
+			c.draggingOnEngine = false
+			// A delivered TouchStart proves this event passed the native fence.
+			if row := c.trace.current(epoch); row != nil {
+				row.permits++
+				row.down = max(row.down, row.permits)
+				row.event = max(row.event, row.permits)
+			}
+			return
+		}
+		if !tracking || finger.ID != firstID {
+			cancel()
+			return
+		}
+		if ev.Phase == core.TouchEnd {
+			tracking = false
+			if consumed && owner != "phone" && owner != "header" {
+				pending = false
+			}
+		}
+		if math.Hypot(float64(finger.PagePosition.X-downAt.X), float64(finger.PagePosition.Y-downAt.Y)) >= float64(mobileOverlayDragSlop) {
+			consumed = true
+		}
+	}
+	pressDown := func(target string) func(core.PressEvent) {
+		return func(core.PressEvent) {
+			if epoch != c.epoch || cancelled || c.passiveSig.GetUntracked() || (c.win != nil && !c.IsVisible()) {
+				return
+			}
+			if pending || consumed {
+				cancel()
+				return
+			}
+			owner, pending, dragging, consumed = target, true, false, false
+			origin = startFrame()
+			c.draggingOnEngine = false
+			if row := c.trace.current(epoch); row != nil {
+				row.dispatch++
+			}
+		}
+	}
+	suppressed := func(ev core.PressEvent, target string) bool {
 		if epoch != c.epoch || c.passiveSig.GetUntracked() {
 			return true
 		}
 		if ev.Keyboard {
 			return false
 		}
-		pending = false
-		if consumed {
+		if cancelled || consumed || !pending || owner != target {
 			return true
 		}
-		consumed = true
+		pending, consumed = false, true
 		return false
 	}
+	press := func(target string, action func()) func(core.PressEvent) {
+		return func(ev core.PressEvent) {
+			if !suppressed(ev, target) {
+				action()
+			}
+		}
+	}
 	onPan := func(ev core.PanEvent) {
-		if epoch != c.epoch || c.passiveSig.GetUntracked() {
+		if epoch != c.epoch || c.passiveSig.GetUntracked() || cancelled {
 			return
 		}
-		if ev.Phase == core.GestureBegan {
-			if !pending {
-				origin = startFrame()
-			}
-			pending = true
-			dragging = false
+		target := "phone"
+		if c.panelOpenSig.GetUntracked() {
+			target = "header"
 		}
-		if !pending {
+		if ev.Phase == core.GestureBegan && !pending && c.win == nil && !tracking {
+			// Preview surfaces can dispatch a pan directly, without press events.
+			origin, owner, pending, dragging = startFrame(), target, true, false
+		}
+		if !pending || owner != target {
 			return
 		}
 		if ev.Phase == core.GestureCancelled {
-			pending, dragging, consumed = false, false, true
-			c.draggingOnEngine = false
-			c.resetTapBurstOnEngine()
+			cancel()
 			return
 		}
 		end := ev.Phase == core.GestureEnded
 		// Android filters at the raw-screen source. Direct test/preview
 		// surfaces can deliver a pan candidate before activation.
-		if c.win == nil && !dragging && math.Hypot(float64(ev.Translation.X), float64(ev.Translation.Y)) < float64(mobileOverlayDragSlop) {
+		if !dragging && math.Hypot(float64(ev.Translation.X), float64(ev.Translation.Y)) < float64(mobileOverlayDragSlop) {
 			if end {
 				pending = false
 			}
@@ -547,12 +620,11 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 			color = core.RGB(0xFF7B89)
 		}
 		return core.View{
-			TestID:    id,
-			Role:      core.RoleButton,
-			LabelFunc: labelFn,
-			OnPress: func(core.PressEvent) {
-				onPress()
-			},
+			TestID:      id,
+			Role:        core.RoleButton,
+			LabelFunc:   labelFn,
+			OnPressDown: pressDown(id),
+			OnPress:     press(id, onPress),
 			Style: core.Style{
 				Width:          core.Pct(100),
 				MinHeight:      core.Pt(48),
@@ -627,7 +699,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 						c.SetMutedOnEngine(!c.mutedSig.GetUntracked())
 						c.toggleMenuOnEngine()
 					}),
-					menuBtn("mobile-pet-menu-passive", func() string { return "穿透 · 设置可恢复" }, false, func() {
+					menuBtn("mobile-pet-menu-passive", func() string { return "穿透 30 秒" }, false, func() {
 						c.SetPassiveOnEngine(true)
 					}),
 					menuBtn("mobile-pet-menu-left", func() string { return "移到左侧" }, false, func() { c.dockPhone(false) }),
@@ -661,7 +733,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 			spriteH := scrH - moreHeight - 12
 
 			openPanel := func(ev core.PressEvent) {
-				if consumePressSuppressed(ev) {
+				if suppressed(ev, "phone") {
 					return
 				}
 				if c.panelOpenSig.GetUntracked() {
@@ -680,11 +752,11 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 					OnPan:         onPan,
 					PanActivation: panActivation,
 					OnLongPress: func(ev core.PressEvent) {
-						if !consumePressSuppressed(ev) {
+						if !suppressed(ev, "phone") {
 							c.toggleMenuOnEngine()
 						}
 					},
-					OnPressDown: onPressDownGuard,
+					OnPressDown: pressDown("phone"),
 					OnPress:     openPanel,
 					Style: core.Style{
 						PointerEvents: core.PointerEventsBoxOnly,
@@ -765,10 +837,11 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 						},
 					},
 				}, core.View{
-					TestID:  "mobile-pet-menu-btn",
-					Role:    core.RoleButton,
-					Label:   "更多",
-					OnPress: func(core.PressEvent) { c.toggleMenuOnEngine() },
+					TestID:      "mobile-pet-menu-btn",
+					Role:        core.RoleButton,
+					Label:       "更多",
+					OnPressDown: pressDown("more"),
+					OnPress:     press("more", c.toggleMenuOnEngine),
 					Style: core.Style{
 						Position:       core.Absolute,
 						Left:           core.Pt(scrX + 2),
@@ -802,13 +875,12 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 
 	panelActionBtn := func(id string, labelFn func() string, accent, busyFn func() bool, danger bool, onPress func()) core.Node {
 		return core.View{
-			TestID:    id,
-			Role:      core.RoleButton,
-			LabelFunc: labelFn,
-			Busy:      busyFn,
-			OnPress: func(core.PressEvent) {
-				onPress()
-			},
+			TestID:      id,
+			Role:        core.RoleButton,
+			LabelFunc:   labelFn,
+			Busy:        busyFn,
+			OnPressDown: pressDown(id),
+			OnPress:     press(id, onPress),
 			StyleFunc: func() core.Style {
 				bg := core.RGBA(0x211B2D, 0.94)
 				border := core.RGBA(0xFFD700, 0.30)
@@ -870,12 +942,11 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 			borderColor = core.RGBA(0xFF7B89, 0.36)
 		}
 		return core.View{
-			TestID:    id,
-			Role:      core.RoleButton,
-			LabelFunc: labelFn,
-			OnPress: func(core.PressEvent) {
-				onPress()
-			},
+			TestID:      id,
+			Role:        core.RoleButton,
+			LabelFunc:   labelFn,
+			OnPressDown: pressDown(id),
+			OnPress:     press(id, onPress),
 			Style: core.Style{
 				FlexGrow:       1,
 				FlexShrink:     core.Shrink(1),
@@ -930,7 +1001,11 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 				})
 			})
 
+			currentInput := func() bool { return epoch == c.epoch && c.input == inputRef && !panelScope.Disposed() }
 			triggerSubmit := func() {
+				if !currentInput() {
+					return
+				}
 				if composing.GetUntracked() {
 					pendingSubmit.Set(true)
 					return
@@ -984,7 +1059,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 								},
 								Children: []core.Node{
 									core.View{
-										TestID: "mobile-pet-panel-header", OnPan: onPan, OnPressDown: onPressDownGuard, PanActivation: panActivation,
+										TestID: "mobile-pet-panel-header", OnPan: onPan, OnPressDown: pressDown("header"), PanActivation: panActivation,
 										Style: core.Style{PointerEvents: core.PointerEventsBoxOnly, MinHeight: core.Pt(40), FlexGrow: 1,
 											FlexShrink: core.Shrink(1),
 											MinWidth:   core.Pt(0),
@@ -1050,9 +1125,9 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 										TestID:      "mobile-pet-panel-collapse",
 										Role:        core.RoleButton,
 										Label:       "收起",
-										OnPressDown: onPressDownGuard,
+										OnPressDown: pressDown("collapse"),
 										OnPress: func(ev core.PressEvent) {
-											if consumePressSuppressed(ev) {
+											if suppressed(ev, "collapse") {
 												return
 											}
 											c.closePanelOnEngine()
@@ -1094,9 +1169,9 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 							TestID:      "mobile-pet-panel-sprite",
 							Role:        core.RoleButton,
 							Label:       "红莉栖立绘",
-							OnPressDown: onPressDownGuard,
+							OnPressDown: pressDown("avatar"),
 							OnPress: func(ev core.PressEvent) {
-								if consumePressSuppressed(ev) {
+								if suppressed(ev, "avatar") {
 									return
 								}
 								if !avatarTapAllowed() {
@@ -1136,8 +1211,14 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 							CornerRadius: 11,
 						},
 						Children: []core.Node{
-							core.Show{When: func() bool { return c.bubbleTapRouteSig.Get() != "/chat" && c.localBubbleSig.Get() != "" }, Then: func(*core.Scope) core.Node {
-								return menuBtn("mobile-pet-bubble-route", func() string { return "查看提示详情" }, false, func() { c.openMainRouteOnEngine(c.bubbleTapRouteSig.GetUntracked()) })
+							core.Show{When: func() bool {
+								return c.bubbleTapRouteSig.Get() != "/chat" && c.localBubbleSig.Get() != "" && panelReplyText.Get() == c.localBubbleSig.Get()
+							}, Then: func(*core.Scope) core.Node {
+								return menuBtn("mobile-pet-bubble-route", func() string { return "查看提示详情" }, false, func() {
+									if c.nowFn().Before(c.bubbleExpireSig.GetUntracked()) {
+										c.openMainRouteOnEngine(c.bubbleTapRouteSig.GetUntracked())
+									}
+								})
 							}},
 							core.Show{
 								When: func() bool { return strings.TrimSpace(c.lastUserTextSig.Get()) != "" },
@@ -1249,16 +1330,22 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 								SubmitBehavior: core.SubmitBehaviorSubmit,
 								ReturnKeyType:  core.ReturnKeySend,
 								OnChange: func(v string) {
+									if !currentInput() {
+										return
+									}
 									c.draftSig.Set(v)
 									if c.panelErrorSig.GetUntracked() != "" {
 										c.panelErrorSig.Set("")
 									}
 								},
 								OnCompositionChange: func(ev core.Composition) {
+									if !currentInput() {
+										return
+									}
 									composing.Set(ev.Composing)
 									if !ev.Composing && pendingSubmit.GetUntracked() {
 										pendingSubmit.Set(false)
-										c.submitPanelTextOnEngine(c.draftSig.GetUntracked())
+										triggerSubmit()
 									}
 								},
 								OnSubmit: func(string) {
@@ -1276,12 +1363,11 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 								},
 							},
 							core.View{
-								TestID: "mobile-pet-panel-send",
-								Role:   core.RoleButton,
-								Label:  "发送",
-								OnPress: func(core.PressEvent) {
-									triggerSubmit()
-								},
+								TestID:      "mobile-pet-panel-send",
+								Role:        core.RoleButton,
+								Label:       "发送",
+								OnPressDown: pressDown("send"),
+								OnPress:     press("send", triggerSubmit),
 								StyleFunc: func() core.Style {
 									hasText := strings.TrimSpace(c.draftSig.Get()) != ""
 									bg := core.RGBA(0xFFD700, 0.14)
@@ -1424,7 +1510,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 									c.SetMutedOnEngine(!c.mutedSig.GetUntracked())
 								}),
 								panelUtilChip("mobile-pet-panel-passive", func() string {
-									return "穿透·设置恢复"
+									return "穿透 30 秒"
 								}, false, func() {
 									c.SetPassiveOnEngine(true)
 								}),
@@ -1445,7 +1531,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 	}
 
 	return core.View{
-		TestID: "mobile-pet-overlay-root",
+		TestID: "mobile-pet-overlay-root", OnTouchCapture: touch,
 		Style: core.Style{
 			Position:       core.Relative,
 			Width:          core.Pct(100),

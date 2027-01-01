@@ -9,10 +9,19 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.Gravity
+import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.WindowManager
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import dev.oneo.nsgo.NsgoView
 
 /**
@@ -41,6 +50,51 @@ class MainActivity : AppCompatActivity() {
 
     private val amadeusApp: AmadeusApp
         get() = application as AmadeusApp
+
+    private var recoveryCard: LinearLayout? = null
+
+    internal fun clearOverlayCard() {
+        recoveryCard?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        recoveryCard = null
+    }
+
+    // An ordinary in-activity view also works when Android denies overlays or notifications.
+    internal fun overlayCard(message: String, primary: String, action: () -> Unit, help: (() -> Unit)? = null) {
+        clearOverlayCard()
+        val pad = (12 * resources.displayMetrics.density).toInt()
+        val card = object : LinearLayout(this@MainActivity) {
+            override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+                val bars = WindowInsetsCompat.toWindowInsetsCompat(insets, this)
+                    .getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+                setPadding(pad + bars.left, pad, pad + bars.right, pad + bars.bottom)
+                return insets
+            }
+        }.apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(33, 27, 45))
+            addView(TextView(context).apply {
+                text = message
+                setTextColor(Color.WHITE)
+                accessibilityLiveRegion = android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
+            })
+            addView(LinearLayout(context).apply {
+                fun button(label: String, click: () -> Unit) {
+                    addView(Button(context).apply {
+                        text = label
+                        setOnClickListener { click() }
+                    }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                }
+                button(primary, action)
+                if (help != null) button("设置帮助", help)
+                button("收起") { clearOverlayCard() }
+            })
+            setPadding(pad, pad, pad, pad)
+        }
+        recoveryCard = card
+        addContentView(card, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        ViewCompat.requestApplyInsets(card)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -177,6 +231,7 @@ class MainActivity : AppCompatActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         amadeusApp.onActivityForegroundChanged(!isInPictureInPictureMode)
+        amadeusApp.overlayControls.foreground(!isInPictureInPictureMode && hasWindowFocus())
         if (::nsgoView.isInitialized) {
             nsgoView.onPictureInPictureModeChanged(isInPictureInPictureMode)
             nsgoView.send("pip.modeChanged", mapOf("active" to isInPictureInPictureMode))
@@ -322,6 +377,7 @@ class MainActivity : AppCompatActivity() {
             builder.build().toString()
         }
 
+        if (isFromCall || dataUri?.host == "call") amadeusApp.overlayControls.interruptGesture()
         lastHandledIntentKey = key
         markIntentConsumed(intent)
         nsgoView.openLink(targetLink)

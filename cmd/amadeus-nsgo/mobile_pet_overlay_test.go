@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -277,6 +278,12 @@ func TestMobileOverlayStateMachineStylePassiveAndRevocation(t *testing.T) {
 	}
 	if app.Overlay.Frame.Width != mobileOverlayPhoneW || app.Overlay.Frame.Height != mobileOverlayPhoneH {
 		t.Fatalf("phone frame = %+v, want %vx%v", app.Overlay.Frame, mobileOverlayPhoneW, mobileOverlayPhoneH)
+	}
+
+	attached := true
+	st = runControl(host.PetControlRequest{Action: host.PetControlActionShow, Passive: &attached, ClickThroughLocked: &attached})
+	if st.Passive || app.Overlay.Passive || !st.Visible {
+		t.Fatal("show must not implicitly enable passive mode")
 	}
 
 	// 2. Legacy "frameless" style requests migrate to the phone frame.
@@ -869,6 +876,9 @@ func TestMobileOverlayPanelInteractiveFlowIMEAndBackPress(t *testing.T) {
 	}
 	t.Fatal("Control(bubble) timed out")
 bubbleDone:
+	if ctrl.draftSig.GetUntracked() != "你好红莉栖" {
+		t.Fatal("send failure lost committed draft")
+	}
 	app.Find("id:mobile-pet-panel-error")
 	app.Find("text:请先登录后再与红莉栖对话")
 
@@ -1979,6 +1989,260 @@ func TestMobileOverlayLegacyPrefsMigrateToPhone(t *testing.T) {
 		app.Settle()
 		if got := normalizeMobileOverlayStyle("frameless"); got != mobileOverlayStylePhone {
 			t.Fatalf("normalize frameless = %q", got)
+		}
+	}
+}
+
+func TestOverlayPositionByDisplayRotationAndIME(t *testing.T) {
+	env := androidOverlayEnv(390, 844)
+	app, c := overlayHarness(t, env, true)
+	portrait := overlayArea{"main", 0, 0, 390, 844}
+	landscape := overlayArea{"main", 0, 0, 844, 390}
+	if f := c.phoneFrame(portrait); f.X != 270 || !approxPoints(f.Y, 375.64) || c.prefs.HasPosition {
+		t.Fatalf("unexpected initial position %+v", f)
+	}
+	app.Drag("id:mobile-pet-phone", core.Point{X: -500, Y: -20})
+	p := readStoredMobileOverlayPrefs(t, app).Positions[portrait.key()]
+	if p.Dock != "left" || p.X != 0 {
+		t.Fatalf("left snap %+v", p)
+	}
+	app.SetEnvironment(androidOverlayEnv(844, 390))
+	app.Drag("id:mobile-pet-phone", core.Point{X: 1500, Y: 70})
+	l := readStoredMobileOverlayPrefs(t, app).Positions[landscape.key()]
+	if l.Dock != "right" || l.X != 1 {
+		t.Fatalf("right snap %+v", l)
+	}
+	for range 4 {
+		for _, a := range []overlayArea{portrait, landscape} {
+			app.SetEnvironment(androidOverlayEnv(a.width, a.height))
+			want := p
+			if a == landscape {
+				want = l
+			}
+			f := c.phoneFrame(a)
+			if got := a.anchor(f); got.Dock != want.Dock || math.Abs(float64(got.Y-want.Y)) > 1e-5 {
+				t.Fatalf("rotation %+v want %+v", got, want)
+			}
+		}
+	}
+	// A replacement screen maps the matching orientation, ignoring old pixels.
+	for _, a := range []overlayArea{{"replacement", 12, 20, 310, 440}, {"replacement", 25, 14, 420, 280}, {"main", 0, 0, 140, 230}} {
+		f := c.phoneFrame(a)
+		left, top, right, bottom := a.bounds(f.Width, f.Height)
+		if f.Y < top || f.Y > bottom || a.width > a.height && f.X != right || a.width < a.height && f.X != left {
+			t.Fatalf("remap %+v to %+v", a, f)
+		}
+	}
+	app.SetEnvironment(env)
+	app.Press("id:mobile-pet-phone")
+	env.KeyboardHeight = 320
+	app.SetEnvironment(env)
+	before := readStoredMobileOverlayPrefs(t, app)
+	app.Drag("id:mobile-pet-panel-header", core.Point{X: 90, Y: 150})
+	after := readStoredMobileOverlayPrefs(t, app)
+	if after.Positions[portrait.key()] != p || after.Positions[landscape.key()] != l || before.LastDisplay != after.LastDisplay {
+		t.Fatal("IME overwrote anchor")
+	}
+	if f := c.requestedFrame(portrait, 320); f.Y+f.Height > 844-320-8 {
+		t.Fatalf("IME covers input %+v", f)
+	}
+	c.mu.Lock()
+	c.prefs = defaultMobileOverlayPrefs()
+	c.mu.Unlock()
+	if f := c.phoneFrame(portrait); f.X != 270 || !approxPoints(f.Y, 375.64) {
+		t.Fatal("reset retained old position")
+	}
+}
+
+func TestOverlayCapsuleLargeTextAndCurrentTarget(t *testing.T) {
+	env := androidOverlayEnv(2400, 420)
+	env.FontScale = 2
+	app, c := overlayHarness(t, env, true)
+	frame := c.phoneFrame(overlayArea{"main", 0, 0, 2400, 420})
+	if frame.Width != mobileOverlayPhoneW {
+		t.Fatal("unbounded phone width")
+	}
+	app.Resize(272, 400)
+	app.Press("id:mobile-pet-phone")
+	var route string
+	c.navigateTo = func(s string) { route = s }
+	app.Type("id:mobile-pet-panel-input", strings.Repeat("长文字", 32))
+	for _, task := range []string{"one", "two"} {
+		c.ShowAlertBubble("可见任务 "+task, "", "", time.Minute, true, "/chat?session="+task)
+		app.Settle()
+		input := app.Find("id:mobile-pet-panel-input").Bounds()
+		send := app.Find("id:mobile-pet-panel-send").Bounds()
+		if send.Size.Width < 48 || send.Size.Height < 48 || send.Origin.X+send.Size.Width > 272 || send.Origin.Y+send.Size.Height > 400 || input.Origin.X+input.Size.Width > send.Origin.X {
+			t.Fatalf("clipped input=%+v send=%+v", input, send)
+		}
+		app.Find("text:可见任务 " + task)
+	}
+	app.Press("id:mobile-pet-bubble-route")
+	if route != "/chat?session=two" {
+		t.Fatalf("stale route %s", route)
+	}
+	app.Press("id:mobile-pet-phone")
+	app.Post(func() { c.showLocalBubbleOnEngine("新的普通消息", "", time.Second, true) })
+	app.Settle()
+	if app.Query("id:mobile-pet-bubble-route") != nil {
+		t.Fatal("unrelated message retained previous action")
+	}
+}
+
+func TestOverlayPanelIMERefAndSendTimeout(t *testing.T) {
+	app, c := overlayHarness(t, androidOverlayEnv(390, 844), true)
+	const field = "id:mobile-pet-panel-input"
+	app.Press("id:mobile-pet-phone")
+	app.Press(field)
+	input := app.Find(field)
+	ref := c.input
+	if ref == nil || !input.Focused {
+		t.Fatal("input press did not focus")
+	}
+	app.Type(field, "保留")
+	app.Submit(field)
+	if c.draftSig.GetUntracked() != "保留" || c.sendingSig.GetUntracked() {
+		t.Fatal("missing sender lost draft")
+	}
+	app.Clear(field)
+	var sent []string
+	c.emitEvent = func(_ string, payload any) { sent = append(sent, payload.(map[string]any)["text"].(string)) }
+	app.Compose(field, "xuan")
+	app.Press("id:mobile-pet-panel-send")
+	app.Press("id:mobile-pet-panel-send")
+	app.Post(func() { c.SetMutedOnEngine(true); c.lookBusySig.Set(true); c.projectionActiveSig.Set(true) })
+	app.Settle()
+	if len(sent) != 0 || c.input != ref || app.Find(field).ID != input.ID {
+		t.Fatal("preedit submitted or input remounted")
+	}
+	app.Commit(field, "选")
+	if len(sent) != 1 || sent[0] != "选" {
+		t.Fatalf("composition %v", sent)
+	}
+	old := c.sendSeq
+	app.Type(field, "新的")
+	app.Submit(field)
+	if len(sent) != 2 || sent[1] != "新的" {
+		t.Fatal("IME submit missed")
+	}
+	app.Post(func() { c.sendTimedOut(old) })
+	app.Settle()
+	if !c.sendingSig.GetUntracked() || c.panelErrorSig.GetUntracked() != "" {
+		t.Fatal("old timeout finished new send")
+	}
+	app.Advance(mobileOverlaySendTimeout)
+	if c.sendingSig.GetUntracked() || c.draftSig.GetUntracked() != "新的" || c.panelErrorSig.GetUntracked() == "" {
+		t.Fatal("timeout did not preserve draft")
+	}
+	app.Submit(field)
+	app.Type(field, "更新的")
+	app.Advance(mobileOverlaySendTimeout)
+	if c.draftSig.GetUntracked() != "更新的" {
+		t.Fatal("timeout overwrote subsequent input")
+	}
+}
+
+func TestOverlayClockCompletionAndLinger(t *testing.T) {
+	now := time.Unix(100, 0)
+	h := newStageStateHub(nil)
+	h.now = func() time.Time { return now }
+	off, on := false, true
+	h.presence(&off, &on, nil, nil)
+	h.ApplyPatch(host.StageStatePayload{Clip: "wave_hello"})
+	start := h.Snapshot()
+	now = now.Add(-time.Second)
+	if s := h.Snapshot(); s.Cue.ElapsedMs != 0 || s.Cue.Action != "start" {
+		t.Fatalf("future clock %+v", s.Cue)
+	}
+	h.finishPetClip(start.OwnerEpoch, start.ClipSeq, true, time.Second)
+	now = now.Add(time.Hour)
+	done := h.Snapshot()
+	h.finishPetClip(start.OwnerEpoch, start.ClipSeq, true, time.Second)
+	if s := h.Snapshot(); s.Clip != "" || s.Cue.Action != "stop" || s.Cue.ElapsedMs != 0 || s.ClipSeq != done.ClipSeq {
+		t.Fatal("late completion resurrected clip")
+	}
+	h.ApplyPatch(host.StageStatePayload{Clip: "wave_hello"})
+	h.finishPetClip(start.OwnerEpoch, start.ClipSeq, true, time.Second)
+	if h.Snapshot().Clip == "" {
+		t.Fatal("late completion stopped replacement")
+	}
+
+	clock := core.NewManualClock(now)
+	var c *mobilePetOverlayController
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = newMobilePetOverlayController(mobileOverlayControllerOptions{Scope: cx, Now: clock.Now})
+		return c.renderOverlayContent(cx)
+	}, nsgotest.Environment(androidOverlayEnv(390, 844)), nsgotest.Clock(clock))
+	c.ShowAlertBubble("旧提示", "", "", time.Second, true, "/chat?session=old")
+	app.Settle()
+	app.Advance(900 * time.Millisecond)
+	c.ShowAlertBubble("新提示", "", "", time.Second, true, "/chat?session=new")
+	app.Settle()
+	app.Advance(200 * time.Millisecond)
+	app.Find("text:新提示")
+	app.Advance(time.Second)
+	if app.Query("id:mobile-pet-bubble") != nil {
+		t.Fatal("linger did not expire")
+	}
+}
+
+func TestOverlayPositionRestartDoesNotResumePassive(t *testing.T) {
+	for _, key := range []string{mobileOverlayLegacyKey, mobileOverlayPrefsStorageKey} {
+		var root *core.Scope
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node { root = cx; return core.View{} }, nsgotest.Environment(androidOverlayEnv(390, 844)), nsgotest.Storage(map[string]string{key: `{"enabled":true,"passive":true,"clickThroughLocked":true}`}))
+		app.OverlayPermission = core.OverlayGranted
+		var c *mobilePetOverlayController
+		app.Post(func() { c = newMobilePetOverlayController(mobileOverlayControllerOptions{Scope: root}) })
+		app.Settle()
+		if c.actual != "phone" || c.Status().Passive || app.Overlay.Passive {
+			t.Fatal("restart silently resumed passive")
+		}
+		app.Post(func() { c.SetPassiveOnEngine(true); c.SetMutedOnEngine(true) })
+		app.Settle()
+		if readStoredMobileOverlayPrefs(t, app).Passive {
+			t.Fatal("settings write persisted passive")
+		}
+	}
+}
+
+func TestOverlayPositionRestartRatioAndSplitScreen(t *testing.T) {
+	// A saved screen may have a different density, orientation, or usable area
+	// on restart. The old absolute position must never win over an anchor.
+	const saved = `{"enabled":true,"hasPosition":true,"x":999,"y":999,
+		"lastDisplay":"old/landscape","positions":{
+			"old/portrait":{"xRatio":0.25,"yRatio":0.75,"dock":"free"},
+			"old/landscape":{"xRatio":1,"yRatio":0.5,"dock":"right"}}}`
+	for _, screen := range []struct {
+		id    string
+		w, h  core.Points
+		scale float32
+	}{
+		{"old", 390, 844, 2},
+		{"old", 184, 310, 3},
+		{"new", 320, 640, 3.5},
+		{"new", 640, 320, 3.5},
+	} {
+		env := androidOverlayEnv(screen.w, screen.h)
+		env.DisplayID, env.Displays[0].ID, env.Displays[0].Scale = screen.id, screen.id, screen.scale
+		var root *core.Scope
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node { root = cx; return core.View{} },
+			nsgotest.Environment(env), nsgotest.Size(screen.w, screen.h),
+			nsgotest.Storage(map[string]string{mobileOverlayPrefsStorageKey: saved}))
+		app.OverlayPermission = core.OverlayGranted
+		app.Post(func() { newMobilePetOverlayController(mobileOverlayControllerOptions{Scope: root}) })
+		app.Settle()
+		x, y := core.Points(.25), core.Points(.75)
+		if screen.w > screen.h {
+			x, y = 1, .5
+		}
+		f := app.Overlay.Frame
+		wantX := 8 + x*(screen.w-mobileOverlayPhoneW-16)
+		wantY := 8 + y*(screen.h-mobileOverlayPhoneH-16)
+		if !approxPoints(f.X, wantX) || !approxPoints(f.Y, wantY) {
+			t.Fatalf("screen %+v frame %+v want %v,%v", screen, f, wantX, wantY)
+		}
+		if raw, _ := app.Storage().GetItem(mobileOverlayPrefsStorageKey); raw != saved {
+			t.Fatal("automatic remapping overwrote the saved position")
 		}
 	}
 }

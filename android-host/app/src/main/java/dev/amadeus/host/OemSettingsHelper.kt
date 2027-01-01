@@ -1,6 +1,5 @@
 package dev.amadeus.host
 
-import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -11,7 +10,7 @@ import android.provider.Settings
 
 /**
  * Normalizes Chinese & global Android OEM profiles (Xiaomi/MIUI/HyperOS, Huawei, Honor,
- * OPPO/Realme, OnePlus, vivo/iQOO, Meizu, Samsung) and opens vendor battery/autostart
+ * OPPO/Realme, OnePlus, vivo/iQOO, Meizu, Samsung) and checks vendor battery/autostart
  * and background-popup permission settings with safe fallbacks.
  */
 object OemSettingsHelper {
@@ -42,76 +41,22 @@ object OemSettingsHelper {
         )
     }
 
-    @SuppressLint("BatteryLife")
-    fun requestBatteryOptimizationExemption(context: Context) {
-        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-            data = Uri.parse("package:${context.packageName}")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    // Resolve only. A listed OEM component may be hidden by package visibility.
+    internal fun candidates(context: Context, key: String): List<Intent> {
+        val intents = when (key) {
+            "oem.autostart" -> autostartIntents(context, normalizedVendor())
+            "oem.backgroundActivity" -> popupIntents(context, normalizedVendor())
+            else -> return emptyList()
         }
-        if (!tryStart(context, intent)) {
-            openAppDetails(context)
-        }
+        return intents.filterNot { intent -> intent.component == null && !canResolve(context, intent) } +
+            if (openAppDetails(context)) listOf(details(context)) else emptyList()
     }
 
-    fun openManufacturerBatterySettings(context: Context) {
-        for (intent in autostartIntents(context, normalizedVendor())) {
-            if (tryStart(context, intent)) return
-        }
-        openAppDetails(context)
-    }
+    private fun details(context: Context) =
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
 
-    fun openBackgroundPopupSettings(context: Context) {
-        for (intent in popupIntents(context, normalizedVendor())) {
-            if (tryStart(context, intent)) return
-        }
-        openAppDetails(context)
-    }
-
-    /**
-     * Opens the floating-window / SYSTEM_ALERT_WINDOW grant page.
-     * Prefers Android's standard package-targeted ACTION_MANAGE_OVERLAY_PERMISSION
-     * by default (L3) so Settings.canDrawOverlays matches the toggled switch directly,
-     * falling back to OEM permission editors and app details. Pass [preferSystem]=false
-     * to try OEM popup editors first.
-     */
-    fun openOverlaySettings(context: Context, preferSystem: Boolean = true): Boolean {
-        val systemOverlay = Intent(
-            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-            Uri.parse("package:${context.packageName}"),
-        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-
-        if (preferSystem && tryStart(context, systemOverlay)) {
-            return true
-        }
-        for (intent in popupIntents(context, normalizedVendor())) {
-            if (tryStart(context, intent)) return true
-        }
-        if (!preferSystem && tryStart(context, systemOverlay)) {
-            return true
-        }
-        return openAppDetails(context)
-    }
-
-    /**
-     * Opens Android's Usage Access settings page (PACKAGE_USAGE_STATS) for L0
-     * short-video duration awareness. Tries package-targeted intent first (API 29+),
-     * then falls back to the general Usage Access list and app details.
-     */
-    fun openUsageAccessSettings(context: Context): Boolean {
-        val pkgIntent = Intent(
-            Settings.ACTION_USAGE_ACCESS_SETTINGS,
-            Uri.parse("package:${context.packageName}"),
-        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (tryStart(context, pkgIntent)) {
-            return true
-        }
-        val listIntent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (tryStart(context, listIntent)) {
-            return true
-        }
-        return openAppDetails(context)
-    }
+    // Whether a fallback to app details can be opened. Only SettingsRouter launches.
+    private fun openAppDetails(context: Context): Boolean = canResolve(context, details(context))
 
     private fun autostartIntents(context: Context, vendor: String): List<Intent> {
         val pkg = context.packageName
@@ -186,27 +131,5 @@ object OemSettingsHelper {
             pm.queryIntentActivities(intent, 0)
         }
         return list.isNotEmpty()
-    }
-
-    private fun tryStart(context: Context, intent: Intent): Boolean {
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return runCatching {
-            // M5: Explicit ComponentName intents bypass Android 11+ package-visibility
-            // filtering on startActivity; do not block them behind queryIntentActivities.
-            if (intent.component == null && !canResolve(context, intent)) return false
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
-    }
-
-    private fun openAppDetails(context: Context): Boolean {
-        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            data = Uri.parse("package:${context.packageName}")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        return runCatching {
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
     }
 }

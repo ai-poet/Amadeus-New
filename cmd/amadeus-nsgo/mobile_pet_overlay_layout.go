@@ -1,6 +1,8 @@
 package main
 
 import (
+	"strings"
+
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -15,12 +17,14 @@ type overlayArea struct {
 	left, top, width, height core.Points
 }
 
-func (a overlayArea) key() string {
+func (a overlayArea) orientation() string {
 	if a.width > a.height {
-		return a.display + "/landscape"
+		return "/landscape"
 	}
-	return a.display + "/portrait"
+	return "/portrait"
 }
+
+func (a overlayArea) key() string { return a.display + a.orientation() }
 
 func (a overlayArea) bounds(w, h core.Points) (l, t, r, b core.Points) {
 	l, t = a.left+mobileOverlayEdgeMargin, a.top+mobileOverlayTopMargin
@@ -87,15 +91,22 @@ func (c *mobilePetOverlayController) phoneFrame(a overlayArea) core.WindowFrame 
 		other.width, other.height = a.height, a.width
 		pos, ok = p.Positions[other.key()]
 	}
-	if !ok {
-		pos, ok = p.Positions[p.LastDisplay]
+	// Across displays import only ratios and dock. Prefer a matching
+	// orientation from the last display, then its last known anchor.
+	if !ok && p.LastDisplay != "" {
+		if i := strings.LastIndexByte(p.LastDisplay, '/'); i >= 0 {
+			pos, ok = p.Positions[p.LastDisplay[:i]+a.orientation()]
+		}
+		if !ok {
+			pos, ok = p.Positions[p.LastDisplay]
+		}
 	}
 	c.mu.RUnlock()
 	if ok {
 		return a.restore(pos, mobileOverlayPhoneW, mobileOverlayPhoneH)
 	}
 	f := core.WindowFrame{Width: mobileOverlayPhoneW, Height: mobileOverlayPhoneH, X: a.left + a.width - mobileOverlayPhoneW - mobileOverlayEdgeMargin, Y: a.top + a.height*.56 - mobileOverlayPhoneH/2}
-	if p.HasPosition {
+	if p.HasPosition && p.LastDisplay == "" && len(p.Positions) == 0 {
 		f.X = core.Points(p.X)
 		f.Y = core.Points(p.Y)
 	}
@@ -108,9 +119,10 @@ func (c *mobilePetOverlayController) requestedFrame(a overlayArea, ime core.Poin
 	case "menu":
 		f.Width, f.Height = mobileOverlayMenuW, mobileOverlayMenuH
 	case "panel":
-		if c.hasPanelAnchor {
+		// The live panel anchor belongs only to its own screen/orientation.
+		if c.hasPanelAnchor && (a.display == "" || c.panelArea.key() == a.key()) {
 			f.X, f.Y = c.panelAnchorX, c.panelAnchorY
-			if from := c.panelArea; from.width != a.width || from.height != a.height || from.left != a.left || from.top != a.top {
+			if from := c.panelArea; from != a {
 				w, h := c.panelAnchorW, mobileOverlayPhoneH
 				if w != mobileOverlayPhoneW {
 					h = mobileOverlayPanelH

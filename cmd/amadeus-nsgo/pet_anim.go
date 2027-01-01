@@ -296,7 +296,7 @@ func (a *petAnimState) step() time.Time {
 	}
 	if a.clipPlaying && lib != nil {
 		if lib.target > 0 {
-			a.clipElapsed = now.Sub(a.started)
+			a.clipElapsed = max(0, now.Sub(a.started))
 		} else {
 			a.clipElapsed += a.cfg.tickInterval
 		}

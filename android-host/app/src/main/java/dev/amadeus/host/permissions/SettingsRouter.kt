@@ -11,14 +11,22 @@ object SettingsRouter {
     fun open(activity: Activity, key: String): Boolean {
         val pkg = Uri.fromParts("package", activity.packageName, null)
         fun launch(intent: Intent): Boolean = runCatching {
-            if (intent.resolveActivity(activity.packageManager) == null) return false
+            if (intent.component == null && intent.resolveActivity(activity.packageManager) == null) return false
             activity.startActivity(intent)
             true
         }.getOrDefault(false)
         val opened = runCatching {
             when (key) {
-                "overlay" -> OemSettingsHelper.openOverlaySettings(activity)
-                "usage" -> OemSettingsHelper.openUsageAccessSettings(activity)
+                "overlay" -> launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkg)) ||
+                    launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+                "usage" -> launch(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, pkg)) ||
+                    launch(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                "notification.overlay" -> launch(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                    .putExtra(Settings.EXTRA_CHANNEL_ID, "nsgo.overlay"))
+                "oem.autostart", "oem.backgroundActivity" ->
+                    OemSettingsHelper.candidates(activity, key).any(::launch)
+                "battery.request" -> launch(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg))
                 "notification.post", "notification.channel" -> launch(
                     Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
                 )

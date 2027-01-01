@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/mobile"
 
 	"github.com/ai-poet/amadeus-system-new/core/host"
 )
@@ -16,32 +20,95 @@ func (c *mobilePetOverlayController) requestID() string {
 	return fmt.Sprintf("%d-%d-%d", c.nowFn().UnixNano(), c.epoch, c.requests)
 }
 
+const passiveDuration = 30 * time.Second
+
+func (c *mobilePetOverlayController) notifyOverlayHost(method, reason string) {
+	if c.callHost != nil && !c.cx.Disposed() {
+		c.callHost(method, map[string]any{"epoch": c.epoch, "reason": reason}, time.Second, func([]byte, error) {})
+	}
+}
+
+func (c *mobilePetOverlayController) restorePassive(epoch uint64) {
+	if c.cx.Disposed() || epoch != c.epoch || c.desired != "passive" {
+		return
+	}
+	if c.hiddenForCapture {
+		// A stalled capture must not extend click-through or reveal a capture frame.
+		c.failWindow(c.win, core.OverlayEndFailed, "failed")
+		return
+	}
+	c.SetPassiveOnEngine(false)
+}
+
 func (c *mobilePetOverlayController) reportMode(epoch uint64) {
+	if epoch != c.epoch || c.actual == "" || c.passiveStop != nil || c.passiveDeadline != nil {
+		return
+	}
+	deadline := c.cx.Now().Add(passiveDuration)
 	if c.actual == "passive" {
 		c.cx.Run(func() {
-			c.passiveStop = c.cx.AfterFunc(30*time.Second, func() {
-				if c.epoch == epoch && c.desired == "passive" {
-					c.SetPassiveOnEngine(false)
-				}
-			})
+			c.passiveStop = c.cx.AfterFunc(passiveDuration, func() { c.restorePassive(epoch) })
 		})
 	}
 	if c.callHost == nil {
 		return
 	}
-	c.callHost("overlay.mode", map[string]any{"mode": c.actual, "epoch": epoch}, time.Second, func(data []byte, err error) {
-		if c.epoch != epoch || err != nil {
+	c.callHost("overlay.mode", map[string]any{"mode": c.actual, "epoch": epoch, "surfaceId": overlaySurfaceID(c.win)}, time.Second, func(data []byte, err error) {
+		if c.cx.Disposed() || c.epoch != epoch || err != nil {
 			return
 		}
-		var status struct{ Recovery, Recording bool }
+		var status struct{ Recovery, Recording, Bound bool }
 		if json.Unmarshal(data, &status) != nil {
 			return
 		}
+		c.boundControls = c.boundControls || status.Bound
 		c.recordingSig.Set(status.Recording)
 		if status.Recovery && c.passiveStop != nil {
 			c.passiveStop()
 			c.passiveStop = nil
+			// The host now owns recovery. Guard against a lost timeout without
+			// extending the original deadline by the round-trip latency.
+			if !c.boundControls {
+				// Legacy notification-only hosts have no epoch or timeout event.
+				deadline = deadline.Add(2 * time.Second)
+			}
+			c.cx.Run(func() {
+				c.passiveDeadline = c.cx.AfterFunc(max(0, deadline.Sub(c.cx.Now())), func() { c.restorePassive(epoch) })
+			})
 		}
+	})
+}
+
+func (c *mobilePetOverlayController) showPermissionFailure(p core.OverlayPermission) {
+	c.epoch++
+	c.retryEpoch = c.epoch
+	c.notifyOverlayHost("overlay.failure", mapOverlayPermissionString(p))
+}
+
+// Only the visible failure card can request a retry. Re-probe without opening
+// settings. Stopping or starting another task invalidates the permission reply.
+func (c *mobilePetOverlayController) retryOverlay(epoch uint64) {
+	if c.retryEpoch != epoch || epoch == 0 || c.permissionPending || c.desired != "" {
+		return
+	}
+	c.permissionSeq++
+	seq := c.permissionSeq
+	c.permissionPending = true
+	mobile.OverlayPermission(c.cx, func(p core.OverlayPermission) {
+		if c.cx.Disposed() || seq != c.permissionSeq || epoch != c.epoch {
+			return
+		}
+		c.permissionPending = false
+		c.updatePermission(p)
+		if p != core.OverlayGranted {
+			c.notifyOverlayHost("overlay.failure", mapOverlayPermissionString(p))
+			return
+		}
+		c.mu.Lock()
+		c.prefs.Enabled = true
+		c.savePrefsLocked()
+		c.mu.Unlock()
+		c.openOverlayOnEngine()
 	})
 }
 
@@ -101,10 +168,14 @@ func (c *mobilePetOverlayController) finishVoice(id, state string) {
 	if id == "" || id != c.voiceID {
 		return
 	}
+	if c.voiceStop != nil {
+		c.voiceStop()
+		c.voiceStop = nil
+	}
 	if state == "pending" {
 		c.panelErrorSig.Set("请点击通知返回应用继续通话")
 		c.cx.Run(func() {
-			c.cx.AfterFunc(30*time.Second, func() {
+			c.voiceStop = c.cx.AfterFunc(30*time.Second, func() {
 				if c.voiceID == id {
 					c.finishVoice(id, "blocked")
 				}
@@ -180,7 +251,44 @@ func (c *mobilePetOverlayController) handleHostControl(data any) {
 		c.recordingSig.Set(recording)
 		return
 	}
-	if id == "" || c.desired == "" || (action != "restore" && action != "close") {
+	name, _ := event["epoch"].(string)
+	epoch, err := strconv.ParseUint(name, 10, 64)
+	if err != nil || epoch != c.epoch {
+		// Legacy controls have no epoch. Never accept unbound control events
+		// from a host that has negotiated epoch support.
+		if c.boundControls || event["epoch"] != nil || (action != "restore" && action != "close") {
+			return
+		}
+	}
+	switch action {
+	case "interrupt":
+		if c.cancelGesture != nil {
+			c.cancelGesture()
+		}
+		return
+	case "retry":
+		c.retryOverlay(epoch)
+		return
+	case "unreachable":
+		if c.desired == "passive" {
+			c.failWindow(c.win, core.OverlayEndFailed, "notification")
+		}
+		return
+	case "timeout":
+		c.restorePassive(epoch)
+		return
+	case "trace":
+		if row := c.trace.current(epoch); row != nil {
+			down, _ := event["down"].(float64)
+			sent, _ := event["event"].(float64)
+			if down > 0 && down <= 1<<31 && sent >= 0 && sent <= 1<<31 {
+				row.down = max(row.down, uint32(down))
+				row.event = max(row.event, uint32(sent))
+			}
+		}
+		return
+	}
+	if id == "" || len(id) > 128 || c.desired == "" || (action != "restore" && action != "close") {
 		return
 	}
 	for _, previous := range c.controlIDs {
@@ -192,7 +300,7 @@ func (c *mobilePetOverlayController) handleHostControl(data any) {
 	c.controlIndex = (c.controlIndex + 1) % len(c.controlIDs)
 	switch action {
 	case "restore":
-		c.SetPassiveOnEngine(false)
+		c.restorePassive(c.epoch)
 	case "close":
 		c.closeOverlayOnEngine(true, true)
 	}

@@ -942,3 +942,67 @@ func TestAndroidHostScreenEpochAndReleaseContract(t *testing.T) {
 		"released = true",
 		"ScreenCaptureManager.onSessionEnded(epoch, reason, released)")
 }
+
+func TestAndroidOverlayOEMRecoveryContract(t *testing.T) {
+	read := func(name string) string {
+		return stripKotlinComments(readAndroidHostFile(t, "app/src/main/java/dev/amadeus/host/"+name+".kt"))
+	}
+	require := func(name string, parts ...string) {
+		t.Helper()
+		src := read(name)
+		for _, part := range parts {
+			if !strings.Contains(src, part) {
+				t.Errorf("%s missing %q", name, part)
+			}
+		}
+	}
+	for _, name := range []string{"OemSettingsHelper", "permissions/RecoveryManager", "OverlayRecovery"} {
+		src := read(name)
+		for _, forbidden := range []string{"startActivity(", "SettingsRouter.open(", "startForegroundService(", "startService(", "requestPermissions("} {
+			if strings.Contains(src, forbidden) {
+				t.Errorf("%s performs %s", name, forbidden)
+			}
+		}
+	}
+	require("OverlayControls", "notifications.activeNotifications", "Manifest.permission.POST_NOTIFICATIONS",
+		"action.actionIntent == restoreIntent", "Notification.FLAG_FOREGROUND_SERVICE", "getNotificationChannelGroup",
+		"if (visible()) checkPassive()", "main.removeCallbacks(timeout)", "recovery.remaining(SystemClock.elapsedRealtime())",
+		`!deliverable() -> control("unreachable")`, `remaining == 0L -> control("timeout")`,
+		`putExtra("overlayEpoch", recovery.epoch)`, `intent.getLongExtra("overlayEpoch", -1L) != recovery.epoch`,
+		"PendingIntent.FLAG_CANCEL_CURRENT", "recovery.epoch.toString()", "recovery.opening(epochOf(data))",
+		"recovery.helpClicked(epoch, reason) { SettingsRouter.open(activity, it) }",
+		`getSharedPreferences("overlay_help"`, "prefs.edit().putLong", "立即恢复", "30 秒", `control("retry")`)
+	require("permissions/PermissionProbe", `"oem.autostart", "oem.backgroundActivity" ->`, "SystemStatus.DEGRADED, Route.MANUAL")
+	require("permissions/SettingsRouter", "OemSettingsHelper.candidates(activity, key)", "Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS", "nsgo.overlay")
+	require("MainActivity", "overlayControls.foreground(true)", "overlayControls.consume(intent)", "overlayControls.interruptGesture()", "设置帮助", "addContentView(card")
+	require("IncomingCallActivity", "overlayControls?.interruptGesture()")
+	require("OverlayTrace", "Log.isLoggable", `getDeclaredField("downCount")`, `getDeclaredField("sentEvents")`)
+	for _, name := range []string{"OverlayControls", "OverlayTrace"} {
+		src := read(name)
+		for _, forbidden := range []string{"Log.d(", "Log.i(", "Log.w(", "Log.e(", "startForegroundService(", "startService(", "startStandby(", "requestPermissions("} {
+			if strings.Contains(src, forbidden) {
+				t.Errorf("unexpected %s in %s", forbidden, name)
+			}
+		}
+	}
+}
+
+func TestOverlayPinnedFenceAndPresentationContract(t *testing.T) {
+	for name, parts := range map[string][]string{
+		"overlay.go":                       {"!s.fence.registerOverlay(id)", "if presentation != 1", "env.Lifecycle = driver.LifecycleBackground"},
+		"handshake.go":                     {"f.state[id] = &surfaceGenState{}", "st.closed = true", "generation != st.active"},
+		"android.go":                       {`s.trace.add(from, "received"`, "s.fence.rejection(from, ev.ID, gen)", `s.trace.add(from, "dispatch"`},
+		"java/dev/oneo/nsgo/NsgoView.java": {"!gestures.drag.owns(e.getPointerCount(), e.getPointerId(0))", "cancelOverlayTouch()", "downCount++", "sentEvents++"},
+		"java/dev/oneo/nsgo/Overlays.java": {"registerFrameCommitCallback", "o.committed = true", "view.isAttachedToWindow() && view.isShown()"},
+	} {
+		src := locateNsgoModuleSource(t, "internal/platform/android/"+name)
+		if src == "" {
+			t.Fatal("pinned fork source unavailable: " + name)
+		}
+		for _, part := range parts {
+			if !strings.Contains(src, part) {
+				t.Errorf("%s missing %q", name, part)
+			}
+		}
+	}
+}

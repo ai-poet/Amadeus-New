@@ -3,6 +3,7 @@ package dev.amadeus.host
 import dev.amadeus.host.permissions.DeviceSummary
 import dev.amadeus.host.permissions.PermissionProbe
 import dev.amadeus.host.permissions.SystemRequestQueue
+import dev.amadeus.host.permissions.SettingsRouter
 import android.app.Application
 import android.appwidget.AppWidgetManager
 import android.content.BroadcastReceiver
@@ -396,7 +397,7 @@ class AmadeusApp : Application() {
             if (overlayActive) {
                 cancelPendingDetach()
             } else {
-                overlayControls.closed()
+                // Only epoch-bound overlay.closed / overlay.failure retire notification actions.
                 if (prevActive) stopScreenCapture("overlay_closed")
                 // M10: If MainActivity was already destroyed while overlay ran, detach surface 0
                 // cleanly after the grace window once no keep-live service remains.
@@ -424,7 +425,7 @@ class AmadeusApp : Application() {
         }
 
         view.handle("usageStats.openSettings") { _, reply ->
-            val opened = OemSettingsHelper.openUsageAccessSettings(currentActivityOrApp())
+            val opened = currentActivity()?.let { SettingsRouter.open(it, "usage") } == true
             reply.resolve(
                 mapOf(
                     "opened" to opened,
@@ -475,10 +476,10 @@ class AmadeusApp : Application() {
 
         view.handle("overlay.openSettings") { data, reply ->
             val m = data as? Map<*, *>
-            // L3: Default to system ACTION_MANAGE_OVERLAY_PERMISSION so Settings.canDrawOverlays
-            // matches the page directly unless caller explicitly requests OEM-first.
-            val preferSystem = (m?.get("preferSystem") as? Boolean) ?: true
-            val opened = OemSettingsHelper.openOverlaySettings(currentActivityOrApp(), preferSystem)
+            // Permission requests use Android's grant page. OEM assistance is a
+            // separate action on the current failure card.
+            val opened = if (m?.get("preferSystem") == false) overlayControls.showHelp()
+                else currentActivity()?.let { SettingsRouter.open(it, "overlay") } == true
             reply.resolve(
                 mapOf(
                     "opened" to opened,
@@ -649,18 +650,16 @@ class AmadeusApp : Application() {
         }
 
         view.handle("audioBg.requestBatteryExemption") { _, reply ->
-            OemSettingsHelper.requestBatteryOptimizationExemption(currentActivityOrApp())
+            currentActivity()?.let { SettingsRouter.open(it, "battery.request") }
             reply.resolve(AudioBackgroundService.statusMap(applicationContext))
         }
 
         view.handle("audioBg.openManufacturerBattery") { _, reply ->
-            OemSettingsHelper.openManufacturerBatterySettings(currentActivityOrApp())
-            reply.resolve(mapOf("ok" to true))
+            reply.resolve(mapOf("ok" to overlayControls.showHelp()))
         }
 
         view.handle("audioBg.openPopupSettings") { _, reply ->
-            OemSettingsHelper.openBackgroundPopupSettings(currentActivityOrApp())
-            reply.resolve(mapOf("ok" to true))
+            reply.resolve(mapOf("ok" to overlayControls.showHelp()))
         }
     }
 
