@@ -229,7 +229,7 @@ describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
       right: 'gaze/right.webp',
       up: 'gaze/up.webp',
       down: 'gaze/down.webp',
-      packWidth: 1024,
+      packWidth: 960,
     });
     expect(xmas.clips).toEqual({});
     expect(xmas.gaze).toBeUndefined();
@@ -1154,7 +1154,7 @@ describe('build-sprites.mjs --check 校验脚本（真实临时假 WebP 夹具�
   it('readWebpDimensions 正确解析造出的 VP8X 与现网真实 WebP 尺寸', () => {
     expect(readWebpDimensions(makeFakeWebp(512, 512))).toEqual({ width: 512, height: 512, format: 'VP8X' });
     const realBody = readFileSync(new URL('../../../public/sprites/sprites/normal/body.webp', import.meta.url));
-    expect(readWebpDimensions(realBody)?.width).toBe(1024);
+    expect(readWebpDimensions(realBody)?.width).toBe(960);
   });
 
   it('无 clips/gaze 与合法 8 帧 512px WebP 假 clip + gaze 均通过校验（含 CLI 退出码 0）', () => {
@@ -1435,7 +1435,7 @@ it('高清整组就绪后才切换眼口和缩放，低功耗退档释放高清�
   engine['checkTiers'](2000);
   await gate.requested;
   await engine['refreshMouth']();
-  expect(engine['unit']).toBe(1);
+  expect(engine['unit']).toBeCloseTo(1024 / 960);
   expect(engine['mouth'].texture).toEqual({path: '/sprites/sprites/normal/mouthClosed.webp'});
   gate.resolve();
   await vi.advanceTimersByTimeAsync(0);
@@ -1444,7 +1444,7 @@ it('高清整组就绪后才切换眼口和缩放，低功耗退档释放高清�
   engine.setLowPower(true);
   engine['checkTiers'](2300);
   await vi.advanceTimersByTimeAsync(0);
-  expect(engine['unit']).toBe(1);
+  expect(engine['unit']).toBeCloseTo(1024 / 960);
   expect(Assets.unload).toHaveBeenCalledWith(path);
   await engine.destroy();
 });

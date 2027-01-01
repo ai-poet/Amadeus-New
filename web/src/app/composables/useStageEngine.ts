@@ -2,6 +2,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { Ref } from 'vue';
 import type { Emotion } from '@/app/services/websocket/types';
 import {
+  loadReleasePack,
   loadSpriteManifest,
   spritesBase,
   SPRITES_BASE,
@@ -291,6 +292,10 @@ export function useStageEngine(opts: UseStageEngineOptions) {
       // 快速切几次路由 WebGL 上下文就耗尽了（WebView 上限 8~16 个）
       if (unmounted || seq !== mountSeq || !stageEl.value) return;
 
+      // 桌面内置 512/2048 静态档；移动端或读取/摘要校验失败时返回 undefined，继续使用 960 基包。
+      const variants = await loadReleasePack(activeSkin).catch(() => undefined);
+      if (unmounted || seq !== mountSeq || !stageEl.value) return;
+
       const wt = manifest.windowTransitions ?? defaultManifest.windowTransitions;
       const wtBase = manifest.windowTransitions
         ? (manifest.baseUrl ?? spritesBase(activeSkin))
@@ -337,6 +342,7 @@ export function useStageEngine(opts: UseStageEngineOptions) {
         manifest,
         defaultManifest,
         defaultBaseUrl: SPRITES_BASE,
+        variants,
         topInset: props.topInset ?? 0,
         bottomInset: props.bottomInset,
       });

@@ -57,7 +57,7 @@ func TestSmokeLiveVoiceRoundTrip(t *testing.T) {
 	t.Logf("appserver listening at %s", srv.URL)
 
 	// Verify embedded SPA + HTTP API work on the live server.
-	for _, path := range []string{"/", "/sprites/manifest.json", "/xiaozhi/agent/list", "/xiaozhi/device/list", "/xiaozhi/api/skin-config"} {
+	for _, path := range []string{"/", "/sprites/manifest.json", "/sprites-hd/variants.v1.json", "/xiaozhi/agent/list", "/xiaozhi/device/list", "/xiaozhi/api/skin-config"} {
 		resp, err := http.Get(srv.URL + path)
 		if err != nil {
 			t.Fatalf("GET %s: %v", path, err)

@@ -39,6 +39,15 @@ export {
   CHRISTMAS_SPRITES_BASE,
   toExpressionList,
 } from './manifest';
+export {
+  loadReleasePack,
+  resetReleasePackCache,
+  stageTextureBudget,
+  RELEASE_PACK_BASE,
+  MOBILE_TEXTURE_BUDGET,
+  DESKTOP_TEXTURE_BUDGET,
+  type ReleasePackOptions,
+} from './releasePack';
 export { mouthOffsetFor } from './mouthOffsets';
 export { isSingingEmotion, prefersReducedMotion, singingFxState, SINGING_EMOTION } from './singingFx';
 export {

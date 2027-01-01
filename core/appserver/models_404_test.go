@@ -23,6 +23,7 @@ func TestMissingHandModelReturns404InsteadOfIndexHTML(t *testing.T) {
 		"/models/hand/hand_landmarker.task",
 		"/models/hand/vision_wasm_internal.wasm",
 		"/models/hand/vision_wasm_internal.js",
+		"/sprites-hd/variants.v1.json",
 	} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, p, nil)

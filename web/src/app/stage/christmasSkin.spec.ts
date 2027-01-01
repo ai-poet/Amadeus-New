@@ -158,6 +158,21 @@ describe('圣诞皮肤包与双 manifest 回退（模块二验收 B1–B8）', (
     await engine.destroy();
   });
 
+  it('圣诞皮肤缺失新 idle 片段时只在本皮肤内放弃，不回退默认皮肤素材', async () => {
+    const engine = new StageEngine({
+      baseUrl: CHRISTMAS_SPRITES_BASE,
+      manifest: christmasManifest,
+      defaultManifest,
+      defaultBaseUrl: SPRITES_BASE,
+    });
+    await engine.setExpression('xmas_normal');
+    vi.mocked(Assets.load).mockClear();
+    expect(await engine.playClip('idle_window')).toBe(false);
+    expect(await engine.playClip('idle_hair')).toBe(false);
+    expect(loadedPaths().some((p) => p.startsWith('/sprites/sprites/'))).toBe(false);
+    await engine.destroy();
+  });
+
   it('B8：圣诞包内同样支持多表情候选随机且贴图走圣诞 baseUrl', async () => {
     const xmasMulti = structuredClone(christmasManifest);
     xmasMulti.expressions.xmas_happy_a = structuredClone(xmasMulti.expressions.xmas_normal);

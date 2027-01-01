@@ -1,4 +1,4 @@
-import { offlineOnly, tierKey } from './assetTier';
+import { offlineOnly } from './assetTier';
 import type { Emotion } from '@/app/services/websocket/types';
 import type {
   BgLoopEntry,
@@ -449,7 +449,7 @@ export function verifiedGroups(index: import('./assetTier').VariantIndex, root: 
     const m = manifests.get(t.manifest);
     if (!m || offlineOnly(index) || offlineOnly(t) || !['default','christmas'].includes(skin) || t.skin !== skin || m.version !== 3 || m.canvas.width !== index.logicalWidth ||
       m.canvas.height !== index.logicalWidth || m.packWidth !== t.packWidth) continue;
-    const baseUrl = root.replace(/\/$/, '') + '/' + tierKey(t, t.manifest).split('/').slice(0,-1).join('/');
+    const baseUrl = root.replace(/\/$/, '') + '/' + [t.skin, t.group, t.packWidth, t.assetRevision].join('/');
     const normalized = normalizeSpriteManifest(m, baseUrl);
     if (t.group === 'rig') {
       for (const entry of Object.values(normalized.expressions)) entry.poses ??= {};

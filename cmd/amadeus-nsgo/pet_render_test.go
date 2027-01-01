@@ -49,7 +49,7 @@ func TestPetWorkerAndManifest(t *testing.T) {
 	}
 	l := newPetSpriteLibrary(files)
 	m := l.packs["default"].manifest
-	if m.Version != 3 || m.PackWidth != 1024 || m.Canvas.Width != 1024 || m.Gaze.Left == "" {
+	if m.Version != 3 || m.PackWidth != 960 || m.Canvas.Width != 1024 || m.Gaze.Left == "" {
 		t.Fatal("v3")
 	}
 	seq := l.packs["default"].clips["focus_write_loop"].sequence
@@ -184,9 +184,9 @@ func TestVerifiedPackAndSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	meta := map[string]any{"width": 1024, "height": 1024, "bytes": len(img), "sha256": digest(img)}
-	m, _ := json.Marshal(map[string]any{"version": 3, "packWidth": 1024, "canvas": map[string]int{"width": 1024, "height": 1024}, "files": map[string]any{"a.webp": meta}, "backgrounds": map[string]any{"desk": map[string]string{"noon": "a.webp"}}})
-	tier := petTier{Group: "background", Skin: "default", Manifest: "m.json", PackWidth: 1024, Bytes: int64(len(img)), SHA256: digest(m), AssetRevision: "r1", Source: "restored"}
+	meta := map[string]any{"width": 960, "height": 960, "bytes": len(img), "sha256": digest(img)}
+	m, _ := json.Marshal(map[string]any{"version": 3, "packWidth": 960, "canvas": map[string]int{"width": 1024, "height": 1024}, "files": map[string]any{"a.webp": meta}, "backgrounds": map[string]any{"desk": map[string]string{"noon": "a.webp"}}})
+	tier := petTier{Group: "background", Skin: "default", Manifest: "m.json", PackWidth: 960, Bytes: int64(len(img)), SHA256: digest(m), AssetRevision: "r1", Source: "restored"}
 	idx := petVariantIndex{Version: 1, LogicalWidth: 1024, Tiers: []petTier{tier}}
 	raw, _ := json.Marshal(idx)
 	if _, err := parsePetVariants([]byte(strings.Replace(string(raw), "m.json", "../m.json", 1))); err == nil {
@@ -233,6 +233,69 @@ func TestVerifiedPackAndSelection(t *testing.T) {
 	}
 	if choose(0, false, 96<<20).PackWidth != 0 || choose(2, false, 96<<20) != tier || choose(3, true, 32<<20).PackWidth != 0 {
 		t.Fatal("hysteresis")
+	}
+}
+
+func TestBuiltinReleaseVariantsSelectAndResolve(t *testing.T) {
+	files, err := web.Dist()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib := newPetSpriteLibrary(files)
+	lib.enableWorkers(false)
+	now := time.Now()
+	lib.selectGroups("default", 1600, now, false, false)
+	lib.selectGroups("default", 1600, now.Add(3*time.Second), false, false)
+	lib.mu.RLock()
+	v := lib.variants
+	rig := lib.selected["rig"]
+	lib.mu.RUnlock()
+	if v == nil || len(v.index.Tiers) != 6 {
+		t.Fatalf("builtin variants: %+v", v)
+	}
+	if rig == nil || rig.tier.Skin != "default" || rig.tier.PackWidth != 2048 ||
+		rig.manifest.PackWidth != 2048 || rig.manifest.Version != 3 {
+		t.Fatalf("default rig tier: %+v", rig)
+	}
+	fr := lib.ResolveFrame("default", "normal", false, 0)
+	deadline := time.Now().Add(3 * time.Second)
+	for (fr.Body.Empty() || fr.Head.Empty() || fr.Mouth.Empty()) && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+		fr = lib.ResolveFrame("default", "normal", false, 0)
+	}
+	if fr.Body.Empty() || fr.Head.Empty() || fr.Mouth.Empty() {
+		t.Fatal("variant frame empty")
+	}
+	// Switching skin must reset the selector and only use christmas' own tiers.
+	lib.selectGroups("christmas", 1600, now.Add(4*time.Second), false, false)
+	lib.selectGroups("christmas", 1600, now.Add(7*time.Second), false, false)
+	lib.selectGroups("christmas", 1600, now.Add(10*time.Second), false, false)
+	lib.mu.RLock()
+	rig = lib.selected["rig"]
+	lib.mu.RUnlock()
+	if rig == nil || rig.tier.Skin != "christmas" || rig.tier.PackWidth != 2048 {
+		t.Fatalf("christmas rig tier: %+v", rig)
+	}
+	// Base 960 remains available even when the HD tier cannot fit the budget.
+	lib.selectGroups("default", 200, now.Add(8*time.Second), false, true)
+	if lib.variants == nil {
+		t.Fatal("variants dropped")
+	}
+}
+
+func TestBuiltinVariantsFallbackWhenMissing(t *testing.T) {
+	lib := newPetSpriteLibrary(fstest.MapFS{})
+	lib.selectGroups("default", 1600, time.Now(), false, false)
+	if lib.variants != nil {
+		t.Fatal("unexpected variants without sprites-hd")
+	}
+	if err := lib.mountBuiltinVariants(); err == nil {
+		t.Fatal("missing pack should fail")
+	}
+	lib2 := &petSpriteLibrary{}
+	lib2.selectGroups("default", 1600, time.Now(), false, false)
+	if lib2.variants != nil {
+		t.Fatal("nil library mounted variants")
 	}
 }
 

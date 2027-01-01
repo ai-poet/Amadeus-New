@@ -9,8 +9,10 @@ import (
 )
 
 // Mobile builds (iOS / Android AAR) deliberately exclude dist/models/hand
-// (~21 MB desktop-only MediaPipe WASM & hand_landmarker.task) to keep mobile
-// packages lean. See web/embed_test.go for drift checks against dist/.
+// (~21 MB desktop-only MediaPipe WASM & hand_landmarker.task) and
+// dist/sprites-hd (desktop-only 512/2048 static tiers, ~70 MB) to keep mobile
+// packages lean; mobile uses the embedded 960 restored base pack.
+// See web/embed_test.go for drift checks against dist/.
 //go:embed all:dist/assets all:dist/brand dist/favicon.ico dist/favicon.svg dist/index.html all:dist/sprites all:dist/static all:dist/stickers all:dist/worklets
 var rawDist embed.FS
 

@@ -102,6 +102,16 @@ go test -count=1 ./core/... ./internal/... ./cmd/...
 go vet ./...
 ```
 
+## Assets & Quality Tradeoffs (2.0.0-alpha-6)
+
+Clarity takes priority over frame rate. In alpha6 the artist's static restored delivery is embedded in the release:
+
+- **960 restored base packs**: `web/public/sprites` uses 960px restored static layers for both default and christmas skins (`packWidth: 960`, `source: restored`, `assetRevision` `a6-default-restored-01` / `a6-christmas-restored-01`). Default has 17 expressions, 49 poses, 302 rig WebPs + 5 gaze WebPs (~11.47 MiB); christmas has 17 expressions and 301 rig WebPs (~11.01 MiB). These are restored from 768, not native 2K or redrawn.
+- **Built-in desktop 512/2048 HD pack**: `web/public/sprites-hd/variants.v1.json` exposes 6 restored tiers (default rig/gaze and christmas rig at 512 and 2048; 70.25 MiB net). Desktop builds embed this folder (`web/dist` grows from ~80.9 MiB to ~160.3 MiB, about +79.5 MiB per desktop binary); mobile builds exclude `dist/sprites-hd` in `web/embed_mobile.go` and stay on the 960 base (~+8.9 MiB static only) to keep packages lean.
+- **Selection & fallback**: Web (`web/src/app/stage/releasePack.ts`, `useStageEngine`) and Go (`pet_variants.go`) load the pack on demand, verify manifest SHA-256, logical canvas, packWidth, file metadata and references, and fall back to the 960 base on missing/corrupt data. `TierSelector` picks by CSS width × effective DPR and texture budget (mobile 64 MiB → 960 base / 512 when available; desktop 192 MiB → 2048 only when pixel demand >1280 and budget allows), with 20% hysteresis, a 2s steady-state delay and immediate low-power downgrade. Clips remain 23 × 960px at 8fps; backgrounds and transitions are unchanged.
+- **Isolation & validation**: christmas has no clips/gaze and never borrows default-skin outfit/clips; `test-only/original_test` and the four unverified `static/` samples stay offline-only. `build-sprites --check` validates static dimensions; `check-variants --check` validates the built-in index and the external dual-entry `release/variants.v1.json` (default paths relative to tier manifests, christmas paths relative to the christmas sub-index root); `verify-delivery.py` verifies all 9 release groups and 1,824 WebPs. `web/scripts/import-release-art.mjs` reproduces the import.
+- **Pending**: restored static assets are not native 2K and artist QA is `humanApproved: false`; real-device checks for fingers/side closed mouth, christmas hat top 1px alpha margin, scarf seams, memory, thermal and package size are still required. Version stays 2.0.0-alpha-6 / build 205.
+
 ## Credits
 
 Inspired by *Steins;Gate 0*. Thanks to all open-source libraries and contributors.

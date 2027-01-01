@@ -52,6 +52,9 @@ func TestMobileEmbedDirectiveExcludesModelsAndCoversAllOtherDistEntries(t *testi
 		if clean == "dist/models" || strings.HasPrefix(clean, "dist/models/") {
 			t.Fatalf("embed_mobile.go must exclude desktop-only hand models, found %q", pat)
 		}
+		if clean == "dist/sprites-hd" || strings.HasPrefix(clean, "dist/sprites-hd/") {
+			t.Fatalf("embed_mobile.go must exclude desktop-only HD sprite tiers, found %q", pat)
+		}
 		if !strings.HasPrefix(clean, "dist/") {
 			t.Fatalf("unexpected embed pattern %q", pat)
 		}
@@ -65,9 +68,9 @@ func TestMobileEmbedDirectiveExcludesModelsAndCoversAllOtherDistEntries(t *testi
 	}
 	for _, ent := range entries {
 		name := ent.Name()
-		if name == "models" {
+		if name == "models" || name == "sprites-hd" {
 			if covered[name] {
-				t.Fatal("embed_mobile.go must not cover dist/models")
+				t.Fatalf("embed_mobile.go must not cover dist/%s", name)
 			}
 			continue
 		}

@@ -2147,6 +2147,19 @@ export class StageEngine {
     try {
       tex = await this.texture(this.clipAssetUrl(rel));
     } catch {
+      // A missing/corrupt HD gaze file drops that immutable group and retries
+      // the base gaze sheet; never leave gaze stuck on a dead URL.
+      if (this.gazeGroup) {
+        const failed = this.gazeGroup;
+        this.gazeGroup = undefined;
+        this.variants?.groups.forEach((m, id) => {
+          if (m === failed) this.variants?.groups.delete(id);
+        });
+        this.gazeConfig = normalizeGazeConfig(this.manifest.gaze) ?? null;
+        if (this.gazeConfig && !this.destroyed && token === this.gazeVersion) {
+          return this.setGaze(direction);
+        }
+      }
       return false;
     }
     if (this.destroyed || token !== this.gazeVersion) return false;

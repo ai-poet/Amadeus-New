@@ -315,7 +315,84 @@ func (l *petSpriteLibrary) mountVerified(files fs.FS, idx petVariantIndex) error
 	return nil
 }
 
+const builtinVariantDir = "sprites-hd"
+
+func (l *petSpriteLibrary) ensureBuiltinVariants() {
+	if l == nil {
+		return
+	}
+	l.mu.RLock()
+	if l.builtinTried || l.variants != nil || l.webFS == nil {
+		l.mu.RUnlock()
+		return
+	}
+	l.mu.RUnlock()
+	l.mu.Lock()
+	if l.builtinTried || l.variants != nil || l.webFS == nil {
+		l.mu.Unlock()
+		return
+	}
+	l.builtinTried = true
+	l.mu.Unlock()
+	_ = l.mountBuiltinVariants()
+}
+
+// mountBuiltinVariants loads the embedded desktop HD pack lazily. Missing or
+// corrupt tiers are skipped so every device falls back to the embedded 960 base.
+func (l *petSpriteLibrary) mountBuiltinVariants() error {
+	if l == nil || l.webFS == nil {
+		return errors.New("no web fs")
+	}
+	raw, err := fs.ReadFile(l.webFS, path.Join(builtinVariantDir, "variants.v1.json"))
+	if err != nil {
+		return err
+	}
+	idx, err := parsePetVariants(raw)
+	if err != nil || idx.offline() || idx.TestOnly || idx.LogicalWidth != 1024 {
+		return errors.New("invalid builtin variants")
+	}
+	sub, err := fs.Sub(l.webFS, builtinVariantDir)
+	if err != nil {
+		return err
+	}
+	valid := idx
+	valid.Tiers = nil
+	groups := map[petTier]*petGroup{}
+	selectors := map[string]*petTierSelector{}
+	for _, t := range idx.Tiers {
+		if idx.offline() || t.offline() || t.TestOnly || !slices.Contains([]string{"default", "christmas"}, t.Skin) {
+			continue
+		}
+		if t.Group != "rig" && t.Group != "gaze" {
+			continue
+		}
+		m, err := readPetGroup(sub, t, idx.LogicalWidth)
+		if err != nil {
+			continue
+		}
+		media, err := fs.Sub(sub, path.Dir(t.Manifest))
+		if err != nil {
+			continue
+		}
+		groups[t] = &petGroup{tier: t, manifest: m, media: media}
+		valid.Tiers = append(valid.Tiers, t)
+		if selectors[t.Group] == nil {
+			selectors[t.Group] = &petTierSelector{}
+		}
+	}
+	if len(groups) == 0 {
+		return errors.New("no compatible builtin tiers")
+	}
+	l.mu.Lock()
+	l.variants = &petVariants{index: valid, groups: groups, selectors: selectors}
+	l.selected = map[string]*petGroup{}
+	l.revision++
+	l.mu.Unlock()
+	return nil
+}
+
 func (l *petSpriteLibrary) selectGroups(skin string, pixels float64, now time.Time, playing, pressure bool) {
+	l.ensureBuiltinVariants()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	v := l.variants
@@ -334,6 +411,13 @@ func (l *petSpriteLibrary) selectGroups(skin string, pixels float64, now time.Ti
 		}
 		if group == "gaze" {
 			width = base.manifest.Gaze.PackWidth
+		}
+		// Workers decode at target (1024 desktop / 512 mobile), so allow the
+		// 2048 source tier when the desktop statically downscales it to 1024.
+		if group != "clips" && l.target >= 1024 {
+			if minBudget := 96 << 20; budget < minBudget {
+				budget = minBudget
+			}
 		}
 		next := v.groups[selector.choose(v.index, skin, group, width, pixels, budget, now, playing, pressure)]
 		if l.selected[group] != next {

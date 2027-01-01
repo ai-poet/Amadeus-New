@@ -11,7 +11,8 @@
     "typecheck": "vue-tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "sprites:check": "node scripts/build-sprites.mjs --check"
+    "sprites:check": "node scripts/build-sprites.mjs --check",
+    "variants:check": "node scripts/check-variants.mjs --check public/sprites-hd/variants.v1.json"
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "^5.3.0",

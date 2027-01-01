@@ -44,6 +44,7 @@ vi.mock('@/app/stage', () => ({
   SPRITES_BASE: '/sprites',
   spritesBase: (skin: string) => skin === 'christmas' ? '/sprites/christmas' : '/sprites',
   loadSpriteManifest: vi.fn(async () => ({ baseUrl: '/sprites' })),
+  loadReleasePack: vi.fn(async () => undefined),
   StageEngine: h.EngineSpy,
 }));
 

@@ -96,6 +96,29 @@ function references(t, m) {
   check(refs.length && refs.every(rel => Object.hasOwn(m.files,rel)), '资源未列入清单');
 }
 
+function normalizeReleaseManifest(raw, t, manifestDir, resolve) {
+  const first = raw.files[0]?.path ?? '';
+  const skinRootStyle = first.startsWith(t.packWidth + '/');
+  const files = {};
+  check(raw.fileCount === raw.files.length, '文件数与清单不一致 ' + t.manifest);
+  for (const f of raw.files) {
+    let rel = f.path;
+    if (skinRootStyle) {
+      check(rel.startsWith(t.packWidth + '/'), '圣诞资源路径基准异常 ' + rel);
+      rel = rel.slice(String(t.packWidth).length + 1);
+    }
+    check(safeAssetPath(rel), '非法资源路径 ' + rel);
+    check(typeof f.width === 'number' && f.width > 0 && typeof f.height === 'number' && f.height > 0 &&
+      Number.isSafeInteger(f.bytes) && f.bytes > 0 && /^[0-9a-f]{64}$/.test(f.sha256 ?? ''), '资源元数据缺失 ' + rel);
+    check(!Object.hasOwn(files, rel), '重复资源路径 ' + rel);
+    files[rel] = { width: f.width, height: f.height, bytes: f.bytes, sha256: f.sha256 };
+  }
+  for (const key of ['skin', 'group', 'packWidth', 'assetRevision', 'source', 'bytes']) {
+    if (raw[key] !== undefined) check(raw[key] === t[key], key + ' 与档位不一致');
+  }
+  return { ...raw, version: 3, files };
+}
+
 export function checkVariants(file) {
   if (!existsSync(file)) return 0;
   const input = JSON.parse(readFileSync(file,'utf8'));
@@ -103,6 +126,23 @@ export function checkVariants(file) {
     const legacy = checkManifestFile(file);
     check(legacy.ok, legacy.errors.join('\n'));
     return 1;
+  }
+  if (input.kind === 'independent-skin-indexes') {
+    check(input.version === 1 && input.logicalWidth === 1024 && input.source === 'restored' &&
+      Array.isArray(input.entries) && input.entries.length > 0, '双入口索引无效');
+    const seen = new Set();
+    let total = 0;
+    for (const entry of input.entries) {
+      check(entry && typeof entry.skin === 'string' && !seen.has(entry.skin), '重复或缺失皮肤入口');
+      seen.add(entry.skin);
+      check(['default', 'christmas'].includes(entry.skin), '不支持的皮肤入口 ' + entry.skin);
+      check(typeof entry.assetRevision === 'string' && entry.assetRevision.length > 0, '缺少资产版本');
+      const full = resolve(path.dirname(file), entry.path);
+      const data = readFileSync(full);
+      check(data.length === entry.bytes && hash(data) === entry.sha256, '子索引字节或摘要不匹配 ' + entry.path);
+      total += checkVariants(full);
+    }
+    return total;
   }
   const index = parseVariantIndex(input);
   if (index.testOnly) {
@@ -116,10 +156,21 @@ export function checkVariants(file) {
     const data = readFileSync(manifest);
     check(hash(data) === t.sha256, '清单 sha256 不匹配 ' + manifest);
     const raw = JSON.parse(data);
-    const m = Array.isArray(raw.files) || Array.isArray(raw.clips)
-      ? inspectDelivery(raw,t,path.dirname(file),resolve) : raw;
-    check(m.version === 3 && m.canvas.width === index.logicalWidth && m.canvas.height === index.logicalWidth &&
+    const firstPath = Array.isArray(raw.files) ? raw.files[0]?.path ?? '' : '';
+    let m;
+    if (Array.isArray(raw.files) && firstPath.startsWith(t.skin + '/' + t.packWidth + '/')) {
+      m = inspectDelivery(raw,t,path.dirname(file),resolve);
+    } else if (Array.isArray(raw.files)) {
+      m = normalizeReleaseManifest(raw,t,path.dirname(manifest),resolve);
+    } else if (Array.isArray(raw.clips)) {
+      m = inspectDelivery(raw,t,path.dirname(file),resolve);
+    } else {
+      m = raw;
+    }
+    check((m.version === 3 || (m.version === 1 && m.baseVersion === 3)) &&
+      m.canvas?.width === index.logicalWidth && m.canvas?.height === index.logicalWidth &&
       m.packWidth === t.packWidth && m.files && (!m.skin || m.skin === t.skin), '逻辑画布或档位不匹配');
+    if (m.version !== 3) m.version = 3;
     let bytes = 0;
     for (const [rel, meta] of Object.entries(m.files)) {
       const full = resolve(path.dirname(manifest),rel);
@@ -143,8 +194,9 @@ export function checkVariants(file) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const builtin = fileURLToPath(new URL('../public/sprites-hd/variants.v1.json', import.meta.url));
   const file = process.argv.slice(2).find(s => !s.startsWith('--')) ??
-    fileURLToPath(new URL('../../contracts/variants.v1.json', import.meta.url));
+    (existsSync(builtin) ? builtin : fileURLToPath(new URL('../../contracts/variants.v1.json', import.meta.url)));
   const count = checkVariants(path.resolve(file));
   console.log(count ? '已验证档位或基包清单 ' + count : '可选档位为空或未交付，继续使用基包');
 }

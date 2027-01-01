@@ -33,7 +33,10 @@ jobs:
           cache-dependency-path: web/pnpm-lock.yaml
 
       - name: Verify sprite manifest consistency
-        run: node web/scripts/build-sprites.mjs --check
+        run: |
+          set -euo pipefail
+          node web/scripts/build-sprites.mjs --check
+          node web/scripts/check-variants.mjs --check web/public/sprites-hd/variants.v1.json
 
       - name: Install web dependencies
         run: pnpm --dir web install --frozen-lockfile

@@ -105,15 +105,16 @@ go test -count=1 ./core/... ./internal/... ./cmd/...
 go vet ./...
 ```
 
-## 素材与清晰度取舍（2.0.0-alpha-5）
+## 素材与清晰度取舍（2.0.0-alpha-6）
 
-清晰度优先于帧率，alpha5 对舞台/悬浮窗/桌宠素材做了如下取舍：
+清晰度优先于帧率。alpha5 把 23 条动作 clips 与背景/转场上采样到 960/2K/4K 档；alpha6 把美工交付的静态修复档真正接入发布包：
 
-- **动作 clips**：全部 23 条改用美工 960×960 原始分辨率重导（q96，`wave_hello` 为控体积降到 q95），帧率从 10–12fps 降到 **8fps**（时长不变，首尾帧保留），单条体积 0.62–1.27MB、合计 495 帧 / 21.0MB；校验脚本单条预算由 0.8MiB 放宽到 **1.5MiB**（`web/scripts/build-sprites.mjs` 的 `MAX_CLIP_BYTES`）。帧率虽降，但分辨率从 512/768 提升到 960，边缘与线稿在手机上明显更锐利。
-- **背景循环 `bg_loop.webm`**：保持 2560×1440，重编码为 **4fps / VP9 CRF14**（原 8fps/CRF20 档），约 534KB。因无更高分辨率源，画面仍来自 1280×720 生成帧的上采样（剩余源素材限制）。
-- **窗口转场 `transition/*.webm`**：保持 3840×2160 + VP9 alpha，重编码为 **8fps / CRF14**（原 16fps/CRF20 档），单条 61–268KB（均 ≤1MiB）。同样受限于 1280×720 的生成源帧上采样，无真 4K 源。
-- **静态立绘 / gaze**：rig 分层与 gaze 均为原生 1024×1024 WebP，不做下采样；PixiJS 渲染分辨率上限 DPR 3、开启抗锯齿与线性纹理过滤，保证高分屏不发糊。
-- **圣诞皮肤**：当前 manifest 未挂动作 clips，只沿用 1024 静态立绘与背景；后续如补素材可复用同一 960×960 / 单条 ≤1.5MiB 规范。
+- **静态基包升级为 960 restored**：默认皮肤 17 表情 / 49 姿态 / 302 张 rig WebP + 5 张 gaze，约 11.47 MiB；圣诞皮肤 17 表情 / 301 张 rig WebP，约 11.01 MiB；两套合计约 22.5 MiB。manifest 的 `packWidth` / `gaze.packWidth` 改为 960、`source: restored`（`assetRevision` `a6-default-restored-01` / `a6-christmas-restored-01`），全部来自离线交付的 960 修复档，不是原生 2K 或重绘，保留修颈、口型偏移与围巾修复。
+- **桌面内置 512/2048 高清档（按需）**：`web/public/sprites-hd/variants.v1.json` 提供 default rig/gaze 与 christmas rig 的 512 / 2048 档（6 组，净图 70.25 MiB）。桌面构建内嵌该目录（`web/dist` → `//go:embed all:dist`），移动构建在 `web/embed_mobile.go` 明确排除它，APK/IPA 继续使用 960 基包以控制体积。内嵌后 `web/dist` 约从 80.9 MiB 增至 160.3 MiB（桌面安装包随之增加约 79.5 MiB）；移动端不内嵌高清档，静态基包约增加 8.9 MiB。
+- **选档与回退**：Web（`web/src/app/stage/releasePack.ts`、`useStageEngine`）与 Go（`pet_variants.go` 的 `mountBuiltinVariants`、`selectGroups`）都会读取 `variants.v1.json`，校验组清单 SHA-256、画布/档位/文件元数据和引用；缺文件、摘要不符或结构错误时跳过该档并回退 960 基包。`TierSelector` 按 CSS 宽 × 有效 DPR 和纹理预算选档：手机预算 64 MiB（基包 960；有 512 档时小窗可选 512），桌面预算 192 MiB（像素需求 >1280 且预算足够时可选 2048），带 20% 滞回和 2 秒稳态，低功耗/内存压力立即退档；Go 桌面 worker 目标 1024 时下采样 2048 源。动作 clips（23 条、8fps、960）、背景与转场保持原规范。
+- **圣诞皮肤**：仍无动作 clips 与 gaze；缺失的 idle 动画只在本皮肤内回退，不借用默认皮肤服装。`test-only/original_test` 与 `static/` 四组未核验样张保持离线隔离，禁止进入正式皮肤、自动加载或回退。
+- **校验**：`build-sprites --check` 额外核对静态层实际 WebP 尺寸与 `packWidth`；`check-variants --check` 默认校验内置 512/2048 索引，并可校验外部 `release/variants.v1.json` 双入口（默认相对组清单目录、圣诞相对皮肤子索引根）以及旧 `static`/`test-only`；`verify-delivery.py` 也覆盖 release 的 9 组与 1,824 张 WebP。`web/scripts/import-release-art.mjs` 可复现导入。
+- **仍待验收**：全部修复档 `restored` 非原生 2K，美术 QA `humanApproved: false`；亮底手指/指缝、侧脸闭口、圣诞帽顶 1px 透明边、围巾拼接与发梢需真机复验；整包体积、真机内存/功耗与 2048 实际观感需在目标设备复核。版本保持 2.0.0-alpha-6 / build 205。
 
 ## 跨端发布与自动更新
 

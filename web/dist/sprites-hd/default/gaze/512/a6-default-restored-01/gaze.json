@@ -1,0 +1,55 @@
+{
+  "version": 3,
+  "skin": "default",
+  "group": "gaze",
+  "source": "restored",
+  "assetRevision": "a6-default-restored-01",
+  "logicalWidth": 1024,
+  "packWidth": 512,
+  "bytes": 376148,
+  "fileCount": 5,
+  "canvas": {
+    "width": 1024,
+    "height": 1024
+  },
+  "files": {
+    "gaze/left.webp": {
+      "width": 512,
+      "height": 512,
+      "bytes": 75122,
+      "sha256": "0d5807c04bb27ce0aebc05f5d38e5fe3c6ca098bcfb696a3fc488a7355bceb97"
+    },
+    "gaze/center.webp": {
+      "width": 512,
+      "height": 512,
+      "bytes": 74824,
+      "sha256": "cf77cb77709c6a1c8914b9af02a4c2d373e626c02aee3f212a313488b13fc7fc"
+    },
+    "gaze/right.webp": {
+      "width": 512,
+      "height": 512,
+      "bytes": 75382,
+      "sha256": "3fd2148c80ce5be4fa7059ab18d842d4de0407118a6539a3a2c87c9c9a34747e"
+    },
+    "gaze/up.webp": {
+      "width": 512,
+      "height": 512,
+      "bytes": 75186,
+      "sha256": "066dba18b795ec61da2bbf73d573b85916f6af03ccebe21bdf74cc94c4284720"
+    },
+    "gaze/down.webp": {
+      "width": 512,
+      "height": 512,
+      "bytes": 75634,
+      "sha256": "3d27ac6ae4298345fe3fd9521d4caceed498c2b9b287aeb15536e7d5f08b6db3"
+    }
+  },
+  "gaze": {
+    "left": "gaze/left.webp",
+    "center": "gaze/center.webp",
+    "right": "gaze/right.webp",
+    "up": "gaze/up.webp",
+    "down": "gaze/down.webp",
+    "packWidth": 512
+  }
+}

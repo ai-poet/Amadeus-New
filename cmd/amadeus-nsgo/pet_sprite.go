@@ -156,6 +156,7 @@ type petSpriteLibrary struct {
 	webFS    fs.FS
 
 	mu                   sync.RWMutex
+	builtinTried         bool
 	packs                map[string]*petSkinPack
 	cache                petLRU
 	staticJobs, clipJobs petDecodeQueue

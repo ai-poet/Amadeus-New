@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "logicalWidth": 1024,
+  "source": "restored",
+  "builtin": true,
+  "tiers": [
+    {
+      "skin": "christmas",
+      "group": "rig",
+      "packWidth": 512,
+      "bytes": 4796118,
+      "fileCount": 301,
+      "manifest": "christmas/rig/512/a6-christmas-restored-01/rig.json",
+      "manifestBytes": 90775,
+      "sha256": "6b5c32cb0f7000c97c6f671916e92244cc2f714386771e0b52ac8e20ea91faa9",
+      "assetRevision": "a6-christmas-restored-01",
+      "source": "restored"
+    },
+    {
+      "skin": "christmas",
+      "group": "rig",
+      "packWidth": 2048,
+      "bytes": 30760636,
+      "fileCount": 301,
+      "manifest": "christmas/rig/2048/a6-christmas-restored-01/rig.json",
+      "manifestBytes": 91625,
+      "sha256": "e6956f5920bee435908d3eb204564cd146b85d11412b57635e3126aeda54c198",
+      "assetRevision": "a6-christmas-restored-01",
+      "source": "restored"
+    },
+    {
+      "skin": "default",
+      "group": "gaze",
+      "packWidth": 512,
+      "bytes": 376148,
+      "fileCount": 5,
+      "manifest": "default/gaze/512/a6-default-restored-01/gaze.json",
+      "manifestBytes": 1359,
+      "sha256": "81b21d46fc4b55bc8e240e4a947def3cc9d55c8a3df5f6323d6cd40ec25a6c2a",
+      "assetRevision": "a6-default-restored-01",
+      "source": "restored"
+    },
+    {
+      "skin": "default",
+      "group": "gaze",
+      "packWidth": 2048,
+      "bytes": 2926004,
+      "fileCount": 5,
+      "manifest": "default/gaze/2048/a6-default-restored-01/gaze.json",
+      "manifestBytes": 1377,
+      "sha256": "2d1134c70029bcfecb528edf301c290d807b8b30db6dc271bba941a204af3b18",
+      "assetRevision": "a6-default-restored-01",
+      "source": "restored"
+    },
+    {
+      "skin": "default",
+      "group": "rig",
+      "packWidth": 512,
+      "bytes": 4520350,
+      "fileCount": 302,
+      "manifest": "default/rig/512/a6-default-restored-01/rig.json",
+      "manifestBytes": 87854,
+      "sha256": "d331a555848b571e4b746b237879993db0a345e061d306067aafa631eb64fe1b",
+      "assetRevision": "a6-default-restored-01",
+      "source": "restored"
+    },
+    {
+      "skin": "default",
+      "group": "rig",
+      "packWidth": 2048,
+      "bytes": 30281166,
+      "fileCount": 302,
+      "manifest": "default/rig/2048/a6-default-restored-01/rig.json",
+      "manifestBytes": 88736,
+      "sha256": "b36f3288eecce452e83670efa1134e9f8bb9ac4c55457f7c14655dfd9efe9a2b",
+      "assetRevision": "a6-default-restored-01",
+      "source": "restored"
+    }
+  ]
+}

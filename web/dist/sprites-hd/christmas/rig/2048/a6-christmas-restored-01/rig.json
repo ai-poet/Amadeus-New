@@ -1,0 +1,2736 @@
+{
+  "version": 3,
+  "skin": "christmas",
+  "group": "rig",
+  "source": "restored",
+  "assetRevision": "a6-christmas-restored-01",
+  "logicalWidth": 1024,
+  "packWidth": 2048,
+  "bytes": 30760636,
+  "fileCount": 301,
+  "canvas": {
+    "width": 1024,
+    "height": 1024
+  },
+  "files": {
+    "sprites/xmas_normal/underlay.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 447678,
+      "sha256": "e38f17e0ad0f66b116074082a3d52a91c4ec9dee567f43ac6e6c7c17daf9b2ba"
+    },
+    "sprites/xmas_normal/body.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 636458,
+      "sha256": "bfa71e7721f53b76329fe398d2d611c7a7b6de6fed2cef8b31c2893e35da6fd7"
+    },
+    "sprites/xmas_normal/headOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 433666,
+      "sha256": "81feba33160975df7cbbe645bc860527aaaf38354396f8c9c132e5d7d386aebe"
+    },
+    "sprites/xmas_normal/headClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 444200,
+      "sha256": "db613bc2cf37b0042476e9e0becb64b57cbfbc765fdbcc7dd2a9c7d7aaf4ad40"
+    },
+    "sprites/xmas_normal/mouthClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10908,
+      "sha256": "537657da2f2adb26977386a29c8b4f0a63c68779ad5218d8ca022bdb20c04b5b"
+    },
+    "sprites/xmas_normal/mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10068,
+      "sha256": "2acaee955cc85726391a0a4fd6fe8998214f7b106c42f2bc6f6e8b2786157f04"
+    },
+    "sprites/xmas_normal/mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10920,
+      "sha256": "aaa67f4e73d4c570d2fffdfb1b86db88a88bc8f6a1fa722b9f5ac52d3a2d89b2"
+    },
+    "sprites/xmas_normal/pose-explain-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 880540,
+      "sha256": "7cbe25fbe1babd3a415ddc23d52eeaebd17196215c711557a81ccfd3da539aa8"
+    },
+    "sprites/xmas_normal/pose-explain-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 82548,
+      "sha256": "4b85970546a4260b11213d974973d6cb39f305ee0a5becef54a313f411de194f"
+    },
+    "sprites/xmas_normal/pose-explain-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10068,
+      "sha256": "2acaee955cc85726391a0a4fd6fe8998214f7b106c42f2bc6f6e8b2786157f04"
+    },
+    "sprites/xmas_normal/pose-explain-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10920,
+      "sha256": "aaa67f4e73d4c570d2fffdfb1b86db88a88bc8f6a1fa722b9f5ac52d3a2d89b2"
+    },
+    "sprites/xmas_normal/pose-folded-arms-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 204830,
+      "sha256": "330a7dc24108b9110d5eb593c04aee7d0b1d2e65246a7da9db7436f609c4374c"
+    },
+    "sprites/xmas_normal/pose-folded-arms-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 82548,
+      "sha256": "4b85970546a4260b11213d974973d6cb39f305ee0a5becef54a313f411de194f"
+    },
+    "sprites/xmas_normal/pose-folded-arms-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10068,
+      "sha256": "2acaee955cc85726391a0a4fd6fe8998214f7b106c42f2bc6f6e8b2786157f04"
+    },
+    "sprites/xmas_normal/pose-folded-arms-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10920,
+      "sha256": "aaa67f4e73d4c570d2fffdfb1b86db88a88bc8f6a1fa722b9f5ac52d3a2d89b2"
+    },
+    "sprites/xmas_normal/pose-hand-on-hip-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 223296,
+      "sha256": "ab4bd7ae40fae00c0ee2dba0d0e52ac171b7c26199f57420755cf2e7cacfa51b"
+    },
+    "sprites/xmas_normal/pose-hand-on-hip-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 82548,
+      "sha256": "4b85970546a4260b11213d974973d6cb39f305ee0a5becef54a313f411de194f"
+    },
+    "sprites/xmas_normal/pose-hand-on-hip-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10068,
+      "sha256": "2acaee955cc85726391a0a4fd6fe8998214f7b106c42f2bc6f6e8b2786157f04"
+    },
+    "sprites/xmas_normal/pose-hand-on-hip-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10920,
+      "sha256": "aaa67f4e73d4c570d2fffdfb1b86db88a88bc8f6a1fa722b9f5ac52d3a2d89b2"
+    },
+    "sprites/xmas_happy/underlay.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 162588,
+      "sha256": "a62a76a7f4f0390060479f0126a02d04cd660ef3ae9de1881eaf5e87d9e549b4"
+    },
+    "sprites/xmas_happy/body.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 143908,
+      "sha256": "ce80c842beaf79946c006484bf05c9ae154b1caf80f613b53c4c221f5633c035"
+    },
+    "sprites/xmas_happy/headOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 167376,
+      "sha256": "3db1ec7f92e7967e2e4f6f84f5761114473b6420de74635ccafc8e49d3c99052"
+    },
+    "sprites/xmas_happy/headClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 166364,
+      "sha256": "034271f227e3bfa097497fcba836f323f30d84e7283bb2b025b43f12203c3dc1"
+    },
+    "sprites/xmas_happy/mouthClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 3420,
+      "sha256": "f2df54964008180135536943952cbae4055e3891a35dd58f6184595c3d7b15d3"
+    },
+    "sprites/xmas_happy/mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 5552,
+      "sha256": "5c5fc1dd5d64688876bc782b7287494914055307fa7d5997ab8bc03149ddc160"
+    },
+    "sprites/xmas_happy/mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 6044,
+      "sha256": "b88b49b1eea486a3766cdaab012f28177e1b4c5b7b3c7c46d5cf7fc25ada9b8f"
+    },
+    "sprites/xmas_happy/pose-clasped-hands-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 232292,
+      "sha256": "1f39e017293611577d1b882e3a48942d569febf5b89712f35f4b392332573e42"
+    },
+    "sprites/xmas_happy/pose-clasped-hands-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 5552,
+      "sha256": "5c5fc1dd5d64688876bc782b7287494914055307fa7d5997ab8bc03149ddc160"
+    },
+    "sprites/xmas_happy/pose-clasped-hands-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 6044,
+      "sha256": "b88b49b1eea486a3766cdaab012f28177e1b4c5b7b3c7c46d5cf7fc25ada9b8f"
+    },
+    "sprites/xmas_happy/pose-wave-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 263332,
+      "sha256": "d0cb8eda96523afeea6a2c72883ed94a2d75820f0d8d21cce52fad013d5547d6"
+    },
+    "sprites/xmas_happy/pose-wave-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 5552,
+      "sha256": "5c5fc1dd5d64688876bc782b7287494914055307fa7d5997ab8bc03149ddc160"
+    },
+    "sprites/xmas_happy/pose-wave-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 6044,
+      "sha256": "b88b49b1eea486a3766cdaab012f28177e1b4c5b7b3c7c46d5cf7fc25ada9b8f"
+    },
+    "sprites/xmas_happy/pose-welcome-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 242830,
+      "sha256": "5677c040ad4c0ec484d39c4bcaca8856d7493fbf5de1f9585a75a7af6dbf2f27"
+    },
+    "sprites/xmas_happy/pose-welcome-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 5552,
+      "sha256": "5c5fc1dd5d64688876bc782b7287494914055307fa7d5997ab8bc03149ddc160"
+    },
+    "sprites/xmas_happy/pose-welcome-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 6044,
+      "sha256": "b88b49b1eea486a3766cdaab012f28177e1b4c5b7b3c7c46d5cf7fc25ada9b8f"
+    },
+    "sprites/xmas_sad/underlay.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 180928,
+      "sha256": "9c79373b88dfe39e22d178eee858451eafd983954f81e8e109643b5842bb6cf9"
+    },
+    "sprites/xmas_sad/body.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 133852,
+      "sha256": "3034ce4ed6f4d7eab0ec8bb8a5007d47959766dd58be5804b6314cd5eebe30b2"
+    },
+    "sprites/xmas_sad/headOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 173332,
+      "sha256": "6ae147fde973d03629379701cf613b551cf6b987bf52acd8d5444462ac59e14d"
+    },
+    "sprites/xmas_sad/headClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 173238,
+      "sha256": "cbe4d586f7823251f4cc76074149d829977f90163b167e32488b711db2e6e5a9"
+    },
+    "sprites/xmas_sad/mouthClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 5016,
+      "sha256": "020e5f1d1f2f60a6b819cb9e9160ea41940249bb7b1f2219b453063da6a153a4"
+    },
+    "sprites/xmas_sad/mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 8858,
+      "sha256": "239572db55abcd01c2e54fe30e753e814487509291332a627bd3fffe63ea180d"
+    },
+    "sprites/xmas_sad/mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12074,
+      "sha256": "ee9b145b855dde67c05d31341d65cbae522d9a50f4554b34685db1f0dff28077"
+    },
+    "sprites/xmas_sad/pose-hand-on-heart-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 263754,
+      "sha256": "b70361555257fb42cd4f2b001a047df46403b31327d8a116e9b81da24c5dce0b"
+    },
+    "sprites/xmas_sad/pose-hand-on-heart-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 84774,
+      "sha256": "d7c14775727ab5fb30766a210c51899a1b30c08b0372a37f8afc00ba3af6b36c"
+    },
+    "sprites/xmas_sad/pose-hand-on-heart-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 8858,
+      "sha256": "239572db55abcd01c2e54fe30e753e814487509291332a627bd3fffe63ea180d"
+    },
+    "sprites/xmas_sad/pose-hand-on-heart-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12074,
+      "sha256": "ee9b145b855dde67c05d31341d65cbae522d9a50f4554b34685db1f0dff28077"
+    },
+    "sprites/xmas_sad/pose-hold-opposite-arm-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 240622,
+      "sha256": "b6af4f3e69714e1b6d5e2e8af67621805c9e99d76db7d687fd423293f2bdbaa8"
+    },
+    "sprites/xmas_sad/pose-hold-opposite-arm-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 84774,
+      "sha256": "d7c14775727ab5fb30766a210c51899a1b30c08b0372a37f8afc00ba3af6b36c"
+    },
+    "sprites/xmas_sad/pose-hold-opposite-arm-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 8858,
+      "sha256": "239572db55abcd01c2e54fe30e753e814487509291332a627bd3fffe63ea180d"
+    },
+    "sprites/xmas_sad/pose-hold-opposite-arm-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12074,
+      "sha256": "ee9b145b855dde67c05d31341d65cbae522d9a50f4554b34685db1f0dff28077"
+    },
+    "sprites/xmas_sad/pose-low-clasp-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 262158,
+      "sha256": "5425f78051bafb18c49a8e128a7b122070ec5c56bb369a90f1c908a5455c4359"
+    },
+    "sprites/xmas_sad/pose-low-clasp-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 84774,
+      "sha256": "d7c14775727ab5fb30766a210c51899a1b30c08b0372a37f8afc00ba3af6b36c"
+    },
+    "sprites/xmas_sad/pose-low-clasp-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 8858,
+      "sha256": "239572db55abcd01c2e54fe30e753e814487509291332a627bd3fffe63ea180d"
+    },
+    "sprites/xmas_sad/pose-low-clasp-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12074,
+      "sha256": "ee9b145b855dde67c05d31341d65cbae522d9a50f4554b34685db1f0dff28077"
+    },
+    "sprites/xmas_sided_pleasant/underlay.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 170522,
+      "sha256": "cb7b4e644e2158eab75f4f3cc92185b0277133b0ade776e7970c3ea8ea8e303d"
+    },
+    "sprites/xmas_sided_pleasant/body.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 134142,
+      "sha256": "50ddddcb2ac15903a2b8c8bcedf774a75e8d9592587c1ed106d80b5161923d57"
+    },
+    "sprites/xmas_sided_pleasant/headOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 151228,
+      "sha256": "48f238d2f97e8227a23ecd840de749ed8655a6b9e1fcdf1964edd7bacfb83f91"
+    },
+    "sprites/xmas_sided_pleasant/headClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 151666,
+      "sha256": "55419c0c003b83411e094c8267d982a23c5703c1f31a621b0fef1274f1408231"
+    },
+    "sprites/xmas_sided_pleasant/mouthClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 4732,
+      "sha256": "f86b66f022e73f10e890472399c6556f98ef934759fa4c4ee87cbdcedb10ef7c"
+    },
+    "sprites/xmas_sided_pleasant/mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 8628,
+      "sha256": "9199a219fa20a2631b98686d1a577d2300557146d05924094a79d1e452ad2088"
+    },
+    "sprites/xmas_sided_pleasant/mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10996,
+      "sha256": "eecda28dee0098cb89b49d12e5c9ee0babbe8b6f88a4d38028acf74b2b6c176a"
+    },
+    "sprites/xmas_sided_pleasant/pose-clasped-hands-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 216152,
+      "sha256": "59a32a7de96519bc68d77d244d2c340879139d2bd69a634d4b8505032b86f6fe"
+    },
+    "sprites/xmas_sided_pleasant/pose-clasped-hands-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 74106,
+      "sha256": "fb7747159e9164040aa7929c656443dc148becc7b42f841f20a0bb215d144651"
+    },
+    "sprites/xmas_sided_pleasant/pose-clasped-hands-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 8628,
+      "sha256": "9199a219fa20a2631b98686d1a577d2300557146d05924094a79d1e452ad2088"
+    },
+    "sprites/xmas_sided_pleasant/pose-clasped-hands-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10996,
+      "sha256": "eecda28dee0098cb89b49d12e5c9ee0babbe8b6f88a4d38028acf74b2b6c176a"
+    },
+    "sprites/xmas_sided_pleasant/pose-wave-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 242074,
+      "sha256": "ecf9f7beedf2628fa345fd64902c32aad5d26172f9ad6658e302e04980d51214"
+    },
+    "sprites/xmas_sided_pleasant/pose-wave-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 74106,
+      "sha256": "fb7747159e9164040aa7929c656443dc148becc7b42f841f20a0bb215d144651"
+    },
+    "sprites/xmas_sided_pleasant/pose-wave-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 8628,
+      "sha256": "9199a219fa20a2631b98686d1a577d2300557146d05924094a79d1e452ad2088"
+    },
+    "sprites/xmas_sided_pleasant/pose-wave-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10996,
+      "sha256": "eecda28dee0098cb89b49d12e5c9ee0babbe8b6f88a4d38028acf74b2b6c176a"
+    },
+    "sprites/xmas_sided_pleasant/pose-welcome-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 216360,
+      "sha256": "2993f6cc0e526398371f9ad62fa4a3092b16d09d85854e13990206dd67bd3352"
+    },
+    "sprites/xmas_sided_pleasant/pose-welcome-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 74106,
+      "sha256": "fb7747159e9164040aa7929c656443dc148becc7b42f841f20a0bb215d144651"
+    },
+    "sprites/xmas_sided_pleasant/pose-welcome-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 8628,
+      "sha256": "9199a219fa20a2631b98686d1a577d2300557146d05924094a79d1e452ad2088"
+    },
+    "sprites/xmas_sided_pleasant/pose-welcome-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10996,
+      "sha256": "eecda28dee0098cb89b49d12e5c9ee0babbe8b6f88a4d38028acf74b2b6c176a"
+    },
+    "sprites/xmas_sided_thinking/underlay.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 180616,
+      "sha256": "9139517964498fcf6ad2514254fc38ec7626f4140d35fac23f620d0670110df4"
+    },
+    "sprites/xmas_sided_thinking/body.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 133436,
+      "sha256": "ca006cf80918f0d4ceec7b7e4eeed05d6d13f89c7d9a9884c8bbff1be26a46ed"
+    },
+    "sprites/xmas_sided_thinking/headOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 141910,
+      "sha256": "fd05069305395d893f207cec54dc36617df34a602e314dc6bf8a4f526f4b4ae5"
+    },
+    "sprites/xmas_sided_thinking/headClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 142980,
+      "sha256": "e0ef75a512c2cefc260c272bb03cbe05c9102bb73519fe7ce588e404bf0b18eb"
+    },
+    "sprites/xmas_sided_thinking/mouthClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 3594,
+      "sha256": "100099d92382032e1f6b68cd32f2c7f0aa42b4df54d52fcf88b1310e67825c03"
+    },
+    "sprites/xmas_sided_thinking/mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 6910,
+      "sha256": "37b215ca488efc6307d9dfe69f6f14da06049dc10cf6633d7f6f5f81f502ac8b"
+    },
+    "sprites/xmas_sided_thinking/mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10806,
+      "sha256": "46bed90294be2becb7f5b710acd8a2b8f151a31c7b51154e4fa7201c35f5adb7"
+    },
+    "sprites/xmas_sided_thinking/pose-hand-to-chin-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 199236,
+      "sha256": "04f99924dd8981c513cb4039999b81a6cdb7149463026a08efb81babf3c83fec"
+    },
+    "sprites/xmas_sided_thinking/pose-hand-to-chin-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 83724,
+      "sha256": "1447295edf31541ee332ab5210ead48dfad1712421e96f28df7516cfc3406466"
+    },
+    "sprites/xmas_sided_thinking/pose-hand-to-chin-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 6910,
+      "sha256": "37b215ca488efc6307d9dfe69f6f14da06049dc10cf6633d7f6f5f81f502ac8b"
+    },
+    "sprites/xmas_sided_thinking/pose-hand-to-chin-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10806,
+      "sha256": "46bed90294be2becb7f5b710acd8a2b8f151a31c7b51154e4fa7201c35f5adb7"
+    },
+    "sprites/xmas_sided_thinking/pose-questioning-palm-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 227290,
+      "sha256": "07d4b49130587a450e973b86244b37a6f8be9972903419f1a498cd7037272fae"
+    },
+    "sprites/xmas_sided_thinking/pose-questioning-palm-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 83724,
+      "sha256": "1447295edf31541ee332ab5210ead48dfad1712421e96f28df7516cfc3406466"
+    },
+    "sprites/xmas_sided_thinking/pose-questioning-palm-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 6910,
+      "sha256": "37b215ca488efc6307d9dfe69f6f14da06049dc10cf6633d7f6f5f81f502ac8b"
+    },
+    "sprites/xmas_sided_thinking/pose-questioning-palm-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10806,
+      "sha256": "46bed90294be2becb7f5b710acd8a2b8f151a31c7b51154e4fa7201c35f5adb7"
+    },
+    "sprites/xmas_sided_thinking/pose-support-elbow-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 207968,
+      "sha256": "cd2a1e7b79be313e026d4e182660ae21730005c07d928931378c30b5b3a2051c"
+    },
+    "sprites/xmas_sided_thinking/pose-support-elbow-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 83724,
+      "sha256": "1447295edf31541ee332ab5210ead48dfad1712421e96f28df7516cfc3406466"
+    },
+    "sprites/xmas_sided_thinking/pose-support-elbow-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 6910,
+      "sha256": "37b215ca488efc6307d9dfe69f6f14da06049dc10cf6633d7f6f5f81f502ac8b"
+    },
+    "sprites/xmas_sided_thinking/pose-support-elbow-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10806,
+      "sha256": "46bed90294be2becb7f5b710acd8a2b8f151a31c7b51154e4fa7201c35f5adb7"
+    },
+    "sprites/xmas_blush/underlay.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 194734,
+      "sha256": "f6b4bc425a9fd47f801592da77c0a9f87726dc44e8fc6529e733b47bc2cb8d5f"
+    },
+    "sprites/xmas_blush/body.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 139696,
+      "sha256": "5c86083ea0dc848a4ee37929071b82e74e9cb5f9418c0dca4e1c07a28ef96601"
+    },
+    "sprites/xmas_blush/headOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 176086,
+      "sha256": "4ae1be180d7b40d1fc7a9b299fdc07ee3b4638c2834f643f23a662e2dda12c17"
+    },
+    "sprites/xmas_blush/headClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 176616,
+      "sha256": "aff17efcfb924ab4a807a79e5e99a7d3af0771eb1d7e1dfcf02049035814d974"
+    },
+    "sprites/xmas_blush/mouthClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 3588,
+      "sha256": "3f03cfd8f7c8771638e02f30789cdccb1dd3c3a006888d805d6201ce08f6361e"
+    },
+    "sprites/xmas_blush/mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10932,
+      "sha256": "66c0c2775fd4f07d6af3e67b4c4a21afdff45b88ef47f595ddf6763e05f1d789"
+    },
+    "sprites/xmas_blush/mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12502,
+      "sha256": "d260865ae28404a26e0f50fe8252d0304c8a2be7caff02ee20bb8356ef63a193"
+    },
+    "sprites/xmas_blush/pose-fingertips-together-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 253812,
+      "sha256": "cdf27d23c2519c7c616fb7cb84dccb456a3e35dbb747b4c7dc60145eed3a8091"
+    },
+    "sprites/xmas_blush/pose-fingertips-together-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 100566,
+      "sha256": "54d8ca43c462a73633b276fd7514ec1c23cfd2c6469bd33953dbeb5758b82179"
+    },
+    "sprites/xmas_blush/pose-fingertips-together-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10932,
+      "sha256": "66c0c2775fd4f07d6af3e67b4c4a21afdff45b88ef47f595ddf6763e05f1d789"
+    },
+    "sprites/xmas_blush/pose-fingertips-together-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12502,
+      "sha256": "d260865ae28404a26e0f50fe8252d0304c8a2be7caff02ee20bb8356ef63a193"
+    },
+    "sprites/xmas_blush/pose-shy-clasp-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 236818,
+      "sha256": "876a8c161ae6e9ab0bc05ffc12829a81f56da04400dd734461c42d2238b9d0af"
+    },
+    "sprites/xmas_blush/pose-shy-clasp-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 100566,
+      "sha256": "54d8ca43c462a73633b276fd7514ec1c23cfd2c6469bd33953dbeb5758b82179"
+    },
+    "sprites/xmas_blush/pose-shy-clasp-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10932,
+      "sha256": "66c0c2775fd4f07d6af3e67b4c4a21afdff45b88ef47f595ddf6763e05f1d789"
+    },
+    "sprites/xmas_blush/pose-shy-clasp-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12502,
+      "sha256": "d260865ae28404a26e0f50fe8252d0304c8a2be7caff02ee20bb8356ef63a193"
+    },
+    "sprites/xmas_blush/pose-small-wave-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 264408,
+      "sha256": "9b1837d7f69cfb8b8240097d3b4585610e3460b44023b83ba82e247db68b13ff"
+    },
+    "sprites/xmas_blush/pose-small-wave-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 100566,
+      "sha256": "54d8ca43c462a73633b276fd7514ec1c23cfd2c6469bd33953dbeb5758b82179"
+    },
+    "sprites/xmas_blush/pose-small-wave-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10932,
+      "sha256": "66c0c2775fd4f07d6af3e67b4c4a21afdff45b88ef47f595ddf6763e05f1d789"
+    },
+    "sprites/xmas_blush/pose-small-wave-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12502,
+      "sha256": "d260865ae28404a26e0f50fe8252d0304c8a2be7caff02ee20bb8356ef63a193"
+    },
+    "sprites/xmas_annoyed/underlay.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 173030,
+      "sha256": "1ee5f49d41514f55090f54cf25386b4820c733db1c0147801cf6bc9783ed9a0b"
+    },
+    "sprites/xmas_annoyed/body.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 133652,
+      "sha256": "f1b55abd59d5080bf24e9672c93d293ce84d36e765dd5d6ab9952de858bda989"
+    },
+    "sprites/xmas_annoyed/headOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 192050,
+      "sha256": "34fb2c4e5cde2542e8ab23dbf29df620e6e7569d8abed4bdf89f545b2efc209a"
+    },
+    "sprites/xmas_annoyed/headClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 193662,
+      "sha256": "7b94a7c98688ae8b79b12df57d978064b22e85d4bfe8c8cea9b52870214df43d"
+    },
+    "sprites/xmas_annoyed/mouthClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 13360,
+      "sha256": "7c1c1d9d11b68b858a87a0023110779fd1d61645425b0d4262e21edda8110759"
+    },
+    "sprites/xmas_annoyed/mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11588,
+      "sha256": "c4cf628c3ab25b32a64435b7926050c9a4dd23b232d8f26c81061edf8a3841b6"
+    },
+    "sprites/xmas_annoyed/mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 13940,
+      "sha256": "b39c5e08e469edf8d6838c2a52ac7b6fd7ba63297de81d197804069e4af74507"
+    },
+    "sprites/xmas_annoyed/pose-dismissive-wave-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 292546,
+      "sha256": "2dee8c9f9ac012190acc30614a20bbfffe7545449bbe426795f1a16d599ee786"
+    },
+    "sprites/xmas_annoyed/pose-dismissive-wave-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 88134,
+      "sha256": "04e89d533da5b86fdfd550e4e3e9a801a55d36d54bd79dd482ae57e637d70c52"
+    },
+    "sprites/xmas_annoyed/pose-dismissive-wave-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11588,
+      "sha256": "c4cf628c3ab25b32a64435b7926050c9a4dd23b232d8f26c81061edf8a3841b6"
+    },
+    "sprites/xmas_annoyed/pose-dismissive-wave-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 13940,
+      "sha256": "b39c5e08e469edf8d6838c2a52ac7b6fd7ba63297de81d197804069e4af74507"
+    },
+    "sprites/xmas_annoyed/pose-folded-arms-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 255296,
+      "sha256": "ef5985a31e60cdc0e792040daef5a41717ba8fc6d767dab636462e8832021fc6"
+    },
+    "sprites/xmas_annoyed/pose-folded-arms-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 88134,
+      "sha256": "04e89d533da5b86fdfd550e4e3e9a801a55d36d54bd79dd482ae57e637d70c52"
+    },
+    "sprites/xmas_annoyed/pose-folded-arms-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11588,
+      "sha256": "c4cf628c3ab25b32a64435b7926050c9a4dd23b232d8f26c81061edf8a3841b6"
+    },
+    "sprites/xmas_annoyed/pose-folded-arms-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 13940,
+      "sha256": "b39c5e08e469edf8d6838c2a52ac7b6fd7ba63297de81d197804069e4af74507"
+    },
+    "sprites/xmas_annoyed/pose-hand-on-hip-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 278120,
+      "sha256": "2cf1db5496366afc56181b853cccdd0a5cd3a8213b3bfc301d600bacdbc1f275"
+    },
+    "sprites/xmas_annoyed/pose-hand-on-hip-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 88134,
+      "sha256": "04e89d533da5b86fdfd550e4e3e9a801a55d36d54bd79dd482ae57e637d70c52"
+    },
+    "sprites/xmas_annoyed/pose-hand-on-hip-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11588,
+      "sha256": "c4cf628c3ab25b32a64435b7926050c9a4dd23b232d8f26c81061edf8a3841b6"
+    },
+    "sprites/xmas_annoyed/pose-hand-on-hip-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 13940,
+      "sha256": "b39c5e08e469edf8d6838c2a52ac7b6fd7ba63297de81d197804069e4af74507"
+    },
+    "sprites/xmas_disappointed/underlay.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 170314,
+      "sha256": "c6b483b3eb2ecca3e141196c7572357dd88e12ec97135006f42a415af8bc4d02"
+    },
+    "sprites/xmas_disappointed/body.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 126168,
+      "sha256": "4c69926af916668efb330329beb172ac3e91dcbbfec8a04300cadb2ae86700f2"
+    },
+    "sprites/xmas_disappointed/headOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 186554,
+      "sha256": "76538c88a2bef2bd343d8a970efeb6c332b136f17885f5118fe2324570e2ec55"
+    },
+    "sprites/xmas_disappointed/headClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 187448,
+      "sha256": "cb649cafc3e5f52dd1a4e0c19df2ac34312abf51c3f4f288946dc81e1159c612"
+    },
+    "sprites/xmas_disappointed/mouthClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 9296,
+      "sha256": "19658eb16b8787895f23a782cbdacc4076fe92088401fe79c07a17ba2ab28024"
+    },
+    "sprites/xmas_disappointed/mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11570,
+      "sha256": "b6b053408522c491bc335575ae6db781ec7b5749a7d6b8f2297d242dda087f24"
+    },
+    "sprites/xmas_disappointed/mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 13142,
+      "sha256": "424843b1f167af74ef4def4dc73f7d0c367c310d61d51f3eb4e7531cda6f8cfb"
+    },
+    "sprites/xmas_disappointed/pose-hold-opposite-arm-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 245402,
+      "sha256": "4c65a6680fcd3ebf34268848d2f9ed1afb9212ba95b96164615b6c2f60f268db"
+    },
+    "sprites/xmas_disappointed/pose-hold-opposite-arm-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 78978,
+      "sha256": "ff841b235883197a3c3e737959552e3469adff6e5f8bfdd20351d8a8ca58558f"
+    },
+    "sprites/xmas_disappointed/pose-hold-opposite-arm-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11570,
+      "sha256": "b6b053408522c491bc335575ae6db781ec7b5749a7d6b8f2297d242dda087f24"
+    },
+    "sprites/xmas_disappointed/pose-hold-opposite-arm-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 13142,
+      "sha256": "424843b1f167af74ef4def4dc73f7d0c367c310d61d51f3eb4e7531cda6f8cfb"
+    },
+    "sprites/xmas_disappointed/pose-loose-folded-arms-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 250480,
+      "sha256": "9f16b94bd53ab6dc2a03602af9b392b11c1bb40860e16df1a44f694b9ffefb9b"
+    },
+    "sprites/xmas_disappointed/pose-loose-folded-arms-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 78978,
+      "sha256": "ff841b235883197a3c3e737959552e3469adff6e5f8bfdd20351d8a8ca58558f"
+    },
+    "sprites/xmas_disappointed/pose-loose-folded-arms-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11570,
+      "sha256": "b6b053408522c491bc335575ae6db781ec7b5749a7d6b8f2297d242dda087f24"
+    },
+    "sprites/xmas_disappointed/pose-loose-folded-arms-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 13142,
+      "sha256": "424843b1f167af74ef4def4dc73f7d0c367c310d61d51f3eb4e7531cda6f8cfb"
+    },
+    "sprites/xmas_disappointed/pose-low-clasp-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 249158,
+      "sha256": "1d68a700ddca5a0c00830481eb6d639c68d644fd45deef8380c123980455a6cf"
+    },
+    "sprites/xmas_disappointed/pose-low-clasp-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 78978,
+      "sha256": "ff841b235883197a3c3e737959552e3469adff6e5f8bfdd20351d8a8ca58558f"
+    },
+    "sprites/xmas_disappointed/pose-low-clasp-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11570,
+      "sha256": "b6b053408522c491bc335575ae6db781ec7b5749a7d6b8f2297d242dda087f24"
+    },
+    "sprites/xmas_disappointed/pose-low-clasp-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 13142,
+      "sha256": "424843b1f167af74ef4def4dc73f7d0c367c310d61d51f3eb4e7531cda6f8cfb"
+    },
+    "sprites/xmas_eyes_closed/underlay.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 172898,
+      "sha256": "ad128c125fb93e890a8cc00931571e296325f066b603002cb47b73eda18d9f32"
+    },
+    "sprites/xmas_eyes_closed/body.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 139174,
+      "sha256": "4af2cdd46c8417f979202cc9d691c882ab6170cabda2e7d6fe42f4e32cebe8a8"
+    },
+    "sprites/xmas_eyes_closed/headOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 196220,
+      "sha256": "bab5067f7129797f0bc8eeb5ff17508a5c2c08bdee5854e3b811ef7970e5e4c5"
+    },
+    "sprites/xmas_eyes_closed/headClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 196220,
+      "sha256": "bab5067f7129797f0bc8eeb5ff17508a5c2c08bdee5854e3b811ef7970e5e4c5"
+    },
+    "sprites/xmas_eyes_closed/mouthClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 3612,
+      "sha256": "aa02a6ee1e6851f16ab7fa6eb637386abede6e71cb84b061a7a2cb9d2d5495a2"
+    },
+    "sprites/xmas_eyes_closed/mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 9708,
+      "sha256": "ae5bb0d3a2480203fa55e5c56444fdad03f95345b10d0928ac0bc243e36e51a9"
+    },
+    "sprites/xmas_eyes_closed/mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11700,
+      "sha256": "d2018a767d3c4e1289fcc732c96d8be150911fcc79685f35a6f74dfb8f7732b0"
+    },
+    "sprites/xmas_eyes_closed/pose-clasped-hands-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 264316,
+      "sha256": "9d9d6086ac42e7dcd992ab891ec01a9b6b9a77d57f2af37a3dc31744bdb36250"
+    },
+    "sprites/xmas_eyes_closed/pose-clasped-hands-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 9708,
+      "sha256": "ae5bb0d3a2480203fa55e5c56444fdad03f95345b10d0928ac0bc243e36e51a9"
+    },
+    "sprites/xmas_eyes_closed/pose-clasped-hands-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11700,
+      "sha256": "d2018a767d3c4e1289fcc732c96d8be150911fcc79685f35a6f74dfb8f7732b0"
+    },
+    "sprites/xmas_eyes_closed/pose-hand-on-heart-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 272682,
+      "sha256": "9b6d7a38d45125ec41464e03be9ebdb4411ca001998c0b2c951b9147531d4935"
+    },
+    "sprites/xmas_eyes_closed/pose-hand-on-heart-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 9708,
+      "sha256": "ae5bb0d3a2480203fa55e5c56444fdad03f95345b10d0928ac0bc243e36e51a9"
+    },
+    "sprites/xmas_eyes_closed/pose-hand-on-heart-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11700,
+      "sha256": "d2018a767d3c4e1289fcc732c96d8be150911fcc79685f35a6f74dfb8f7732b0"
+    },
+    "sprites/xmas_eyes_closed/pose-relaxed-folded-arms-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 263484,
+      "sha256": "2fe5818b0f956aaaa11c947d3d963ea56bd130c22be8543fbb9621a85bbdd1f2"
+    },
+    "sprites/xmas_eyes_closed/pose-relaxed-folded-arms-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 9708,
+      "sha256": "ae5bb0d3a2480203fa55e5c56444fdad03f95345b10d0928ac0bc243e36e51a9"
+    },
+    "sprites/xmas_eyes_closed/pose-relaxed-folded-arms-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11700,
+      "sha256": "d2018a767d3c4e1289fcc732c96d8be150911fcc79685f35a6f74dfb8f7732b0"
+    },
+    "sprites/xmas_indifferent/underlay.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 447678,
+      "sha256": "e38f17e0ad0f66b116074082a3d52a91c4ec9dee567f43ac6e6c7c17daf9b2ba"
+    },
+    "sprites/xmas_indifferent/body.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 636458,
+      "sha256": "bfa71e7721f53b76329fe398d2d611c7a7b6de6fed2cef8b31c2893e35da6fd7"
+    },
+    "sprites/xmas_indifferent/headOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 433666,
+      "sha256": "81feba33160975df7cbbe645bc860527aaaf38354396f8c9c132e5d7d386aebe"
+    },
+    "sprites/xmas_indifferent/headClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 444200,
+      "sha256": "db613bc2cf37b0042476e9e0becb64b57cbfbc765fdbcc7dd2a9c7d7aaf4ad40"
+    },
+    "sprites/xmas_indifferent/mouthClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10908,
+      "sha256": "537657da2f2adb26977386a29c8b4f0a63c68779ad5218d8ca022bdb20c04b5b"
+    },
+    "sprites/xmas_indifferent/mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10068,
+      "sha256": "2acaee955cc85726391a0a4fd6fe8998214f7b106c42f2bc6f6e8b2786157f04"
+    },
+    "sprites/xmas_indifferent/mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10920,
+      "sha256": "aaa67f4e73d4c570d2fffdfb1b86db88a88bc8f6a1fa722b9f5ac52d3a2d89b2"
+    },
+    "sprites/xmas_indifferent/pose-dismissive-wave-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 240306,
+      "sha256": "20e181336f2c760e8aaa10bd31721d7a8ceddc5154df59c14c5ec9b25aa834d2"
+    },
+    "sprites/xmas_indifferent/pose-dismissive-wave-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 82548,
+      "sha256": "4b85970546a4260b11213d974973d6cb39f305ee0a5becef54a313f411de194f"
+    },
+    "sprites/xmas_indifferent/pose-dismissive-wave-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10068,
+      "sha256": "2acaee955cc85726391a0a4fd6fe8998214f7b106c42f2bc6f6e8b2786157f04"
+    },
+    "sprites/xmas_indifferent/pose-dismissive-wave-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10920,
+      "sha256": "aaa67f4e73d4c570d2fffdfb1b86db88a88bc8f6a1fa722b9f5ac52d3a2d89b2"
+    },
+    "sprites/xmas_indifferent/pose-folded-arms-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 204700,
+      "sha256": "d316376f0dff5040a168bd97662e55732709a536b04cd43ac17058ca2efa3c4f"
+    },
+    "sprites/xmas_indifferent/pose-folded-arms-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 82548,
+      "sha256": "4b85970546a4260b11213d974973d6cb39f305ee0a5becef54a313f411de194f"
+    },
+    "sprites/xmas_indifferent/pose-folded-arms-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10068,
+      "sha256": "2acaee955cc85726391a0a4fd6fe8998214f7b106c42f2bc6f6e8b2786157f04"
+    },
+    "sprites/xmas_indifferent/pose-folded-arms-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10920,
+      "sha256": "aaa67f4e73d4c570d2fffdfb1b86db88a88bc8f6a1fa722b9f5ac52d3a2d89b2"
+    },
+    "sprites/xmas_indifferent/pose-hand-on-hip-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 223296,
+      "sha256": "ab4bd7ae40fae00c0ee2dba0d0e52ac171b7c26199f57420755cf2e7cacfa51b"
+    },
+    "sprites/xmas_indifferent/pose-hand-on-hip-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 82548,
+      "sha256": "4b85970546a4260b11213d974973d6cb39f305ee0a5becef54a313f411de194f"
+    },
+    "sprites/xmas_indifferent/pose-hand-on-hip-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10068,
+      "sha256": "2acaee955cc85726391a0a4fd6fe8998214f7b106c42f2bc6f6e8b2786157f04"
+    },
+    "sprites/xmas_indifferent/pose-hand-on-hip-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10920,
+      "sha256": "aaa67f4e73d4c570d2fffdfb1b86db88a88bc8f6a1fa722b9f5ac52d3a2d89b2"
+    },
+    "sprites/xmas_side/underlay.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 194800,
+      "sha256": "4f573e95a8fd30006853997c2187cb76abbf94fe364d8b50a385d86c1add2b3d"
+    },
+    "sprites/xmas_side/body.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 131820,
+      "sha256": "defcde88490b944475bf2ef5e2363e0ea12c40f046b5c523be2e7ed25dac39d9"
+    },
+    "sprites/xmas_side/headOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 158996,
+      "sha256": "3e605da9832cacf25fa8fb9a0fb6ea3cba010118a8f747ba0df5f8a3468eb3bc"
+    },
+    "sprites/xmas_side/headClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 160012,
+      "sha256": "b1bb4e3243c73ec0ce53af96cf820f8c61d1d65d59c33bb3cd4ef2d3499dceed"
+    },
+    "sprites/xmas_side/mouthClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 3508,
+      "sha256": "fde69a5f4e4ece35afb7532d623a8f73453144962ba69a1f46749a40e3c3725f"
+    },
+    "sprites/xmas_side/mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12884,
+      "sha256": "1ecdfe38bb073e20b0e2a7563cca101b100464cb2b6108018bfd58141742bdf2"
+    },
+    "sprites/xmas_side/mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11626,
+      "sha256": "ac4545676a2edd1d904dfa4ce4860dee755384ca8b19f4e1eda367bd2473726f"
+    },
+    "sprites/xmas_side/pose-explain-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 237926,
+      "sha256": "6dbbe31af5dc8ffcb599e9ce1548f43c81198db69c755412299f64baa60cb6fb"
+    },
+    "sprites/xmas_side/pose-explain-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 76780,
+      "sha256": "3112c47e04a490c3062b88859f4fd9f734ae327c321f88fbb713df20466b2856"
+    },
+    "sprites/xmas_side/pose-explain-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12884,
+      "sha256": "1ecdfe38bb073e20b0e2a7563cca101b100464cb2b6108018bfd58141742bdf2"
+    },
+    "sprites/xmas_side/pose-explain-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11626,
+      "sha256": "ac4545676a2edd1d904dfa4ce4860dee755384ca8b19f4e1eda367bd2473726f"
+    },
+    "sprites/xmas_side/pose-folded-arms-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 237096,
+      "sha256": "10bae3e9fe2463896756b53cdc69e9e5bc0795f15e6c5451fc0a90b9c19723f2"
+    },
+    "sprites/xmas_side/pose-folded-arms-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 76780,
+      "sha256": "3112c47e04a490c3062b88859f4fd9f734ae327c321f88fbb713df20466b2856"
+    },
+    "sprites/xmas_side/pose-folded-arms-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12884,
+      "sha256": "1ecdfe38bb073e20b0e2a7563cca101b100464cb2b6108018bfd58141742bdf2"
+    },
+    "sprites/xmas_side/pose-folded-arms-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11626,
+      "sha256": "ac4545676a2edd1d904dfa4ce4860dee755384ca8b19f4e1eda367bd2473726f"
+    },
+    "sprites/xmas_side/pose-hand-on-hip-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 256862,
+      "sha256": "f95f35bb8c788ebf563bbc57399dee2bc98353d9a938333428a9703b0e500ae2"
+    },
+    "sprites/xmas_side/pose-hand-on-hip-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 76780,
+      "sha256": "3112c47e04a490c3062b88859f4fd9f734ae327c321f88fbb713df20466b2856"
+    },
+    "sprites/xmas_side/pose-hand-on-hip-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12884,
+      "sha256": "1ecdfe38bb073e20b0e2a7563cca101b100464cb2b6108018bfd58141742bdf2"
+    },
+    "sprites/xmas_side/pose-hand-on-hip-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11626,
+      "sha256": "ac4545676a2edd1d904dfa4ce4860dee755384ca8b19f4e1eda367bd2473726f"
+    },
+    "sprites/xmas_sided_blush/underlay.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 186638,
+      "sha256": "3d82ab89d3711e4d25cea7ba6ab08814625b9646efefac44923e7f7cab208d51"
+    },
+    "sprites/xmas_sided_blush/body.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 122528,
+      "sha256": "cb63341deb37c7d64c1159a9890ef121a4499178b1a2cb8d89ccbd6628e7b8ca"
+    },
+    "sprites/xmas_sided_blush/headOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 164808,
+      "sha256": "1e33e8dfcad9affa57b73faa46e57d89da3e2e961ed4792cd1a2764fe090b602"
+    },
+    "sprites/xmas_sided_blush/headClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 164776,
+      "sha256": "b0d3f595fb975fd79e772a1129c945eb2c6e43a7590a38795dc3db697ee55616"
+    },
+    "sprites/xmas_sided_blush/mouthClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 3476,
+      "sha256": "8b4e71a77d6b6e0f6e0195f3b285a06d8e3eeee78fdc4d696b1b9f58ad978a43"
+    },
+    "sprites/xmas_sided_blush/mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12206,
+      "sha256": "c8b5804570d0221b75b52800db0c5717d3e6225273aa382f1c512944a07ffb94"
+    },
+    "sprites/xmas_sided_blush/mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10704,
+      "sha256": "df0b8b37437c70e5bf4c04ba7cb1cdf7be002cccee2777a598fca6b2d00da161"
+    },
+    "sprites/xmas_sided_blush/pose-fingertips-together-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 233836,
+      "sha256": "2280242ed0a4607f482813dd4e00214833df34147cb5b35b107f4c9449dc9403"
+    },
+    "sprites/xmas_sided_blush/pose-fingertips-together-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 84728,
+      "sha256": "72647b931b16e04b8eba425701a1ab31f1c662f957ed7df8f893f9f089aae9fd"
+    },
+    "sprites/xmas_sided_blush/pose-fingertips-together-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12206,
+      "sha256": "c8b5804570d0221b75b52800db0c5717d3e6225273aa382f1c512944a07ffb94"
+    },
+    "sprites/xmas_sided_blush/pose-fingertips-together-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10704,
+      "sha256": "df0b8b37437c70e5bf4c04ba7cb1cdf7be002cccee2777a598fca6b2d00da161"
+    },
+    "sprites/xmas_sided_blush/pose-shy-clasp-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 228206,
+      "sha256": "6a212a850b7fbcb759b0c2f6c76c19bc13d47779e4a4777bfbca4ba107b7d20b"
+    },
+    "sprites/xmas_sided_blush/pose-shy-clasp-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 84728,
+      "sha256": "72647b931b16e04b8eba425701a1ab31f1c662f957ed7df8f893f9f089aae9fd"
+    },
+    "sprites/xmas_sided_blush/pose-shy-clasp-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12206,
+      "sha256": "c8b5804570d0221b75b52800db0c5717d3e6225273aa382f1c512944a07ffb94"
+    },
+    "sprites/xmas_sided_blush/pose-shy-clasp-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10704,
+      "sha256": "df0b8b37437c70e5bf4c04ba7cb1cdf7be002cccee2777a598fca6b2d00da161"
+    },
+    "sprites/xmas_sided_blush/pose-small-wave-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 256084,
+      "sha256": "5f94fdeeaba81de60150626aa73c56b652eaf1de974a250ea084126259cbafcd"
+    },
+    "sprites/xmas_sided_blush/pose-small-wave-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 84728,
+      "sha256": "72647b931b16e04b8eba425701a1ab31f1c662f957ed7df8f893f9f089aae9fd"
+    },
+    "sprites/xmas_sided_blush/pose-small-wave-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12206,
+      "sha256": "c8b5804570d0221b75b52800db0c5717d3e6225273aa382f1c512944a07ffb94"
+    },
+    "sprites/xmas_sided_blush/pose-small-wave-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10704,
+      "sha256": "df0b8b37437c70e5bf4c04ba7cb1cdf7be002cccee2777a598fca6b2d00da161"
+    },
+    "sprites/xmas_sided_eyes_closed/underlay.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 183568,
+      "sha256": "7f65cdfe231ecf6ce3560113908a27ebe8cd6ac77bcf7f020d833eb7d96660ce"
+    },
+    "sprites/xmas_sided_eyes_closed/body.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 130236,
+      "sha256": "ca0a3e8155526c759a48c1df6de89d699242d720c21ad48edb3aee8f5e316f8b"
+    },
+    "sprites/xmas_sided_eyes_closed/headOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 163020,
+      "sha256": "8160a714ae9809d36635a948a79786f9e61fb4c09148953b8b63bcb5a9ead26b"
+    },
+    "sprites/xmas_sided_eyes_closed/headClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 163020,
+      "sha256": "8160a714ae9809d36635a948a79786f9e61fb4c09148953b8b63bcb5a9ead26b"
+    },
+    "sprites/xmas_sided_eyes_closed/mouthClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 13456,
+      "sha256": "6c86e0c8668332bd93cd339475b7d11dfda362108df5b9aec791455d3b648d68"
+    },
+    "sprites/xmas_sided_eyes_closed/mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12502,
+      "sha256": "4625ae4d4a72d8566e75333e38635ade5b62b9659bd11864b30f1edd4bf53275"
+    },
+    "sprites/xmas_sided_eyes_closed/mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12852,
+      "sha256": "c0e12de2c487537dfa009d314e9e9f543b45845ce8fda23e2d2dd7968a71e27f"
+    },
+    "sprites/xmas_sided_eyes_closed/pose-clasped-hands-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 232426,
+      "sha256": "59b139e8bb10f4461a739c9fdc5ef9496ff8cc58c4046b2fb0a80adc65b9ff13"
+    },
+    "sprites/xmas_sided_eyes_closed/pose-clasped-hands-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12502,
+      "sha256": "4625ae4d4a72d8566e75333e38635ade5b62b9659bd11864b30f1edd4bf53275"
+    },
+    "sprites/xmas_sided_eyes_closed/pose-clasped-hands-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12852,
+      "sha256": "c0e12de2c487537dfa009d314e9e9f543b45845ce8fda23e2d2dd7968a71e27f"
+    },
+    "sprites/xmas_sided_eyes_closed/pose-hand-on-heart-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 228956,
+      "sha256": "4c51a046048ebf8b62e6226d26d75b51c38d80063f8ca618bfd36c0b5cb091ad"
+    },
+    "sprites/xmas_sided_eyes_closed/pose-hand-on-heart-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12502,
+      "sha256": "4625ae4d4a72d8566e75333e38635ade5b62b9659bd11864b30f1edd4bf53275"
+    },
+    "sprites/xmas_sided_eyes_closed/pose-hand-on-heart-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12852,
+      "sha256": "c0e12de2c487537dfa009d314e9e9f543b45845ce8fda23e2d2dd7968a71e27f"
+    },
+    "sprites/xmas_sided_eyes_closed/pose-relaxed-folded-arms-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 225204,
+      "sha256": "2ea80da45239d9068824ce96c61335ae32c331a445bde0e97387414ba64a355f"
+    },
+    "sprites/xmas_sided_eyes_closed/pose-relaxed-folded-arms-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12502,
+      "sha256": "4625ae4d4a72d8566e75333e38635ade5b62b9659bd11864b30f1edd4bf53275"
+    },
+    "sprites/xmas_sided_eyes_closed/pose-relaxed-folded-arms-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 12852,
+      "sha256": "c0e12de2c487537dfa009d314e9e9f543b45845ce8fda23e2d2dd7968a71e27f"
+    },
+    "sprites/xmas_sided_surprised/underlay.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 179082,
+      "sha256": "955bbffa2f1fd44275d778d11ef65993d6822eb95a94145abca8ed21fe453f9e"
+    },
+    "sprites/xmas_sided_surprised/body.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 131758,
+      "sha256": "efd0f71bc0c4bfbc4be6ce5252bff284ca6d6fbdc7c00fcc16052a86413fa309"
+    },
+    "sprites/xmas_sided_surprised/headOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 163348,
+      "sha256": "9b80cc98ec4e2aaa92fa13cd7c3c2432fa5a8c3423944cb898fb3a5e9f41c145"
+    },
+    "sprites/xmas_sided_surprised/headClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 168820,
+      "sha256": "53561c661ebc232b0d477f1c9b7a518b895d7e7e2635f3731ddf89badda1b889"
+    },
+    "sprites/xmas_sided_surprised/mouthClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 3304,
+      "sha256": "c6463a54a1f911a6bde0eb00864b501b8aabb429492331957c93420f293b06d7"
+    },
+    "sprites/xmas_sided_surprised/mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11262,
+      "sha256": "ac41db5f67eb0c7aff0174e3ab731fa94119ad16a9d0faedc3ce8b65c5bd72e6"
+    },
+    "sprites/xmas_sided_surprised/mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10638,
+      "sha256": "7cb19854c66d7f216aec3c5d7c6272a75be0638526fc9e9775719c0db5657d5a"
+    },
+    "sprites/xmas_sided_surprised/pose-hand-on-chest-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 231808,
+      "sha256": "6cfba283091a057aec8fb52162d0ba76db41ee0bdec7179340d2045d09d6d76c"
+    },
+    "sprites/xmas_sided_surprised/pose-hand-on-chest-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 96556,
+      "sha256": "b2beb9bad9dd36ed32b4be861d70dc6aba8e006b9e567ab38d62d25eee65d327"
+    },
+    "sprites/xmas_sided_surprised/pose-hand-on-chest-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11262,
+      "sha256": "ac41db5f67eb0c7aff0174e3ab731fa94119ad16a9d0faedc3ce8b65c5bd72e6"
+    },
+    "sprites/xmas_sided_surprised/pose-hand-on-chest-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10638,
+      "sha256": "7cb19854c66d7f216aec3c5d7c6272a75be0638526fc9e9775719c0db5657d5a"
+    },
+    "sprites/xmas_sided_surprised/pose-raised-hand-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 255692,
+      "sha256": "8ffcbeaaaeaa26bb65993f58707983edf14ced64604b0d72c183128b69b04840"
+    },
+    "sprites/xmas_sided_surprised/pose-raised-hand-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 96556,
+      "sha256": "b2beb9bad9dd36ed32b4be861d70dc6aba8e006b9e567ab38d62d25eee65d327"
+    },
+    "sprites/xmas_sided_surprised/pose-raised-hand-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11262,
+      "sha256": "ac41db5f67eb0c7aff0174e3ab731fa94119ad16a9d0faedc3ce8b65c5bd72e6"
+    },
+    "sprites/xmas_sided_surprised/pose-raised-hand-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10638,
+      "sha256": "7cb19854c66d7f216aec3c5d7c6272a75be0638526fc9e9775719c0db5657d5a"
+    },
+    "sprites/xmas_sided_surprised/pose-raised-palms-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 296140,
+      "sha256": "6e3b0b71872e6bc32ff4db255aa79ab06eaa47f5b55125a2763e3e7493b8b9ae"
+    },
+    "sprites/xmas_sided_surprised/pose-raised-palms-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 96556,
+      "sha256": "b2beb9bad9dd36ed32b4be861d70dc6aba8e006b9e567ab38d62d25eee65d327"
+    },
+    "sprites/xmas_sided_surprised/pose-raised-palms-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11262,
+      "sha256": "ac41db5f67eb0c7aff0174e3ab731fa94119ad16a9d0faedc3ce8b65c5bd72e6"
+    },
+    "sprites/xmas_sided_surprised/pose-raised-palms-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10638,
+      "sha256": "7cb19854c66d7f216aec3c5d7c6272a75be0638526fc9e9775719c0db5657d5a"
+    },
+    "sprites/xmas_sided_worried/underlay.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 182184,
+      "sha256": "21ac201c457ed009b2ce7d72476ff5d1b59dc2cefc8a534500de70626009c3fe"
+    },
+    "sprites/xmas_sided_worried/body.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 126234,
+      "sha256": "d6de6da69bf13416007b6aaf910d1e69c87bc2d4841cb76531a9d934188b0905"
+    },
+    "sprites/xmas_sided_worried/headOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 169118,
+      "sha256": "74f45a31ce54c2d3a78f5f60265a2c76b45908490f33e64cfeaa907000b053a0"
+    },
+    "sprites/xmas_sided_worried/headClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 170088,
+      "sha256": "71e5f46bb10827d0a5a3c5f5a6f545b3e50dd1b5b72fc71b0b404e9c6bef6112"
+    },
+    "sprites/xmas_sided_worried/mouthClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 8498,
+      "sha256": "635bfe4c2259dbac7d564922010901e7810e52659204ecc9ee5a7ee531146650"
+    },
+    "sprites/xmas_sided_worried/mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10406,
+      "sha256": "328e30434cfe0b8fd9b13f5235c1ce3027c1c15729fc0c77b3e90df6ab12e113"
+    },
+    "sprites/xmas_sided_worried/mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11258,
+      "sha256": "d2ce30eb66a85fb1d1177264a34ac0eaf364bc9c0afd5647ffaa5353fec82ed9"
+    },
+    "sprites/xmas_sided_worried/pose-hand-on-heart-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 243802,
+      "sha256": "db70e24a3102823bfae5f7531200cdb90a316c2289b75cebaf802214ca9e6942"
+    },
+    "sprites/xmas_sided_worried/pose-hand-on-heart-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 75160,
+      "sha256": "78dfc527c0a46c0643f2ae841ebcbcbb6d9ef5105f6b6ae4a92855134bd13290"
+    },
+    "sprites/xmas_sided_worried/pose-hand-on-heart-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10406,
+      "sha256": "328e30434cfe0b8fd9b13f5235c1ce3027c1c15729fc0c77b3e90df6ab12e113"
+    },
+    "sprites/xmas_sided_worried/pose-hand-on-heart-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11258,
+      "sha256": "d2ce30eb66a85fb1d1177264a34ac0eaf364bc9c0afd5647ffaa5353fec82ed9"
+    },
+    "sprites/xmas_sided_worried/pose-hold-opposite-arm-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 229978,
+      "sha256": "2eebc01cfb2fad268afaeb9edc09893125549abe8a11f0a5dfa5d8ce17299045"
+    },
+    "sprites/xmas_sided_worried/pose-hold-opposite-arm-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 75160,
+      "sha256": "78dfc527c0a46c0643f2ae841ebcbcbb6d9ef5105f6b6ae4a92855134bd13290"
+    },
+    "sprites/xmas_sided_worried/pose-hold-opposite-arm-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10406,
+      "sha256": "328e30434cfe0b8fd9b13f5235c1ce3027c1c15729fc0c77b3e90df6ab12e113"
+    },
+    "sprites/xmas_sided_worried/pose-hold-opposite-arm-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11258,
+      "sha256": "d2ce30eb66a85fb1d1177264a34ac0eaf364bc9c0afd5647ffaa5353fec82ed9"
+    },
+    "sprites/xmas_sided_worried/pose-low-clasp-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 249340,
+      "sha256": "f8aa21c7094048f156510aea11a5fa335443bdc7f64cfe731b937ff0c10d8e66"
+    },
+    "sprites/xmas_sided_worried/pose-low-clasp-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 75160,
+      "sha256": "78dfc527c0a46c0643f2ae841ebcbcbb6d9ef5105f6b6ae4a92855134bd13290"
+    },
+    "sprites/xmas_sided_worried/pose-low-clasp-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10406,
+      "sha256": "328e30434cfe0b8fd9b13f5235c1ce3027c1c15729fc0c77b3e90df6ab12e113"
+    },
+    "sprites/xmas_sided_worried/pose-low-clasp-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11258,
+      "sha256": "d2ce30eb66a85fb1d1177264a34ac0eaf364bc9c0afd5647ffaa5353fec82ed9"
+    },
+    "sprites/xmas_singing/body.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 166562,
+      "sha256": "c36c05d5dfed3caaa8c376dfc7c89924ccfa3dc4a1e9bf02e67d4ceec0898a5f"
+    },
+    "sprites/xmas_singing/headOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 197544,
+      "sha256": "e54870731300cb292c4c02ed24f3540177bc2d8fc1e63dd07bc89e4fec12493d"
+    },
+    "sprites/xmas_singing/headClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 194672,
+      "sha256": "2cacda62163793411fb4e9ee0fdcd35a2a0006ff44c144eedb7a778b14accbc6"
+    },
+    "sprites/xmas_singing/mouthClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 9020,
+      "sha256": "f0d909e1c3e403c048405f476fe8f8852a11afc7392c6c12340051eb1b713138"
+    },
+    "sprites/xmas_singing/mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 10732,
+      "sha256": "d217517d372aecf4c099ae445363135b0aebc209bf3c64ca13bb1fc2562a68d6"
+    },
+    "sprites/xmas_singing/mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 11286,
+      "sha256": "8045364d6e55d892ff766200231520ee323e792a4cda2b83b0032ab5ff220fba"
+    },
+    "sprites/xmas_winking/underlay.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 172640,
+      "sha256": "9b8495fca00d3ff7e96f358525fdcfa5a52985d90ff08122a2e4e5084899a647"
+    },
+    "sprites/xmas_winking/body.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 135678,
+      "sha256": "a8c4f8acf8f47b7d12809eba38a9f46110e59fde9709fc46a8298046d5e6dbeb"
+    },
+    "sprites/xmas_winking/headOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 182950,
+      "sha256": "5222a765dc63acff11106a3a1dee02aab0bdd8635d7f257aed2ffc2615ca3dd9"
+    },
+    "sprites/xmas_winking/headClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 183274,
+      "sha256": "a037c7c2785c91163ea5e85877772da3870f904ed5856b89304da4b35b7e7d4c"
+    },
+    "sprites/xmas_winking/mouthClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 15054,
+      "sha256": "184357459b022035398b68976f6233e2f70f662a6a819fbe3d9fcb84cb70976b"
+    },
+    "sprites/xmas_winking/mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 16728,
+      "sha256": "da02272a5963c601f70b3f41ce553f8856c69e6f8d2d4722b521f5f266b45438"
+    },
+    "sprites/xmas_winking/mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 17982,
+      "sha256": "fea66fd94235f8aa4583eba4a490bd9835422aa4bf8503ac291f8a50fce2c7cb"
+    },
+    "sprites/xmas_winking/pose-hand-on-hip-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 258840,
+      "sha256": "0bef9f20eaf08018e6bc7b5d5610b33b93298017dcfc69dbeb5dc316dd0b7bf1"
+    },
+    "sprites/xmas_winking/pose-hand-on-hip-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 54408,
+      "sha256": "1528b83424e241f5344491997aaf77627bd559d99123542cb716f7b348123381"
+    },
+    "sprites/xmas_winking/pose-hand-on-hip-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 16728,
+      "sha256": "da02272a5963c601f70b3f41ce553f8856c69e6f8d2d4722b521f5f266b45438"
+    },
+    "sprites/xmas_winking/pose-hand-on-hip-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 17982,
+      "sha256": "fea66fd94235f8aa4583eba4a490bd9835422aa4bf8503ac291f8a50fce2c7cb"
+    },
+    "sprites/xmas_winking/pose-v-sign-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 262614,
+      "sha256": "9a4fba6ac8ae6c3cee0ca85f34bc39bd99afac514083ad9485711e7f3512ba12"
+    },
+    "sprites/xmas_winking/pose-v-sign-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 54408,
+      "sha256": "1528b83424e241f5344491997aaf77627bd559d99123542cb716f7b348123381"
+    },
+    "sprites/xmas_winking/pose-v-sign-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 16728,
+      "sha256": "da02272a5963c601f70b3f41ce553f8856c69e6f8d2d4722b521f5f266b45438"
+    },
+    "sprites/xmas_winking/pose-v-sign-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 17982,
+      "sha256": "fea66fd94235f8aa4583eba4a490bd9835422aa4bf8503ac291f8a50fce2c7cb"
+    },
+    "sprites/xmas_winking/pose-wave-full.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 275788,
+      "sha256": "8d8e43cc41d7adc84ba858e96c6bf435d0b6483828b9370d74d7f25491fcac09"
+    },
+    "sprites/xmas_winking/pose-wave-eyesClosed.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 54408,
+      "sha256": "1528b83424e241f5344491997aaf77627bd559d99123542cb716f7b348123381"
+    },
+    "sprites/xmas_winking/pose-wave-mouthSmall.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 16728,
+      "sha256": "da02272a5963c601f70b3f41ce553f8856c69e6f8d2d4722b521f5f266b45438"
+    },
+    "sprites/xmas_winking/pose-wave-mouthOpen.webp": {
+      "width": 2048,
+      "height": 2048,
+      "bytes": 17982,
+      "sha256": "fea66fd94235f8aa4583eba4a490bd9835422aa4bf8503ac291f8a50fce2c7cb"
+    }
+  },
+  "layerOrder": [
+    "underlay",
+    "body",
+    "head",
+    "mouth"
+  ],
+  "content": {
+    "widthRatio": 0.577,
+    "heightRatio": 0.956,
+    "centerXRatio": 0.501,
+    "topYRatio": 0.013,
+    "bottomYRatio": 0.969,
+    "mouthYRatio": 0.417,
+    "mouthOpenRatioMax": 0.13,
+    "heightSpread": 0.099,
+    "headWidthSpread": 0.157,
+    "topYSpread": 0,
+    "centerXSpread": 0.001
+  },
+  "fallback": {
+    "expression": "xmas_normal",
+    "eye": "open",
+    "mouth": "closed"
+  },
+  "emotionMap": {
+    "neutral": [
+      "xmas_normal"
+    ],
+    "happy": [
+      "xmas_happy"
+    ],
+    "laughing": [
+      "xmas_happy"
+    ],
+    "funny": [
+      "xmas_happy"
+    ],
+    "sad": [
+      "xmas_sad"
+    ],
+    "angry": [
+      "xmas_blush"
+    ],
+    "crying": [
+      "xmas_sad"
+    ],
+    "loving": [
+      "xmas_blush"
+    ],
+    "embarrassed": [
+      "xmas_blush"
+    ],
+    "surprised": [
+      "xmas_sided_surprised"
+    ],
+    "listen_song": [
+      "xmas_sided_pleasant"
+    ],
+    "thinking": [
+      "xmas_sided_thinking"
+    ],
+    "winking": [
+      "xmas_winking"
+    ],
+    "cool": [
+      "xmas_indifferent"
+    ],
+    "relaxed": [
+      "xmas_sided_pleasant"
+    ],
+    "sing": [
+      "xmas_singing"
+    ],
+    "kissy": [
+      "xmas_sided_blush"
+    ],
+    "confident": [
+      "xmas_side"
+    ],
+    "sleepy": [
+      "xmas_eyes_closed"
+    ],
+    "silly": [
+      "xmas_annoyed"
+    ],
+    "confused": [
+      "xmas_sided_worried"
+    ],
+    "normal": [
+      "xmas_normal"
+    ]
+  },
+  "motionMap": {
+    "wave": {
+      "expression": "xmas_happy",
+      "pose": "pose-wave"
+    },
+    "sayhi": {
+      "expression": "xmas_sided_pleasant",
+      "pose": "pose-wave"
+    },
+    "beckon": {
+      "expression": "xmas_normal",
+      "pose": "pose-explain"
+    },
+    "cheer": {
+      "expression": "xmas_happy",
+      "pose": "pose-welcome"
+    },
+    "clap": {
+      "expression": "xmas_happy",
+      "pose": "pose-clasped-hands"
+    },
+    "giggle": {
+      "expression": "xmas_sided_pleasant",
+      "pose": "pose-clasped-hands"
+    },
+    "hug": {
+      "expression": "xmas_happy",
+      "pose": "pose-welcome"
+    },
+    "shy": {
+      "expression": "xmas_blush",
+      "pose": "pose-shy-clasp"
+    },
+    "wink": {
+      "expression": "xmas_winking",
+      "pose": "pose-v-sign"
+    },
+    "think": {
+      "expression": "xmas_sided_thinking",
+      "pose": "pose-hand-to-chin"
+    },
+    "shrug": {
+      "expression": "xmas_side",
+      "pose": "pose-explain"
+    },
+    "stretch": {
+      "expression": "xmas_eyes_closed",
+      "pose": "pose-relaxed-folded-arms"
+    },
+    "dance": {
+      "expression": "xmas_winking",
+      "pose": "pose-wave"
+    },
+    "surprise": {
+      "expression": "xmas_sided_surprised",
+      "pose": "pose-raised-palms"
+    },
+    "freeze": {
+      "expression": "xmas_sided_surprised",
+      "pose": "pose-hand-on-chest"
+    },
+    "angry": {
+      "expression": "xmas_blush",
+      "pose": "pose-shy-clasp"
+    },
+    "shake": {
+      "expression": "xmas_annoyed",
+      "pose": "pose-dismissive-wave"
+    },
+    "facepalm": {
+      "expression": "xmas_disappointed",
+      "pose": "pose-loose-folded-arms"
+    },
+    "droop": {
+      "expression": "xmas_sad",
+      "pose": "pose-low-clasp"
+    },
+    "sob": {
+      "expression": "xmas_sad",
+      "pose": "pose-hold-opposite-arm"
+    },
+    "salute": {
+      "expression": "xmas_sided_surprised",
+      "pose": "pose-raised-hand"
+    },
+    "reset": {
+      "expression": "xmas_normal",
+      "pose": null
+    }
+  },
+  "expressions": {
+    "xmas_normal": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-explain": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-explain-full.webp",
+            "eyesClosed": "pose-explain-eyesClosed.webp",
+            "mouthSmall": "pose-explain-mouthSmall.webp",
+            "mouthOpen": "pose-explain-mouthOpen.webp"
+          }
+        },
+        "pose-folded-arms": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-folded-arms-full.webp",
+            "eyesClosed": "pose-folded-arms-eyesClosed.webp",
+            "mouthSmall": "pose-folded-arms-mouthSmall.webp",
+            "mouthOpen": "pose-folded-arms-mouthOpen.webp"
+          }
+        },
+        "pose-hand-on-hip": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-hip-full.webp",
+            "eyesClosed": "pose-hand-on-hip-eyesClosed.webp",
+            "mouthSmall": "pose-hand-on-hip-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-hip-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "xmas_happy": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-clasped-hands": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-clasped-hands-full.webp",
+            "eyesClosed": null,
+            "mouthSmall": "pose-clasped-hands-mouthSmall.webp",
+            "mouthOpen": "pose-clasped-hands-mouthOpen.webp"
+          }
+        },
+        "pose-wave": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-wave-full.webp",
+            "eyesClosed": null,
+            "mouthSmall": "pose-wave-mouthSmall.webp",
+            "mouthOpen": "pose-wave-mouthOpen.webp"
+          }
+        },
+        "pose-welcome": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-welcome-full.webp",
+            "eyesClosed": null,
+            "mouthSmall": "pose-welcome-mouthSmall.webp",
+            "mouthOpen": "pose-welcome-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "xmas_sad": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-hand-on-heart": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-heart-full.webp",
+            "eyesClosed": "pose-hand-on-heart-eyesClosed.webp",
+            "mouthSmall": "pose-hand-on-heart-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-heart-mouthOpen.webp"
+          }
+        },
+        "pose-hold-opposite-arm": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hold-opposite-arm-full.webp",
+            "eyesClosed": "pose-hold-opposite-arm-eyesClosed.webp",
+            "mouthSmall": "pose-hold-opposite-arm-mouthSmall.webp",
+            "mouthOpen": "pose-hold-opposite-arm-mouthOpen.webp"
+          }
+        },
+        "pose-low-clasp": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-low-clasp-full.webp",
+            "eyesClosed": "pose-low-clasp-eyesClosed.webp",
+            "mouthSmall": "pose-low-clasp-mouthSmall.webp",
+            "mouthOpen": "pose-low-clasp-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "xmas_sided_pleasant": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-clasped-hands": {
+          "kind": "layered",
+          "mouthOffsets": {
+            "small": {
+              "x": 0.0007,
+              "y": 0.0007
+            },
+            "open": {
+              "x": -0.0007,
+              "y": 0.0033
+            }
+          },
+          "files": {
+            "full": "pose-clasped-hands-full.webp",
+            "eyesClosed": "pose-clasped-hands-eyesClosed.webp",
+            "mouthSmall": "pose-clasped-hands-mouthSmall.webp",
+            "mouthOpen": "pose-clasped-hands-mouthOpen.webp"
+          }
+        },
+        "pose-wave": {
+          "kind": "layered",
+          "mouthOffsets": {
+            "small": {
+              "x": 0.0007,
+              "y": 0.0013
+            },
+            "open": {
+              "x": -0.0007,
+              "y": 0.0046
+            }
+          },
+          "files": {
+            "full": "pose-wave-full.webp",
+            "eyesClosed": "pose-wave-eyesClosed.webp",
+            "mouthSmall": "pose-wave-mouthSmall.webp",
+            "mouthOpen": "pose-wave-mouthOpen.webp"
+          }
+        },
+        "pose-welcome": {
+          "kind": "layered",
+          "mouthOffsets": {
+            "small": {
+              "x": 0.0007,
+              "y": 0.0013
+            },
+            "open": {
+              "x": -0.0007,
+              "y": 0.0046
+            }
+          },
+          "files": {
+            "full": "pose-welcome-full.webp",
+            "eyesClosed": "pose-welcome-eyesClosed.webp",
+            "mouthSmall": "pose-welcome-mouthSmall.webp",
+            "mouthOpen": "pose-welcome-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "xmas_sided_thinking": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-hand-to-chin": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-to-chin-full.webp",
+            "eyesClosed": "pose-hand-to-chin-eyesClosed.webp",
+            "mouthSmall": "pose-hand-to-chin-mouthSmall.webp",
+            "mouthOpen": "pose-hand-to-chin-mouthOpen.webp"
+          }
+        },
+        "pose-questioning-palm": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-questioning-palm-full.webp",
+            "eyesClosed": "pose-questioning-palm-eyesClosed.webp",
+            "mouthSmall": "pose-questioning-palm-mouthSmall.webp",
+            "mouthOpen": "pose-questioning-palm-mouthOpen.webp"
+          }
+        },
+        "pose-support-elbow": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-support-elbow-full.webp",
+            "eyesClosed": "pose-support-elbow-eyesClosed.webp",
+            "mouthSmall": "pose-support-elbow-mouthSmall.webp",
+            "mouthOpen": "pose-support-elbow-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "xmas_blush": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-fingertips-together": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-fingertips-together-full.webp",
+            "eyesClosed": "pose-fingertips-together-eyesClosed.webp",
+            "mouthSmall": "pose-fingertips-together-mouthSmall.webp",
+            "mouthOpen": "pose-fingertips-together-mouthOpen.webp"
+          }
+        },
+        "pose-shy-clasp": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-shy-clasp-full.webp",
+            "eyesClosed": "pose-shy-clasp-eyesClosed.webp",
+            "mouthSmall": "pose-shy-clasp-mouthSmall.webp",
+            "mouthOpen": "pose-shy-clasp-mouthOpen.webp"
+          }
+        },
+        "pose-small-wave": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-small-wave-full.webp",
+            "eyesClosed": "pose-small-wave-eyesClosed.webp",
+            "mouthSmall": "pose-small-wave-mouthSmall.webp",
+            "mouthOpen": "pose-small-wave-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "xmas_annoyed": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-dismissive-wave": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-dismissive-wave-full.webp",
+            "eyesClosed": "pose-dismissive-wave-eyesClosed.webp",
+            "mouthSmall": "pose-dismissive-wave-mouthSmall.webp",
+            "mouthOpen": "pose-dismissive-wave-mouthOpen.webp"
+          }
+        },
+        "pose-folded-arms": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-folded-arms-full.webp",
+            "eyesClosed": "pose-folded-arms-eyesClosed.webp",
+            "mouthSmall": "pose-folded-arms-mouthSmall.webp",
+            "mouthOpen": "pose-folded-arms-mouthOpen.webp"
+          }
+        },
+        "pose-hand-on-hip": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-hip-full.webp",
+            "eyesClosed": "pose-hand-on-hip-eyesClosed.webp",
+            "mouthSmall": "pose-hand-on-hip-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-hip-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "xmas_disappointed": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-hold-opposite-arm": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hold-opposite-arm-full.webp",
+            "eyesClosed": "pose-hold-opposite-arm-eyesClosed.webp",
+            "mouthSmall": "pose-hold-opposite-arm-mouthSmall.webp",
+            "mouthOpen": "pose-hold-opposite-arm-mouthOpen.webp"
+          }
+        },
+        "pose-loose-folded-arms": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-loose-folded-arms-full.webp",
+            "eyesClosed": "pose-loose-folded-arms-eyesClosed.webp",
+            "mouthSmall": "pose-loose-folded-arms-mouthSmall.webp",
+            "mouthOpen": "pose-loose-folded-arms-mouthOpen.webp"
+          }
+        },
+        "pose-low-clasp": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-low-clasp-full.webp",
+            "eyesClosed": "pose-low-clasp-eyesClosed.webp",
+            "mouthSmall": "pose-low-clasp-mouthSmall.webp",
+            "mouthOpen": "pose-low-clasp-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "xmas_eyes_closed": {
+      "supportsBlink": false,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-clasped-hands": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-clasped-hands-full.webp",
+            "eyesClosed": null,
+            "mouthSmall": "pose-clasped-hands-mouthSmall.webp",
+            "mouthOpen": "pose-clasped-hands-mouthOpen.webp"
+          }
+        },
+        "pose-hand-on-heart": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-heart-full.webp",
+            "eyesClosed": null,
+            "mouthSmall": "pose-hand-on-heart-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-heart-mouthOpen.webp"
+          }
+        },
+        "pose-relaxed-folded-arms": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-relaxed-folded-arms-full.webp",
+            "eyesClosed": null,
+            "mouthSmall": "pose-relaxed-folded-arms-mouthSmall.webp",
+            "mouthOpen": "pose-relaxed-folded-arms-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "xmas_indifferent": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-dismissive-wave": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-dismissive-wave-full.webp",
+            "eyesClosed": "pose-dismissive-wave-eyesClosed.webp",
+            "mouthSmall": "pose-dismissive-wave-mouthSmall.webp",
+            "mouthOpen": "pose-dismissive-wave-mouthOpen.webp"
+          }
+        },
+        "pose-folded-arms": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-folded-arms-full.webp",
+            "eyesClosed": "pose-folded-arms-eyesClosed.webp",
+            "mouthSmall": "pose-folded-arms-mouthSmall.webp",
+            "mouthOpen": "pose-folded-arms-mouthOpen.webp"
+          }
+        },
+        "pose-hand-on-hip": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-hip-full.webp",
+            "eyesClosed": "pose-hand-on-hip-eyesClosed.webp",
+            "mouthSmall": "pose-hand-on-hip-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-hip-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "xmas_side": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-explain": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-explain-full.webp",
+            "eyesClosed": "pose-explain-eyesClosed.webp",
+            "mouthSmall": "pose-explain-mouthSmall.webp",
+            "mouthOpen": "pose-explain-mouthOpen.webp"
+          }
+        },
+        "pose-folded-arms": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-folded-arms-full.webp",
+            "eyesClosed": "pose-folded-arms-eyesClosed.webp",
+            "mouthSmall": "pose-folded-arms-mouthSmall.webp",
+            "mouthOpen": "pose-folded-arms-mouthOpen.webp"
+          }
+        },
+        "pose-hand-on-hip": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-hip-full.webp",
+            "eyesClosed": "pose-hand-on-hip-eyesClosed.webp",
+            "mouthSmall": "pose-hand-on-hip-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-hip-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "xmas_sided_blush": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-fingertips-together": {
+          "kind": "layered",
+          "mouthOffsets": {
+            "small": {
+              "x": 0.0046,
+              "y": 0.0007
+            },
+            "open": {
+              "x": 0.0046,
+              "y": 0.0007
+            }
+          },
+          "files": {
+            "full": "pose-fingertips-together-full.webp",
+            "eyesClosed": "pose-fingertips-together-eyesClosed.webp",
+            "mouthSmall": "pose-fingertips-together-mouthSmall.webp",
+            "mouthOpen": "pose-fingertips-together-mouthOpen.webp"
+          }
+        },
+        "pose-shy-clasp": {
+          "kind": "layered",
+          "mouthOffsets": {
+            "small": {
+              "x": 0.0052,
+              "y": 0.0007
+            },
+            "open": {
+              "x": 0.0052,
+              "y": 0.0007
+            }
+          },
+          "files": {
+            "full": "pose-shy-clasp-full.webp",
+            "eyesClosed": "pose-shy-clasp-eyesClosed.webp",
+            "mouthSmall": "pose-shy-clasp-mouthSmall.webp",
+            "mouthOpen": "pose-shy-clasp-mouthOpen.webp"
+          }
+        },
+        "pose-small-wave": {
+          "kind": "layered",
+          "mouthOffsets": {
+            "small": {
+              "x": 0.0052,
+              "y": 0.0007
+            },
+            "open": {
+              "x": 0.0046,
+              "y": 0.0007
+            }
+          },
+          "files": {
+            "full": "pose-small-wave-full.webp",
+            "eyesClosed": "pose-small-wave-eyesClosed.webp",
+            "mouthSmall": "pose-small-wave-mouthSmall.webp",
+            "mouthOpen": "pose-small-wave-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "xmas_sided_eyes_closed": {
+      "supportsBlink": false,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-clasped-hands": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-clasped-hands-full.webp",
+            "eyesClosed": null,
+            "mouthSmall": "pose-clasped-hands-mouthSmall.webp",
+            "mouthOpen": "pose-clasped-hands-mouthOpen.webp"
+          }
+        },
+        "pose-hand-on-heart": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-heart-full.webp",
+            "eyesClosed": null,
+            "mouthSmall": "pose-hand-on-heart-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-heart-mouthOpen.webp"
+          }
+        },
+        "pose-relaxed-folded-arms": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-relaxed-folded-arms-full.webp",
+            "eyesClosed": null,
+            "mouthSmall": "pose-relaxed-folded-arms-mouthSmall.webp",
+            "mouthOpen": "pose-relaxed-folded-arms-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "xmas_sided_surprised": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-hand-on-chest": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-chest-full.webp",
+            "eyesClosed": "pose-hand-on-chest-eyesClosed.webp",
+            "mouthSmall": "pose-hand-on-chest-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-chest-mouthOpen.webp"
+          }
+        },
+        "pose-raised-hand": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-raised-hand-full.webp",
+            "eyesClosed": "pose-raised-hand-eyesClosed.webp",
+            "mouthSmall": "pose-raised-hand-mouthSmall.webp",
+            "mouthOpen": "pose-raised-hand-mouthOpen.webp"
+          }
+        },
+        "pose-raised-palms": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-raised-palms-full.webp",
+            "eyesClosed": "pose-raised-palms-eyesClosed.webp",
+            "mouthSmall": "pose-raised-palms-mouthSmall.webp",
+            "mouthOpen": "pose-raised-palms-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "xmas_sided_worried": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-hand-on-heart": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-heart-full.webp",
+            "eyesClosed": "pose-hand-on-heart-eyesClosed.webp",
+            "mouthSmall": "pose-hand-on-heart-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-heart-mouthOpen.webp"
+          }
+        },
+        "pose-hold-opposite-arm": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hold-opposite-arm-full.webp",
+            "eyesClosed": "pose-hold-opposite-arm-eyesClosed.webp",
+            "mouthSmall": "pose-hold-opposite-arm-mouthSmall.webp",
+            "mouthOpen": "pose-hold-opposite-arm-mouthOpen.webp"
+          }
+        },
+        "pose-low-clasp": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-low-clasp-full.webp",
+            "eyesClosed": "pose-low-clasp-eyesClosed.webp",
+            "mouthSmall": "pose-low-clasp-mouthSmall.webp",
+            "mouthOpen": "pose-low-clasp-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "xmas_singing": {
+      "supportsBlink": false,
+      "underlay": null,
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {}
+    },
+    "xmas_winking": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-hand-on-hip": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-hip-full.webp",
+            "eyesClosed": "pose-hand-on-hip-eyesClosed.webp",
+            "mouthSmall": "pose-hand-on-hip-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-hip-mouthOpen.webp"
+          }
+        },
+        "pose-v-sign": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-v-sign-full.webp",
+            "eyesClosed": "pose-v-sign-eyesClosed.webp",
+            "mouthSmall": "pose-v-sign-mouthSmall.webp",
+            "mouthOpen": "pose-v-sign-mouthOpen.webp"
+          }
+        },
+        "pose-wave": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-wave-full.webp",
+            "eyesClosed": "pose-wave-eyesClosed.webp",
+            "mouthSmall": "pose-wave-mouthSmall.webp",
+            "mouthOpen": "pose-wave-mouthOpen.webp"
+          }
+        }
+      }
+    }
+  }
+}

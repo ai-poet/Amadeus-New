@@ -421,24 +421,31 @@ export function checkManifestFile(manifestPath) {
     errors.push(`packWidth 必须是正整数（当前: ${String(manifest.packWidth)}）`);
   }
 
-  // 1. 校验现有静态立绘表情与姿势引用
+  // 1. 校验现有静态立绘表情与姿势引用（尺寸与 packWidth 一致，避免整包档位混用）
+  const checkStaticWebp = (file, label) => {
+    const p = resolveSafeRelative(skinDir, file);
+    if (!p || !existsSync(p)) {
+      errors.push(`${label} 不存在 (${file})`);
+      return;
+    }
+    if (!p.toLowerCase().endsWith('.webp')) return;
+    const dims = readWebpDimensions(readFileSync(p));
+    if (!dims) {
+      errors.push(`${label} 不是合法 WebP (${file})`);
+      return;
+    }
+    if (manifestPackWidth && (dims.width !== manifestPackWidth || dims.height !== manifestPackWidth)) {
+      errors.push(`${label} 尺寸 ${dims.width}x${dims.height} 与 packWidth=${manifestPackWidth} 不一致 (${file})`);
+    }
+  };
   if (manifest.expressions && typeof manifest.expressions === 'object') {
     for (const [expr, entry] of Object.entries(manifest.expressions)) {
       stats.expressions += 1;
-      const exprDir = path.join(skinDir, 'sprites', expr);
-      if (entry?.underlay) {
-        const p = resolveSafeRelative(exprDir, entry.underlay);
-        if (!p || !existsSync(p)) {
-          errors.push(`expressions.${expr}.underlay 不存在 (${entry.underlay})`);
-        }
-      }
+      if (entry?.underlay) checkStaticWebp(`sprites/${expr}/${entry.underlay}`, `expressions.${expr}.underlay`);
       if (entry?.rig && typeof entry.rig === 'object') {
         for (const [slot, file] of Object.entries(entry.rig)) {
           if (!file) continue;
-          const p = resolveSafeRelative(exprDir, file);
-          if (!p || !existsSync(p)) {
-            errors.push(`expressions.${expr}.rig.${slot} 不存在 (${file})`);
-          }
+          checkStaticWebp(`sprites/${expr}/${file}`, `expressions.${expr}.rig.${slot}`);
         }
       }
       if (entry?.poses && typeof entry.poses === 'object') {
@@ -446,10 +453,7 @@ export function checkManifestFile(manifestPath) {
           if (!pose?.files || typeof pose.files !== 'object') continue;
           for (const [slot, file] of Object.entries(pose.files)) {
             if (!file) continue;
-            const p = resolveSafeRelative(exprDir, file);
-            if (!p || !existsSync(p)) {
-              errors.push(`expressions.${expr}.poses.${poseId}.${slot} 不存在 (${file})`);
-            }
+            checkStaticWebp(`sprites/${expr}/${file}`, `expressions.${expr}.poses.${poseId}.${slot}`);
           }
         }
       }

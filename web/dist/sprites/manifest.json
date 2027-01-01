@@ -1,2290 +1,2293 @@
 {
- "version": 3,
- "note": "derived from sprite-demo.html layering contract; upstream character.json is stale and unused",
- "canvas": {
-  "width": 1024,
-  "height": 1024
- },
- "packWidth": 1024,
- "layerOrder": [
-  "underlay",
-  "body",
-  "head",
-  "mouth"
- ],
- "fallback": {
-  "expression": "eyes_closed",
-  "eye": "open",
-  "mouth": "closed"
- },
- "emotionMap": {
-  "neutral": [
-   "eyes_closed"
+  "version": 3,
+  "note": "derived from sprite-demo.html layering contract; upstream character.json is stale and unused",
+  "canvas": {
+    "width": 1024,
+    "height": 1024
+  },
+  "packWidth": 960,
+  "layerOrder": [
+    "underlay",
+    "body",
+    "head",
+    "mouth"
   ],
-  "happy": [
-   "happy"
-  ],
-  "laughing": [
-   "happy"
-  ],
-  "funny": [
-   "happy"
-  ],
-  "sad": [
-   "sad"
-  ],
-  "angry": [
-   "blush"
-  ],
-  "crying": [
-   "sad"
-  ],
-  "loving": [
-   "blush"
-  ],
-  "embarrassed": [
-   "blush"
-  ],
-  "surprised": [
-   "sided_surprised"
-  ],
-  "listen_song": [
-   "sided_pleasant"
-  ],
-  "thinking": [
-   "sided_thinking"
-  ],
-  "winking": [
-   "winking"
-  ],
-  "cool": [
-   "indifferent"
-  ],
-  "relaxed": [
-   "sided_pleasant"
-  ],
-  "sing": [
-   "singing"
-  ],
-  "kissy": [
-   "sided_blush"
-  ],
-  "confident": [
-   "side"
-  ],
-  "sleepy": [
-   "eyes_closed"
-  ],
-  "silly": [
-   "annoyed"
-  ],
-  "confused": [
-   "sided_worried"
-  ]
- },
- "motionMap": {
-  "wave": {
-   "expression": "happy",
-   "pose": "pose-wave",
-   "clip": "wave_hello"
+  "fallback": {
+    "expression": "eyes_closed",
+    "eye": "open",
+    "mouth": "closed"
   },
-  "sayhi": {
-   "expression": "sided_pleasant",
-   "pose": "pose-wave",
-   "clip": "wave_hello"
+  "emotionMap": {
+    "neutral": [
+      "eyes_closed"
+    ],
+    "happy": [
+      "happy"
+    ],
+    "laughing": [
+      "happy"
+    ],
+    "funny": [
+      "happy"
+    ],
+    "sad": [
+      "sad"
+    ],
+    "angry": [
+      "blush"
+    ],
+    "crying": [
+      "sad"
+    ],
+    "loving": [
+      "blush"
+    ],
+    "embarrassed": [
+      "blush"
+    ],
+    "surprised": [
+      "sided_surprised"
+    ],
+    "listen_song": [
+      "sided_pleasant"
+    ],
+    "thinking": [
+      "sided_thinking"
+    ],
+    "winking": [
+      "winking"
+    ],
+    "cool": [
+      "indifferent"
+    ],
+    "relaxed": [
+      "sided_pleasant"
+    ],
+    "sing": [
+      "singing"
+    ],
+    "kissy": [
+      "sided_blush"
+    ],
+    "confident": [
+      "side"
+    ],
+    "sleepy": [
+      "eyes_closed"
+    ],
+    "silly": [
+      "annoyed"
+    ],
+    "confused": [
+      "sided_worried"
+    ]
   },
-  "beckon": {
-   "expression": "normal",
-   "pose": "pose-explain"
-  },
-  "cheer": {
-   "expression": "happy",
-   "pose": "pose-welcome"
-  },
-  "clap": {
-   "expression": "happy",
-   "pose": "pose-clasped-hands"
-  },
-  "giggle": {
-   "expression": "sided_pleasant",
-   "pose": "pose-clasped-hands"
-  },
-  "hug": {
-   "expression": "happy",
-   "pose": "pose-welcome"
-  },
-  "shy": {
-   "expression": "blush",
-   "pose": "pose-shy-clasp",
-   "clip": "shy_react"
-  },
-  "wink": {
-   "expression": "winking",
-   "pose": "pose-v-sign"
-  },
-  "think": {
-   "expression": "sided_thinking",
-   "pose": "pose-hand-to-chin"
-  },
-  "shrug": {
-   "expression": "side",
-   "pose": "pose-explain"
-  },
-  "stretch": {
-   "expression": "eyes_closed",
-   "pose": "pose-relaxed-folded-arms",
-   "clip": "stretch"
-  },
-  "dance": {
-   "expression": "winking",
-   "pose": "pose-wave"
-  },
-  "surprise": {
-   "expression": "sided_surprised",
-   "pose": "pose-raised-palms",
-   "clip": "surprised_react"
-  },
-  "freeze": {
-   "expression": "sided_surprised",
-   "pose": "pose-hand-on-chest"
-  },
-  "angry": {
-   "expression": "blush",
-   "pose": "pose-shy-clasp",
-   "clip": "angry_react"
-  },
-  "shake": {
-   "expression": "annoyed",
-   "pose": "pose-dismissive-wave"
-  },
-  "facepalm": {
-   "expression": "disappointed",
-   "pose": "pose-loose-folded-arms"
-  },
-  "droop": {
-   "expression": "sad",
-   "pose": "pose-low-clasp",
-   "clip": "sad_react"
-  },
-  "sob": {
-   "expression": "sad",
-   "pose": "pose-hold-opposite-arm",
-   "clip": "sad_react"
-  },
-  "salute": {
-   "expression": "sided_surprised",
-   "pose": "pose-raised-hand"
-  },
-  "reset": {
-   "expression": "normal",
-   "pose": null
-  }
- },
- "expressions": {
-  "annoyed": {
-   "supportsBlink": true,
-   "underlay": "underlay.webp",
-   "rig": {
-    "body": "body.webp",
-    "headOpen": "headOpen.webp",
-    "headClosed": "headClosed.webp",
-    "mouthClosed": "mouthClosed.webp",
-    "mouthSmall": "mouthSmall.webp",
-    "mouthOpen": "mouthOpen.webp"
-   },
-   "poses": {
-    "pose-dismissive-wave": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-dismissive-wave-full.webp",
-      "eyesClosed": "pose-dismissive-wave-eyesClosed.webp",
-      "mouthSmall": "pose-dismissive-wave-mouthSmall.webp",
-      "mouthOpen": "pose-dismissive-wave-mouthOpen.webp"
-     }
+  "motionMap": {
+    "wave": {
+      "expression": "happy",
+      "pose": "pose-wave",
+      "clip": "wave_hello"
     },
-    "pose-folded-arms": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-folded-arms-full.webp",
-      "eyesClosed": "pose-folded-arms-eyesClosed.webp",
-      "mouthSmall": "pose-folded-arms-mouthSmall.webp",
-      "mouthOpen": "pose-folded-arms-mouthOpen.webp"
-     }
+    "sayhi": {
+      "expression": "sided_pleasant",
+      "pose": "pose-wave",
+      "clip": "wave_hello"
     },
-    "pose-hand-on-hip": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-hand-on-hip-full.webp",
-      "eyesClosed": "pose-hand-on-hip-eyesClosed.webp",
-      "mouthSmall": "pose-hand-on-hip-mouthSmall.webp",
-      "mouthOpen": "pose-hand-on-hip-mouthOpen.webp"
-     }
+    "beckon": {
+      "expression": "normal",
+      "pose": "pose-explain"
+    },
+    "cheer": {
+      "expression": "happy",
+      "pose": "pose-welcome"
+    },
+    "clap": {
+      "expression": "happy",
+      "pose": "pose-clasped-hands"
+    },
+    "giggle": {
+      "expression": "sided_pleasant",
+      "pose": "pose-clasped-hands"
+    },
+    "hug": {
+      "expression": "happy",
+      "pose": "pose-welcome"
+    },
+    "shy": {
+      "expression": "blush",
+      "pose": "pose-shy-clasp",
+      "clip": "shy_react"
+    },
+    "wink": {
+      "expression": "winking",
+      "pose": "pose-v-sign"
+    },
+    "think": {
+      "expression": "sided_thinking",
+      "pose": "pose-hand-to-chin"
+    },
+    "shrug": {
+      "expression": "side",
+      "pose": "pose-explain"
+    },
+    "stretch": {
+      "expression": "eyes_closed",
+      "pose": "pose-relaxed-folded-arms",
+      "clip": "stretch"
+    },
+    "dance": {
+      "expression": "winking",
+      "pose": "pose-wave"
+    },
+    "surprise": {
+      "expression": "sided_surprised",
+      "pose": "pose-raised-palms",
+      "clip": "surprised_react"
+    },
+    "freeze": {
+      "expression": "sided_surprised",
+      "pose": "pose-hand-on-chest"
+    },
+    "angry": {
+      "expression": "blush",
+      "pose": "pose-shy-clasp",
+      "clip": "angry_react"
+    },
+    "shake": {
+      "expression": "annoyed",
+      "pose": "pose-dismissive-wave"
+    },
+    "facepalm": {
+      "expression": "disappointed",
+      "pose": "pose-loose-folded-arms"
+    },
+    "droop": {
+      "expression": "sad",
+      "pose": "pose-low-clasp",
+      "clip": "sad_react"
+    },
+    "sob": {
+      "expression": "sad",
+      "pose": "pose-hold-opposite-arm",
+      "clip": "sad_react"
+    },
+    "salute": {
+      "expression": "sided_surprised",
+      "pose": "pose-raised-hand"
+    },
+    "reset": {
+      "expression": "normal",
+      "pose": null
     }
-   }
   },
-  "blush": {
-   "supportsBlink": true,
-   "underlay": "underlay.webp",
-   "rig": {
-    "body": "body.webp",
-    "headOpen": "headOpen.webp",
-    "headClosed": "headClosed.webp",
-    "mouthClosed": "mouthClosed.webp",
-    "mouthSmall": "mouthSmall.webp",
-    "mouthOpen": "mouthOpen.webp"
-   },
-   "poses": {
-    "pose-fingertips-together": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-fingertips-together-full.webp",
-      "eyesClosed": "pose-fingertips-together-eyesClosed.webp",
-      "mouthSmall": "pose-fingertips-together-mouthSmall.webp",
-      "mouthOpen": "pose-fingertips-together-mouthOpen.webp"
-     }
-    },
-    "pose-shy-clasp": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-shy-clasp-full.webp",
-      "eyesClosed": "pose-shy-clasp-eyesClosed.webp",
-      "mouthSmall": "pose-shy-clasp-mouthSmall.webp",
-      "mouthOpen": "pose-shy-clasp-mouthOpen.webp"
-     }
-    },
-    "pose-small-wave": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-small-wave-full.webp",
-      "eyesClosed": "pose-small-wave-eyesClosed.webp",
-      "mouthSmall": "pose-small-wave-mouthSmall.webp",
-      "mouthOpen": "pose-small-wave-mouthOpen.webp"
-     }
-    }
-   }
-  },
-  "disappointed": {
-   "supportsBlink": true,
-   "underlay": "underlay.webp",
-   "rig": {
-    "body": "body.webp",
-    "headOpen": "headOpen.webp",
-    "headClosed": "headClosed.webp",
-    "mouthClosed": "mouthClosed.webp",
-    "mouthSmall": "mouthSmall.webp",
-    "mouthOpen": "mouthOpen.webp"
-   },
-   "poses": {
-    "pose-hold-opposite-arm": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-hold-opposite-arm-full.webp",
-      "eyesClosed": "pose-hold-opposite-arm-eyesClosed.webp",
-      "mouthSmall": "pose-hold-opposite-arm-mouthSmall.webp",
-      "mouthOpen": "pose-hold-opposite-arm-mouthOpen.webp"
-     }
-    },
-    "pose-loose-folded-arms": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-loose-folded-arms-full.webp",
-      "eyesClosed": "pose-loose-folded-arms-eyesClosed.webp",
-      "mouthSmall": "pose-loose-folded-arms-mouthSmall.webp",
-      "mouthOpen": "pose-loose-folded-arms-mouthOpen.webp"
-     }
-    },
-    "pose-low-clasp": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-low-clasp-full.webp",
-      "eyesClosed": "pose-low-clasp-eyesClosed.webp",
-      "mouthSmall": "pose-low-clasp-mouthSmall.webp",
-      "mouthOpen": "pose-low-clasp-mouthOpen.webp"
-     }
-    }
-   }
-  },
-  "eyes_closed": {
-   "supportsBlink": false,
-   "underlay": "underlay.webp",
-   "rig": {
-    "body": "body.webp",
-    "headOpen": "headOpen.webp",
-    "headClosed": "headClosed.webp",
-    "mouthClosed": "mouthClosed.webp",
-    "mouthSmall": "mouthSmall.webp",
-    "mouthOpen": "mouthOpen.webp"
-   },
-   "poses": {
-    "pose-clasped-hands": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-clasped-hands-full.webp",
-      "eyesClosed": null,
-      "mouthSmall": "pose-clasped-hands-mouthSmall.webp",
-      "mouthOpen": "pose-clasped-hands-mouthOpen.webp"
-     }
-    },
-    "pose-hand-on-heart": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-hand-on-heart-full.webp",
-      "eyesClosed": null,
-      "mouthSmall": "pose-hand-on-heart-mouthSmall.webp",
-      "mouthOpen": "pose-hand-on-heart-mouthOpen.webp"
-     }
-    },
-    "pose-relaxed-folded-arms": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-relaxed-folded-arms-full.webp",
-      "eyesClosed": null,
-      "mouthSmall": "pose-relaxed-folded-arms-mouthSmall.webp",
-      "mouthOpen": "pose-relaxed-folded-arms-mouthOpen.webp"
-     }
-    }
-   }
-  },
-  "happy": {
-   "supportsBlink": true,
-   "underlay": "underlay.webp",
-   "rig": {
-    "body": "body.webp",
-    "headOpen": "headOpen.webp",
-    "headClosed": "headClosed.webp",
-    "mouthClosed": "mouthClosed.webp",
-    "mouthSmall": "mouthSmall.webp",
-    "mouthOpen": "mouthOpen.webp"
-   },
-   "poses": {
-    "pose-clasped-hands": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-clasped-hands-full.webp",
-      "eyesClosed": null,
-      "mouthSmall": "pose-clasped-hands-mouthSmall.webp",
-      "mouthOpen": "pose-clasped-hands-mouthOpen.webp"
-     }
-    },
-    "pose-wave": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-wave-full.webp",
-      "eyesClosed": null,
-      "mouthSmall": "pose-wave-mouthSmall.webp",
-      "mouthOpen": "pose-wave-mouthOpen.webp"
-     }
-    },
-    "pose-welcome": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-welcome-full.webp",
-      "eyesClosed": null,
-      "mouthSmall": "pose-welcome-mouthSmall.webp",
-      "mouthOpen": "pose-welcome-mouthOpen.webp"
-     }
-    }
-   }
-  },
-  "indifferent": {
-   "supportsBlink": true,
-   "underlay": "underlay.webp",
-   "rig": {
-    "body": "body.webp",
-    "headOpen": "headOpen.webp",
-    "headClosed": "headClosed.webp",
-    "mouthClosed": "mouthClosed.webp",
-    "mouthSmall": "mouthSmall.webp",
-    "mouthOpen": "mouthOpen.webp"
-   },
-   "poses": {
-    "pose-dismissive-wave": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-dismissive-wave-full.webp",
-      "eyesClosed": "pose-dismissive-wave-eyesClosed.webp",
-      "mouthSmall": "pose-dismissive-wave-mouthSmall.webp",
-      "mouthOpen": "pose-dismissive-wave-mouthOpen.webp"
-     }
-    },
-    "pose-folded-arms": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-folded-arms-full.webp",
-      "eyesClosed": "pose-folded-arms-eyesClosed.webp",
-      "mouthSmall": "pose-folded-arms-mouthSmall.webp",
-      "mouthOpen": "pose-folded-arms-mouthOpen.webp"
-     }
-    },
-    "pose-hand-on-hip": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-hand-on-hip-full.webp",
-      "eyesClosed": "pose-hand-on-hip-eyesClosed.webp",
-      "mouthSmall": "pose-hand-on-hip-mouthSmall.webp",
-      "mouthOpen": "pose-hand-on-hip-mouthOpen.webp"
-     }
-    }
-   }
-  },
-  "normal": {
-   "supportsBlink": true,
-   "underlay": "underlay.webp",
-   "rig": {
-    "body": "body.webp",
-    "headOpen": "headOpen.webp",
-    "headClosed": "headClosed.webp",
-    "mouthClosed": "mouthClosed.webp",
-    "mouthSmall": "mouthSmall.webp",
-    "mouthOpen": "mouthOpen.webp"
-   },
-   "poses": {
-    "pose-explain": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-explain-full.webp",
-      "eyesClosed": "pose-explain-eyesClosed.webp",
-      "mouthSmall": "pose-explain-mouthSmall.webp",
-      "mouthOpen": "pose-explain-mouthOpen.webp"
-     }
-    },
-    "pose-folded-arms": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-folded-arms-full.webp",
-      "eyesClosed": "pose-folded-arms-eyesClosed.webp",
-      "mouthSmall": "pose-folded-arms-mouthSmall.webp",
-      "mouthOpen": "pose-folded-arms-mouthOpen.webp"
-     }
-    },
-    "pose-hand-on-hip": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-hand-on-hip-full.webp",
-      "eyesClosed": "pose-hand-on-hip-eyesClosed.webp",
-      "mouthSmall": "pose-hand-on-hip-mouthSmall.webp",
-      "mouthOpen": "pose-hand-on-hip-mouthOpen.webp"
-     }
-    },
-    "pose-sit": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-sit-full.webp"
-     }
-    }
-   }
-  },
-  "sad": {
-   "supportsBlink": true,
-   "underlay": "underlay.webp",
-   "mouthOffsets": {
-    "small": {
-     "x": 0,
-     "y": 0.0089
-    },
-    "open": {
-     "x": 0.0008,
-     "y": 0.0142
-    }
-   },
-   "rig": {
-    "body": "body.webp",
-    "headOpen": "headOpen.webp",
-    "headClosed": "headClosed.webp",
-    "mouthClosed": "mouthClosed.webp",
-    "mouthSmall": "mouthSmall.webp",
-    "mouthOpen": "mouthOpen.webp"
-   },
-   "poses": {
-    "pose-hand-on-heart": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-hand-on-heart-full.webp",
-      "eyesClosed": "pose-hand-on-heart-eyesClosed.webp",
-      "mouthSmall": "pose-hand-on-heart-mouthSmall.webp",
-      "mouthOpen": "pose-hand-on-heart-mouthOpen.webp"
-     }
-    },
-    "pose-hold-opposite-arm": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-hold-opposite-arm-full.webp",
-      "eyesClosed": "pose-hold-opposite-arm-eyesClosed.webp",
-      "mouthSmall": "pose-hold-opposite-arm-mouthSmall.webp",
-      "mouthOpen": "pose-hold-opposite-arm-mouthOpen.webp"
-     }
-    },
-    "pose-low-clasp": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-low-clasp-full.webp",
-      "eyesClosed": "pose-low-clasp-eyesClosed.webp",
-      "mouthSmall": "pose-low-clasp-mouthSmall.webp",
-      "mouthOpen": "pose-low-clasp-mouthOpen.webp"
-     }
-    }
-   }
-  },
-  "side": {
-   "supportsBlink": true,
-   "underlay": "underlay.webp",
-   "rig": {
-    "body": "body.webp",
-    "headOpen": "headOpen.webp",
-    "headClosed": "headClosed.webp",
-    "mouthClosed": "mouthClosed.webp",
-    "mouthSmall": "mouthSmall.webp",
-    "mouthOpen": "mouthOpen.webp"
-   },
-   "poses": {
-    "pose-explain": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-explain-full.webp",
-      "eyesClosed": "pose-explain-eyesClosed.webp",
-      "mouthSmall": "pose-explain-mouthSmall.webp",
-      "mouthOpen": "pose-explain-mouthOpen.webp"
-     }
-    },
-    "pose-folded-arms": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-folded-arms-full.webp",
-      "eyesClosed": "pose-folded-arms-eyesClosed.webp",
-      "mouthSmall": "pose-folded-arms-mouthSmall.webp",
-      "mouthOpen": "pose-folded-arms-mouthOpen.webp"
-     }
-    },
-    "pose-hand-on-hip": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-hand-on-hip-full.webp",
-      "eyesClosed": "pose-hand-on-hip-eyesClosed.webp",
-      "mouthSmall": "pose-hand-on-hip-mouthSmall.webp",
-      "mouthOpen": "pose-hand-on-hip-mouthOpen.webp"
-     }
-    }
-   }
-  },
-  "sided_blush": {
-   "supportsBlink": true,
-   "underlay": "underlay.webp",
-   "rig": {
-    "body": "body.webp",
-    "headOpen": "headOpen.webp",
-    "headClosed": "headClosed.webp",
-    "mouthClosed": "mouthClosed.webp",
-    "mouthSmall": "mouthSmall.webp",
-    "mouthOpen": "mouthOpen.webp"
-   },
-   "poses": {
-    "pose-fingertips-together": {
-     "kind": "layered",
-     "mouthOffsets": {
-      "small": {
-       "x": 0.0046,
-       "y": 0.0007
+  "expressions": {
+    "annoyed": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
       },
-      "open": {
-       "x": 0.0046,
-       "y": 0.0007
+      "poses": {
+        "pose-dismissive-wave": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-dismissive-wave-full.webp",
+            "eyesClosed": "pose-dismissive-wave-eyesClosed.webp",
+            "mouthSmall": "pose-dismissive-wave-mouthSmall.webp",
+            "mouthOpen": "pose-dismissive-wave-mouthOpen.webp"
+          }
+        },
+        "pose-folded-arms": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-folded-arms-full.webp",
+            "eyesClosed": "pose-folded-arms-eyesClosed.webp",
+            "mouthSmall": "pose-folded-arms-mouthSmall.webp",
+            "mouthOpen": "pose-folded-arms-mouthOpen.webp"
+          }
+        },
+        "pose-hand-on-hip": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-hip-full.webp",
+            "eyesClosed": "pose-hand-on-hip-eyesClosed.webp",
+            "mouthSmall": "pose-hand-on-hip-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-hip-mouthOpen.webp"
+          }
+        }
       }
-     },
-     "files": {
-      "full": "pose-fingertips-together-full.webp",
-      "eyesClosed": "pose-fingertips-together-eyesClosed.webp",
-      "mouthSmall": "pose-fingertips-together-mouthSmall.webp",
-      "mouthOpen": "pose-fingertips-together-mouthOpen.webp"
-     }
     },
-    "pose-shy-clasp": {
-     "kind": "layered",
-     "mouthOffsets": {
-      "small": {
-       "x": 0.0052,
-       "y": 0.0007
+    "blush": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
       },
-      "open": {
-       "x": 0.0052,
-       "y": 0.0007
+      "poses": {
+        "pose-fingertips-together": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-fingertips-together-full.webp",
+            "eyesClosed": "pose-fingertips-together-eyesClosed.webp",
+            "mouthSmall": "pose-fingertips-together-mouthSmall.webp",
+            "mouthOpen": "pose-fingertips-together-mouthOpen.webp"
+          }
+        },
+        "pose-shy-clasp": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-shy-clasp-full.webp",
+            "eyesClosed": "pose-shy-clasp-eyesClosed.webp",
+            "mouthSmall": "pose-shy-clasp-mouthSmall.webp",
+            "mouthOpen": "pose-shy-clasp-mouthOpen.webp"
+          }
+        },
+        "pose-small-wave": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-small-wave-full.webp",
+            "eyesClosed": "pose-small-wave-eyesClosed.webp",
+            "mouthSmall": "pose-small-wave-mouthSmall.webp",
+            "mouthOpen": "pose-small-wave-mouthOpen.webp"
+          }
+        }
       }
-     },
-     "files": {
-      "full": "pose-shy-clasp-full.webp",
-      "eyesClosed": "pose-shy-clasp-eyesClosed.webp",
-      "mouthSmall": "pose-shy-clasp-mouthSmall.webp",
-      "mouthOpen": "pose-shy-clasp-mouthOpen.webp"
-     }
     },
-    "pose-small-wave": {
-     "kind": "layered",
-     "mouthOffsets": {
-      "small": {
-       "x": 0.0052,
-       "y": 0.0007
+    "disappointed": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
       },
-      "open": {
-       "x": 0.0046,
-       "y": 0.0007
+      "poses": {
+        "pose-hold-opposite-arm": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hold-opposite-arm-full.webp",
+            "eyesClosed": "pose-hold-opposite-arm-eyesClosed.webp",
+            "mouthSmall": "pose-hold-opposite-arm-mouthSmall.webp",
+            "mouthOpen": "pose-hold-opposite-arm-mouthOpen.webp"
+          }
+        },
+        "pose-loose-folded-arms": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-loose-folded-arms-full.webp",
+            "eyesClosed": "pose-loose-folded-arms-eyesClosed.webp",
+            "mouthSmall": "pose-loose-folded-arms-mouthSmall.webp",
+            "mouthOpen": "pose-loose-folded-arms-mouthOpen.webp"
+          }
+        },
+        "pose-low-clasp": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-low-clasp-full.webp",
+            "eyesClosed": "pose-low-clasp-eyesClosed.webp",
+            "mouthSmall": "pose-low-clasp-mouthSmall.webp",
+            "mouthOpen": "pose-low-clasp-mouthOpen.webp"
+          }
+        }
       }
-     },
-     "files": {
-      "full": "pose-small-wave-full.webp",
-      "eyesClosed": "pose-small-wave-eyesClosed.webp",
-      "mouthSmall": "pose-small-wave-mouthSmall.webp",
-      "mouthOpen": "pose-small-wave-mouthOpen.webp"
-     }
-    }
-   }
-  },
-  "sided_eyes_closed": {
-   "supportsBlink": false,
-   "underlay": "underlay.webp",
-   "rig": {
-    "body": "body.webp",
-    "headOpen": "headOpen.webp",
-    "headClosed": "headClosed.webp",
-    "mouthClosed": "mouthClosed.webp",
-    "mouthSmall": "mouthSmall.webp",
-    "mouthOpen": "mouthOpen.webp"
-   },
-   "poses": {
-    "pose-clasped-hands": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-clasped-hands-full.webp",
-      "eyesClosed": null,
-      "mouthSmall": "pose-clasped-hands-mouthSmall.webp",
-      "mouthOpen": "pose-clasped-hands-mouthOpen.webp"
-     }
     },
-    "pose-hand-on-heart": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-hand-on-heart-full.webp",
-      "eyesClosed": null,
-      "mouthSmall": "pose-hand-on-heart-mouthSmall.webp",
-      "mouthOpen": "pose-hand-on-heart-mouthOpen.webp"
-     }
-    },
-    "pose-relaxed-folded-arms": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-relaxed-folded-arms-full.webp",
-      "eyesClosed": null,
-      "mouthSmall": "pose-relaxed-folded-arms-mouthSmall.webp",
-      "mouthOpen": "pose-relaxed-folded-arms-mouthOpen.webp"
-     }
-    }
-   }
-  },
-  "sided_pleasant": {
-   "supportsBlink": true,
-   "underlay": "underlay.webp",
-   "mouthOffsets": {
-    "small": {
-     "x": 0.0007,
-     "y": -0.0026
-    },
-    "open": {
-     "x": 0,
-     "y": 0.0013
-    }
-   },
-   "rig": {
-    "body": "body.webp",
-    "headOpen": "headOpen.webp",
-    "headClosed": "headClosed.webp",
-    "mouthClosed": "mouthClosed.webp",
-    "mouthSmall": "mouthSmall.webp",
-    "mouthOpen": "mouthOpen.webp"
-   },
-   "poses": {
-    "pose-clasped-hands": {
-     "kind": "layered",
-     "mouthOffsets": {
-      "small": {
-       "x": 0.0007,
-       "y": 0.0007
+    "eyes_closed": {
+      "supportsBlink": false,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
       },
-      "open": {
-       "x": -0.0007,
-       "y": 0.0033
+      "poses": {
+        "pose-clasped-hands": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-clasped-hands-full.webp",
+            "eyesClosed": null,
+            "mouthSmall": "pose-clasped-hands-mouthSmall.webp",
+            "mouthOpen": "pose-clasped-hands-mouthOpen.webp"
+          }
+        },
+        "pose-hand-on-heart": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-heart-full.webp",
+            "eyesClosed": null,
+            "mouthSmall": "pose-hand-on-heart-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-heart-mouthOpen.webp"
+          }
+        },
+        "pose-relaxed-folded-arms": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-relaxed-folded-arms-full.webp",
+            "eyesClosed": null,
+            "mouthSmall": "pose-relaxed-folded-arms-mouthSmall.webp",
+            "mouthOpen": "pose-relaxed-folded-arms-mouthOpen.webp"
+          }
+        }
       }
-     },
-     "files": {
-      "full": "pose-clasped-hands-full.webp",
-      "eyesClosed": "pose-clasped-hands-eyesClosed.webp",
-      "mouthSmall": "pose-clasped-hands-mouthSmall.webp",
-      "mouthOpen": "pose-clasped-hands-mouthOpen.webp"
-     }
     },
-    "pose-wave": {
-     "kind": "layered",
-     "mouthOffsets": {
-      "small": {
-       "x": 0.0007,
-       "y": 0.0013
+    "happy": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
       },
-      "open": {
-       "x": -0.0007,
-       "y": 0.0046
+      "poses": {
+        "pose-clasped-hands": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-clasped-hands-full.webp",
+            "eyesClosed": null,
+            "mouthSmall": "pose-clasped-hands-mouthSmall.webp",
+            "mouthOpen": "pose-clasped-hands-mouthOpen.webp"
+          }
+        },
+        "pose-wave": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-wave-full.webp",
+            "eyesClosed": null,
+            "mouthSmall": "pose-wave-mouthSmall.webp",
+            "mouthOpen": "pose-wave-mouthOpen.webp"
+          }
+        },
+        "pose-welcome": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-welcome-full.webp",
+            "eyesClosed": null,
+            "mouthSmall": "pose-welcome-mouthSmall.webp",
+            "mouthOpen": "pose-welcome-mouthOpen.webp"
+          }
+        }
       }
-     },
-     "files": {
-      "full": "pose-wave-full.webp",
-      "eyesClosed": "pose-wave-eyesClosed.webp",
-      "mouthSmall": "pose-wave-mouthSmall.webp",
-      "mouthOpen": "pose-wave-mouthOpen.webp"
-     }
     },
-    "pose-welcome": {
-     "kind": "layered",
-     "mouthOffsets": {
-      "small": {
-       "x": 0.0007,
-       "y": 0.0013
+    "indifferent": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
       },
-      "open": {
-       "x": -0.0007,
-       "y": 0.0046
+      "poses": {
+        "pose-dismissive-wave": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-dismissive-wave-full.webp",
+            "eyesClosed": "pose-dismissive-wave-eyesClosed.webp",
+            "mouthSmall": "pose-dismissive-wave-mouthSmall.webp",
+            "mouthOpen": "pose-dismissive-wave-mouthOpen.webp"
+          }
+        },
+        "pose-folded-arms": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-folded-arms-full.webp",
+            "eyesClosed": "pose-folded-arms-eyesClosed.webp",
+            "mouthSmall": "pose-folded-arms-mouthSmall.webp",
+            "mouthOpen": "pose-folded-arms-mouthOpen.webp"
+          }
+        },
+        "pose-hand-on-hip": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-hip-full.webp",
+            "eyesClosed": "pose-hand-on-hip-eyesClosed.webp",
+            "mouthSmall": "pose-hand-on-hip-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-hip-mouthOpen.webp"
+          }
+        }
       }
-     },
-     "files": {
-      "full": "pose-welcome-full.webp",
-      "eyesClosed": "pose-welcome-eyesClosed.webp",
-      "mouthSmall": "pose-welcome-mouthSmall.webp",
-      "mouthOpen": "pose-welcome-mouthOpen.webp"
-     }
+    },
+    "normal": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-explain": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-explain-full.webp",
+            "eyesClosed": "pose-explain-eyesClosed.webp",
+            "mouthSmall": "pose-explain-mouthSmall.webp",
+            "mouthOpen": "pose-explain-mouthOpen.webp"
+          }
+        },
+        "pose-folded-arms": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-folded-arms-full.webp",
+            "eyesClosed": "pose-folded-arms-eyesClosed.webp",
+            "mouthSmall": "pose-folded-arms-mouthSmall.webp",
+            "mouthOpen": "pose-folded-arms-mouthOpen.webp"
+          }
+        },
+        "pose-hand-on-hip": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-hip-full.webp",
+            "eyesClosed": "pose-hand-on-hip-eyesClosed.webp",
+            "mouthSmall": "pose-hand-on-hip-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-hip-mouthOpen.webp"
+          }
+        },
+        "pose-sit": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-sit-full.webp"
+          }
+        }
+      }
+    },
+    "sad": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "mouthOffsets": {
+        "small": {
+          "x": 0,
+          "y": 0.0089
+        },
+        "open": {
+          "x": 0.0008,
+          "y": 0.0142
+        }
+      },
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-hand-on-heart": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-heart-full.webp",
+            "eyesClosed": "pose-hand-on-heart-eyesClosed.webp",
+            "mouthSmall": "pose-hand-on-heart-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-heart-mouthOpen.webp"
+          }
+        },
+        "pose-hold-opposite-arm": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hold-opposite-arm-full.webp",
+            "eyesClosed": "pose-hold-opposite-arm-eyesClosed.webp",
+            "mouthSmall": "pose-hold-opposite-arm-mouthSmall.webp",
+            "mouthOpen": "pose-hold-opposite-arm-mouthOpen.webp"
+          }
+        },
+        "pose-low-clasp": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-low-clasp-full.webp",
+            "eyesClosed": "pose-low-clasp-eyesClosed.webp",
+            "mouthSmall": "pose-low-clasp-mouthSmall.webp",
+            "mouthOpen": "pose-low-clasp-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "side": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-explain": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-explain-full.webp",
+            "eyesClosed": "pose-explain-eyesClosed.webp",
+            "mouthSmall": "pose-explain-mouthSmall.webp",
+            "mouthOpen": "pose-explain-mouthOpen.webp"
+          }
+        },
+        "pose-folded-arms": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-folded-arms-full.webp",
+            "eyesClosed": "pose-folded-arms-eyesClosed.webp",
+            "mouthSmall": "pose-folded-arms-mouthSmall.webp",
+            "mouthOpen": "pose-folded-arms-mouthOpen.webp"
+          }
+        },
+        "pose-hand-on-hip": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-hip-full.webp",
+            "eyesClosed": "pose-hand-on-hip-eyesClosed.webp",
+            "mouthSmall": "pose-hand-on-hip-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-hip-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "sided_blush": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-fingertips-together": {
+          "kind": "layered",
+          "mouthOffsets": {
+            "small": {
+              "x": 0.0046,
+              "y": 0.0007
+            },
+            "open": {
+              "x": 0.0046,
+              "y": 0.0007
+            }
+          },
+          "files": {
+            "full": "pose-fingertips-together-full.webp",
+            "eyesClosed": "pose-fingertips-together-eyesClosed.webp",
+            "mouthSmall": "pose-fingertips-together-mouthSmall.webp",
+            "mouthOpen": "pose-fingertips-together-mouthOpen.webp"
+          }
+        },
+        "pose-shy-clasp": {
+          "kind": "layered",
+          "mouthOffsets": {
+            "small": {
+              "x": 0.0052,
+              "y": 0.0007
+            },
+            "open": {
+              "x": 0.0052,
+              "y": 0.0007
+            }
+          },
+          "files": {
+            "full": "pose-shy-clasp-full.webp",
+            "eyesClosed": "pose-shy-clasp-eyesClosed.webp",
+            "mouthSmall": "pose-shy-clasp-mouthSmall.webp",
+            "mouthOpen": "pose-shy-clasp-mouthOpen.webp"
+          }
+        },
+        "pose-small-wave": {
+          "kind": "layered",
+          "mouthOffsets": {
+            "small": {
+              "x": 0.0052,
+              "y": 0.0007
+            },
+            "open": {
+              "x": 0.0046,
+              "y": 0.0007
+            }
+          },
+          "files": {
+            "full": "pose-small-wave-full.webp",
+            "eyesClosed": "pose-small-wave-eyesClosed.webp",
+            "mouthSmall": "pose-small-wave-mouthSmall.webp",
+            "mouthOpen": "pose-small-wave-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "sided_eyes_closed": {
+      "supportsBlink": false,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-clasped-hands": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-clasped-hands-full.webp",
+            "eyesClosed": null,
+            "mouthSmall": "pose-clasped-hands-mouthSmall.webp",
+            "mouthOpen": "pose-clasped-hands-mouthOpen.webp"
+          }
+        },
+        "pose-hand-on-heart": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-heart-full.webp",
+            "eyesClosed": null,
+            "mouthSmall": "pose-hand-on-heart-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-heart-mouthOpen.webp"
+          }
+        },
+        "pose-relaxed-folded-arms": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-relaxed-folded-arms-full.webp",
+            "eyesClosed": null,
+            "mouthSmall": "pose-relaxed-folded-arms-mouthSmall.webp",
+            "mouthOpen": "pose-relaxed-folded-arms-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "sided_pleasant": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "mouthOffsets": {
+        "small": {
+          "x": 0.0007,
+          "y": -0.0026
+        },
+        "open": {
+          "x": 0,
+          "y": 0.0013
+        }
+      },
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-clasped-hands": {
+          "kind": "layered",
+          "mouthOffsets": {
+            "small": {
+              "x": 0.0007,
+              "y": 0.0007
+            },
+            "open": {
+              "x": -0.0007,
+              "y": 0.0033
+            }
+          },
+          "files": {
+            "full": "pose-clasped-hands-full.webp",
+            "eyesClosed": "pose-clasped-hands-eyesClosed.webp",
+            "mouthSmall": "pose-clasped-hands-mouthSmall.webp",
+            "mouthOpen": "pose-clasped-hands-mouthOpen.webp"
+          }
+        },
+        "pose-wave": {
+          "kind": "layered",
+          "mouthOffsets": {
+            "small": {
+              "x": 0.0007,
+              "y": 0.0013
+            },
+            "open": {
+              "x": -0.0007,
+              "y": 0.0046
+            }
+          },
+          "files": {
+            "full": "pose-wave-full.webp",
+            "eyesClosed": "pose-wave-eyesClosed.webp",
+            "mouthSmall": "pose-wave-mouthSmall.webp",
+            "mouthOpen": "pose-wave-mouthOpen.webp"
+          }
+        },
+        "pose-welcome": {
+          "kind": "layered",
+          "mouthOffsets": {
+            "small": {
+              "x": 0.0007,
+              "y": 0.0013
+            },
+            "open": {
+              "x": -0.0007,
+              "y": 0.0046
+            }
+          },
+          "files": {
+            "full": "pose-welcome-full.webp",
+            "eyesClosed": "pose-welcome-eyesClosed.webp",
+            "mouthSmall": "pose-welcome-mouthSmall.webp",
+            "mouthOpen": "pose-welcome-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "sided_surprised": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-hand-on-chest": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-chest-full.webp",
+            "eyesClosed": "pose-hand-on-chest-eyesClosed.webp",
+            "mouthSmall": "pose-hand-on-chest-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-chest-mouthOpen.webp"
+          }
+        },
+        "pose-raised-hand": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-raised-hand-full.webp",
+            "eyesClosed": "pose-raised-hand-eyesClosed.webp",
+            "mouthSmall": "pose-raised-hand-mouthSmall.webp",
+            "mouthOpen": "pose-raised-hand-mouthOpen.webp"
+          }
+        },
+        "pose-raised-palms": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-raised-palms-full.webp",
+            "eyesClosed": "pose-raised-palms-eyesClosed.webp",
+            "mouthSmall": "pose-raised-palms-mouthSmall.webp",
+            "mouthOpen": "pose-raised-palms-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "sided_thinking": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "mouthOffsets": {
+        "small": {
+          "x": -0.001,
+          "y": -0.002
+        },
+        "open": {
+          "x": -0.0026,
+          "y": -0.0026
+        }
+      },
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-hand-to-chin": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-to-chin-full.webp",
+            "eyesClosed": "pose-hand-to-chin-eyesClosed.webp",
+            "mouthSmall": "pose-hand-to-chin-mouthSmall.webp",
+            "mouthOpen": "pose-hand-to-chin-mouthOpen.webp"
+          }
+        },
+        "pose-questioning-palm": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-questioning-palm-full.webp",
+            "eyesClosed": "pose-questioning-palm-eyesClosed.webp",
+            "mouthSmall": "pose-questioning-palm-mouthSmall.webp",
+            "mouthOpen": "pose-questioning-palm-mouthOpen.webp"
+          }
+        },
+        "pose-support-elbow": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-support-elbow-full.webp",
+            "eyesClosed": "pose-support-elbow-eyesClosed.webp",
+            "mouthSmall": "pose-support-elbow-mouthSmall.webp",
+            "mouthOpen": "pose-support-elbow-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "sided_worried": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-hand-on-heart": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-heart-full.webp",
+            "eyesClosed": "pose-hand-on-heart-eyesClosed.webp",
+            "mouthSmall": "pose-hand-on-heart-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-heart-mouthOpen.webp"
+          }
+        },
+        "pose-hold-opposite-arm": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hold-opposite-arm-full.webp",
+            "eyesClosed": "pose-hold-opposite-arm-eyesClosed.webp",
+            "mouthSmall": "pose-hold-opposite-arm-mouthSmall.webp",
+            "mouthOpen": "pose-hold-opposite-arm-mouthOpen.webp"
+          }
+        },
+        "pose-low-clasp": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-low-clasp-full.webp",
+            "eyesClosed": "pose-low-clasp-eyesClosed.webp",
+            "mouthSmall": "pose-low-clasp-mouthSmall.webp",
+            "mouthOpen": "pose-low-clasp-mouthOpen.webp"
+          }
+        }
+      }
+    },
+    "singing": {
+      "supportsBlink": false,
+      "underlay": null,
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {}
+    },
+    "winking": {
+      "supportsBlink": true,
+      "underlay": "underlay.webp",
+      "rig": {
+        "body": "body.webp",
+        "headOpen": "headOpen.webp",
+        "headClosed": "headClosed.webp",
+        "mouthClosed": "mouthClosed.webp",
+        "mouthSmall": "mouthSmall.webp",
+        "mouthOpen": "mouthOpen.webp"
+      },
+      "poses": {
+        "pose-hand-on-hip": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-hand-on-hip-full.webp",
+            "eyesClosed": "pose-hand-on-hip-eyesClosed.webp",
+            "mouthSmall": "pose-hand-on-hip-mouthSmall.webp",
+            "mouthOpen": "pose-hand-on-hip-mouthOpen.webp"
+          }
+        },
+        "pose-v-sign": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-v-sign-full.webp",
+            "eyesClosed": "pose-v-sign-eyesClosed.webp",
+            "mouthSmall": "pose-v-sign-mouthSmall.webp",
+            "mouthOpen": "pose-v-sign-mouthOpen.webp"
+          }
+        },
+        "pose-wave": {
+          "kind": "layered",
+          "files": {
+            "full": "pose-wave-full.webp",
+            "eyesClosed": "pose-wave-eyesClosed.webp",
+            "mouthSmall": "pose-wave-mouthSmall.webp",
+            "mouthOpen": "pose-wave-mouthOpen.webp"
+          }
+        }
+      }
     }
-   }
   },
-  "sided_surprised": {
-   "supportsBlink": true,
-   "underlay": "underlay.webp",
-   "rig": {
-    "body": "body.webp",
-    "headOpen": "headOpen.webp",
-    "headClosed": "headClosed.webp",
-    "mouthClosed": "mouthClosed.webp",
-    "mouthSmall": "mouthSmall.webp",
-    "mouthOpen": "mouthOpen.webp"
-   },
-   "poses": {
-    "pose-hand-on-chest": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-hand-on-chest-full.webp",
-      "eyesClosed": "pose-hand-on-chest-eyesClosed.webp",
-      "mouthSmall": "pose-hand-on-chest-mouthSmall.webp",
-      "mouthOpen": "pose-hand-on-chest-mouthOpen.webp"
-     }
+  "backgrounds": {
+    "desk": {
+      "noon": "backgrounds/desk-noon.webp",
+      "night": "backgrounds/desk-night.webp"
     },
-    "pose-raised-hand": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-raised-hand-full.webp",
-      "eyesClosed": "pose-raised-hand-eyesClosed.webp",
-      "mouthSmall": "pose-raised-hand-mouthSmall.webp",
-      "mouthOpen": "pose-raised-hand-mouthOpen.webp"
-     }
-    },
-    "pose-raised-palms": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-raised-palms-full.webp",
-      "eyesClosed": "pose-raised-palms-eyesClosed.webp",
-      "mouthSmall": "pose-raised-palms-mouthSmall.webp",
-      "mouthOpen": "pose-raised-palms-mouthOpen.webp"
-     }
+    "lounge": {
+      "noon": "backgrounds/lounge-noon.webp",
+      "night": "backgrounds/lounge-night.webp"
     }
-   }
   },
-  "sided_thinking": {
-   "supportsBlink": true,
-   "underlay": "underlay.webp",
-   "mouthOffsets": {
-    "small": {
-     "x": -0.001,
-     "y": -0.002
+  "clips": {
+    "wake_up": {
+      "kind": "frames",
+      "frames": [
+        "clips/wake_up/f00.webp",
+        "clips/wake_up/f01.webp",
+        "clips/wake_up/f02.webp",
+        "clips/wake_up/f03.webp",
+        "clips/wake_up/f04.webp",
+        "clips/wake_up/f05.webp",
+        "clips/wake_up/f06.webp",
+        "clips/wake_up/f07.webp",
+        "clips/wake_up/f08.webp",
+        "clips/wake_up/f09.webp",
+        "clips/wake_up/f10.webp",
+        "clips/wake_up/f11.webp",
+        "clips/wake_up/f12.webp",
+        "clips/wake_up/f13.webp",
+        "clips/wake_up/f14.webp",
+        "clips/wake_up/f15.webp",
+        "clips/wake_up/f16.webp",
+        "clips/wake_up/f17.webp",
+        "clips/wake_up/f18.webp",
+        "clips/wake_up/f19.webp",
+        "clips/wake_up/f20.webp",
+        "clips/wake_up/f21.webp",
+        "clips/wake_up/f22.webp",
+        "clips/wake_up/f23.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "from": {
+        "expression": "eyes_closed"
+      },
+      "to": {
+        "expression": "normal"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 20000,
+      "qa": {
+        "iouStart": 0.9954,
+        "iouEnd": 0.9971,
+        "faceSsimStart": 0.9407,
+        "faceSsimEnd": 0.9436,
+        "driftPct": 2.79,
+        "alphaAreaJitterPct": 0.9,
+        "bytesTotal": 949970,
+        "nFrames": 24
+      }
     },
-    "open": {
-     "x": -0.0026,
-     "y": -0.0026
+    "pet_react": {
+      "kind": "frames",
+      "frames": [
+        "clips/pet_react/f00.webp",
+        "clips/pet_react/f01.webp",
+        "clips/pet_react/f02.webp",
+        "clips/pet_react/f03.webp",
+        "clips/pet_react/f04.webp",
+        "clips/pet_react/f05.webp",
+        "clips/pet_react/f06.webp",
+        "clips/pet_react/f07.webp",
+        "clips/pet_react/f08.webp",
+        "clips/pet_react/f09.webp",
+        "clips/pet_react/f10.webp",
+        "clips/pet_react/f11.webp",
+        "clips/pet_react/f12.webp",
+        "clips/pet_react/f13.webp",
+        "clips/pet_react/f14.webp",
+        "clips/pet_react/f15.webp",
+        "clips/pet_react/f16.webp",
+        "clips/pet_react/f17.webp",
+        "clips/pet_react/f18.webp",
+        "clips/pet_react/f19.webp",
+        "clips/pet_react/f20.webp",
+        "clips/pet_react/f21.webp",
+        "clips/pet_react/f22.webp",
+        "clips/pet_react/f23.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "from": {
+        "expression": "normal"
+      },
+      "to": {
+        "expression": "happy"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 20000,
+      "qa": {
+        "iouStart": 0.9971,
+        "iouEnd": 0.9954,
+        "faceSsimStart": 0.9408,
+        "faceSsimEnd": 0.9384,
+        "driftPct": 2.54,
+        "alphaAreaJitterPct": 2.85,
+        "bytesTotal": 1088098,
+        "nFrames": 24
+      }
+    },
+    "poke_react": {
+      "kind": "frames",
+      "frames": [
+        "clips/poke_react/f00.webp",
+        "clips/poke_react/f01.webp",
+        "clips/poke_react/f02.webp",
+        "clips/poke_react/f03.webp",
+        "clips/poke_react/f04.webp",
+        "clips/poke_react/f05.webp",
+        "clips/poke_react/f06.webp",
+        "clips/poke_react/f07.webp",
+        "clips/poke_react/f08.webp",
+        "clips/poke_react/f09.webp",
+        "clips/poke_react/f10.webp",
+        "clips/poke_react/f11.webp",
+        "clips/poke_react/f12.webp",
+        "clips/poke_react/f13.webp",
+        "clips/poke_react/f14.webp",
+        "clips/poke_react/f15.webp",
+        "clips/poke_react/f16.webp",
+        "clips/poke_react/f17.webp",
+        "clips/poke_react/f18.webp",
+        "clips/poke_react/f19.webp",
+        "clips/poke_react/f20.webp",
+        "clips/poke_react/f21.webp",
+        "clips/poke_react/f22.webp",
+        "clips/poke_react/f23.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "from": {
+        "expression": "normal"
+      },
+      "to": {
+        "expression": "annoyed"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 15000,
+      "qa": {
+        "iouStart": 0.9971,
+        "iouEnd": 0.9968,
+        "faceSsimStart": 0.9419,
+        "faceSsimEnd": 0.937,
+        "driftPct": 2.38,
+        "alphaAreaJitterPct": 4,
+        "bytesTotal": 994062,
+        "nFrames": 24
+      }
+    },
+    "shy_react": {
+      "kind": "frames",
+      "frames": [
+        "clips/shy_react/f00.webp",
+        "clips/shy_react/f01.webp",
+        "clips/shy_react/f02.webp",
+        "clips/shy_react/f03.webp",
+        "clips/shy_react/f04.webp",
+        "clips/shy_react/f05.webp",
+        "clips/shy_react/f06.webp",
+        "clips/shy_react/f07.webp",
+        "clips/shy_react/f08.webp",
+        "clips/shy_react/f09.webp",
+        "clips/shy_react/f10.webp",
+        "clips/shy_react/f11.webp",
+        "clips/shy_react/f12.webp",
+        "clips/shy_react/f13.webp",
+        "clips/shy_react/f14.webp",
+        "clips/shy_react/f15.webp",
+        "clips/shy_react/f16.webp",
+        "clips/shy_react/f17.webp",
+        "clips/shy_react/f18.webp",
+        "clips/shy_react/f19.webp",
+        "clips/shy_react/f20.webp",
+        "clips/shy_react/f21.webp",
+        "clips/shy_react/f22.webp",
+        "clips/shy_react/f23.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "from": {
+        "expression": "normal"
+      },
+      "to": {
+        "expression": "blush"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "interruptOnSpeech": true,
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 20000,
+      "qa": {
+        "iouStart": 0.9971,
+        "iouEnd": 0.9968,
+        "faceSsimStart": 0.9416,
+        "faceSsimEnd": 0.9336,
+        "driftPct": 2.08,
+        "alphaAreaJitterPct": 2.01,
+        "bytesTotal": 1023214,
+        "nFrames": 24
+      }
+    },
+    "happy_react": {
+      "kind": "frames",
+      "frames": [
+        "clips/happy_react/f00.webp",
+        "clips/happy_react/f01.webp",
+        "clips/happy_react/f02.webp",
+        "clips/happy_react/f03.webp",
+        "clips/happy_react/f04.webp",
+        "clips/happy_react/f05.webp",
+        "clips/happy_react/f06.webp",
+        "clips/happy_react/f07.webp",
+        "clips/happy_react/f08.webp",
+        "clips/happy_react/f09.webp",
+        "clips/happy_react/f10.webp",
+        "clips/happy_react/f11.webp",
+        "clips/happy_react/f12.webp",
+        "clips/happy_react/f13.webp",
+        "clips/happy_react/f14.webp",
+        "clips/happy_react/f15.webp",
+        "clips/happy_react/f16.webp",
+        "clips/happy_react/f17.webp",
+        "clips/happy_react/f18.webp",
+        "clips/happy_react/f19.webp",
+        "clips/happy_react/f20.webp",
+        "clips/happy_react/f21.webp",
+        "clips/happy_react/f22.webp",
+        "clips/happy_react/f23.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "from": {
+        "expression": "normal"
+      },
+      "to": {
+        "expression": "happy"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "interruptOnSpeech": true,
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 20000,
+      "qa": {
+        "iouStart": 0.9971,
+        "iouEnd": 0.9954,
+        "faceSsimStart": 0.9422,
+        "faceSsimEnd": 0.9395,
+        "driftPct": 2.52,
+        "alphaAreaJitterPct": 3.15,
+        "bytesTotal": 1046862,
+        "nFrames": 24
+      }
+    },
+    "wave_hello": {
+      "kind": "frames",
+      "frames": [
+        "clips/wave_hello/f00.webp",
+        "clips/wave_hello/f01.webp",
+        "clips/wave_hello/f02.webp",
+        "clips/wave_hello/f03.webp",
+        "clips/wave_hello/f04.webp",
+        "clips/wave_hello/f05.webp",
+        "clips/wave_hello/f06.webp",
+        "clips/wave_hello/f07.webp",
+        "clips/wave_hello/f08.webp",
+        "clips/wave_hello/f09.webp",
+        "clips/wave_hello/f10.webp",
+        "clips/wave_hello/f11.webp",
+        "clips/wave_hello/f12.webp",
+        "clips/wave_hello/f13.webp",
+        "clips/wave_hello/f14.webp",
+        "clips/wave_hello/f15.webp",
+        "clips/wave_hello/f16.webp",
+        "clips/wave_hello/f17.webp",
+        "clips/wave_hello/f18.webp",
+        "clips/wave_hello/f19.webp",
+        "clips/wave_hello/f20.webp",
+        "clips/wave_hello/f21.webp",
+        "clips/wave_hello/f22.webp",
+        "clips/wave_hello/f23.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "from": {
+        "expression": "normal"
+      },
+      "to": {
+        "expression": "happy"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "interruptOnSpeech": true,
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 60000,
+      "qa": {
+        "iouStart": 0.997,
+        "iouEnd": 0.9953,
+        "faceSsimStart": 0.9411,
+        "faceSsimEnd": 0.9313,
+        "driftPct": 9.69,
+        "alphaAreaJitterPct": 14.11,
+        "bytesTotal": 1299874,
+        "nFrames": 24
+      }
+    },
+    "yawn_tired": {
+      "kind": "frames",
+      "frames": [
+        "clips/yawn_tired/f00.webp",
+        "clips/yawn_tired/f01.webp",
+        "clips/yawn_tired/f02.webp",
+        "clips/yawn_tired/f03.webp",
+        "clips/yawn_tired/f04.webp",
+        "clips/yawn_tired/f05.webp",
+        "clips/yawn_tired/f06.webp",
+        "clips/yawn_tired/f07.webp",
+        "clips/yawn_tired/f08.webp",
+        "clips/yawn_tired/f09.webp",
+        "clips/yawn_tired/f10.webp",
+        "clips/yawn_tired/f11.webp",
+        "clips/yawn_tired/f12.webp",
+        "clips/yawn_tired/f13.webp",
+        "clips/yawn_tired/f14.webp",
+        "clips/yawn_tired/f15.webp",
+        "clips/yawn_tired/f16.webp",
+        "clips/yawn_tired/f17.webp",
+        "clips/yawn_tired/f18.webp",
+        "clips/yawn_tired/f19.webp",
+        "clips/yawn_tired/f20.webp",
+        "clips/yawn_tired/f21.webp",
+        "clips/yawn_tired/f22.webp",
+        "clips/yawn_tired/f23.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "from": {
+        "expression": "eyes_closed"
+      },
+      "to": {
+        "expression": "normal"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "interruptOnSpeech": true,
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 120000,
+      "qa": {
+        "iouStart": 0.9954,
+        "iouEnd": 0.9965,
+        "faceSsimStart": 0.9415,
+        "faceSsimEnd": 0.9362,
+        "driftPct": 4.01,
+        "alphaAreaJitterPct": 2.78,
+        "bytesTotal": 962702,
+        "nFrames": 24
+      }
+    },
+    "surprised_react": {
+      "kind": "frames",
+      "frames": [
+        "clips/surprised_react/f00.webp",
+        "clips/surprised_react/f01.webp",
+        "clips/surprised_react/f02.webp",
+        "clips/surprised_react/f03.webp",
+        "clips/surprised_react/f04.webp",
+        "clips/surprised_react/f05.webp",
+        "clips/surprised_react/f06.webp",
+        "clips/surprised_react/f07.webp",
+        "clips/surprised_react/f08.webp",
+        "clips/surprised_react/f09.webp",
+        "clips/surprised_react/f10.webp",
+        "clips/surprised_react/f11.webp",
+        "clips/surprised_react/f12.webp",
+        "clips/surprised_react/f13.webp",
+        "clips/surprised_react/f14.webp",
+        "clips/surprised_react/f15.webp",
+        "clips/surprised_react/f16.webp",
+        "clips/surprised_react/f17.webp",
+        "clips/surprised_react/f18.webp",
+        "clips/surprised_react/f19.webp",
+        "clips/surprised_react/f20.webp",
+        "clips/surprised_react/f21.webp",
+        "clips/surprised_react/f22.webp",
+        "clips/surprised_react/f23.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "from": {
+        "expression": "normal"
+      },
+      "to": {
+        "expression": "sided_surprised"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "interruptOnSpeech": true,
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 30000,
+      "qa": {
+        "iouStart": 0.9971,
+        "iouEnd": 0.9962,
+        "faceSsimStart": 0.9418,
+        "faceSsimEnd": 0.9361,
+        "driftPct": 4.56,
+        "alphaAreaJitterPct": 12.65,
+        "bytesTotal": 965242,
+        "nFrames": 24
+      }
+    },
+    "turn_side": {
+      "kind": "frames",
+      "frames": [
+        "clips/turn_side/f00.webp",
+        "clips/turn_side/f01.webp",
+        "clips/turn_side/f02.webp",
+        "clips/turn_side/f03.webp",
+        "clips/turn_side/f04.webp",
+        "clips/turn_side/f05.webp",
+        "clips/turn_side/f06.webp",
+        "clips/turn_side/f07.webp",
+        "clips/turn_side/f08.webp",
+        "clips/turn_side/f09.webp",
+        "clips/turn_side/f10.webp",
+        "clips/turn_side/f11.webp",
+        "clips/turn_side/f12.webp",
+        "clips/turn_side/f13.webp",
+        "clips/turn_side/f14.webp",
+        "clips/turn_side/f15.webp",
+        "clips/turn_side/f16.webp",
+        "clips/turn_side/f17.webp",
+        "clips/turn_side/f18.webp",
+        "clips/turn_side/f19.webp",
+        "clips/turn_side/f20.webp",
+        "clips/turn_side/f21.webp",
+        "clips/turn_side/f22.webp",
+        "clips/turn_side/f23.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "from": {
+        "expression": "normal"
+      },
+      "to": {
+        "expression": "side"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "interruptOnSpeech": true,
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 15000,
+      "qa": {
+        "iouStart": 0.997,
+        "iouEnd": 0.9954,
+        "faceSsimStart": 0.9409,
+        "faceSsimEnd": 0.9373,
+        "driftPct": 1.17,
+        "alphaAreaJitterPct": 2.95,
+        "bytesTotal": 902192,
+        "nFrames": 24
+      }
+    },
+    "arms_crossed": {
+      "kind": "frames",
+      "frames": [
+        "clips/arms_crossed/f00.webp",
+        "clips/arms_crossed/f01.webp",
+        "clips/arms_crossed/f02.webp",
+        "clips/arms_crossed/f03.webp",
+        "clips/arms_crossed/f04.webp",
+        "clips/arms_crossed/f05.webp",
+        "clips/arms_crossed/f06.webp",
+        "clips/arms_crossed/f07.webp",
+        "clips/arms_crossed/f08.webp",
+        "clips/arms_crossed/f09.webp",
+        "clips/arms_crossed/f10.webp",
+        "clips/arms_crossed/f11.webp",
+        "clips/arms_crossed/f12.webp",
+        "clips/arms_crossed/f13.webp",
+        "clips/arms_crossed/f14.webp",
+        "clips/arms_crossed/f15.webp",
+        "clips/arms_crossed/f16.webp",
+        "clips/arms_crossed/f17.webp",
+        "clips/arms_crossed/f18.webp",
+        "clips/arms_crossed/f19.webp",
+        "clips/arms_crossed/f20.webp",
+        "clips/arms_crossed/f21.webp",
+        "clips/arms_crossed/f22.webp",
+        "clips/arms_crossed/f23.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "from": {
+        "expression": "normal"
+      },
+      "to": {
+        "expression": "normal",
+        "pose": "pose-folded-arms"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 20000,
+      "qa": {
+        "iouStart": 0.9971,
+        "iouEnd": 0.9965,
+        "faceSsimStart": 0.9417,
+        "faceSsimEnd": 0.9331,
+        "driftPct": 4.82,
+        "alphaAreaJitterPct": 3.89,
+        "bytesTotal": 1016344,
+        "nFrames": 24
+      }
+    },
+    "stretch": {
+      "kind": "frames",
+      "frames": [
+        "clips/stretch/f00.webp",
+        "clips/stretch/f01.webp",
+        "clips/stretch/f02.webp",
+        "clips/stretch/f03.webp",
+        "clips/stretch/f04.webp",
+        "clips/stretch/f05.webp",
+        "clips/stretch/f06.webp",
+        "clips/stretch/f07.webp",
+        "clips/stretch/f08.webp",
+        "clips/stretch/f09.webp",
+        "clips/stretch/f10.webp",
+        "clips/stretch/f11.webp",
+        "clips/stretch/f12.webp",
+        "clips/stretch/f13.webp",
+        "clips/stretch/f14.webp",
+        "clips/stretch/f15.webp",
+        "clips/stretch/f16.webp",
+        "clips/stretch/f17.webp",
+        "clips/stretch/f18.webp",
+        "clips/stretch/f19.webp",
+        "clips/stretch/f20.webp",
+        "clips/stretch/f21.webp",
+        "clips/stretch/f22.webp",
+        "clips/stretch/f23.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "from": {
+        "expression": "eyes_closed"
+      },
+      "to": {
+        "expression": "normal"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "interruptOnSpeech": true,
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 60000,
+      "qa": {
+        "iouStart": 0.9953,
+        "iouEnd": 0.9965,
+        "faceSsimStart": 0.9419,
+        "faceSsimEnd": 0.9377,
+        "driftPct": 3.03,
+        "alphaAreaJitterPct": 5.05,
+        "bytesTotal": 1031124,
+        "nFrames": 24
+      }
+    },
+    "sit_down": {
+      "kind": "frames",
+      "frames": [
+        "clips/sit_down/f00.webp",
+        "clips/sit_down/f01.webp",
+        "clips/sit_down/f02.webp",
+        "clips/sit_down/f03.webp",
+        "clips/sit_down/f04.webp",
+        "clips/sit_down/f05.webp",
+        "clips/sit_down/f06.webp",
+        "clips/sit_down/f07.webp",
+        "clips/sit_down/f08.webp",
+        "clips/sit_down/f09.webp",
+        "clips/sit_down/f10.webp",
+        "clips/sit_down/f11.webp",
+        "clips/sit_down/f12.webp",
+        "clips/sit_down/f13.webp",
+        "clips/sit_down/f14.webp",
+        "clips/sit_down/f15.webp",
+        "clips/sit_down/f16.webp",
+        "clips/sit_down/f17.webp",
+        "clips/sit_down/f18.webp",
+        "clips/sit_down/f19.webp",
+        "clips/sit_down/f20.webp",
+        "clips/sit_down/f21.webp",
+        "clips/sit_down/f22.webp",
+        "clips/sit_down/f23.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "from": {
+        "expression": "normal"
+      },
+      "to": {
+        "expression": "normal",
+        "pose": "pose-sit"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 30000,
+      "qa": {
+        "iouStart": 0.9972,
+        "iouEnd": 0.9962,
+        "faceSsimStart": 0.9418,
+        "faceSsimEnd": 0.9343,
+        "driftPct": 8.27,
+        "alphaAreaJitterPct": 3.46,
+        "bytesTotal": 1039224,
+        "nFrames": 24
+      }
+    },
+    "stand_up": {
+      "kind": "frames",
+      "frames": [
+        "clips/stand_up/f00.webp",
+        "clips/stand_up/f01.webp",
+        "clips/stand_up/f02.webp",
+        "clips/stand_up/f03.webp",
+        "clips/stand_up/f04.webp",
+        "clips/stand_up/f05.webp",
+        "clips/stand_up/f06.webp",
+        "clips/stand_up/f07.webp",
+        "clips/stand_up/f08.webp",
+        "clips/stand_up/f09.webp",
+        "clips/stand_up/f10.webp",
+        "clips/stand_up/f11.webp",
+        "clips/stand_up/f12.webp",
+        "clips/stand_up/f13.webp",
+        "clips/stand_up/f14.webp",
+        "clips/stand_up/f15.webp",
+        "clips/stand_up/f16.webp",
+        "clips/stand_up/f17.webp",
+        "clips/stand_up/f18.webp",
+        "clips/stand_up/f19.webp",
+        "clips/stand_up/f20.webp",
+        "clips/stand_up/f21.webp",
+        "clips/stand_up/f22.webp",
+        "clips/stand_up/f23.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "from": {
+        "expression": "normal",
+        "pose": "pose-sit"
+      },
+      "to": {
+        "expression": "normal"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 30000,
+      "qa": {
+        "iouStart": 0.9962,
+        "iouEnd": 0.9971,
+        "faceSsimStart": 0.9425,
+        "faceSsimEnd": 0.949,
+        "driftPct": 8.15,
+        "alphaAreaJitterPct": 6.5,
+        "bytesTotal": 1104712,
+        "nFrames": 24
+      }
+    },
+    "enter": {
+      "kind": "frames",
+      "frames": [
+        "clips/enter/f00.webp",
+        "clips/enter/f01.webp",
+        "clips/enter/f02.webp",
+        "clips/enter/f03.webp",
+        "clips/enter/f04.webp",
+        "clips/enter/f05.webp",
+        "clips/enter/f06.webp",
+        "clips/enter/f07.webp",
+        "clips/enter/f08.webp",
+        "clips/enter/f09.webp",
+        "clips/enter/f10.webp",
+        "clips/enter/f11.webp",
+        "clips/enter/f12.webp",
+        "clips/enter/f13.webp",
+        "clips/enter/f14.webp",
+        "clips/enter/f15.webp",
+        "clips/enter/f16.webp",
+        "clips/enter/f17.webp",
+        "clips/enter/f18.webp",
+        "clips/enter/f19.webp",
+        "clips/enter/f20.webp",
+        "clips/enter/f21.webp",
+        "clips/enter/f22.webp",
+        "clips/enter/f23.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "to": {
+        "expression": "normal"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 60000,
+      "qa": {
+        "iouStart": 0,
+        "iouEnd": 0.9972,
+        "faceSsimEnd": 0.9397,
+        "bytesTotal": 708056,
+        "nFrames": 24
+      }
+    },
+    "idle_glance": {
+      "kind": "frames",
+      "frames": [
+        "clips/idle_glance/f00.webp",
+        "clips/idle_glance/f01.webp",
+        "clips/idle_glance/f02.webp",
+        "clips/idle_glance/f03.webp",
+        "clips/idle_glance/f04.webp",
+        "clips/idle_glance/f05.webp",
+        "clips/idle_glance/f06.webp",
+        "clips/idle_glance/f07.webp",
+        "clips/idle_glance/f08.webp",
+        "clips/idle_glance/f09.webp",
+        "clips/idle_glance/f10.webp",
+        "clips/idle_glance/f11.webp",
+        "clips/idle_glance/f12.webp",
+        "clips/idle_glance/f13.webp",
+        "clips/idle_glance/f14.webp",
+        "clips/idle_glance/f15.webp",
+        "clips/idle_glance/f16.webp",
+        "clips/idle_glance/f17.webp",
+        "clips/idle_glance/f18.webp",
+        "clips/idle_glance/f19.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "from": {
+        "expression": "normal"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "interruptOnSpeech": true,
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 90000,
+      "qa": {
+        "iouStart": 0.9971,
+        "iouEnd": 0.9971,
+        "faceSsimStart": 0.9282,
+        "faceSsimEnd": 0.9278,
+        "driftPct": 0.1,
+        "alphaAreaJitterPct": 0.71,
+        "bytesTotal": 806920,
+        "nFrames": 20
+      }
+    },
+    "idle_hum": {
+      "kind": "frames",
+      "frames": [
+        "clips/idle_hum/f00.webp",
+        "clips/idle_hum/f01.webp",
+        "clips/idle_hum/f02.webp",
+        "clips/idle_hum/f03.webp",
+        "clips/idle_hum/f04.webp",
+        "clips/idle_hum/f05.webp",
+        "clips/idle_hum/f06.webp",
+        "clips/idle_hum/f07.webp",
+        "clips/idle_hum/f08.webp",
+        "clips/idle_hum/f09.webp",
+        "clips/idle_hum/f10.webp",
+        "clips/idle_hum/f11.webp",
+        "clips/idle_hum/f12.webp",
+        "clips/idle_hum/f13.webp",
+        "clips/idle_hum/f14.webp",
+        "clips/idle_hum/f15.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "from": {
+        "expression": "normal"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "interruptOnSpeech": true,
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 120000,
+      "qa": {
+        "iouStart": 0.9971,
+        "iouEnd": 0.9971,
+        "faceSsimStart": 0.9418,
+        "faceSsimEnd": 0.9408,
+        "driftPct": 0.93,
+        "alphaAreaJitterPct": 0.25,
+        "bytesTotal": 646848,
+        "nFrames": 16
+      }
+    },
+    "idle_fidget": {
+      "kind": "frames",
+      "frames": [
+        "clips/idle_fidget/f00.webp",
+        "clips/idle_fidget/f01.webp",
+        "clips/idle_fidget/f02.webp",
+        "clips/idle_fidget/f03.webp",
+        "clips/idle_fidget/f04.webp",
+        "clips/idle_fidget/f05.webp",
+        "clips/idle_fidget/f06.webp",
+        "clips/idle_fidget/f07.webp",
+        "clips/idle_fidget/f08.webp",
+        "clips/idle_fidget/f09.webp",
+        "clips/idle_fidget/f10.webp",
+        "clips/idle_fidget/f11.webp",
+        "clips/idle_fidget/f12.webp",
+        "clips/idle_fidget/f13.webp",
+        "clips/idle_fidget/f14.webp",
+        "clips/idle_fidget/f15.webp",
+        "clips/idle_fidget/f16.webp",
+        "clips/idle_fidget/f17.webp",
+        "clips/idle_fidget/f18.webp",
+        "clips/idle_fidget/f19.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "from": {
+        "expression": "normal"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "interruptOnSpeech": true,
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 120000,
+      "qa": {
+        "iouStart": 0.9972,
+        "iouEnd": 0.9972,
+        "faceSsimStart": 0.928,
+        "faceSsimEnd": 0.9277,
+        "driftPct": 8.12,
+        "alphaAreaJitterPct": 5.95,
+        "bytesTotal": 854382,
+        "nFrames": 20
+      }
+    },
+    "idle_sigh": {
+      "kind": "frames",
+      "frames": [
+        "clips/idle_sigh/f00.webp",
+        "clips/idle_sigh/f01.webp",
+        "clips/idle_sigh/f02.webp",
+        "clips/idle_sigh/f03.webp",
+        "clips/idle_sigh/f04.webp",
+        "clips/idle_sigh/f05.webp",
+        "clips/idle_sigh/f06.webp",
+        "clips/idle_sigh/f07.webp",
+        "clips/idle_sigh/f08.webp",
+        "clips/idle_sigh/f09.webp",
+        "clips/idle_sigh/f10.webp",
+        "clips/idle_sigh/f11.webp",
+        "clips/idle_sigh/f12.webp",
+        "clips/idle_sigh/f13.webp",
+        "clips/idle_sigh/f14.webp",
+        "clips/idle_sigh/f15.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "from": {
+        "expression": "normal"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "interruptOnSpeech": true,
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 150000,
+      "qa": {
+        "iouStart": 0.9971,
+        "iouEnd": 0.9972,
+        "faceSsimStart": 0.9416,
+        "faceSsimEnd": 0.9413,
+        "driftPct": 0.21,
+        "alphaAreaJitterPct": 1.38,
+        "bytesTotal": 661776,
+        "nFrames": 16
+      }
+    },
+    "focus_write_loop": {
+      "kind": "frames",
+      "frames": [
+        "clips/focus_write_loop/f00.webp",
+        "clips/focus_write_loop/f01.webp",
+        "clips/focus_write_loop/f02.webp",
+        "clips/focus_write_loop/f03.webp",
+        "clips/focus_write_loop/f04.webp",
+        "clips/focus_write_loop/f05.webp",
+        "clips/focus_write_loop/f06.webp",
+        "clips/focus_write_loop/f07.webp",
+        "clips/focus_write_loop/f08.webp",
+        "clips/focus_write_loop/f09.webp",
+        "clips/focus_write_loop/f10.webp",
+        "clips/focus_write_loop/f11.webp",
+        "clips/focus_write_loop/f12.webp",
+        "clips/focus_write_loop/f13.webp",
+        "clips/focus_write_loop/f14.webp",
+        "clips/focus_write_loop/f15.webp",
+        "clips/focus_write_loop/f16.webp",
+        "clips/focus_write_loop/f17.webp",
+        "clips/focus_write_loop/f18.webp",
+        "clips/focus_write_loop/f19.webp",
+        "clips/focus_write_loop/f20.webp",
+        "clips/focus_write_loop/f21.webp",
+        "clips/focus_write_loop/f22.webp",
+        "clips/focus_write_loop/f23.webp"
+      ],
+      "fps": 8,
+      "loop": true,
+      "packWidth": 960,
+      "pingpong": true,
+      "from": {
+        "expression": "normal",
+        "pose": "pose-sit"
+      },
+      "to": {
+        "expression": "normal",
+        "pose": "pose-sit"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "interruptOnSpeech": true,
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 0,
+      "qa": {
+        "iouStart": 0.9962,
+        "iouEnd": 0.9962,
+        "faceSsimStart": 0.9424,
+        "faceSsimEnd": 0.9426,
+        "driftPct": 0,
+        "alphaAreaJitterPct": 0.15,
+        "bytesTotal": 1236464,
+        "nFrames": 24
+      }
+    },
+    "angry_react": {
+      "kind": "frames",
+      "frames": [
+        "clips/angry_react/f00.webp",
+        "clips/angry_react/f01.webp",
+        "clips/angry_react/f02.webp",
+        "clips/angry_react/f03.webp",
+        "clips/angry_react/f04.webp",
+        "clips/angry_react/f05.webp",
+        "clips/angry_react/f06.webp",
+        "clips/angry_react/f07.webp",
+        "clips/angry_react/f08.webp",
+        "clips/angry_react/f09.webp",
+        "clips/angry_react/f10.webp",
+        "clips/angry_react/f11.webp",
+        "clips/angry_react/f12.webp",
+        "clips/angry_react/f13.webp",
+        "clips/angry_react/f14.webp",
+        "clips/angry_react/f15.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "from": {
+        "expression": "normal"
+      },
+      "to": {
+        "expression": "annoyed"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "interruptOnSpeech": true,
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 18000,
+      "qa": {
+        "iouStart": 0.997,
+        "iouEnd": 0.9968,
+        "faceSsimStart": 0.9411,
+        "faceSsimEnd": 0.9321,
+        "driftPct": 4.31,
+        "alphaAreaJitterPct": 3.87,
+        "bytesTotal": 676068,
+        "nFrames": 16
+      }
+    },
+    "sad_react": {
+      "kind": "frames",
+      "frames": [
+        "clips/sad_react/f00.webp",
+        "clips/sad_react/f01.webp",
+        "clips/sad_react/f02.webp",
+        "clips/sad_react/f03.webp",
+        "clips/sad_react/f04.webp",
+        "clips/sad_react/f05.webp",
+        "clips/sad_react/f06.webp",
+        "clips/sad_react/f07.webp",
+        "clips/sad_react/f08.webp",
+        "clips/sad_react/f09.webp",
+        "clips/sad_react/f10.webp",
+        "clips/sad_react/f11.webp",
+        "clips/sad_react/f12.webp",
+        "clips/sad_react/f13.webp",
+        "clips/sad_react/f14.webp",
+        "clips/sad_react/f15.webp"
+      ],
+      "fps": 8,
+      "loop": false,
+      "packWidth": 960,
+      "from": {
+        "expression": "normal"
+      },
+      "to": {
+        "expression": "sad"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "interruptOnSpeech": true,
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 25000,
+      "qa": {
+        "iouStart": 0.997,
+        "iouEnd": 0.9944,
+        "faceSsimStart": 0.942,
+        "faceSsimEnd": 0.9363,
+        "driftPct": 5.23,
+        "alphaAreaJitterPct": 4.08,
+        "bytesTotal": 689326,
+        "nFrames": 16
+      }
+    },
+    "listen_tilt": {
+      "kind": "frames",
+      "frames": [
+        "clips/listen_tilt/f00.webp",
+        "clips/listen_tilt/f01.webp",
+        "clips/listen_tilt/f02.webp",
+        "clips/listen_tilt/f03.webp",
+        "clips/listen_tilt/f04.webp",
+        "clips/listen_tilt/f05.webp",
+        "clips/listen_tilt/f06.webp",
+        "clips/listen_tilt/f07.webp",
+        "clips/listen_tilt/f08.webp",
+        "clips/listen_tilt/f09.webp",
+        "clips/listen_tilt/f10.webp",
+        "clips/listen_tilt/f11.webp",
+        "clips/listen_tilt/f12.webp",
+        "clips/listen_tilt/f13.webp",
+        "clips/listen_tilt/f14.webp",
+        "clips/listen_tilt/f15.webp"
+      ],
+      "fps": 8,
+      "loop": true,
+      "packWidth": 960,
+      "pingpong": true,
+      "from": {
+        "expression": "normal"
+      },
+      "to": {
+        "expression": "normal"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "interruptOnSpeech": true,
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 0,
+      "qa": {
+        "iouStart": 0.9971,
+        "iouEnd": 0.9972,
+        "faceSsimStart": 0.9279,
+        "faceSsimEnd": 0.9271,
+        "driftPct": 0.23,
+        "alphaAreaJitterPct": 0.13,
+        "bytesTotal": 657820,
+        "nFrames": 16
+      }
+    },
+    "thinking_loop": {
+      "kind": "frames",
+      "frames": [
+        "clips/thinking_loop/f00.webp",
+        "clips/thinking_loop/f01.webp",
+        "clips/thinking_loop/f02.webp",
+        "clips/thinking_loop/f03.webp",
+        "clips/thinking_loop/f04.webp",
+        "clips/thinking_loop/f05.webp",
+        "clips/thinking_loop/f06.webp",
+        "clips/thinking_loop/f07.webp",
+        "clips/thinking_loop/f08.webp",
+        "clips/thinking_loop/f09.webp",
+        "clips/thinking_loop/f10.webp",
+        "clips/thinking_loop/f11.webp",
+        "clips/thinking_loop/f12.webp",
+        "clips/thinking_loop/f13.webp",
+        "clips/thinking_loop/f14.webp"
+      ],
+      "fps": 8,
+      "loop": true,
+      "packWidth": 960,
+      "pingpong": true,
+      "from": {
+        "expression": "sided_thinking",
+        "pose": "pose-hand-to-chin"
+      },
+      "to": {
+        "expression": "sided_thinking",
+        "pose": "pose-hand-to-chin"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "interruptOnSpeech": true,
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 0,
+      "qa": {
+        "iouStart": 0.9948,
+        "iouEnd": 0.9949,
+        "faceSsimStart": 0.9252,
+        "faceSsimEnd": 0.9254,
+        "driftPct": 0,
+        "alphaAreaJitterPct": 0.02,
+        "bytesTotal": 638630,
+        "nFrames": 15
+      }
     }
-   },
-   "rig": {
-    "body": "body.webp",
-    "headOpen": "headOpen.webp",
-    "headClosed": "headClosed.webp",
-    "mouthClosed": "mouthClosed.webp",
-    "mouthSmall": "mouthSmall.webp",
-    "mouthOpen": "mouthOpen.webp"
-   },
-   "poses": {
-    "pose-hand-to-chin": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-hand-to-chin-full.webp",
-      "eyesClosed": "pose-hand-to-chin-eyesClosed.webp",
-      "mouthSmall": "pose-hand-to-chin-mouthSmall.webp",
-      "mouthOpen": "pose-hand-to-chin-mouthOpen.webp"
-     }
+  },
+  "content": {
+    "widthRatio": 0.577,
+    "heightRatio": 0.956,
+    "centerXRatio": 0.501,
+    "topYRatio": 0.013,
+    "bottomYRatio": 0.969,
+    "mouthYRatio": 0.417,
+    "mouthOpenRatioMax": 0.13,
+    "heightSpread": 0.099,
+    "headWidthSpread": 0.157,
+    "topYSpread": 0,
+    "centerXSpread": 0.001
+  },
+  "gaze": {
+    "left": "gaze/left.webp",
+    "center": "gaze/center.webp",
+    "right": "gaze/right.webp",
+    "up": "gaze/up.webp",
+    "down": "gaze/down.webp",
+    "packWidth": 960
+  },
+  "windowTransitions": {
+    "scene_switch": {
+      "kind": "video",
+      "src": "transition/scene_switch.webm",
+      "width": 3840,
+      "height": 2160,
+      "fps": 8,
+      "durationMs": 1000,
+      "frames": 8,
+      "alpha": true,
+      "swapAtMs": 550
     },
-    "pose-questioning-palm": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-questioning-palm-full.webp",
-      "eyesClosed": "pose-questioning-palm-eyesClosed.webp",
-      "mouthSmall": "pose-questioning-palm-mouthSmall.webp",
-      "mouthOpen": "pose-questioning-palm-mouthOpen.webp"
-     }
+    "focus_enter": {
+      "kind": "video",
+      "src": "transition/focus_enter.webm",
+      "width": 3840,
+      "height": 2160,
+      "fps": 8,
+      "durationMs": 750,
+      "frames": 6,
+      "alpha": true
     },
-    "pose-support-elbow": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-support-elbow-full.webp",
-      "eyesClosed": "pose-support-elbow-eyesClosed.webp",
-      "mouthSmall": "pose-support-elbow-mouthSmall.webp",
-      "mouthOpen": "pose-support-elbow-mouthOpen.webp"
-     }
+    "day_night": {
+      "kind": "video",
+      "src": "transition/day_night.webm",
+      "width": 3840,
+      "height": 2160,
+      "fps": 8,
+      "durationMs": 875,
+      "frames": 7,
+      "alpha": true,
+      "swapAtMs": 450
+    },
+    "skin_switch": {
+      "kind": "video",
+      "src": "transition/skin_switch.webm",
+      "width": 3840,
+      "height": 2160,
+      "fps": 8,
+      "durationMs": 750,
+      "frames": 6,
+      "alpha": true,
+      "swapAtMs": 400
+    },
+    "focus_exit": {
+      "kind": "video",
+      "src": "transition/focus_exit.webm",
+      "width": 3840,
+      "height": 2160,
+      "fps": 8,
+      "durationMs": 750,
+      "frames": 6,
+      "alpha": true
     }
-   }
   },
-  "sided_worried": {
-   "supportsBlink": true,
-   "underlay": "underlay.webp",
-   "rig": {
-    "body": "body.webp",
-    "headOpen": "headOpen.webp",
-    "headClosed": "headClosed.webp",
-    "mouthClosed": "mouthClosed.webp",
-    "mouthSmall": "mouthSmall.webp",
-    "mouthOpen": "mouthOpen.webp"
-   },
-   "poses": {
-    "pose-hand-on-heart": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-hand-on-heart-full.webp",
-      "eyesClosed": "pose-hand-on-heart-eyesClosed.webp",
-      "mouthSmall": "pose-hand-on-heart-mouthSmall.webp",
-      "mouthOpen": "pose-hand-on-heart-mouthOpen.webp"
-     }
-    },
-    "pose-hold-opposite-arm": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-hold-opposite-arm-full.webp",
-      "eyesClosed": "pose-hold-opposite-arm-eyesClosed.webp",
-      "mouthSmall": "pose-hold-opposite-arm-mouthSmall.webp",
-      "mouthOpen": "pose-hold-opposite-arm-mouthOpen.webp"
-     }
-    },
-    "pose-low-clasp": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-low-clasp-full.webp",
-      "eyesClosed": "pose-low-clasp-eyesClosed.webp",
-      "mouthSmall": "pose-low-clasp-mouthSmall.webp",
-      "mouthOpen": "pose-low-clasp-mouthOpen.webp"
-     }
-    }
-   }
+  "bgLoop": {
+    "kind": "video",
+    "src": "transition/bg_loop.webm",
+    "width": 2560,
+    "height": 1440,
+    "fps": 4,
+    "durationMs": 3000,
+    "frames": 12,
+    "loop": true,
+    "loopMode": "seamless",
+    "alpha": false,
+    "scene": "desk-night"
   },
-  "singing": {
-   "supportsBlink": false,
-   "underlay": null,
-   "rig": {
-    "body": "body.webp",
-    "headOpen": "headOpen.webp",
-    "headClosed": "headClosed.webp",
-    "mouthClosed": "mouthClosed.webp",
-    "mouthSmall": "mouthSmall.webp",
-    "mouthOpen": "mouthOpen.webp"
-   },
-   "poses": {}
-  },
-  "winking": {
-   "supportsBlink": true,
-   "underlay": "underlay.webp",
-   "rig": {
-    "body": "body.webp",
-    "headOpen": "headOpen.webp",
-    "headClosed": "headClosed.webp",
-    "mouthClosed": "mouthClosed.webp",
-    "mouthSmall": "mouthSmall.webp",
-    "mouthOpen": "mouthOpen.webp"
-   },
-   "poses": {
-    "pose-hand-on-hip": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-hand-on-hip-full.webp",
-      "eyesClosed": "pose-hand-on-hip-eyesClosed.webp",
-      "mouthSmall": "pose-hand-on-hip-mouthSmall.webp",
-      "mouthOpen": "pose-hand-on-hip-mouthOpen.webp"
-     }
-    },
-    "pose-v-sign": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-v-sign-full.webp",
-      "eyesClosed": "pose-v-sign-eyesClosed.webp",
-      "mouthSmall": "pose-v-sign-mouthSmall.webp",
-      "mouthOpen": "pose-v-sign-mouthOpen.webp"
-     }
-    },
-    "pose-wave": {
-     "kind": "layered",
-     "files": {
-      "full": "pose-wave-full.webp",
-      "eyesClosed": "pose-wave-eyesClosed.webp",
-      "mouthSmall": "pose-wave-mouthSmall.webp",
-      "mouthOpen": "pose-wave-mouthOpen.webp"
-     }
-    }
-   }
-  }
- },
- "backgrounds": {
-  "desk": {
-   "noon": "backgrounds/desk-noon.webp",
-   "night": "backgrounds/desk-night.webp"
-  },
-  "lounge": {
-   "noon": "backgrounds/lounge-noon.webp",
-   "night": "backgrounds/lounge-night.webp"
-  }
- },
- "clips": {
-  "wake_up": {
-   "kind": "frames",
-   "frames": [
-    "clips/wake_up/f00.webp",
-    "clips/wake_up/f01.webp",
-    "clips/wake_up/f02.webp",
-    "clips/wake_up/f03.webp",
-    "clips/wake_up/f04.webp",
-    "clips/wake_up/f05.webp",
-    "clips/wake_up/f06.webp",
-    "clips/wake_up/f07.webp",
-    "clips/wake_up/f08.webp",
-    "clips/wake_up/f09.webp",
-    "clips/wake_up/f10.webp",
-    "clips/wake_up/f11.webp",
-    "clips/wake_up/f12.webp",
-    "clips/wake_up/f13.webp",
-    "clips/wake_up/f14.webp",
-    "clips/wake_up/f15.webp",
-    "clips/wake_up/f16.webp",
-    "clips/wake_up/f17.webp",
-    "clips/wake_up/f18.webp",
-    "clips/wake_up/f19.webp",
-    "clips/wake_up/f20.webp",
-    "clips/wake_up/f21.webp",
-    "clips/wake_up/f22.webp",
-    "clips/wake_up/f23.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "from": {
-    "expression": "eyes_closed"
-   },
-   "to": {
-    "expression": "normal"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 20000,
-   "qa": {
-    "iouStart": 0.9954,
-    "iouEnd": 0.9971,
-    "faceSsimStart": 0.9407,
-    "faceSsimEnd": 0.9436,
-    "driftPct": 2.79,
-    "alphaAreaJitterPct": 0.9,
-    "bytesTotal": 949970,
-    "nFrames": 24
-   }
-  },
-  "pet_react": {
-   "kind": "frames",
-   "frames": [
-    "clips/pet_react/f00.webp",
-    "clips/pet_react/f01.webp",
-    "clips/pet_react/f02.webp",
-    "clips/pet_react/f03.webp",
-    "clips/pet_react/f04.webp",
-    "clips/pet_react/f05.webp",
-    "clips/pet_react/f06.webp",
-    "clips/pet_react/f07.webp",
-    "clips/pet_react/f08.webp",
-    "clips/pet_react/f09.webp",
-    "clips/pet_react/f10.webp",
-    "clips/pet_react/f11.webp",
-    "clips/pet_react/f12.webp",
-    "clips/pet_react/f13.webp",
-    "clips/pet_react/f14.webp",
-    "clips/pet_react/f15.webp",
-    "clips/pet_react/f16.webp",
-    "clips/pet_react/f17.webp",
-    "clips/pet_react/f18.webp",
-    "clips/pet_react/f19.webp",
-    "clips/pet_react/f20.webp",
-    "clips/pet_react/f21.webp",
-    "clips/pet_react/f22.webp",
-    "clips/pet_react/f23.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "from": {
-    "expression": "normal"
-   },
-   "to": {
-    "expression": "happy"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 20000,
-   "qa": {
-    "iouStart": 0.9971,
-    "iouEnd": 0.9954,
-    "faceSsimStart": 0.9408,
-    "faceSsimEnd": 0.9384,
-    "driftPct": 2.54,
-    "alphaAreaJitterPct": 2.85,
-    "bytesTotal": 1088098,
-    "nFrames": 24
-   }
-  },
-  "poke_react": {
-   "kind": "frames",
-   "frames": [
-    "clips/poke_react/f00.webp",
-    "clips/poke_react/f01.webp",
-    "clips/poke_react/f02.webp",
-    "clips/poke_react/f03.webp",
-    "clips/poke_react/f04.webp",
-    "clips/poke_react/f05.webp",
-    "clips/poke_react/f06.webp",
-    "clips/poke_react/f07.webp",
-    "clips/poke_react/f08.webp",
-    "clips/poke_react/f09.webp",
-    "clips/poke_react/f10.webp",
-    "clips/poke_react/f11.webp",
-    "clips/poke_react/f12.webp",
-    "clips/poke_react/f13.webp",
-    "clips/poke_react/f14.webp",
-    "clips/poke_react/f15.webp",
-    "clips/poke_react/f16.webp",
-    "clips/poke_react/f17.webp",
-    "clips/poke_react/f18.webp",
-    "clips/poke_react/f19.webp",
-    "clips/poke_react/f20.webp",
-    "clips/poke_react/f21.webp",
-    "clips/poke_react/f22.webp",
-    "clips/poke_react/f23.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "from": {
-    "expression": "normal"
-   },
-   "to": {
-    "expression": "annoyed"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 15000,
-   "qa": {
-    "iouStart": 0.9971,
-    "iouEnd": 0.9968,
-    "faceSsimStart": 0.9419,
-    "faceSsimEnd": 0.937,
-    "driftPct": 2.38,
-    "alphaAreaJitterPct": 4.0,
-    "bytesTotal": 994062,
-    "nFrames": 24
-   }
-  },
-  "shy_react": {
-   "kind": "frames",
-   "frames": [
-    "clips/shy_react/f00.webp",
-    "clips/shy_react/f01.webp",
-    "clips/shy_react/f02.webp",
-    "clips/shy_react/f03.webp",
-    "clips/shy_react/f04.webp",
-    "clips/shy_react/f05.webp",
-    "clips/shy_react/f06.webp",
-    "clips/shy_react/f07.webp",
-    "clips/shy_react/f08.webp",
-    "clips/shy_react/f09.webp",
-    "clips/shy_react/f10.webp",
-    "clips/shy_react/f11.webp",
-    "clips/shy_react/f12.webp",
-    "clips/shy_react/f13.webp",
-    "clips/shy_react/f14.webp",
-    "clips/shy_react/f15.webp",
-    "clips/shy_react/f16.webp",
-    "clips/shy_react/f17.webp",
-    "clips/shy_react/f18.webp",
-    "clips/shy_react/f19.webp",
-    "clips/shy_react/f20.webp",
-    "clips/shy_react/f21.webp",
-    "clips/shy_react/f22.webp",
-    "clips/shy_react/f23.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "from": {
-    "expression": "normal"
-   },
-   "to": {
-    "expression": "blush"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "interruptOnSpeech": true,
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 20000,
-   "qa": {
-    "iouStart": 0.9971,
-    "iouEnd": 0.9968,
-    "faceSsimStart": 0.9416,
-    "faceSsimEnd": 0.9336,
-    "driftPct": 2.08,
-    "alphaAreaJitterPct": 2.01,
-    "bytesTotal": 1023214,
-    "nFrames": 24
-   }
-  },
-  "happy_react": {
-   "kind": "frames",
-   "frames": [
-    "clips/happy_react/f00.webp",
-    "clips/happy_react/f01.webp",
-    "clips/happy_react/f02.webp",
-    "clips/happy_react/f03.webp",
-    "clips/happy_react/f04.webp",
-    "clips/happy_react/f05.webp",
-    "clips/happy_react/f06.webp",
-    "clips/happy_react/f07.webp",
-    "clips/happy_react/f08.webp",
-    "clips/happy_react/f09.webp",
-    "clips/happy_react/f10.webp",
-    "clips/happy_react/f11.webp",
-    "clips/happy_react/f12.webp",
-    "clips/happy_react/f13.webp",
-    "clips/happy_react/f14.webp",
-    "clips/happy_react/f15.webp",
-    "clips/happy_react/f16.webp",
-    "clips/happy_react/f17.webp",
-    "clips/happy_react/f18.webp",
-    "clips/happy_react/f19.webp",
-    "clips/happy_react/f20.webp",
-    "clips/happy_react/f21.webp",
-    "clips/happy_react/f22.webp",
-    "clips/happy_react/f23.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "from": {
-    "expression": "normal"
-   },
-   "to": {
-    "expression": "happy"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "interruptOnSpeech": true,
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 20000,
-   "qa": {
-    "iouStart": 0.9971,
-    "iouEnd": 0.9954,
-    "faceSsimStart": 0.9422,
-    "faceSsimEnd": 0.9395,
-    "driftPct": 2.52,
-    "alphaAreaJitterPct": 3.15,
-    "bytesTotal": 1046862,
-    "nFrames": 24
-   }
-  },
-  "wave_hello": {
-   "kind": "frames",
-   "frames": [
-    "clips/wave_hello/f00.webp",
-    "clips/wave_hello/f01.webp",
-    "clips/wave_hello/f02.webp",
-    "clips/wave_hello/f03.webp",
-    "clips/wave_hello/f04.webp",
-    "clips/wave_hello/f05.webp",
-    "clips/wave_hello/f06.webp",
-    "clips/wave_hello/f07.webp",
-    "clips/wave_hello/f08.webp",
-    "clips/wave_hello/f09.webp",
-    "clips/wave_hello/f10.webp",
-    "clips/wave_hello/f11.webp",
-    "clips/wave_hello/f12.webp",
-    "clips/wave_hello/f13.webp",
-    "clips/wave_hello/f14.webp",
-    "clips/wave_hello/f15.webp",
-    "clips/wave_hello/f16.webp",
-    "clips/wave_hello/f17.webp",
-    "clips/wave_hello/f18.webp",
-    "clips/wave_hello/f19.webp",
-    "clips/wave_hello/f20.webp",
-    "clips/wave_hello/f21.webp",
-    "clips/wave_hello/f22.webp",
-    "clips/wave_hello/f23.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "from": {
-    "expression": "normal"
-   },
-   "to": {
-    "expression": "happy"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "interruptOnSpeech": true,
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 60000,
-   "qa": {
-    "iouStart": 0.997,
-    "iouEnd": 0.9953,
-    "faceSsimStart": 0.9411,
-    "faceSsimEnd": 0.9313,
-    "driftPct": 9.69,
-    "alphaAreaJitterPct": 14.11,
-    "bytesTotal": 1299874,
-    "nFrames": 24
-   }
-  },
-  "yawn_tired": {
-   "kind": "frames",
-   "frames": [
-    "clips/yawn_tired/f00.webp",
-    "clips/yawn_tired/f01.webp",
-    "clips/yawn_tired/f02.webp",
-    "clips/yawn_tired/f03.webp",
-    "clips/yawn_tired/f04.webp",
-    "clips/yawn_tired/f05.webp",
-    "clips/yawn_tired/f06.webp",
-    "clips/yawn_tired/f07.webp",
-    "clips/yawn_tired/f08.webp",
-    "clips/yawn_tired/f09.webp",
-    "clips/yawn_tired/f10.webp",
-    "clips/yawn_tired/f11.webp",
-    "clips/yawn_tired/f12.webp",
-    "clips/yawn_tired/f13.webp",
-    "clips/yawn_tired/f14.webp",
-    "clips/yawn_tired/f15.webp",
-    "clips/yawn_tired/f16.webp",
-    "clips/yawn_tired/f17.webp",
-    "clips/yawn_tired/f18.webp",
-    "clips/yawn_tired/f19.webp",
-    "clips/yawn_tired/f20.webp",
-    "clips/yawn_tired/f21.webp",
-    "clips/yawn_tired/f22.webp",
-    "clips/yawn_tired/f23.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "from": {
-    "expression": "eyes_closed"
-   },
-   "to": {
-    "expression": "normal"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "interruptOnSpeech": true,
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 120000,
-   "qa": {
-    "iouStart": 0.9954,
-    "iouEnd": 0.9965,
-    "faceSsimStart": 0.9415,
-    "faceSsimEnd": 0.9362,
-    "driftPct": 4.01,
-    "alphaAreaJitterPct": 2.78,
-    "bytesTotal": 962702,
-    "nFrames": 24
-   }
-  },
-  "surprised_react": {
-   "kind": "frames",
-   "frames": [
-    "clips/surprised_react/f00.webp",
-    "clips/surprised_react/f01.webp",
-    "clips/surprised_react/f02.webp",
-    "clips/surprised_react/f03.webp",
-    "clips/surprised_react/f04.webp",
-    "clips/surprised_react/f05.webp",
-    "clips/surprised_react/f06.webp",
-    "clips/surprised_react/f07.webp",
-    "clips/surprised_react/f08.webp",
-    "clips/surprised_react/f09.webp",
-    "clips/surprised_react/f10.webp",
-    "clips/surprised_react/f11.webp",
-    "clips/surprised_react/f12.webp",
-    "clips/surprised_react/f13.webp",
-    "clips/surprised_react/f14.webp",
-    "clips/surprised_react/f15.webp",
-    "clips/surprised_react/f16.webp",
-    "clips/surprised_react/f17.webp",
-    "clips/surprised_react/f18.webp",
-    "clips/surprised_react/f19.webp",
-    "clips/surprised_react/f20.webp",
-    "clips/surprised_react/f21.webp",
-    "clips/surprised_react/f22.webp",
-    "clips/surprised_react/f23.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "from": {
-    "expression": "normal"
-   },
-   "to": {
-    "expression": "sided_surprised"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "interruptOnSpeech": true,
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 30000,
-   "qa": {
-    "iouStart": 0.9971,
-    "iouEnd": 0.9962,
-    "faceSsimStart": 0.9418,
-    "faceSsimEnd": 0.9361,
-    "driftPct": 4.56,
-    "alphaAreaJitterPct": 12.65,
-    "bytesTotal": 965242,
-    "nFrames": 24
-   }
-  },
-  "turn_side": {
-   "kind": "frames",
-   "frames": [
-    "clips/turn_side/f00.webp",
-    "clips/turn_side/f01.webp",
-    "clips/turn_side/f02.webp",
-    "clips/turn_side/f03.webp",
-    "clips/turn_side/f04.webp",
-    "clips/turn_side/f05.webp",
-    "clips/turn_side/f06.webp",
-    "clips/turn_side/f07.webp",
-    "clips/turn_side/f08.webp",
-    "clips/turn_side/f09.webp",
-    "clips/turn_side/f10.webp",
-    "clips/turn_side/f11.webp",
-    "clips/turn_side/f12.webp",
-    "clips/turn_side/f13.webp",
-    "clips/turn_side/f14.webp",
-    "clips/turn_side/f15.webp",
-    "clips/turn_side/f16.webp",
-    "clips/turn_side/f17.webp",
-    "clips/turn_side/f18.webp",
-    "clips/turn_side/f19.webp",
-    "clips/turn_side/f20.webp",
-    "clips/turn_side/f21.webp",
-    "clips/turn_side/f22.webp",
-    "clips/turn_side/f23.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "from": {
-    "expression": "normal"
-   },
-   "to": {
-    "expression": "side"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "interruptOnSpeech": true,
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 15000,
-   "qa": {
-    "iouStart": 0.997,
-    "iouEnd": 0.9954,
-    "faceSsimStart": 0.9409,
-    "faceSsimEnd": 0.9373,
-    "driftPct": 1.17,
-    "alphaAreaJitterPct": 2.95,
-    "bytesTotal": 902192,
-    "nFrames": 24
-   }
-  },
-  "arms_crossed": {
-   "kind": "frames",
-   "frames": [
-    "clips/arms_crossed/f00.webp",
-    "clips/arms_crossed/f01.webp",
-    "clips/arms_crossed/f02.webp",
-    "clips/arms_crossed/f03.webp",
-    "clips/arms_crossed/f04.webp",
-    "clips/arms_crossed/f05.webp",
-    "clips/arms_crossed/f06.webp",
-    "clips/arms_crossed/f07.webp",
-    "clips/arms_crossed/f08.webp",
-    "clips/arms_crossed/f09.webp",
-    "clips/arms_crossed/f10.webp",
-    "clips/arms_crossed/f11.webp",
-    "clips/arms_crossed/f12.webp",
-    "clips/arms_crossed/f13.webp",
-    "clips/arms_crossed/f14.webp",
-    "clips/arms_crossed/f15.webp",
-    "clips/arms_crossed/f16.webp",
-    "clips/arms_crossed/f17.webp",
-    "clips/arms_crossed/f18.webp",
-    "clips/arms_crossed/f19.webp",
-    "clips/arms_crossed/f20.webp",
-    "clips/arms_crossed/f21.webp",
-    "clips/arms_crossed/f22.webp",
-    "clips/arms_crossed/f23.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "from": {
-    "expression": "normal"
-   },
-   "to": {
-    "expression": "normal",
-    "pose": "pose-folded-arms"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 20000,
-   "qa": {
-    "iouStart": 0.9971,
-    "iouEnd": 0.9965,
-    "faceSsimStart": 0.9417,
-    "faceSsimEnd": 0.9331,
-    "driftPct": 4.82,
-    "alphaAreaJitterPct": 3.89,
-    "bytesTotal": 1016344,
-    "nFrames": 24
-   }
-  },
-  "stretch": {
-   "kind": "frames",
-   "frames": [
-    "clips/stretch/f00.webp",
-    "clips/stretch/f01.webp",
-    "clips/stretch/f02.webp",
-    "clips/stretch/f03.webp",
-    "clips/stretch/f04.webp",
-    "clips/stretch/f05.webp",
-    "clips/stretch/f06.webp",
-    "clips/stretch/f07.webp",
-    "clips/stretch/f08.webp",
-    "clips/stretch/f09.webp",
-    "clips/stretch/f10.webp",
-    "clips/stretch/f11.webp",
-    "clips/stretch/f12.webp",
-    "clips/stretch/f13.webp",
-    "clips/stretch/f14.webp",
-    "clips/stretch/f15.webp",
-    "clips/stretch/f16.webp",
-    "clips/stretch/f17.webp",
-    "clips/stretch/f18.webp",
-    "clips/stretch/f19.webp",
-    "clips/stretch/f20.webp",
-    "clips/stretch/f21.webp",
-    "clips/stretch/f22.webp",
-    "clips/stretch/f23.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "from": {
-    "expression": "eyes_closed"
-   },
-   "to": {
-    "expression": "normal"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "interruptOnSpeech": true,
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 60000,
-   "qa": {
-    "iouStart": 0.9953,
-    "iouEnd": 0.9965,
-    "faceSsimStart": 0.9419,
-    "faceSsimEnd": 0.9377,
-    "driftPct": 3.03,
-    "alphaAreaJitterPct": 5.05,
-    "bytesTotal": 1031124,
-    "nFrames": 24
-   }
-  },
-  "sit_down": {
-   "kind": "frames",
-   "frames": [
-    "clips/sit_down/f00.webp",
-    "clips/sit_down/f01.webp",
-    "clips/sit_down/f02.webp",
-    "clips/sit_down/f03.webp",
-    "clips/sit_down/f04.webp",
-    "clips/sit_down/f05.webp",
-    "clips/sit_down/f06.webp",
-    "clips/sit_down/f07.webp",
-    "clips/sit_down/f08.webp",
-    "clips/sit_down/f09.webp",
-    "clips/sit_down/f10.webp",
-    "clips/sit_down/f11.webp",
-    "clips/sit_down/f12.webp",
-    "clips/sit_down/f13.webp",
-    "clips/sit_down/f14.webp",
-    "clips/sit_down/f15.webp",
-    "clips/sit_down/f16.webp",
-    "clips/sit_down/f17.webp",
-    "clips/sit_down/f18.webp",
-    "clips/sit_down/f19.webp",
-    "clips/sit_down/f20.webp",
-    "clips/sit_down/f21.webp",
-    "clips/sit_down/f22.webp",
-    "clips/sit_down/f23.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "from": {
-    "expression": "normal"
-   },
-   "to": {
-    "expression": "normal",
-    "pose": "pose-sit"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 30000,
-   "qa": {
-    "iouStart": 0.9972,
-    "iouEnd": 0.9962,
-    "faceSsimStart": 0.9418,
-    "faceSsimEnd": 0.9343,
-    "driftPct": 8.27,
-    "alphaAreaJitterPct": 3.46,
-    "bytesTotal": 1039224,
-    "nFrames": 24
-   }
-  },
-  "stand_up": {
-   "kind": "frames",
-   "frames": [
-    "clips/stand_up/f00.webp",
-    "clips/stand_up/f01.webp",
-    "clips/stand_up/f02.webp",
-    "clips/stand_up/f03.webp",
-    "clips/stand_up/f04.webp",
-    "clips/stand_up/f05.webp",
-    "clips/stand_up/f06.webp",
-    "clips/stand_up/f07.webp",
-    "clips/stand_up/f08.webp",
-    "clips/stand_up/f09.webp",
-    "clips/stand_up/f10.webp",
-    "clips/stand_up/f11.webp",
-    "clips/stand_up/f12.webp",
-    "clips/stand_up/f13.webp",
-    "clips/stand_up/f14.webp",
-    "clips/stand_up/f15.webp",
-    "clips/stand_up/f16.webp",
-    "clips/stand_up/f17.webp",
-    "clips/stand_up/f18.webp",
-    "clips/stand_up/f19.webp",
-    "clips/stand_up/f20.webp",
-    "clips/stand_up/f21.webp",
-    "clips/stand_up/f22.webp",
-    "clips/stand_up/f23.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "from": {
-    "expression": "normal",
-    "pose": "pose-sit"
-   },
-   "to": {
-    "expression": "normal"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 30000,
-   "qa": {
-    "iouStart": 0.9962,
-    "iouEnd": 0.9971,
-    "faceSsimStart": 0.9425,
-    "faceSsimEnd": 0.949,
-    "driftPct": 8.15,
-    "alphaAreaJitterPct": 6.5,
-    "bytesTotal": 1104712,
-    "nFrames": 24
-   }
-  },
-  "enter": {
-   "kind": "frames",
-   "frames": [
-    "clips/enter/f00.webp",
-    "clips/enter/f01.webp",
-    "clips/enter/f02.webp",
-    "clips/enter/f03.webp",
-    "clips/enter/f04.webp",
-    "clips/enter/f05.webp",
-    "clips/enter/f06.webp",
-    "clips/enter/f07.webp",
-    "clips/enter/f08.webp",
-    "clips/enter/f09.webp",
-    "clips/enter/f10.webp",
-    "clips/enter/f11.webp",
-    "clips/enter/f12.webp",
-    "clips/enter/f13.webp",
-    "clips/enter/f14.webp",
-    "clips/enter/f15.webp",
-    "clips/enter/f16.webp",
-    "clips/enter/f17.webp",
-    "clips/enter/f18.webp",
-    "clips/enter/f19.webp",
-    "clips/enter/f20.webp",
-    "clips/enter/f21.webp",
-    "clips/enter/f22.webp",
-    "clips/enter/f23.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "to": {
-    "expression": "normal"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 60000,
-   "qa": {
-    "iouStart": 0.0,
-    "iouEnd": 0.9972,
-    "faceSsimEnd": 0.9397,
-    "bytesTotal": 708056,
-    "nFrames": 24
-   }
-  },
-  "idle_glance": {
-   "kind": "frames",
-   "frames": [
-    "clips/idle_glance/f00.webp",
-    "clips/idle_glance/f01.webp",
-    "clips/idle_glance/f02.webp",
-    "clips/idle_glance/f03.webp",
-    "clips/idle_glance/f04.webp",
-    "clips/idle_glance/f05.webp",
-    "clips/idle_glance/f06.webp",
-    "clips/idle_glance/f07.webp",
-    "clips/idle_glance/f08.webp",
-    "clips/idle_glance/f09.webp",
-    "clips/idle_glance/f10.webp",
-    "clips/idle_glance/f11.webp",
-    "clips/idle_glance/f12.webp",
-    "clips/idle_glance/f13.webp",
-    "clips/idle_glance/f14.webp",
-    "clips/idle_glance/f15.webp",
-    "clips/idle_glance/f16.webp",
-    "clips/idle_glance/f17.webp",
-    "clips/idle_glance/f18.webp",
-    "clips/idle_glance/f19.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "from": {
-    "expression": "normal"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "interruptOnSpeech": true,
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 90000,
-   "qa": {
-    "iouStart": 0.9971,
-    "iouEnd": 0.9971,
-    "faceSsimStart": 0.9282,
-    "faceSsimEnd": 0.9278,
-    "driftPct": 0.1,
-    "alphaAreaJitterPct": 0.71,
-    "bytesTotal": 806920,
-    "nFrames": 20
-   }
-  },
-  "idle_hum": {
-   "kind": "frames",
-   "frames": [
-    "clips/idle_hum/f00.webp",
-    "clips/idle_hum/f01.webp",
-    "clips/idle_hum/f02.webp",
-    "clips/idle_hum/f03.webp",
-    "clips/idle_hum/f04.webp",
-    "clips/idle_hum/f05.webp",
-    "clips/idle_hum/f06.webp",
-    "clips/idle_hum/f07.webp",
-    "clips/idle_hum/f08.webp",
-    "clips/idle_hum/f09.webp",
-    "clips/idle_hum/f10.webp",
-    "clips/idle_hum/f11.webp",
-    "clips/idle_hum/f12.webp",
-    "clips/idle_hum/f13.webp",
-    "clips/idle_hum/f14.webp",
-    "clips/idle_hum/f15.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "from": {
-    "expression": "normal"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "interruptOnSpeech": true,
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 120000,
-   "qa": {
-    "iouStart": 0.9971,
-    "iouEnd": 0.9971,
-    "faceSsimStart": 0.9418,
-    "faceSsimEnd": 0.9408,
-    "driftPct": 0.93,
-    "alphaAreaJitterPct": 0.25,
-    "bytesTotal": 646848,
-    "nFrames": 16
-   }
-  },
-  "idle_fidget": {
-   "kind": "frames",
-   "frames": [
-    "clips/idle_fidget/f00.webp",
-    "clips/idle_fidget/f01.webp",
-    "clips/idle_fidget/f02.webp",
-    "clips/idle_fidget/f03.webp",
-    "clips/idle_fidget/f04.webp",
-    "clips/idle_fidget/f05.webp",
-    "clips/idle_fidget/f06.webp",
-    "clips/idle_fidget/f07.webp",
-    "clips/idle_fidget/f08.webp",
-    "clips/idle_fidget/f09.webp",
-    "clips/idle_fidget/f10.webp",
-    "clips/idle_fidget/f11.webp",
-    "clips/idle_fidget/f12.webp",
-    "clips/idle_fidget/f13.webp",
-    "clips/idle_fidget/f14.webp",
-    "clips/idle_fidget/f15.webp",
-    "clips/idle_fidget/f16.webp",
-    "clips/idle_fidget/f17.webp",
-    "clips/idle_fidget/f18.webp",
-    "clips/idle_fidget/f19.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "from": {
-    "expression": "normal"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "interruptOnSpeech": true,
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 120000,
-   "qa": {
-    "iouStart": 0.9972,
-    "iouEnd": 0.9972,
-    "faceSsimStart": 0.928,
-    "faceSsimEnd": 0.9277,
-    "driftPct": 8.12,
-    "alphaAreaJitterPct": 5.95,
-    "bytesTotal": 854382,
-    "nFrames": 20
-   }
-  },
-  "idle_sigh": {
-   "kind": "frames",
-   "frames": [
-    "clips/idle_sigh/f00.webp",
-    "clips/idle_sigh/f01.webp",
-    "clips/idle_sigh/f02.webp",
-    "clips/idle_sigh/f03.webp",
-    "clips/idle_sigh/f04.webp",
-    "clips/idle_sigh/f05.webp",
-    "clips/idle_sigh/f06.webp",
-    "clips/idle_sigh/f07.webp",
-    "clips/idle_sigh/f08.webp",
-    "clips/idle_sigh/f09.webp",
-    "clips/idle_sigh/f10.webp",
-    "clips/idle_sigh/f11.webp",
-    "clips/idle_sigh/f12.webp",
-    "clips/idle_sigh/f13.webp",
-    "clips/idle_sigh/f14.webp",
-    "clips/idle_sigh/f15.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "from": {
-    "expression": "normal"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "interruptOnSpeech": true,
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 150000,
-   "qa": {
-    "iouStart": 0.9971,
-    "iouEnd": 0.9972,
-    "faceSsimStart": 0.9416,
-    "faceSsimEnd": 0.9413,
-    "driftPct": 0.21,
-    "alphaAreaJitterPct": 1.38,
-    "bytesTotal": 661776,
-    "nFrames": 16
-   }
-  },
-  "focus_write_loop": {
-   "kind": "frames",
-   "frames": [
-    "clips/focus_write_loop/f00.webp",
-    "clips/focus_write_loop/f01.webp",
-    "clips/focus_write_loop/f02.webp",
-    "clips/focus_write_loop/f03.webp",
-    "clips/focus_write_loop/f04.webp",
-    "clips/focus_write_loop/f05.webp",
-    "clips/focus_write_loop/f06.webp",
-    "clips/focus_write_loop/f07.webp",
-    "clips/focus_write_loop/f08.webp",
-    "clips/focus_write_loop/f09.webp",
-    "clips/focus_write_loop/f10.webp",
-    "clips/focus_write_loop/f11.webp",
-    "clips/focus_write_loop/f12.webp",
-    "clips/focus_write_loop/f13.webp",
-    "clips/focus_write_loop/f14.webp",
-    "clips/focus_write_loop/f15.webp",
-    "clips/focus_write_loop/f16.webp",
-    "clips/focus_write_loop/f17.webp",
-    "clips/focus_write_loop/f18.webp",
-    "clips/focus_write_loop/f19.webp",
-    "clips/focus_write_loop/f20.webp",
-    "clips/focus_write_loop/f21.webp",
-    "clips/focus_write_loop/f22.webp",
-    "clips/focus_write_loop/f23.webp"
-   ],
-   "fps": 8,
-   "loop": true,
-   "packWidth": 960,
-   "pingpong": true,
-   "from": {
-    "expression": "normal",
-    "pose": "pose-sit"
-   },
-   "to": {
-    "expression": "normal",
-    "pose": "pose-sit"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "interruptOnSpeech": true,
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 0,
-   "qa": {
-    "iouStart": 0.9962,
-    "iouEnd": 0.9962,
-    "faceSsimStart": 0.9424,
-    "faceSsimEnd": 0.9426,
-    "driftPct": 0.0,
-    "alphaAreaJitterPct": 0.15,
-    "bytesTotal": 1236464,
-    "nFrames": 24
-   }
-  },
-  "angry_react": {
-   "kind": "frames",
-   "frames": [
-    "clips/angry_react/f00.webp",
-    "clips/angry_react/f01.webp",
-    "clips/angry_react/f02.webp",
-    "clips/angry_react/f03.webp",
-    "clips/angry_react/f04.webp",
-    "clips/angry_react/f05.webp",
-    "clips/angry_react/f06.webp",
-    "clips/angry_react/f07.webp",
-    "clips/angry_react/f08.webp",
-    "clips/angry_react/f09.webp",
-    "clips/angry_react/f10.webp",
-    "clips/angry_react/f11.webp",
-    "clips/angry_react/f12.webp",
-    "clips/angry_react/f13.webp",
-    "clips/angry_react/f14.webp",
-    "clips/angry_react/f15.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "from": {
-    "expression": "normal"
-   },
-   "to": {
-    "expression": "annoyed"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "interruptOnSpeech": true,
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 18000,
-   "qa": {
-    "iouStart": 0.997,
-    "iouEnd": 0.9968,
-    "faceSsimStart": 0.9411,
-    "faceSsimEnd": 0.9321,
-    "driftPct": 4.31,
-    "alphaAreaJitterPct": 3.87,
-    "bytesTotal": 676068,
-    "nFrames": 16
-   }
-  },
-  "sad_react": {
-   "kind": "frames",
-   "frames": [
-    "clips/sad_react/f00.webp",
-    "clips/sad_react/f01.webp",
-    "clips/sad_react/f02.webp",
-    "clips/sad_react/f03.webp",
-    "clips/sad_react/f04.webp",
-    "clips/sad_react/f05.webp",
-    "clips/sad_react/f06.webp",
-    "clips/sad_react/f07.webp",
-    "clips/sad_react/f08.webp",
-    "clips/sad_react/f09.webp",
-    "clips/sad_react/f10.webp",
-    "clips/sad_react/f11.webp",
-    "clips/sad_react/f12.webp",
-    "clips/sad_react/f13.webp",
-    "clips/sad_react/f14.webp",
-    "clips/sad_react/f15.webp"
-   ],
-   "fps": 8,
-   "loop": false,
-   "packWidth": 960,
-   "from": {
-    "expression": "normal"
-   },
-   "to": {
-    "expression": "sad"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "interruptOnSpeech": true,
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 25000,
-   "qa": {
-    "iouStart": 0.997,
-    "iouEnd": 0.9944,
-    "faceSsimStart": 0.942,
-    "faceSsimEnd": 0.9363,
-    "driftPct": 5.23,
-    "alphaAreaJitterPct": 4.08,
-    "bytesTotal": 689326,
-    "nFrames": 16
-   }
-  },
-  "listen_tilt": {
-   "kind": "frames",
-   "frames": [
-    "clips/listen_tilt/f00.webp",
-    "clips/listen_tilt/f01.webp",
-    "clips/listen_tilt/f02.webp",
-    "clips/listen_tilt/f03.webp",
-    "clips/listen_tilt/f04.webp",
-    "clips/listen_tilt/f05.webp",
-    "clips/listen_tilt/f06.webp",
-    "clips/listen_tilt/f07.webp",
-    "clips/listen_tilt/f08.webp",
-    "clips/listen_tilt/f09.webp",
-    "clips/listen_tilt/f10.webp",
-    "clips/listen_tilt/f11.webp",
-    "clips/listen_tilt/f12.webp",
-    "clips/listen_tilt/f13.webp",
-    "clips/listen_tilt/f14.webp",
-    "clips/listen_tilt/f15.webp"
-   ],
-   "fps": 8,
-   "loop": true,
-   "packWidth": 960,
-   "pingpong": true,
-   "from": {
-    "expression": "normal"
-   },
-   "to": {
-    "expression": "normal"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "interruptOnSpeech": true,
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 0,
-   "qa": {
-    "iouStart": 0.9971,
-    "iouEnd": 0.9972,
-    "faceSsimStart": 0.9279,
-    "faceSsimEnd": 0.9271,
-    "driftPct": 0.23,
-    "alphaAreaJitterPct": 0.13,
-    "bytesTotal": 657820,
-    "nFrames": 16
-   }
-  },
-  "thinking_loop": {
-   "kind": "frames",
-   "frames": [
-    "clips/thinking_loop/f00.webp",
-    "clips/thinking_loop/f01.webp",
-    "clips/thinking_loop/f02.webp",
-    "clips/thinking_loop/f03.webp",
-    "clips/thinking_loop/f04.webp",
-    "clips/thinking_loop/f05.webp",
-    "clips/thinking_loop/f06.webp",
-    "clips/thinking_loop/f07.webp",
-    "clips/thinking_loop/f08.webp",
-    "clips/thinking_loop/f09.webp",
-    "clips/thinking_loop/f10.webp",
-    "clips/thinking_loop/f11.webp",
-    "clips/thinking_loop/f12.webp",
-    "clips/thinking_loop/f13.webp",
-    "clips/thinking_loop/f14.webp"
-   ],
-   "fps": 8,
-   "loop": true,
-   "packWidth": 960,
-   "pingpong": true,
-   "from": {
-    "expression": "sided_thinking",
-    "pose": "pose-hand-to-chin"
-   },
-   "to": {
-    "expression": "sided_thinking",
-    "pose": "pose-hand-to-chin"
-   },
-   "suppress": [
-    "mouth",
-    "blink",
-    "breath"
-   ],
-   "interruptOnSpeech": true,
-   "enterFadeMs": 100,
-   "exitFadeMs": 160,
-   "cooldownMs": 0,
-   "qa": {
-    "iouStart": 0.9948,
-    "iouEnd": 0.9949,
-    "faceSsimStart": 0.9252,
-    "faceSsimEnd": 0.9254,
-    "driftPct": 0.0,
-    "alphaAreaJitterPct": 0.02,
-    "bytesTotal": 638630,
-    "nFrames": 15
-   }
-  }
- },
- "content": {
-  "widthRatio": 0.577,
-  "heightRatio": 0.956,
-  "centerXRatio": 0.501,
-  "topYRatio": 0.013,
-  "bottomYRatio": 0.969,
-  "mouthYRatio": 0.417,
-  "mouthOpenRatioMax": 0.13,
-  "heightSpread": 0.099,
-  "headWidthSpread": 0.157,
-  "topYSpread": 0,
-  "centerXSpread": 0.001
- },
- "gaze": {
-  "left": "gaze/left.webp",
-  "center": "gaze/center.webp",
-  "right": "gaze/right.webp",
-  "up": "gaze/up.webp",
-  "down": "gaze/down.webp",
-  "packWidth": 1024
- },
- "windowTransitions": {
-  "scene_switch": {
-   "kind": "video",
-   "src": "transition/scene_switch.webm",
-   "width": 3840,
-   "height": 2160,
-   "fps": 8,
-   "durationMs": 1000,
-   "frames": 8,
-   "alpha": true,
-   "swapAtMs": 550
-  },
-  "focus_enter": {
-   "kind": "video",
-   "src": "transition/focus_enter.webm",
-   "width": 3840,
-   "height": 2160,
-   "fps": 8,
-   "durationMs": 750,
-   "frames": 6,
-   "alpha": true
-  },
-  "day_night": {
-   "kind": "video",
-   "src": "transition/day_night.webm",
-   "width": 3840,
-   "height": 2160,
-   "fps": 8,
-   "durationMs": 875,
-   "frames": 7,
-   "alpha": true,
-   "swapAtMs": 450
-  },
-  "skin_switch": {
-   "kind": "video",
-   "src": "transition/skin_switch.webm",
-   "width": 3840,
-   "height": 2160,
-   "fps": 8,
-   "durationMs": 750,
-   "frames": 6,
-   "alpha": true,
-   "swapAtMs": 400
-  },
-  "focus_exit": {
-   "kind": "video",
-   "src": "transition/focus_exit.webm",
-   "width": 3840,
-   "height": 2160,
-   "fps": 8,
-   "durationMs": 750,
-   "frames": 6,
-   "alpha": true
-  }
- },
- "bgLoop": {
-  "kind": "video",
-  "src": "transition/bg_loop.webm",
-  "width": 2560,
-  "height": 1440,
-  "fps": 4,
-  "durationMs": 3000,
-  "frames": 12,
-  "loop": true,
-  "loopMode": "seamless",
-  "alpha": false,
-  "scene": "desk-night"
- }
+  "logicalWidth": 1024,
+  "source": "restored",
+  "assetRevision": "a6-default-restored-01"
 }
