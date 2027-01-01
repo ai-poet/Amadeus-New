@@ -10,6 +10,7 @@ workflow signs and verifies the detached signature after --finalize.
 """
 import argparse
 import gzip
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -19,6 +20,7 @@ import tarfile
 from zipfile import BadZipFile, ZipFile
 
 from build_inputs import digest, require, tree_digest
+from generate_oss_notices import BUILD, NOTICE, SBOM, verify_release
 
 PACKAGES = {
     "macos-arm64": ["macos-arm64.dmg"],
@@ -101,7 +103,13 @@ def verify_format(path):
                 lib = prefix + "lib/arm64-v8a/libnsgo.so"
                 require([n for n in names if n.endswith("/libnsgo.so")] == [lib], f"Expected only {lib}")
                 with archive.open(lib) as native:
-                    elf(native.read(64), 183, lib)
+                    header = native.read(64)
+                    elf(header, 183, lib)
+                    require([n for n in names if n.endswith(".so")] == [lib], "Unlisted native dependency")
+                    h = hashlib.sha256(header)
+                    for block in iter(lambda: native.read(1024 * 1024), b""):
+                        h.update(block)
+                    return h.hexdigest()
 
 
 def verify_android(apk, aab, official):
@@ -141,6 +149,13 @@ def stage(source, dest, prefix):
             require((root / (prefix + suffix)).is_file(), f"Missing {prefix}{suffix} in {group}")
         expected = os.environ.get(group.split("-")[0].upper() + "_DIGEST")
         require(tree_digest(root) == expected, f"{group}: file list, size or SHA-256 differs from build job")
+    # The Android job's digest covers the build evidence. Only the rendered
+    # documents enter the draft and the signed checksum manifest.
+    require(files.get(BUILD) == source / "release-android-arm64" / BUILD, f"Missing Android {BUILD}")
+    files.pop(BUILD).rename(Path("release-meta") / BUILD)
+    for name in (SBOM, NOTICE):
+        require(name not in files, f"Duplicate artifact {name}")
+        files[name] = Path("release-meta/oss") / name
     status = files.pop("ios-status.txt")
     state = status.read_text().strip()
     require(state in ("skipped", "built") and (state == "built") == (prefix + "ios.ipa" in files),
@@ -176,7 +191,7 @@ def verify(args):
     packages = {prefix + suffix for group in PACKAGES.values() for suffix in group}
     if prefix + "ios.ipa" in names:
         packages.add(prefix + "ios.ipa")
-    required = set(packages)
+    required = packages | {SBOM, NOTICE}
     if args.require_feed:
         if args.stage_from:
             required.update(f"nsgo-update-{target}.yaml" for target in TARGETS)
@@ -195,10 +210,12 @@ def verify(args):
             allowed.add(SUMS + ".sig")
     require(not names - allowed, f"Unexpected release files: {sorted(names - allowed)}")
 
-    for name in sorted(packages):
-        verify_format(root / name)
+    native_hashes = {verify_format(root / name) for name in sorted(packages)} - {None}
     verify_android(root / (prefix + "android-arm64.apk"), root / (prefix + "android-arm64.aab"),
                    official or os.getenv("ANDROID_SIGNED") == "true")
+
+    evidence = Path("release-meta") / BUILD if args.stage_from else args.oss_build
+    verify_release(root, args.version, native_hashes, evidence)
 
     # Exact set equality includes the per-file .sha256 assets themselves.
     hashes = {name: digest(root / name) for name in names - {SUMS, SUMS + ".sig"}}
@@ -222,6 +239,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dir", type=Path, required=True)
     parser.add_argument("--version")
+    parser.add_argument("--oss-build", type=Path, help="Digest-verified Android build evidence at finalize")
     parser.add_argument("--channel", choices=["direct", "none"], default="none")
     parser.add_argument("--mode", choices=["official", "draft", "smoke"], default="official")
     parser.add_argument("--require-feed", action="store_true")
@@ -231,5 +249,5 @@ if __name__ == "__main__":
     operation.add_argument("--finalize", action="store_true")
     try:
         verify(parser.parse_args())
-    except (OSError, EOFError, ValueError, KeyError, BadZipFile, tarfile.TarError, subprocess.CalledProcessError) as error:
+    except (OSError, EOFError, ValueError, KeyError, TypeError, BadZipFile, tarfile.TarError, subprocess.CalledProcessError) as error:
         sys.exit(f"Release verification failed: {error}")

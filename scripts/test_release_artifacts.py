@@ -1,6 +1,7 @@
 """Small, offline release fixtures. Only the Android signer programs are stubbed."""
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -12,6 +13,8 @@ import unittest
 from zipfile import ZipFile
 
 from build_inputs import verify_aar, verify_fork
+from generate_oss_notices import BUILD, NOTICE, SBOM
+from test_oss_notices import fixture_release
 
 GATE = Path(__file__).resolve().with_name("verify-release-artifacts.py")
 VERSION = "2.0.0-alpha-6"
@@ -64,6 +67,7 @@ def fixtures(root):
         sidecar(root / name)
     android(root / APK)
     android(root / AAB)
+    fixture_release(root.parent, elf(183))
 
 
 class ReleaseGate(unittest.TestCase):
@@ -181,9 +185,15 @@ class ReleaseGate(unittest.TestCase):
 
     def stage(self):
         (self.work / "release-meta").mkdir()
+        docs = self.work / "release-meta/oss"
+        docs.mkdir()
+        for name in (SBOM, NOTICE):
+            (self.root / name).rename(docs / name)
         for group in ["macos-arm64", "windows-x64", "linux-x64", "android-arm64", "ios"]:
             dest = self.work / "input" / ("release-" + group)
             dest.mkdir(parents=True)
+            if group == "android-arm64":
+                (self.work / BUILD).rename(dest / BUILD)
             if group == "ios":
                 (dest / "ios-status.txt").write_text("skipped")
             for path in self.root.glob(PREFIX + group + "*"):
@@ -191,6 +201,67 @@ class ReleaseGate(unittest.TestCase):
             record = subprocess.check_output([sys.executable, "-B", GATE, "--record", "--dir", dest], text=True)
             self.env[group.split("-")[0].upper() + "_DIGEST"] = record.strip().removeprefix("digest=")
         self.root.rmdir()
+
+    def test_invalid_inventory(self):
+        path = self.root / SBOM
+        original = path.read_bytes()
+        for reason in ("missing", "unknown", "copyleft", "source"):
+            bom = json.loads(original)
+            if reason == "missing":
+                bom["components"].pop()
+            elif reason == "source":
+                bom["components"][0]["externalReferences"][0]["url"] = "https://example.org/"
+            else:
+                bom["components"][0]["licenses"][0]["license"]["id"] = (
+                    "UNKNOWN" if reason == "unknown" else "GPL-3.0-only")
+            path.write_text(json.dumps(bom))
+            with self.subTest(reason=reason):
+                self.gate("--finalize", error="review" if reason in ("unknown", "copyleft") else "components")
+
+    def test_missing_or_modified_notice_text(self):
+        path = self.root / NOTICE
+        self.assertIn("Upstream NSGo notice", path.read_text())
+        path.write_text(path.read_text().replace("Upstream NSGo notice", ""))
+        self.gate(mode="smoke", error="upstream notices")
+
+    def test_empty_oss_assets(self):
+        for name in (SBOM, NOTICE):
+            path = self.root / name
+            data = path.read_bytes()
+            path.write_bytes(b"")
+            self.gate(error="Empty")
+            path.write_bytes(data)
+
+    def test_incomplete_sbom_rejected_even_before_signing(self):
+        (self.root / SBOM).write_text("{}")
+        self.gate("--finalize", error="metadata")
+
+    def test_aar_native_mismatch(self):
+        path = self.root / APK
+        with ZipFile(path) as z:
+            entries = {n: z.read(n) for n in z.namelist()}
+        entries["lib/arm64-v8a/libnsgo.so"] += b"x"
+        with ZipFile(path, "w") as z:
+            for name, data in entries.items():
+                z.writestr(name, data)
+        sidecar(path)
+        self.gate("--finalize", error="differs from verified AAR")
+
+    def test_tamper_build_evidence(self):
+        self.stage()
+        (self.work / "input/release-android-arm64" / BUILD).write_text("{}")
+        self.gate("--stage-from", "input", error="size or SHA-256")
+
+    def test_tamper_aar_metadata_before_finalization(self):
+        self.stage()
+        self.gate("--stage-from", "input")
+        path = self.root / SBOM
+        bom = json.loads(path.read_bytes())
+        for prop in bom["metadata"]["properties"]:
+            if prop["name"] == "amadeus:classes.jar":
+                prop["value"] = "a" * 64
+        path.write_text(json.dumps(bom, indent=2, sort_keys=True) + "\n")
+        self.gate("--finalize", "--oss-build", "release-meta/" + BUILD, error="stale or modified")
 
     def test_stage_and_finalize(self):
         self.stage()
@@ -272,7 +343,7 @@ def missing(name):
     return test
 
 
-for package in (DMG, EXE, IMAGE, DEB, PKG, APK, AAB):
+for package in (DMG, EXE, IMAGE, DEB, PKG, APK, AAB, SBOM, NOTICE):
     setattr(ReleaseGate, "test_missing_" + package.split(".")[-1], missing(package))
 
 if __name__ == "__main__":

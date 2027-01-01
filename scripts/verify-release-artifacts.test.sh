@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+python3 -B scripts/test_oss_notices.py
 python3 -B scripts/test_release_artifacts.py
 
 # Exercise real signer output when an SDK is already installed. No SDK downloads.
@@ -37,7 +38,8 @@ PY
 apksigner sign --ks "$keystore" --ks-pass pass:amadeus-smoke --v4-signing-enabled false "$apk"
 jarsigner -keystore "$keystore" -storepass amadeus-smoke "$aab" amadeus-smoke >/dev/null
 (cd "$rel" && sha256sum "${apk##*/}" > "${apk##*/}.sha256" && sha256sum "${aab##*/}" > "${aab##*/}.sha256")
-gate=(python3 -B scripts/verify-release-artifacts.py --dir "$rel" --version "$version")
+gate=(python3 -B "$PWD/scripts/verify-release-artifacts.py" --dir "$rel" --version "$version")
+cd "$tmp"
 ANDROID_SIGNED=false "${gate[@]}" --mode smoke --finalize
 if AMADEUS_REQUIRE_RELEASE_SIGNING=1 MACOS_SIGNED=true WINDOWS_SIGNED=true ANDROID_SIGNED=true \
     "${gate[@]}" --mode official >"$tmp/official.log" 2>&1; then

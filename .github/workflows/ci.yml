@@ -52,6 +52,16 @@ jobs:
       - name: Build web dist
         run: pnpm --dir web build
 
+      - name: Collect production Web licenses from frozen installation
+        run: python3 -B scripts/generate_oss_notices.py --export-web web-oss.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-oss-${{ github.sha }}
+          path: web-oss.json
+          if-no-files-found: error
+          retention-days: 3
+
       - name: Record web/dist digest
         id: web
         run: python3 scripts/build_inputs.py web >> "$GITHUB_OUTPUT"
@@ -122,6 +132,14 @@ jobs:
 
       - name: Build and verify embedded Android AAR without Gradle or SDK
         run: bash scripts/build-android-embed.sh none
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-oss-${{ github.sha }}
+          path: oss-input
+
+      - name: Check OSS inventory and notices against same-SHA Web and AAR
+        run: python3 -B scripts/generate_oss_notices.py --check --web-input oss-input/web-oss.json
 
   nsgo-linux-smoke:
     name: NSGo Linux x64 smoke package
