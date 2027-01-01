@@ -1,10 +1,12 @@
+import vue from '@vitejs/plugin-vue';
 import path from 'node:path';
 import { defineConfig } from 'vitest/config';
 
 /**
- * Pure-logic unit tests for the sanitized Amadeus WebView frontend.
+ * Keep Node as the default. Mounted Vue tests opt into happy-dom per file.
  */
 export default defineConfig({
+  plugins: [vue()],
   resolve: {
     alias: { '@': path.resolve(process.cwd(), 'src') },
   },

@@ -16,10 +16,10 @@ import { onBeforeRouteLeave, useRoute, useRouter, type RouteLocationRaw } from '
 import { AmBadge, AmButton, AmCard, AmListRow, AmSectionTitle, AmStatusBar } from '@/app/components/am';
 import { getOemProfile } from '@/app/platform/audioBackground';
 import { toast } from '@/app/platform/feedback';
-import { MEDIA_UNAVAILABLE, mediaInputsAvailable } from '@/app/platform/media';
 import {
-  isRequiredMedia, openMediaSettings, probeMediaGrant, requestMediaGrant, requiredMediaGranted,
-  type MediaGrant, type RequiredMedia,
+  isRequiredMedia, mediaReasonText, newMediaCheck, openMediaSettings, probeMediaEvidence,
+  requestMediaGrant, requiredMediaGranted, withPermissionTimeout,
+  type MediaCheck, type MediaEvidence, type MediaGrant, type RequiredMedia,
 } from '@/app/platform/mediaPermissions';
 import { onBackButton } from '@/app/platform/navigation';
 import { onAppStateChange } from '@/app/platform/native';
@@ -69,6 +69,7 @@ interface Item {
   /** 需要跳系统设置页而不是弹运行时对话框 */
   viaSettings?: boolean;
   state: State;
+  evidence?: MediaEvidence;
 }
 
 function buildInitialItems(): Item[] {
@@ -77,21 +78,21 @@ function buildInitialItems(): Item[] {
     key: 'mic',
     icon: Mic,
     label: '麦克风',
-    desc: '用于语音消息和实时通话。',
+    desc: '这样她才能听到你的语音消息，和你实时通话。',
     state: 'unknown',
   },
   {
     key: 'camera',
     icon: Camera,
     label: '摄像头',
-    desc: '你说「看看这个」时用。不用时不会打开。',
+    desc: '你说「看看这个」时，她才能看到你拍的画面。不用时不会打开。',
     state: 'unknown',
   },
   {
     key: 'notify',
     icon: Bell,
     label: '通知',
-    desc: '她主动找你时的唯一通道。',
+    desc: '她主动找你时，你能及时收到消息。',
     state: 'unknown',
   },
   {
@@ -106,7 +107,7 @@ function buildInitialItems(): Item[] {
     key: 'exact-alarm',
     icon: Clock,
     label: '精确闹钟',
-    desc: '让 07:00 闹钟与「她主动来电」离线兜底准时响起；未开启时在省电（Doze）模式下会降级为非精确唤醒，可能延迟数分钟。',
+    desc: '让她在约好的时间叫你。不开启时，省电模式可能让闹钟和来电晚几分钟。',
     viaSettings: true,
     state: 'unknown',
   },
@@ -147,7 +148,11 @@ function buildInitialItems(): Item[] {
   ];
 }
 
-const items = ref<Item[]>(buildInitialItems());
+const caps = usePlatformCapabilities();
+function platformItems() {
+  return buildInitialItems().filter(it => supportsPermissionGuideKey(caps.value, it.key));
+}
+const items = ref<Item[]>(platformItems());
 
 /** dontkillmyapp 式厂商定制引导：泛泛的「部分手机」等于没说 */
 const OEM_AUTOSTART_DESC: Record<string, string> = {
@@ -169,16 +174,15 @@ const requiredGranted = computed(() => requiredMediaGranted(itemStateOf('mic'), 
 const canContinue = computed(() => !pending.value && requiredGranted.value);
 const requirementHint = computed(() => {
   if (starting.value) return '正在检查麦克风和摄像头权限…';
-  if (!requiredGranted.value) return '麦克风和摄像头是必需权限。两项未全部授权前无法继续，其他权限可稍后再设。';
+  if (!requiredGranted.value) return '请允许她使用麦克风和摄像头后再继续。缺少的设备会自动跳过，其他权限可稍后再设。';
   const unavailable = requiredItems.value
     .filter((it) => it.state === 'unavailable')
     .map((it) => it.label);
   if (unavailable.length > 0) {
-    return `${unavailable.join('、')}在当前设备不可用，已自动跳过；其他必需项已满足，可以继续。`;
+    return `${unavailable.join('、')}未检测到，已自动跳过。相关功能暂不可用，其他权限可稍后再设。`;
   }
   return '麦克风和摄像头已授权。其他权限可按需开启，也可以稍后再设。';
 });
-const caps = usePlatformCapabilities();
 const mobileScreenEnabled = ref<boolean | null>(null);
 const videoWatchEnabled = ref<boolean | null>(null);
 const showAndroidGates = computed(
@@ -303,7 +307,7 @@ const mobileFeatures = computed<MobileFeatureEntry[]>(() => {
     });
   }
 
-  if (c.realtimeCall) {
+  if (c.realtimeCall && itemStateOf('mic') !== 'unavailable') {
     const mic = itemStateOf('mic');
     const granted = mic === 'granted';
     list.push({
@@ -387,138 +391,168 @@ function mapNsgoPermState(status?: string): State {
   return 'unknown';
 }
 
-let initializedForAndroidHost: boolean | null = null;
-let probeInFlight = false;
+let revision = 0;
+let current: MediaCheck;
+let controller = new AbortController();
+let disposed = false;
 let probeQueued = false;
-let requestingBoth = false;
-const lifetime = new AbortController();
+let debounce: ReturnType<typeof setTimeout> | undefined;
+let oemLoaded = false;
+const manualPath = ref<{ key: RequiredMedia; text: string }>();
+
+function beginCheck() {
+  controller.abort();
+  controller = new AbortController();
+  current = newMediaCheck(revision, controller.signal);
+  return current;
+}
+
+function isCurrent(result: Pick<MediaCheck, 'revision' | 'probeId'>) {
+  return !disposed && !controller.signal.aborted && result.revision === revision && result.probeId === current.probeId;
+}
+
+function applyEvidence(it: Item, result: MediaEvidence) {
+  if (!isCurrent(result) || result.key !== it.key) return;
+  it.evidence = result;
+  it.state = result.state;
+}
 
 async function probe() {
-  if (lifetime.signal.aborted) return;
-  if (probeInFlight || busy.value || requestingBoth) {
+  if (disposed) return;
+  starting.value = true;
+  const check = beginCheck();
+  const c = caps.value;
+  await Promise.all(requiredItems.value.map(async it => {
+    if (isRequiredMedia(it.key)) applyEvidence(it, await probeMediaEvidence(it.key, c, check));
+  }));
+  if (!isCurrent(check)) return;
+  starting.value = false;
+  if (requiredGranted.value) manualPath.value = undefined;
+  // Optional OEM checks never hold the first-visit gate open or delay a retry.
+  void probeOptional(check).catch(() => { /* unsupported optional checks stay unknown */ });
+}
+
+async function probeOptional(check: MediaCheck) {
+  const c = caps.value;
+  if (c.mobileBackgroundKeepAlive && !oemLoaded) {
+    const oem = await getOemProfile();
+    if (!isCurrent(check)) return;
+    oemLoaded = true;
+    const autostart = items.value.find((it) => it.key === 'autostart');
+    if (autostart) {
+      if (!oem.hasAutostartPage && !OEM_AUTOSTART_DESC[oem.vendor]) {
+        // 原生 ROM（Pixel 等）没有这道闸门，别让用户找一个不存在的开关
+        items.value = items.value.filter((it) => it.key !== 'autostart');
+      } else if (OEM_AUTOSTART_DESC[oem.vendor]) {
+        autostart.desc = OEM_AUTOSTART_DESC[oem.vendor];
+      }
+    }
+    // MIUI 独有的「后台弹出界面」：不开它 full-screen 来电永远弹不出来
+    if (oem.vendor === 'xiaomi' && !items.value.some((it) => it.key === 'popup')) {
+      items.value.push({
+        key: 'popup',
+        icon: MessageSquare,
+        label: '后台弹出界面',
+        desc: '小米独有的一道闸门。不开的话她的来电界面会被 MIUI 拦下来。',
+        viaSettings: true,
+        state: 'unknown',
+      });
+    }
+  }
+  for (const it of optionalItems.value) {
+    if (it.key === 'notify') {
+      if (c.inNsgo) {
+        const r = await nsgoCall<{ status?: string }>('notification.permission').catch(() => null);
+        if (!isCurrent(check)) return;
+        it.state = mapNsgoPermState(r?.status);
+      } else if (typeof Notification !== 'undefined') {
+        it.state =
+          Notification.permission === 'granted'
+            ? 'granted'
+            : Notification.permission === 'denied'
+              ? 'denied'
+              : 'unknown';
+      }
+    } else if (it.key === 'exact-alarm' || it.key === 'fullscreen') {
+      // 这两项是可查的（AlarmPlugin.getCapabilities），进页面就该显示真实状态，
+      // 而不是让用户对着「未知」去点一遍才知道
+      const { NativeAlarm } = await import('@/app/platform/nativeAlarm');
+      if (!isCurrent(check)) return;
+      const capsRes = await NativeAlarm.getCapabilities().catch(() => null);
+      if (!isCurrent(check)) return;
+      if (capsRes) {
+        it.state =
+          (it.key === 'exact-alarm' ? capsRes.exactAlarm : capsRes.fullScreenIntent) ? 'granted' : 'denied';
+      }
+    } else if (it.key === 'battery') {
+      const { AudioBackground } = await import('@/app/platform/audioBackground');
+      if (!isCurrent(check)) return;
+      const r = await AudioBackground.isBatteryOptimizationExempt().catch(() => null);
+      if (!isCurrent(check)) return;
+      if (r) it.state = r.exempt ? 'granted' : 'denied';
+    } else if (it.key === 'overlay') {
+      const r = await getOverlayPermission().catch(() => null);
+      if (!isCurrent(check)) return;
+      if (r) it.state = mapNsgoPermState(r.status);
+    } else if (it.key === 'usage-stats') {
+      const r = await getVideoWatchStatus().catch(() => null);
+      if (!isCurrent(check)) return;
+      if (r) {
+        it.state = mapNsgoPermState(r.permission);
+        videoWatchEnabled.value = typeof r.enabled === 'boolean' ? r.enabled : null;
+      }
+    }
+    // autostart 没有查询接口，保持 unknown —— 装作知道比诚实地不知道更糟
+  }
+  if (c.mobileScreenCaptureL1) {
+    const ms = await getMobileScreenStatus().catch(() => null);
+    if (!isCurrent(check)) return;
+    mobileScreenEnabled.value = ms && typeof ms.enabled === 'boolean' ? ms.enabled : null;
+  } else {
+    mobileScreenEnabled.value = null;
+  }
+}
+
+// Invalidate old replies immediately, including during the debounce window.
+// Returning from system settings can fire all four events in the same turn.
+function scheduleProbe(event?: Event) {
+  if (disposed) return;
+  if (busy.value) {
+    // A browser prompt itself returns focus before resolving getUserMedia.
+    // Its live result supersedes that focus event (even without Permissions.query).
+    if (!caps.value.inNsgo && isRequiredMedia(busy.value) && event?.type === 'focus') return;
     probeQueued = true;
     return;
   }
+  if (debounce !== undefined) return;
   starting.value = true;
-  probeInFlight = true;
-  try {
-    const c = caps.value;
-    const initialize = initializedForAndroidHost !== c.hasAndroidHost;
-    if (initialize) {
-      initializedForAndroidHost = c.hasAndroidHost;
-      // 仅保留当前平台能力矩阵支持的权限项，不在桌面 / iOS / Web 渲染无效的 Android 闸门
-      items.value = buildInitialItems().filter((it) => supportsPermissionGuideKey(c, it.key));
-    }
-    // Don't make required grants wait on optional OEM checks. Never let a
-    // focus/visibility probe overwrite a newer request result.
-    await Promise.all(requiredItems.value.map(async (it) => {
-      if (isRequiredMedia(it.key)) {
-        it.state = await probeMediaGrant(it.key, c, it.state).catch(() => 'unknown' as const);
-      }
-    }));
-    starting.value = false;
-    if (initialize) {
-      if (c.mobileBackgroundKeepAlive) {
-        const oem = await getOemProfile();
-        const autostart = items.value.find((it) => it.key === 'autostart');
-        if (autostart) {
-          if (!oem.hasAutostartPage && !OEM_AUTOSTART_DESC[oem.vendor]) {
-            // 原生 ROM（Pixel 等）没有这道闸门，别让用户找一个不存在的开关
-            items.value = items.value.filter((it) => it.key !== 'autostart');
-          } else if (OEM_AUTOSTART_DESC[oem.vendor]) {
-            autostart.desc = OEM_AUTOSTART_DESC[oem.vendor];
-          }
-        }
-        // MIUI 独有的「后台弹出界面」：不开它 full-screen 来电永远弹不出来
-        if (oem.vendor === 'xiaomi' && !items.value.some((it) => it.key === 'popup')) {
-          items.value.push({
-            key: 'popup',
-            icon: MessageSquare,
-            label: '后台弹出界面',
-            desc: '小米独有的一道闸门。不开的话她的来电界面会被 MIUI 拦下来。',
-            viaSettings: true,
-            state: 'unknown',
-          });
-        }
-      }
-    }
-    for (const it of optionalItems.value) {
-      if (busy.value) {
-        probeQueued = true;
-        return;
-      }
-      if (it.key === 'notify') {
-        if (c.inNsgo) {
-          const r = await nsgoCall<{ status?: string }>('notification.permission').catch(() => null);
-          it.state = mapNsgoPermState(r?.status);
-        } else if (typeof Notification !== 'undefined') {
-          it.state =
-            Notification.permission === 'granted'
-              ? 'granted'
-              : Notification.permission === 'denied'
-                ? 'denied'
-                : 'unknown';
-        }
-      } else if (it.key === 'exact-alarm' || it.key === 'fullscreen') {
-        // 这两项是可查的（AlarmPlugin.getCapabilities），进页面就该显示真实状态，
-        // 而不是让用户对着「未知」去点一遍才知道
-        const { NativeAlarm } = await import('@/app/platform/nativeAlarm');
-        const capsRes = await NativeAlarm.getCapabilities().catch(() => null);
-        if (capsRes) {
-          it.state =
-            (it.key === 'exact-alarm' ? capsRes.exactAlarm : capsRes.fullScreenIntent) ? 'granted' : 'denied';
-        }
-      } else if (it.key === 'battery') {
-        const { AudioBackground } = await import('@/app/platform/audioBackground');
-        const r = await AudioBackground.isBatteryOptimizationExempt().catch(() => null);
-        if (r) it.state = r.exempt ? 'granted' : 'denied';
-      } else if (it.key === 'overlay') {
-        const r = await getOverlayPermission().catch(() => null);
-        if (r) it.state = mapNsgoPermState(r.status);
-      } else if (it.key === 'usage-stats') {
-        const r = await getVideoWatchStatus().catch(() => null);
-        if (r) {
-          it.state = mapNsgoPermState(r.permission);
-          videoWatchEnabled.value = typeof r.enabled === 'boolean' ? r.enabled : null;
-        }
-      }
-      // autostart 没有查询接口，保持 unknown —— 装作知道比诚实地不知道更糟
-    }
-    if (c.mobileScreenCaptureL1) {
-      const ms = await getMobileScreenStatus().catch(() => null);
-      mobileScreenEnabled.value = ms && typeof ms.enabled === 'boolean' ? ms.enabled : null;
-    } else {
-      mobileScreenEnabled.value = null;
-    }
-  } finally {
-    starting.value = false;
-    probeInFlight = false;
-    runQueuedProbe();
-  }
-}
-
-function runQueuedProbe() {
-  if (probeQueued && !busy.value && !probeInFlight && !requestingBoth) {
-    probeQueued = false;
+  controller.abort();
+  debounce = setTimeout(() => {
+    debounce = undefined;
     void probe();
-  }
+  }, 100);
 }
 
-watch(
-  () => caps.value.hasAndroidHost,
-  (ready, prev) => {
-    if (ready !== prev) void probe();
-  },
-);
+watch([() => caps.value.os, () => caps.value.inNsgo, () => caps.value.hasAndroidHost], () => {
+  revision++;
+  controller.abort();
+  busy.value = '';
+  probeQueued = false;
+  oemLoaded = false;
+  scheduleProbe();
+  items.value = platformItems();
+}, { flush: 'sync' });
 
-let offAppState: (() => void) | null = null;
+// The web fallback of onAppStateChange is visibilitychange itself.
+watch(() => caps.value.inNsgo, (native, _, onCleanup) => {
+  if (native) onCleanup(onAppStateChange(active => {
+    if (active) scheduleProbe();
+  }));
+}, { immediate: true });
+
+let mediaDevices: MediaDevices | undefined;
 function onVisibilityProbe() {
-  if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-    void probe();
-  }
-}
-function onFocusProbe() {
-  void probe();
+  if (document.visibilityState === 'visible') scheduleProbe();
 }
 
 onMounted(probe);
@@ -531,169 +565,194 @@ onBeforeRouteLeave(to => {
 });
 
 onMounted(() => {
-  offAppState = onAppStateChange((active) => {
-    if (active) void probe();
-  });
-  if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', onVisibilityProbe);
-  }
-  if (typeof window !== 'undefined') {
-    window.addEventListener('focus', onFocusProbe);
-    navigator.mediaDevices?.addEventListener?.('devicechange', onFocusProbe);
-  }
+  document.addEventListener('visibilitychange', onVisibilityProbe);
+  window.addEventListener('focus', scheduleProbe);
+  try { mediaDevices = navigator.mediaDevices; } catch { /* access restricted */ }
+  mediaDevices?.addEventListener?.('devicechange', scheduleProbe);
 });
 
 onUnmounted(() => {
-  lifetime.abort();
+  disposed = true;
+  revision++;
+  controller.abort();
+  clearTimeout(debounce);
+  starting.value = false;
+  busy.value = '';
   offBack();
-  offAppState?.();
-  if (typeof document !== 'undefined') {
-    document.removeEventListener('visibilitychange', onVisibilityProbe);
-  }
-  if (typeof window !== 'undefined') {
-    window.removeEventListener('focus', onFocusProbe);
-    navigator.mediaDevices?.removeEventListener?.('devicechange', onFocusProbe);
-  }
+  document.removeEventListener('visibilitychange', onVisibilityProbe);
+  window.removeEventListener('focus', scheduleProbe);
+  mediaDevices?.removeEventListener?.('devicechange', scheduleProbe);
 });
 
-async function goToSettings(key: RequiredMedia) {
-  if (pending.value) return;
+// All buttons (including shortcuts in the summary and feature cards) share
+// the same synchronous lock, held between the two OS prompts as well.
+async function runAction(key: string, action: (check: MediaCheck) => Promise<void>) {
+  if (disposed || pending.value) return;
   busy.value = key;
+  manualPath.value = undefined;
+  const check = beginCheck();
   try {
-    if (!await openMediaSettings(key)) toast('请在系统设置中找到 Amadeus，允许麦克风和摄像头访问。', 'info', 5000);
+    await action(check);
+  } catch {
+    if (isCurrent(check)) toast('操作未完成，请重试或在设置中检查权限。', 'info');
   } finally {
-    busy.value = '';
-    runQueuedProbe();
+    if (isCurrent(check)) {
+      busy.value = '';
+      if (probeQueued) {
+        probeQueued = false;
+        scheduleProbe();
+      }
+    }
   }
+}
+
+function goToSettings(key: RequiredMedia) {
+  return runAction('settings', async check => {
+    const opened = caps.value.inNsgo && await openMediaSettings(key, check.signal).catch(() => false);
+    if (!isCurrent(check) || opened) return;
+    const label = key === 'mic' ? '麦克风' : '摄像头';
+    const text = caps.value.inNsgo
+      ? `无法自动打开设置。请在系统设置中找到 Amadeus，进入「权限」，允许使用${label}后返回。`
+      : `请点浏览器地址栏旁的站点图标，在「网站设置」中允许使用${label}，然后返回或刷新页面。`;
+    manualPath.value = { key, text };
+  });
 }
 
 function mediaHint(it: Item): string {
-  if (it.state === 'unavailable') {
-    if (caps.value.isWeb && !mediaInputsAvailable()) return MEDIA_UNAVAILABLE;
-    return `${it.label}不可用。请检查设备连接和系统访问权限后重试。`;
-  }
-  if (it.state !== 'denied') return it.desc;
-  return caps.value.inNsgo
-    ? '已拒绝。请重新申请，或到系统设置中允许访问。'
-    : '已拒绝。请在浏览器地址栏的站点设置中允许访问，再重试。';
+  if (!it.evidence || it.state === 'granted') return it.desc;
+  return it.desc + mediaReasonText[it.evidence.reason];
 }
 
-async function requestRequired() {
-  if (pending.value || requestingBoth) return;
-  // Returning from the first OS dialog can fire focus before the second turn.
-  // Recheck both together once the two explicit requests have settled.
-  requestingBoth = true;
-  try {
-    for (const it of requiredItems.value) {
-      if (lifetime.signal.aborted) break;
-      if (it.state !== 'granted' && it.state !== 'unavailable') await request(it);
-    }
-  } finally {
-    requestingBoth = false;
-    runQueuedProbe();
-  }
-}
-
-async function request(it: Item) {
-  if (pending.value) return;
-  // An earlier optional status request may still be returning. Recheck it
-  // after the user's action instead of leaving the card with a stale value.
-  if (probeInFlight && !isRequiredMedia(it.key)) probeQueued = true;
+async function requestOne(it: Item, check: MediaCheck) {
+  if (!isCurrent(check) || !isRequiredMedia(it.key)) return;
   busy.value = it.key;
-  const inNsgo = caps.value.inNsgo;
-  try {
-    if (isRequiredMedia(it.key)) {
-      try {
-        it.state = await requestMediaGrant(it.key, caps.value, lifetime.signal);
-        if (it.state === 'unknown') toast('尚未授权，请重试或检查系统权限设置。', 'info');
-      } catch (error) {
-        it.state = 'unknown';
-        if (!lifetime.signal.aborted) toast(error instanceof Error ? error.message : mediaHint(it), 'error', 5000);
-      }
-    } else if (it.key === 'notify') {
-      if (inNsgo) {
-        const r = await nsgoCall<{ status?: string }>('notification.request').catch(() => null);
-        if (!r) {
-          toast('无法拉起通知权限申请，请在系统设置中开启通知', 'error', 4000);
-          return;
-        }
-        it.state = mapNsgoPermState(r.status);
-        if (it.state === 'denied') toast('通知权限未开启，请在系统设置中允许 Amadeus 通知', 'info', 4000);
-      } else if (typeof Notification !== 'undefined') {
-        const p = await Notification.requestPermission().catch(() => 'denied');
-        it.state = p === 'granted' ? 'granted' : 'denied';
-        if (it.state === 'denied') toast('浏览器已拒绝通知权限，可在站点设置中重新允许', 'info', 4000);
-      } else {
-        toast('当前环境不支持系统通知权限', 'info');
-      }
-    } else if (it.key === 'exact-alarm' || it.key === 'fullscreen') {
-      // 这两项没有运行时弹窗，只能跳到系统设置页让用户自己开。
-      // 跳转由 AmadeusAlarm 插件提供（AlarmPlugin.openExactAlarmSettings /
-      // openFullScreenIntentSettings），Web 上是空实现。
-      const { NativeAlarm } = await import('@/app/platform/nativeAlarm');
-      try {
-        if (it.key === 'exact-alarm') await NativeAlarm.openExactAlarmSettings();
-        else await NativeAlarm.openFullScreenIntentSettings();
-      } catch {
-        toast('无法打开系统设置页，请手动在手机应用设置中开启', 'error', 4200);
-      }
+  const result = await requestMediaGrant(it.key, caps.value, controller.signal, check);
+  applyEvidence(it, result);
+  return result.reason;
+}
 
-      // 用户可能在设置页里开了也可能没开，回来重新读一次真实状态，
-      // 而不是乐观地标成已授权
-      const caps = await NativeAlarm.getCapabilities().catch(() => null);
-      if (caps) {
-        it.state =
-          (it.key === 'exact-alarm' ? caps.exactAlarm : caps.fullScreenIntent)
-            ? 'granted'
-            : 'denied';
-      }
-    } else if (it.key === 'battery') {
-      // 系统弹的是标准对话框，返回后能立刻读到真实结果
-      const { AudioBackground } = await import('@/app/platform/audioBackground');
-      try {
-        await AudioBackground.requestBatteryOptimizationExemption();
-      } catch {
-        toast('无法拉起电池豁免弹窗，请在系统电池设置中设为无限制', 'error', 4500);
-      }
-      const r = await AudioBackground.isBatteryOptimizationExempt().catch(() => null);
-      if (r) it.state = r.exempt ? 'granted' : 'denied';
-    } else if (it.key === 'autostart') {
-      // 厂商自启动没有公开的查询接口，只能把用户送到那一页，
-      // 开没开只有他自己知道 —— 所以状态保持 unknown，不假装知道
-      const { AudioBackground } = await import('@/app/platform/audioBackground');
-      try {
-        await AudioBackground.openManufacturerBatterySettings();
-      } catch {
-        toast('无法直接打开厂商自启动设置，请在手机管家中手动允许自启动', 'info', 4500);
-      }
-    } else if (it.key === 'popup') {
-      const { AudioBackground } = await import('@/app/platform/audioBackground');
-      try {
-        await AudioBackground.openBackgroundPopupSettings();
-      } catch {
-        toast('无法直接打开后台弹出设置，请在应用权限管理中手动开启', 'info', 4500);
-      }
-    } else if (it.key === 'overlay') {
-      const openRes = await openOverlaySettings(true).catch(() => null);
-      if (!openRes?.opened) {
-        toast('未能自动打开悬浮窗设置，请在系统设置中允许「显示在其他应用上层」', 'info', 4500);
-      }
-      const r = await getOverlayPermission().catch(() => null);
-      if (r) it.state = mapNsgoPermState(r.status);
-    } else if (it.key === 'usage-stats') {
-      const openRes = await openUsageStatsSettings().catch(() => null);
-      if (!openRes?.opened) {
-        toast('未能自动打开使用情况访问设置，请在系统设置中手动允许 Amadeus', 'info', 4500);
-      }
-      const r = await getVideoWatchStatus().catch(() => null);
-      if (r) {
-        it.state = mapNsgoPermState(r.permission);
-        videoWatchEnabled.value = typeof r.enabled === 'boolean' ? r.enabled : null;
+function requestRequired() {
+  return runAction('required', async check => {
+    for (const it of requiredItems.value) {
+      if (!isCurrent(check)) return;
+      if (it.state !== 'granted' && it.state !== 'unavailable') {
+        const reason = await requestOne(it, check);
+        if (reason === 'timeout' || reason === 'aborted') break;
       }
     }
-  } finally {
-    busy.value = '';
-    runQueuedProbe();
+  });
+}
+
+function request(it: Item) {
+  return runAction(it.key, async check => {
+    if (isRequiredMedia(it.key)) {
+      await requestOne(it, check);
+      return;
+    }
+    await withPermissionTimeout(check.signal, 30_000, signal => requestOptional(it, signal));
+  });
+}
+
+async function requestOptional(it: Item, signal: AbortSignal) {
+  const inNsgo = caps.value.inNsgo;
+  if (it.key === 'notify') {
+    if (inNsgo) {
+      const r = await nsgoCall<{ status?: string }>('notification.request').catch(() => null);
+      if (signal.aborted) return;
+      if (!r) {
+        toast('无法拉起通知权限申请，请在系统设置中开启通知', 'error', 4000);
+        return;
+      }
+      it.state = mapNsgoPermState(r.status);
+      if (it.state === 'denied') toast('通知权限未开启，请在系统设置中允许 Amadeus 通知', 'info', 4000);
+    } else if (typeof Notification !== 'undefined') {
+      const p = await Notification.requestPermission().catch(() => 'denied');
+      if (signal.aborted) return;
+      it.state = p === 'granted' ? 'granted' : 'denied';
+      if (it.state === 'denied') toast('浏览器已拒绝通知权限，可在站点设置中重新允许', 'info', 4000);
+    } else {
+      toast('当前环境不支持系统通知权限', 'info');
+    }
+  } else if (it.key === 'exact-alarm' || it.key === 'fullscreen') {
+    // 这两项没有运行时弹窗，只能跳到系统设置页让用户自己开。
+    // 跳转由 AmadeusAlarm 插件提供（AlarmPlugin.openExactAlarmSettings /
+    // openFullScreenIntentSettings），Web 上是空实现。
+    const { NativeAlarm } = await import('@/app/platform/nativeAlarm');
+    if (signal.aborted) return;
+    try {
+      if (it.key === 'exact-alarm') await NativeAlarm.openExactAlarmSettings();
+      else await NativeAlarm.openFullScreenIntentSettings();
+      if (signal.aborted) return;
+    } catch {
+      if (signal.aborted) return;
+      toast('无法打开系统设置页，请手动在手机应用设置中开启', 'error', 4200);
+    }
+
+    // 用户可能在设置页里开了也可能没开，回来重新读一次真实状态，
+    // 而不是乐观地标成已授权
+    const caps = await NativeAlarm.getCapabilities().catch(() => null);
+    if (signal.aborted) return;
+    if (caps) {
+      it.state =
+        (it.key === 'exact-alarm' ? caps.exactAlarm : caps.fullScreenIntent)
+          ? 'granted'
+          : 'denied';
+    }
+  } else if (it.key === 'battery') {
+    // 系统弹的是标准对话框，返回后能立刻读到真实结果
+    const { AudioBackground } = await import('@/app/platform/audioBackground');
+    if (signal.aborted) return;
+    try {
+      await AudioBackground.requestBatteryOptimizationExemption();
+      if (signal.aborted) return;
+    } catch {
+      if (signal.aborted) return;
+      toast('无法拉起电池豁免弹窗，请在系统电池设置中设为无限制', 'error', 4500);
+    }
+    const r = await AudioBackground.isBatteryOptimizationExempt().catch(() => null);
+    if (signal.aborted) return;
+    if (r) it.state = r.exempt ? 'granted' : 'denied';
+  } else if (it.key === 'autostart') {
+    // 厂商自启动没有公开的查询接口，只能把用户送到那一页，
+    // 开没开只有他自己知道 —— 所以状态保持 unknown，不假装知道
+    const { AudioBackground } = await import('@/app/platform/audioBackground');
+    if (signal.aborted) return;
+    try {
+      await AudioBackground.openManufacturerBatterySettings();
+    } catch {
+      if (signal.aborted) return;
+      toast('无法直接打开厂商自启动设置，请在手机管家中手动允许自启动', 'info', 4500);
+    }
+  } else if (it.key === 'popup') {
+    const { AudioBackground } = await import('@/app/platform/audioBackground');
+    if (signal.aborted) return;
+    try {
+      await AudioBackground.openBackgroundPopupSettings();
+    } catch {
+      if (signal.aborted) return;
+      toast('无法直接打开后台弹出设置，请在应用权限管理中手动开启', 'info', 4500);
+    }
+  } else if (it.key === 'overlay') {
+    const openRes = await openOverlaySettings(true).catch(() => null);
+    if (signal.aborted) return;
+    if (!openRes?.opened) {
+      toast('未能自动打开悬浮窗设置，请在系统设置中允许「显示在其他应用上层」', 'info', 4500);
+    }
+    const r = await getOverlayPermission().catch(() => null);
+    if (signal.aborted) return;
+    if (r) it.state = mapNsgoPermState(r.status);
+  } else if (it.key === 'usage-stats') {
+    const openRes = await openUsageStatsSettings().catch(() => null);
+    if (signal.aborted) return;
+    if (!openRes?.opened) {
+      toast('未能自动打开使用情况访问设置，请在系统设置中手动允许 Amadeus', 'info', 4500);
+    }
+    const r = await getVideoWatchStatus().catch(() => null);
+    if (signal.aborted) return;
+    if (r) {
+      it.state = mapNsgoPermState(r.permission);
+      videoWatchEnabled.value = typeof r.enabled === 'boolean' ? r.enabled : null;
+    }
   }
 }
 
@@ -703,7 +762,7 @@ const done = () => {
   const next = permissionsNext(route.query.next);
   markPermissionsSeen();
   if (next) return router.replace(next);
-  if (!firstVisit && window.history.state?.back) {
+  if (!firstVisit && permissionsNext(window.history.state?.back)) {
     router.back();
     return;
   }
@@ -731,7 +790,7 @@ const done = () => {
       </header>
       <p id="required-media-hint" class="page__sub" role="status">{{ requirementHint }}</p>
 
-      <AmButton v-if="!requiredGranted" size="md" variant="primary" :disabled="pending" @click="requestRequired">
+      <AmButton v-if="!requiredGranted" data-testid="request-required" size="md" variant="primary" :disabled="pending" @click="requestRequired">
         依次申请麦克风和摄像头
       </AmButton>
       <!-- 简洁权限状态总览：复用现有 probe 结果，无额外轮询 -->
@@ -747,12 +806,14 @@ const done = () => {
               {{
                 missingCheckableItems.length === 0
                   ? `已就绪（${grantedCheckableCount}/${checkableItems.length}）`
-                  : `还有 ${missingCheckableItems.length} 项需要开启（已就绪 ${grantedCheckableCount}/${checkableItems.length}）`
+                  : requiredGranted
+                    ? `还可开启 ${missingCheckableItems.length} 项可选权限`
+                    : `还有 ${missingCheckableItems.length} 项需要开启（已就绪 ${grantedCheckableCount}/${checkableItems.length}）`
               }}
             </span>
           </div>
-          <AmBadge :tone="missingCheckableItems.length === 0 ? 'success' : 'amber'">
-            {{ missingCheckableItems.length === 0 ? '已就绪' : `待开启 ${missingCheckableItems.length}` }}
+          <AmBadge :tone="requiredGranted ? 'success' : 'amber'">
+            {{ requiredGranted ? '可以继续' : `待开启 ${missingCheckableItems.length}` }}
           </AmBadge>
         </div>
         <p v-if="firstMissingItem" class="summary__desc">
@@ -762,7 +823,7 @@ const done = () => {
           可检测的系统权限已全部开启；下方自启动或后台弹出项需在手机系统设置中自行确认。
         </p>
         <p v-else class="summary__desc">
-          所需系统权限已全部就绪，可以正常使用语音、通知与陪伴功能。
+          可用设备的权限已就绪。
         </p>
         <div class="summary__acts">
           <AmButton v-if="requiredGranted" size="sm" variant="primary" :disabled="!canContinue" @click="done">
@@ -788,6 +849,9 @@ const done = () => {
             <div class="row__main">
               <div class="row__label">{{ it.label }} · 必需</div>
               <div class="row__desc" role="status">{{ mediaHint(it) }}</div>
+              <p v-if="manualPath?.key === it.key" class="row__desc" role="status" data-testid="settings-path">
+                {{ manualPath.text }}
+              </p>
             </div>
             <AmBadge v-if="it.state === 'granted'" tone="success">已授权</AmBadge>
             <div v-else class="row__acts row__acts--required">
@@ -795,12 +859,12 @@ const done = () => {
                 {{ busy === it.key ? '处理中…' : it.state === 'unknown' ? '申请授权' : '重新申请' }}
               </button>
               <button
-                v-if="caps.inNsgo && isRequiredMedia(it.key)"
+                v-if="isRequiredMedia(it.key)"
                 class="row__settings"
                 :disabled="pending"
-                :aria-label="`打开${it.label}系统设置`"
+                :aria-label="caps.inNsgo ? `打开${it.label}系统设置` : `如何设置浏览器的${it.label}权限`"
                 @click="goToSettings(it.key)"
-              >系统设置</button>
+              >{{ caps.inNsgo ? '系统设置' : '浏览器设置' }}</button>
             </div>
           </div>
         </AmCard>
@@ -844,8 +908,8 @@ const done = () => {
         </AmCard>
       </section>
 
-      <AmSectionTitle v-if="caps.isMobile && mobileFeatures.length > 0" class="page__section-gap">
-        系统权限明细
+      <AmSectionTitle v-if="optionalItems.length" class="page__section-gap">
+        可选权限（可稍后开启）
       </AmSectionTitle>
 
       <div class="page__list">

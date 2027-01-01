@@ -112,3 +112,24 @@ describe('platform/nsgoNavigate', () => {
     vi.unstubAllGlobals();
   });
 });
+
+it('只在到达接听目标（包含 query）后确认并清除专窗导航', async () => {
+  const path = '/voice?from=call';
+  const postMessage = vi.fn();
+  const host = { nsgo: { postMessage }, __AMADEUS_PENDING_NAV__: path };
+  vi.stubGlobal('window', host);
+  try {
+    const currentRoute = { value: { path: '/voice', fullPath: '/voice' } };
+    const push = vi.fn().mockResolvedValue(undefined);
+    const router = { currentRoute, push, isReady: async () => {} } as unknown as Parameters<typeof navigateToPath>[0];
+    expect(await navigateToPath(router, path)).toBe(false);
+    expect(host.__AMADEUS_PENDING_NAV__).toBe(path);
+    expect(postMessage).not.toHaveBeenCalled();
+    currentRoute.value.fullPath = path;
+    expect(await navigateToPath(router, path)).toBe(true);
+    expect(host.__AMADEUS_PENDING_NAV__).toBeUndefined();
+    expect(postMessage).toHaveBeenCalledOnce();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

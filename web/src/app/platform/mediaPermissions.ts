@@ -1,21 +1,60 @@
 import { browserMediaPermission, getMediaDevices, MEDIA_UNAVAILABLE } from './media';
-import { MicrophoneSession } from './microphone';
+import { MicrophoneSession, microphoneInUse } from './microphone';
 import { nsgoCall } from './nsgo';
 import type { PlatformCapabilities } from './platformCapabilities';
 
 export type RequiredMedia = 'mic' | 'camera';
 export type MediaGrant = 'granted' | 'denied' | 'unavailable' | 'unknown';
-type MediaPlatform = Pick<PlatformCapabilities, 'inNsgo' | 'isMobile'>;
+type MediaPlatform = Pick<PlatformCapabilities, 'inNsgo' | 'isMobile'> & { hasAndroidHost?: boolean };
+
+export const mediaReasonText = {
+  granted: '已允许访问。',
+  'user-denied': '已拒绝访问。请重新申请，或在设置中允许访问。',
+  'no-hardware': '没有检测到这项设备，已自动跳过。连接设备后可重新检查。',
+  'api-unavailable': '这里无法访问设备，请换用支持语音和视频的浏览器。',
+  'insecure-context': MEDIA_UNAVAILABLE,
+  'native-unsupported': '系统未能确认权限，请重试或到系统设置中检查。',
+  'query-unavailable': '浏览器无法确认权限，请点击申请授权。',
+  'enumerate-failed': '读取设备列表失败，请检查连接后重试。',
+  'enumerate-restricted': '浏览器没有显示设备列表，请允许访问后重试。',
+  prompt: '还没获得允许，请点击申请授权。',
+  busy: '设备可能正被占用，请先结束录音或通话再重试。',
+  timeout: '等待超时，请重试。',
+  aborted: '操作已取消，可以重新申请。',
+  'request-failed': '无法启动设备，请检查连接和访问设置后重试。',
+} as const;
+
+export type MediaProbeReason = keyof typeof mediaReasonText;
+export interface MediaEvidence {
+  key: RequiredMedia;
+  state: MediaGrant;
+  reason: MediaProbeReason;
+  revision: number;
+  probeId: string;
+}
+export interface MediaCheck {
+  revision: number;
+  probeId: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+let sequence = 0;
+export function newMediaCheck(revision = 0, signal?: AbortSignal): MediaCheck {
+  return { revision, probeId: String(++sequence), signal };
+}
+
+function evidence(key: RequiredMedia, reason: MediaProbeReason, { revision, probeId }: MediaCheck): MediaEvidence {
+  const state = reason === 'granted' ? 'granted' : reason === 'no-hardware' ? 'unavailable'
+    : reason === 'user-denied' ? 'denied' : 'unknown';
+  return { key, state, reason, revision, probeId };
+}
 
 export function isRequiredMedia(key: string): key is RequiredMedia {
   return key === 'mic' || key === 'camera';
 }
 
 export function requiredMediaGranted(mic: MediaGrant, camera: MediaGrant): boolean {
-  // A device without the hardware (desktop without a camera, VM, remote
-  // desktop, disabled mic) can never reach "granted"; treat unavailable as
-  // "cannot be granted here" so first-run onboarding never locks the user out.
-  // denied/unknown still block until the user grants or opens settings.
   const satisfied = (state: MediaGrant) => state === 'granted' || state === 'unavailable';
   return satisfied(mic) && satisfied(camera);
 }
@@ -24,103 +63,184 @@ function permissionName(key: RequiredMedia) {
   return key === 'mic' ? 'microphone' : 'camera';
 }
 
-async function nativeGrant(key: RequiredMedia, request: boolean): Promise<MediaGrant> {
-  const result = await nsgoCall<{ status: string }>(
-    request ? 'permission.request' : 'permission.status', { name: permissionName(key) },
-  ).catch(() => null);
-  // "not-gated" means no OS prompt (e.g. Linux), not a WebView grant.
-  switch (result?.status) {
-    case 'granted': case 'denied': case 'unavailable': return result.status;
-    default: return 'unknown';
+// A missing kind is evidence only after a grant and a successful, non-empty
+// enumeration. Empty or malformed lists may simply be redacted by the browser.
+export function classifyMediaDevices(
+  key: RequiredMedia, granted: boolean, list: readonly Pick<MediaDeviceInfo, 'kind'>[] | null,
+): MediaProbeReason {
+  if (!granted) return 'prompt';
+  if (!Array.isArray(list)) return 'enumerate-failed';
+  const kind = key === 'mic' ? 'audioinput' : 'videoinput';
+  if (list.some(device => device?.kind === kind)) return 'granted';
+  if (!list.length || !Array.from(list).every(device => ['audioinput', 'videoinput', 'audiooutput'].includes(device?.kind))) {
+    return 'enumerate-restricted';
   }
+  return 'no-hardware';
+}
+
+// No browser operation may outlive its UI deadline and then launch another
+// prompt. A late getUserMedia stream is still owned by the cleanup below.
+export async function withPermissionTimeout<T>(
+  signal: AbortSignal | undefined, ms: number, run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  if (signal?.aborted) throw new DOMException('操作已取消', 'AbortError');
+  const controller = new AbortController();
+  const abort = () => controller.abort(new DOMException('操作已取消', 'AbortError'));
+  signal?.addEventListener('abort', abort, { once: true });
+  const timer = setTimeout(() => controller.abort(new DOMException('授权超时，请重试', 'TimeoutError')), ms);
+  const cancelled = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+  });
+  try {
+    return await Promise.race([run(controller.signal), cancelled]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+  }
+}
+
+function failureReason(error: unknown): MediaProbeReason {
+  const cause = error instanceof Error ? error.cause ?? error : error;
+  switch ((cause as { name?: string } | null)?.name) {
+    case 'TimeoutError': return 'timeout';
+    case 'AbortError': return 'aborted';
+    case 'NotAllowedError': case 'PermissionDeniedError': return 'user-denied';
+    case 'NotReadableError': case 'TrackStartError': return 'busy';
+    case 'NotFoundError': case 'DevicesNotFoundError': return 'no-hardware';
+    default: return 'request-failed';
+  }
+}
+
+async function nativeGrant(key: RequiredMedia, caps: MediaPlatform, request: boolean): Promise<MediaProbeReason | 'browser'> {
+  try {
+    const result = await nsgoCall<{ status: string; reason?: string }>(
+      request ? 'permission.request' : 'permission.status', { name: permissionName(key) },
+    );
+    switch (result?.status) {
+      case 'granted': return caps.isMobile ? 'granted' : 'browser';
+      case 'denied': case 'blocked': return 'user-denied';
+      case 'not-gated': return caps.isMobile ? 'native-unsupported' : 'browser';
+      case 'not-asked': case 'prompt': return 'prompt';
+      case 'unavailable':
+        // Android PermissionProbe checks FEATURE_MICROPHONE / FEATURE_CAMERA_ANY.
+        // Other hosts may mean only that the permission API is unsupported.
+        if (result.reason === 'no-hardware' || (caps.hasAndroidHost && !result.reason)) return 'no-hardware';
+        return 'native-unsupported';
+      default: return 'native-unsupported';
+    }
+  } catch (error) {
+    return failureReason(error) === 'timeout' ? 'timeout' : 'native-unsupported';
+  }
+}
+
+function missingApi(): MediaProbeReason {
+  return globalThis.isSecureContext === false ? 'insecure-context' : 'api-unavailable';
+}
+
+export async function probeMediaEvidence(
+  key: RequiredMedia, caps: MediaPlatform, check: MediaCheck = newMediaCheck(),
+): Promise<MediaEvidence> {
+  const reason = await withPermissionTimeout<MediaProbeReason>(check.signal, check.timeoutMs ?? 5000, async signal => {
+    if (caps.inNsgo) {
+      const native = await nativeGrant(key, caps, false);
+      if (native !== 'browser') return native;
+    }
+    if (signal.aborted) return 'aborted';
+    const devices = getMediaDevices();
+    if (!devices) return missingApi();
+    const status = await browserMediaPermission(permissionName(key));
+    if (signal.aborted) return 'aborted';
+    if (status === 'denied') return 'user-denied';
+    if (status !== 'granted') return status === 'prompt' ? 'prompt' : 'query-unavailable';
+    if (globalThis.document?.hidden) return 'enumerate-restricted';
+    try {
+      return classifyMediaDevices(key, true, await devices.enumerateDevices());
+    } catch {
+      return 'enumerate-failed';
+    }
+  }).catch((error): MediaProbeReason => {
+    if (check.signal?.aborted) return 'aborted';
+    return failureReason(error) === 'timeout' ? 'timeout' : 'api-unavailable';
+  });
+  return evidence(key, reason, check);
 }
 
 export async function probeMediaGrant(
-  key: RequiredMedia, caps: MediaPlatform, previous: MediaGrant = 'unknown',
+  key: RequiredMedia, caps: MediaPlatform, _previous: MediaGrant = 'unknown',
 ): Promise<MediaGrant> {
-  const native = caps.inNsgo ? await nativeGrant(key, false) : 'unknown';
-  if (caps.isMobile || native === 'denied') return native;
-  const devices = getMediaDevices();
-  if (!devices) return 'unavailable';
-  const status = await browserMediaPermission(permissionName(key));
-  if (status === 'denied') return status;
-  if (status === 'prompt') return previous === 'granted' ? 'unknown' : previous;
-  // WebKit may support getUserMedia but not Permissions.query. Keep a
-  // successful live request on this page, never persist a synthetic grant.
-  const granted = status === 'granted' || native === 'granted' || previous === 'granted';
-  if (!granted) return previous;
-  if (devices.enumerateDevices && !globalThis.document?.hidden) {
-    const list = await devices.enumerateDevices().catch(() => null);
-    const kind = key === 'mic' ? 'audioinput' : 'videoinput';
-    if (list && !list.some(device => device.kind === kind)) return 'unavailable';
-  }
-  return 'granted';
+  // A previous result cannot certify a new probe after revocation or hotplug.
+  return (await probeMediaEvidence(key, caps)).state;
 }
 
-// A browser may leave an ignored prompt unresolved. Release the UI on
-// timeout/leave, and close the stream even if the grant arrives afterwards.
-async function requestCamera(devices: MediaDevices, signal: AbortSignal): Promise<MediaGrant> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let cancel!: () => void;
-  const cancelled = new Promise<MediaGrant>((resolve, reject) => {
-    cancel = () => resolve('unknown');
-    signal.addEventListener('abort', cancel, { once: true });
-    timer = setTimeout(() => reject(new Error('摄像头授权超时，请重试')), 30_000);
-  });
-  try {
-    const grant = devices.getUserMedia({ video: true, audio: false }).then((stream): MediaGrant => {
-      try {
-        return stream.getVideoTracks().length ? 'granted' : 'unavailable';
-      } finally {
-        for (const track of stream.getTracks()) track.stop();
-      }
-    });
-    return await Promise.race([grant, cancelled]);
-  } finally {
-    clearTimeout(timer);
-    signal.removeEventListener('abort', cancel);
-  }
-}
-
-export async function requestMediaGrant(
-  key: RequiredMedia, caps: MediaPlatform, signal: AbortSignal,
-): Promise<MediaGrant> {
-  if (signal.aborted) return 'unknown';
-  if (caps.inNsgo) {
-    const state = await nativeGrant(key, true);
-    if (signal.aborted) return 'unknown';
-    if (caps.isMobile || state === 'denied') return state;
-  }
-  const devices = getMediaDevices();
-  if (!devices) throw new Error(MEDIA_UNAVAILABLE);
-  try {
-    if (key === 'camera') return await requestCamera(devices, signal);
-    const session = new MicrophoneSession();
-    const cancel = () => { void session.close(); };
-    signal.addEventListener('abort', cancel, { once: true });
+async function requestBrowser(key: RequiredMedia, devices: MediaDevices, signal: AbortSignal): Promise<MediaProbeReason> {
+  if (key === 'camera') {
+    const stream = await devices.getUserMedia({ video: true, audio: false });
     try {
-      await session.start(async () => {
-        const stream = await session.openStream();
-        if (!stream.getAudioTracks().length) throw new Error('未检测到麦克风');
-      });
+      return stream.getVideoTracks().length ? 'granted' : 'request-failed';
     } finally {
-      signal.removeEventListener('abort', cancel);
-      await session.close();
+      for (const track of stream.getTracks()) {
+        try { track.stop(); } catch { /* keep releasing the remaining tracks */ }
+      }
     }
-    return signal.aborted ? 'unknown' : 'granted';
-  } catch (error) {
-    const cause = error instanceof Error ? error.cause ?? error : error;
-    const name = (cause as { name?: string })?.name;
-    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') return 'denied';
-    if (name === 'NotReadableError' || name === 'TrackStartError') return 'unknown';
-    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-      return 'unavailable';
-    }
-    throw error;
+  }
+  const session = new MicrophoneSession();
+  const cancel = () => { void session.close(); };
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    await session.start(async () => {
+      const stream = await session.openStream();
+      if (!stream.getAudioTracks().length) throw new Error('未检测到麦克风');
+    });
+    return 'granted';
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    await session.close();
   }
 }
 
-export function openMediaSettings(key: RequiredMedia): Promise<boolean> {
-  return nsgoCall<{ opened: boolean }>('permission.openSettings', { name: permissionName(key) })
-    .then(result => result.opened, () => false);
+// Keep the original three-argument API and its actionable errors for callers
+// outside onboarding. The page requests the full normalized evidence.
+export function requestMediaGrant(key: RequiredMedia, caps: MediaPlatform, signal: AbortSignal): Promise<MediaGrant>;
+export function requestMediaGrant(
+  key: RequiredMedia, caps: MediaPlatform, signal: AbortSignal, check: MediaCheck,
+): Promise<MediaEvidence>;
+export async function requestMediaGrant(
+  key: RequiredMedia, caps: MediaPlatform, signal: AbortSignal, check?: MediaCheck,
+): Promise<MediaGrant | MediaEvidence> {
+  const reason = await withPermissionTimeout<MediaProbeReason>(signal, check?.timeoutMs ?? 30_000, async active => {
+    if (caps.inNsgo) {
+      const native = await nativeGrant(key, caps, true);
+      if (native !== 'browser') return native;
+    }
+    if (active.aborted) return 'aborted';
+    let devices: MediaDevices | undefined;
+    try {
+      devices = getMediaDevices();
+    } catch {
+      return 'api-unavailable';
+    }
+    if (!devices) {
+      if (!check) throw new Error(MEDIA_UNAVAILABLE);
+      return missingApi();
+    }
+    return requestBrowser(key, devices, active);
+  }).catch((error): MediaProbeReason => {
+    const result = failureReason(error);
+    if (!check && (result === 'timeout' || result === 'request-failed')) throw error;
+    if (result === 'request-failed' && key === 'mic' && microphoneInUse()) return 'busy';
+    return result;
+  });
+  const result = evidence(key, reason, check ?? newMediaCheck());
+  return check ? result : result.state;
+}
+
+export async function openMediaSettings(key: RequiredMedia, signal?: AbortSignal): Promise<boolean> {
+  try {
+    return await withPermissionTimeout(signal, 5000, async () => {
+      const result = await nsgoCall<{ opened: boolean }>('permission.openSettings', { name: permissionName(key) });
+      return result?.opened === true;
+    });
+  } catch {
+    return false;
+  }
 }

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MicrophoneSession, microphoneInUse } from './microphone';
 import {
-  openMediaSettings, probeMediaGrant, requestMediaGrant, requiredMediaGranted, type MediaGrant,
+  classifyMediaDevices, mediaReasonText, newMediaCheck, openMediaSettings, probeMediaEvidence,
+  probeMediaGrant, requestMediaGrant, requiredMediaGranted, type MediaGrant,
 } from './mediaPermissions';
 import { resolvePlatformCapabilities } from './platformCapabilities';
 
@@ -51,10 +52,14 @@ describe('首启必需权限', () => {
     const stop = vi.fn();
     const tracks = () => [{ stop }];
     const getUserMedia = vi.fn(async () => ({ getTracks: tracks, getAudioTracks: tracks, getVideoTracks: tracks }));
-    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+    const query = vi.fn();
+    const enumerateDevices = vi.fn(async () => [{ kind: 'audioinput' }, { kind: 'videoinput' }]);
+    vi.stubGlobal('navigator', { permissions: { query }, mediaDevices: { getUserMedia, enumerateDevices } });
     for (const key of ['mic', 'camera'] as const) {
       expect(await probeMediaGrant(key, caps)).toBe('unknown');
       expect(await requestMediaGrant(key, caps, new AbortController().signal)).toBe('granted');
+      expect(await probeMediaGrant(key, caps, 'granted')).toBe('unknown');
+      query.mockResolvedValueOnce({ state: 'granted' });
       expect(await probeMediaGrant(key, caps, 'granted')).toBe('granted');
     }
     expect(getUserMedia).toHaveBeenCalledWith({ audio: true });
@@ -85,7 +90,10 @@ describe('首启必需权限', () => {
     vi.stubGlobal('isSecureContext', false);
     vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn() } });
     for (const key of ['camera', 'mic'] as const) {
-      expect(await probeMediaGrant(key, web)).toBe('unavailable');
+      expect(await probeMediaGrant(key, web)).toBe('unknown');
+      expect(await probeMediaEvidence(key, web)).toMatchObject({ state: 'unknown', reason: 'insecure-context' });
+      expect(await requestMediaGrant(key, web, new AbortController().signal, newMediaCheck()))
+        .toMatchObject({ state: 'unknown', reason: 'insecure-context' });
       await expect(requestMediaGrant(key, web, new AbortController().signal)).rejects.toThrow('HTTPS');
     }
   });
@@ -105,6 +113,8 @@ describe('首启必需权限', () => {
     vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
     try {
       await expect(requestMediaGrant('mic', web, new AbortController().signal)).rejects.toThrow('请先结束');
+      expect(await requestMediaGrant('mic', web, new AbortController().signal, newMediaCheck()))
+        .toMatchObject({ state: 'unknown', reason: 'busy' });
       expect(getUserMedia).not.toHaveBeenCalled();
       expect(microphoneInUse()).toBe(true);
     } finally {
@@ -134,6 +144,158 @@ describe('首启必需权限', () => {
     grant();
     await Promise.resolve();
     expect(stop).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('媒体证据只采信当前操作', () => {
+  const check = { revision: 4, probeId: 'probe-6', timeoutMs: 100 };
+  const signal = new AbortController().signal;
+  const granted = async () => ({ state: 'granted' });
+  const never = () => new Promise<never>(() => {});
+
+  it('纯判定区分授权、空列表、其他设备和目标设备', () => {
+    expect(classifyMediaDevices('mic', false, [{ kind: 'videoinput' }])).toBe('prompt');
+    expect(classifyMediaDevices('mic', true, null)).toBe('enumerate-failed');
+    expect(classifyMediaDevices('mic', true, [])).toBe('enumerate-restricted');
+    expect(classifyMediaDevices('mic', true, [{} as MediaDeviceInfo])).toBe('enumerate-restricted');
+    expect(classifyMediaDevices('mic', true, [{ kind: 'videoinput' }])).toBe('no-hardware');
+    expect(classifyMediaDevices('camera', true, [{ kind: 'audiooutput' }])).toBe('no-hardware');
+    expect(classifyMediaDevices('camera', true, [{ kind: 'videoinput' }])).toBe('granted');
+    expect(newMediaCheck().probeId).not.toBe(newMediaCheck().probeId);
+  });
+
+  it('没有设备 API 时不能沿用上次的授权或缺硬件证据', async () => {
+    vi.stubGlobal('navigator', {});
+    expect(await probeMediaEvidence('mic', web, check)).toEqual({
+      key: 'mic', state: 'unknown', reason: 'api-unavailable', revision: 4, probeId: 'probe-6',
+    });
+    expect(await probeMediaGrant('camera', web, 'unavailable')).toBe('unknown');
+    expect(await requestMediaGrant('camera', web, signal, check))
+      .toMatchObject({ state: 'unknown', reason: 'api-unavailable' });
+    vi.stubGlobal('navigator', { get mediaDevices() { throw new DOMException('blocked', 'NotFoundError'); } });
+    expect(await probeMediaGrant('camera', web)).toBe('unknown');
+    expect(await requestMediaGrant('camera', web, signal, check))
+      .toMatchObject({ state: 'unknown', reason: 'api-unavailable' });
+  });
+
+  it.each([
+    ['missing', undefined], ['throw', () => { throw Error(); }],
+    ['reject', async () => { throw new DOMException('unsupported', 'NotFoundError'); }],
+  ] as const)('查询 %s 时不弹框、不枚举、不复用旧授权', async (_, query) => {
+    const getUserMedia = vi.fn();
+    const enumerateDevices = vi.fn();
+    vi.stubGlobal('navigator', { permissions: { query }, mediaDevices: { getUserMedia, enumerateDevices } });
+    expect(await probeMediaEvidence('camera', web)).toMatchObject({ state: 'unknown', reason: 'query-unavailable' });
+    expect(await probeMediaGrant('mic', web, 'granted')).toBe('unknown');
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(enumerateDevices).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [undefined, 'enumerate-failed'], [async (): Promise<null> => null, 'enumerate-failed'],
+    [() => { throw Error(); }, 'enumerate-failed'], [async () => { throw Error(); }, 'enumerate-failed'],
+    [async () => [], 'enumerate-restricted'],
+  ] as const)('授权后枚举 %s 失败或受限仍不可放行', async (enumerateDevices, reason) => {
+    vi.stubGlobal('navigator', { permissions: { query: granted }, mediaDevices: { getUserMedia: vi.fn(), enumerateDevices } });
+    expect(await probeMediaEvidence('camera', web)).toMatchObject({ state: 'unknown', reason });
+  });
+
+  it('隐藏文档不枚举，前台按授权和当前设备列表判定无硬件', async () => {
+    const enumerateDevices = vi.fn(async () => [{ kind: 'audioinput' }]);
+    vi.stubGlobal('navigator', { permissions: { query: granted }, mediaDevices: { getUserMedia: vi.fn(), enumerateDevices } });
+    vi.stubGlobal('document', { hidden: true });
+    expect(await probeMediaEvidence('camera', web)).toMatchObject({ state: 'unknown', reason: 'enumerate-restricted' });
+    expect(enumerateDevices).not.toHaveBeenCalled();
+    vi.stubGlobal('document', { hidden: false });
+    expect(await probeMediaEvidence('camera', web)).toMatchObject({ state: 'unavailable', reason: 'no-hardware' });
+    expect(await probeMediaEvidence('mic', web)).toMatchObject({ state: 'granted', reason: 'granted' });
+  });
+
+  it.each(['query', 'enumerate', 'native'] as const)('%s 不返回时超时并清除定时器', async stage => {
+    vi.useFakeTimers();
+    const { caps, call } = native('android', 'granted');
+    call.mockImplementation(never);
+    vi.stubGlobal('navigator', { permissions: { query: stage === 'query' ? never : granted },
+      mediaDevices: { getUserMedia: vi.fn(), enumerateDevices: never } });
+    const result = probeMediaEvidence('mic', stage === 'native' ? caps : web, check);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await result).toMatchObject({ state: 'unknown', reason: 'timeout' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('只有明确报告缺硬件的宿主可跳过，不支持、异常和不完整返回都要阻止', async () => {
+    const { caps, call } = native('android', 'unavailable');
+    const androidHost = { ...caps, hasAndroidHost: true };
+    expect(await probeMediaEvidence('camera', androidHost)).toMatchObject({ state: 'unavailable', reason: 'no-hardware' });
+    expect(await requestMediaGrant('mic', androidHost, signal, check)).toMatchObject({ state: 'unavailable', reason: 'no-hardware' });
+    expect(await probeMediaEvidence('camera', caps)).toMatchObject({ state: 'unknown', reason: 'native-unsupported' });
+    for (const reply of [null, {}, { status: 'unknown' }, { status: 'limited' }, { status: 'not-gated' },
+      { status: 'unavailable', reason: 'unsupported' }]) {
+      call.mockResolvedValue(reply as { status: string; opened: boolean });
+      for (const result of [await probeMediaEvidence('mic', androidHost), await requestMediaGrant('mic', androidHost, signal, check)]) {
+        expect(result).toMatchObject({ state: 'unknown', reason: 'native-unsupported' });
+      }
+    }
+    call.mockRejectedValue(new DOMException('bridge', 'NotFoundError'));
+    expect(await requestMediaGrant('mic', caps, signal, check)).toMatchObject({ state: 'unknown', reason: 'native-unsupported' });
+    call.mockImplementation(() => { throw Error('bridge'); });
+    expect(await probeMediaEvidence('mic', androidHost)).toMatchObject({ state: 'unknown', reason: 'native-unsupported' });
+    expect(await openMediaSettings('mic')).toBe(false);
+  });
+
+  it('桌面宿主超时或中止后迟到的回复不得触发第二个弹窗', async () => {
+    vi.useFakeTimers();
+    const { caps, call } = native('linux', 'not-gated');
+    const getUserMedia = vi.fn();
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+    for (const reason of ['aborted', 'timeout']) {
+      let finish!: () => void;
+      call.mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve({ status: 'granted', opened: false });
+      }));
+      const life = new AbortController();
+      const result = requestMediaGrant('camera', caps, life.signal, check);
+      if (reason === 'aborted') life.abort();
+      else await vi.advanceTimersByTimeAsync(100);
+      expect(await result).toMatchObject({ state: 'unknown', reason });
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getUserMedia).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  });
+
+  it.each([
+    ['NotAllowedError', 'denied', 'user-denied'], ['PermissionDeniedError', 'denied', 'user-denied'],
+    ['NotReadableError', 'unknown', 'busy'], ['TrackStartError', 'unknown', 'busy'],
+    ['NotFoundError', 'unavailable', 'no-hardware'], ['DevicesNotFoundError', 'unavailable', 'no-hardware'],
+    ['AbortError', 'unknown', 'aborted'], ['TimeoutError', 'unknown', 'timeout'], ['Error', 'unknown', 'request-failed'],
+  ])('双项取流 %s 归一并提供中文提示', async (name, state, reason) => {
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn().mockRejectedValue({ name }) } });
+    for (const key of ['mic', 'camera'] as const) {
+      const result = await requestMediaGrant(key, web, signal, check);
+      expect(result).toEqual({ key, state, reason, revision: 4, probeId: 'probe-6' });
+      expect(mediaReasonText[result.reason]).toMatch(/[一-龥]/);
+    }
+  });
+
+  it.each(['mic', 'camera'] as const)('%s 空轨道不能证明无硬件，超时后迟到的流立即停止', async key => {
+    vi.useFakeTimers();
+    const stop = vi.fn();
+    const stream = { getTracks: () => [{ stop }], getAudioTracks: () => [], getVideoTracks: () => [] };
+    let finish!: () => void;
+    const getUserMedia = vi.fn().mockResolvedValueOnce(stream).mockImplementationOnce(() =>
+      new Promise(resolve => { finish = () => resolve(stream); }));
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+    expect(await requestMediaGrant(key, web, signal, check)).toMatchObject({ state: 'unknown', reason: 'request-failed' });
+    const result = requestMediaGrant(key, web, signal, check);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await result).toMatchObject({ state: 'unknown', reason: 'timeout' });
+    expect(microphoneInUse()).toBe(false);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stop).toHaveBeenCalledTimes(2);
     expect(vi.getTimerCount()).toBe(0);
   });
 });

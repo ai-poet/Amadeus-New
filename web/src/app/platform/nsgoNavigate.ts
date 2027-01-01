@@ -23,6 +23,10 @@ function win(): NavigateWindow | null {
   return typeof window !== 'undefined' ? (window as NavigateWindow) : null;
 }
 
+export function isPendingNativeNavigation(path: string): boolean {
+  return win()?.__AMADEUS_PENDING_NAV__ === path;
+}
+
 function normalizePath(path: unknown): string | null {
   if (typeof path !== 'string') return null;
   const trimmed = path.trim();
@@ -66,7 +70,9 @@ export async function navigateToPath(router: Router, path: string): Promise<bool
   // always land on the Stage regardless of lastPage history memory.
   const pushTarget = target === '/' ? '/chat' : target;
   const matchesCurrent = () => {
-    const cur = router.currentRoute.value.path;
+    const route = router.currentRoute.value;
+    if (/[?#]/.test(pushTarget)) return route.fullPath === pushTarget;
+    const cur = route.path;
     return cur === pushTarget || (target === '/' && (cur === '/' || cur === '/chat'));
   };
   try {
