@@ -1152,6 +1152,8 @@ it('服务端打断立即停播，迟到尾帧越过静默窗也不播放，当�
 
 it('断线期间新文字只发一次，恢复原游标且不重开麦', async () => {
   vi.useFakeTimers();
+  const history = vi.fn(async () => Response.json({ code: 0, data: [] }));
+  vi.stubGlobal('fetch', history);
   const chat = useAmChatStore();
   const start = chat.startRealtimeCall();
   await vi.waitFor(() => expect(sockets).toHaveLength(1));
@@ -1169,6 +1171,7 @@ it('断线期间新文字只发一次，恢复原游标且不重开麦', async (
     expect.objectContaining({ type: 'text', text: 'during' }),
   ]);
   expect(chat.messages.map(m => m.text)).toEqual(['before', 'during']);
+  expect(history).toHaveBeenCalledOnce();
   expect(chat.recording).toBe(false);
   expect(chat.voiceInterrupted).toBe(true);
   expect(capture.instances).toHaveLength(1);

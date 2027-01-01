@@ -29,12 +29,31 @@ export interface WebSocketEvents {
   state: (s: ConnectionState) => void;
   /** 握手完成，带上服务端最终决定的音频参数 */
   ready: (info: { sessionId: string; agentId?: string; audioParams: AudioParams }) => void;
+  /** 物理连接已经校验过，补拉使用原逻辑会话号。 */
+  gap: (info: { sessionId: string; expected: number; received: number }) => void;
   message: (m: ServerMessage) => void;
   audio: (frame: ArrayBuffer) => void;
   error: (e: { message: string; fatal: boolean }) => void;
 }
 
 type Listener<K extends keyof WebSocketEvents> = WebSocketEvents[K];
+
+// 旧云可以完全省略游标。出现的字段必须全部合法且一致，保留下一序号给本地服务端。
+function normalizeTextCursor(frame: { text_cursor?: number; textCursor?: unknown; cursor?: unknown }): boolean {
+  let cursor: number | undefined;
+  for (const value of [frame.text_cursor, frame.textCursor, frame.cursor]) {
+    if (value === undefined) continue;
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 ||
+        value >= Number.MAX_SAFE_INTEGER || (cursor !== undefined && value !== cursor)) return false;
+    cursor = value;
+  }
+  if (cursor !== undefined) {
+    frame.text_cursor = cursor;
+    delete frame.textCursor;
+    delete frame.cursor;
+  }
+  return true;
+}
 
 const MAX_QUEUE = 64;
 /** 排队消息的保鲜期。断线几分钟后重连，把陈年消息灌给服务端只会造成混乱 */
@@ -157,6 +176,7 @@ export class WebSocketManager {
   private readonly listeners: { [K in keyof WebSocketEvents]: Set<Listener<K>> } = {
     state: new Set(),
     ready: new Set(),
+    gap: new Set(),
     message: new Set(),
     audio: new Set(),
     error: new Set(),
@@ -424,12 +444,24 @@ export class WebSocketManager {
       return;
     }
 
-    const { session_id, text_cursor } = msg as { session_id?: string; text_cursor?: number };
+    const { session_id } = msg as { session_id?: string };
     if (this.helloAt === null && msg.type !== 'error') return;
     if (this.helloAt !== null && session_id && session_id !== this.sessionId) return;
-    if (text_cursor !== undefined && (msg.type === 'stt' || msg.type === 'tts' || msg.type === 'llm')) {
-      if (!Number.isSafeInteger(text_cursor) || text_cursor <= this.textCursor) return;
-      this.textCursor = text_cursor;
+    if (msg.type === 'stt' || msg.type === 'tts' || msg.type === 'llm') {
+      const frame = msg as { text_cursor?: number };
+      if (!normalizeTextCursor(frame)) return;
+      const received = frame.text_cursor;
+      if (received !== undefined) {
+        const expected = this.textCursor + 1;
+        if (received < expected) return;
+        // 先推进，重复帧和迟到帧都不能再次报告同一缺口。
+        this.textCursor = received;
+        if (received > expected) {
+          const socket = this.ws;
+          this.emit('gap', { sessionId: this.opts?.sessionId || this.sessionId, expected, received });
+          if (socket !== this.ws) return;
+        }
+      }
     }
     if (msg.type === 'mcp') {
       const payload = (msg as { payload?: unknown }).payload;
@@ -443,7 +475,8 @@ export class WebSocketManager {
   private onHello(hello: ServerHello): void {
     // 首次握手服务端刻意连发两次相同 hello，第二次直接忽略
     if (this.helloAt !== null) return;
-    if (typeof hello.session_id !== 'string' || !hello.session_id.trim() || (hello.text_cursor !== undefined && hello.text_cursor !== this.textCursor)) {
+    if (typeof hello.session_id !== 'string' || !hello.session_id.trim() || !normalizeTextCursor(hello) ||
+        (hello.text_cursor !== undefined && hello.text_cursor !== this.textCursor)) {
       this.closeCurrentSocket();
       return this.fail('会话恢复失败，请重试');
     }

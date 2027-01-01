@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ai-poet/amadeus-system-new/core/mcp"
 	"github.com/ai-poet/amadeus-system-new/core/memory"
@@ -44,14 +43,13 @@ func TestProfileConnectionBinding(t *testing.T) {
 	defer h.CloseAll()
 	srv := httptest.NewServer(h)
 	defer srv.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
 	seen := map[string]bool{}
 	for range 2 {
-		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/xiaozhi/v1", nil)
+		socket, _, err := websocket.DefaultDialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http")+"/xiaozhi/v1", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
+		conn := testWSConn{socket}
 		defer conn.Close()
 		if err = conn.WriteJSON(map[string]any{"type": "hello", "memoryConnection": "spoof"}); err != nil {
 			t.Fatal(err)
@@ -59,11 +57,12 @@ func TestProfileConnectionBinding(t *testing.T) {
 		var hello struct {
 			MemoryConnection string `json:"memoryConnection"`
 		}
-		conn.SetReadDeadline(time.Now().Add(4 * time.Second))
 		if err = conn.ReadJSON(&hello); err != nil || hello.MemoryConnection == "" || hello.MemoryConnection == "spoof" || seen[hello.MemoryConnection] {
 			t.Fatal(hello, err)
 		}
 		seen[hello.MemoryConnection] = true
+		ctx, cancel := context.WithTimeout(t.Context(), wsTestTimeout)
+		defer cancel()
 		select {
 		case client := <-ready:
 			if err = client.Initialize(ctx); err != nil {

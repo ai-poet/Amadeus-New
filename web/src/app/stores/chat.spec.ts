@@ -18,6 +18,7 @@ const { loadAgents, playback, mcpHandle, authState, renderMemoryMock, getUserPer
   playback: { options: {} as PlayerOptions, remainingMs: 0, push: vi.fn(), stop: vi.fn(), unlock: vi.fn() },
   mcpHandle: vi.fn(async () => {}),
   authState: {
+    userId: undefined as string | undefined,
     token: 'token',
     isLoggedIn: undefined as boolean | undefined,
     displayName: undefined as string | undefined,
@@ -113,6 +114,7 @@ beforeEach(() => {
   playback.stop.mockClear();
   playback.unlock.mockClear();
   authState.token = 'token';
+  authState.userId = undefined;
   authState.isLoggedIn = undefined;
   authState.displayName = undefined;
   authState.user = undefined;
@@ -2140,4 +2142,209 @@ it('预约点回原会话时不播放第二遍拨号音，不自动开麦，不�
   expect(chat.realtimeCall).toBe(false);
   expect(playSfx).not.toHaveBeenCalledWith('call-tone.ogg', expect.anything());
   expect(sockets[0].send.mock.calls.some(([s]) => typeof s === 'string' && s.includes('"listen"'))).toBe(false);
+});
+
+function transcript(socket: TestSocket, text: string, cursor?: number) {
+  socket.onmessage?.({ data: JSON.stringify({ type: 'stt', text, text_cursor: cursor }) });
+}
+
+function deferredHistory() {
+  let resolve!: (response: Response) => void;
+  const response = new Promise<Response>(done => { resolve = done; });
+  const fetch = vi.fn(() => response);
+  vi.stubGlobal('fetch', fetch);
+  return {
+    fetch,
+    async finish(data: unknown[]) {
+      resolve(Response.json({ code: 0, data }));
+      await new Promise<void>(done => setImmediate(done));
+    },
+  };
+}
+
+const historyRow = (id: number, content: string, chatType = 1) => ({
+  id, content, chatType, createdAt: new Date(Date.now() - 1000).toISOString(),
+});
+
+it('重连后跳号只补拉原会话，和强制同步共用请求，保留新帧并按服务端 ID 去重', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const chat = useAmChatStore();
+  const history = deferredHistory();
+  await chat.ensureSession();
+  sockets[0].hello('timeline');
+  transcript(sockets[0], '第一句', 1);
+  chat.pushAssistant('第二句');
+  vi.setSystemTime(Date.now() + 2000);
+  chat.historySyncedAgentId = 'agent';
+  wsManager.reconnectNow();
+  sockets[1].hello('physical');
+  const start = vi.spyOn(chat, 'startRecording');
+  const call = vi.spyOn(chat, 'startRealtimeCall');
+  const current = sockets[1];
+  transcript(current, '第四句', 4);
+  transcript(current, '第四句', 4);
+  transcript(current, '第五句', 5);
+  expect(chat.messages.map(m => m.text)).toEqual(['第一句', '第二句', '第四句', '第五句']);
+  expect(history.fetch).toHaveBeenCalledOnce();
+  expect(history.fetch).toHaveBeenCalledWith(
+    '/xiaozhi/agent/agent/chat-history/timeline', expect.objectContaining({ method: 'GET' }),
+  );
+  const sync = chat.syncCloudHistory('agent', { force: true });
+  const missing = historyRow(3, '第三句', 2);
+  await history.finish([
+    missing, missing, historyRow(4, '第四句'),
+    ...['image', 'audio', 'video'].map((contentType, i) => ({ ...historyRow(10 + i, '媒体'), contentType })),
+  ]);
+  await sync;
+  transcript(current, '第四句', 4);
+  expect(history.fetch).toHaveBeenCalledOnce();
+  expect(chat.messages.map(m => m.text)).toEqual(['第一句', '第二句', '第三句', '第四句', '第五句']);
+  expect(chat.messages.filter(m => m.serverId === 3)).toMatchObject([{ sessionId: 'timeline', hydrated: true }]);
+  expect(chat.messages.filter(m => m.serverId === 4)).toHaveLength(1);
+  expect(vi.mocked(logSessionMessage).mock.calls.some(([m]) => m.text === '第三句')).toBe(false);
+  expect(current.send).toHaveBeenCalledOnce();
+  expect(start).not.toHaveBeenCalled();
+  expect(call).not.toHaveBeenCalled();
+  expect(chat.recording).toBe(false);
+  expect(playback.push).not.toHaveBeenCalled();
+});
+
+it('已在同步时复用当前会话的请求，跳号的流式字幕只保留一份且可以继续拼接', async () => {
+  const chat = useAmChatStore();
+  const history = deferredHistory();
+  await chat.ensureSession();
+  sockets[0].hello('timeline');
+  chat.pushAssistant('上一轮');
+  const sync = chat.syncCloudHistory('agent');
+  expect(history.fetch).toHaveBeenCalledOnce();
+  sockets[0].onmessage?.({ data: JSON.stringify({
+    type: 'tts', state: 'sentence_start', textCursor: 3, text: '本轮',
+  }) });
+  const current = historyRow(2, '本轮', 2);
+  await history.finish([historyRow(1, '补入'), current, current]);
+  await sync;
+  expect(history.fetch).toHaveBeenCalledOnce();
+  expect(chat.lastAssistant).toMatchObject({ pending: true, text: '本轮' });
+  chat.onServerMessage({ type: 'tts', state: 'sentence_start', text: '继续' });
+  expect(chat.messages.map(m => m.text)).toEqual(['补入', '上一轮', '本轮继续']);
+});
+
+it('无游标、异会话、访客和已清空会话均不触发历史补拉', async () => {
+  const chat = useAmChatStore();
+  const fetch = vi.fn(async () => Response.json({ code: 0, data: [] }));
+  vi.stubGlobal('fetch', fetch);
+  await chat.ensureSession();
+  sockets[0].hello('timeline');
+  transcript(sockets[0], '无游标');
+  expect(chat.messages.map(m => m.text)).toEqual(['无游标']);
+  sockets[0].onmessage?.({ data: JSON.stringify({ type: 'llm', text: '旧', session_id: 'other', cursor: 8 }) });
+  chat.clearMessages();
+  chat.clearLocalHistory();
+  transcript(sockets[0], '清空后', 3);
+  authState.isLoggedIn = false;
+  transcript(sockets[0], '访客', 5);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(chat.messages.map(m => m.text)).toEqual(['清空后', '访客']);
+  expect(sockets[0].send).toHaveBeenCalledOnce();
+});
+
+it('补拉失败不上报正文，不取其他会话，不丢新帧，下一缺口可重试', async () => {
+  const chat = useAmChatStore();
+  await chat.ensureSession();
+  sockets[0].hello('timeline');
+  const logs = (['log', 'warn', 'error', 'debug', 'info'] as const).map(key => vi.spyOn(console, key));
+  onTestFinished(() => logs.forEach(log => log.mockRestore()));
+  const fetch = vi.fn()
+    .mockRejectedValueOnce(new Error('PRIVATE_MARKER'))
+    .mockResolvedValueOnce(Response.json({ code: 0, data: [historyRow(1, '补入')] }));
+  vi.stubGlobal('fetch', fetch);
+  transcript(sockets[0], '新帧', 3);
+  await new Promise<void>(done => setImmediate(done));
+  expect(chat.messages.map(m => m.text)).toEqual(['新帧']);
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(chat.isConnected).toBe(true);
+  expect(chat.error).toBe('');
+  transcript(sockets[0], '后续', 5);
+  await vi.waitFor(() => expect(chat.messages.map(m => m.text)).toEqual(['补入', '新帧', '后续']));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(sockets[0].send).toHaveBeenCalledOnce();
+  for (const log of logs) expect(log).not.toHaveBeenCalled();
+});
+
+it.each(['会话', '账号', '角色', '清空', '断线重连', '登出'])('补拉期间发生%s，迟到结果与旧连接都不能回灌', async (change) => {
+  authState.userId = 'first';
+  const chat = useAmChatStore();
+  const history = deferredHistory();
+  await chat.ensureSession();
+  sockets[0].hello('timeline');
+  const old = sockets[0].onmessage!;
+  transcript(sockets[0], '当前', 3);
+  expect(history.fetch).toHaveBeenCalledOnce();
+  if (change === '会话') {
+    const switched = chat.openSession('next', []);
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
+    sockets[1].hello('next');
+    await switched;
+  } else if (change === '账号') {
+    authState.userId = 'second';
+  } else if (change === '角色') {
+    chat.load('other');
+  } else if (change === '清空') {
+    chat.clearMessages();
+    chat.clearLocalHistory();
+  } else if (change === '断线重连') {
+    sockets[0].onclose?.({ code: 1006 });
+    wsManager.reconnectNow();
+    sockets[1].hello('timeline');
+  } else {
+    await chat.disconnect();
+  }
+  await history.finish([historyRow(1, '迟到')]);
+  old({ data: JSON.stringify({ type: 'llm', text: '旧', cursor: 6 }) });
+  expect(chat.messages.some(m => m.text === '迟到')).toBe(false);
+  expect(history.fetch).toHaveBeenCalledOnce();
+  expect(chat.recording).toBe(false);
+  expect(playback.push).not.toHaveBeenCalled();
+});
+
+it('普通同步已在查询近期会话时，新缺口只补当前会话，旧列表返回后不能再拉其他会话', async () => {
+  const chat = useAmChatStore();
+  await chat.ensureSession();
+  sockets[0].hello('current');
+  let release!: (response: Response) => void;
+  const sessions = new Promise<Response>(done => { release = done; });
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ code: 0, data: [] }))
+    .mockReturnValueOnce(sessions)
+    .mockResolvedValueOnce(Response.json({ code: 0, data: [historyRow(1, '缺失')] }));
+  vi.stubGlobal('fetch', fetch);
+  const sync = chat.syncCloudHistory('agent');
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  transcript(sockets[0], '实时', 3);
+  release(Response.json({ code: 0, data: [{ sessionId: 'other', chatCount: 1 }] }));
+  await sync;
+  await vi.waitFor(() => expect(chat.messages.map(m => m.text)).toEqual(['缺失', '实时']));
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    '/xiaozhi/agent/agent/chat-history/current',
+    '/xiaozhi/agent/agent/sessions?page=1&limit=20',
+    '/xiaozhi/agent/agent/chat-history/current',
+  ]);
+});
+
+it('同一会话重连后可立即补新缺口，旧请求晚于新请求返回也不能覆盖', async () => {
+  const chat = useAmChatStore();
+  await chat.ensureSession();
+  sockets[0].hello('timeline');
+  const previous = deferredHistory();
+  transcript(sockets[0], '前', 2);
+  transcript(sockets[0], '中', 4);
+  wsManager.reconnectNow();
+  sockets[1].hello('timeline');
+  const next = deferredHistory();
+  transcript(sockets[1], '后', 6);
+  await next.finish([historyRow(3, '补入')]);
+  await previous.finish([historyRow(10, '迟到')]);
+  expect(previous.fetch).toHaveBeenCalledOnce();
+  expect(next.fetch).toHaveBeenCalledOnce();
+  expect(chat.messages.map(m => m.text)).toEqual(['补入', '前', '中', '后']);
 });

@@ -114,10 +114,9 @@ func (h *Handler) syncFromActiveProfile(emit bool) BackendChangedEvent {
 	return h.syncFromActiveProfileWith(emit, true)
 }
 
-// syncFromActiveProfileWith refreshes the handler's view of the active
-// profile. closeConns=false is used when the caller has already closed the
-// active sockets (or when nothing that affects an open socket changed).
-func (h *Handler) syncFromActiveProfileWith(emit, closeConns bool) BackendChangedEvent {
+// Explicit activation forces a disconnect. On a live edit, retire sockets
+// only if the handshake material changed. Initial loading does neither.
+func (h *Handler) syncFromActiveProfileWith(emit, forceClose bool) BackendChangedEvent {
 	if h.providers == nil {
 		mode := h.ActiveBackendMode()
 		return BackendChangedEvent{
@@ -216,7 +215,7 @@ func (h *Handler) syncFromActiveProfileWith(emit, closeConns bool) BackendChange
 	}
 	h.mu.Unlock()
 
-	if closeConns && (emit || changed) {
+	if forceClose || (emit && changed) {
 		h.closeActiveWSConns()
 	}
 	if emit && cb != nil {

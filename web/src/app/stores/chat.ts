@@ -13,13 +13,13 @@ import {
   type ServerError,
   type ServerMessage,
 } from '@/app/services/websocket';
-import type { ChatHistoryItem } from '@/app/types/domain';
 import { getPlatformCapabilities } from '@/app/platform/platformCapabilities';
 import { defineStore } from 'pinia';
 import { agentApi } from '@/app/api';
 import { AudioPlayer, AudioRecorder, NativeAudioRecorder } from '@/app/services/audio';
 import { audioBus } from '@/app/services/audio/bus';
 import {
+  findMatchingTimelineEntry,
   mergeChatMessages,
   nextMonotonicTimestamp,
   parseHistoryTimestamp,
@@ -102,7 +102,13 @@ let idleTimer: ReturnType<typeof setTimeout> | null = null;
 let sessionInFlight: { target?: string; promise: Promise<void> } | null = null;
 /** 云端历史同步序号与 in-flight 去重：避免切角色/切会话或重开页面时的旧响应覆盖新状态 */
 let cloudSyncSeq = 0;
-let cloudSyncInFlight: { agentId: string; promise: Promise<void> } | null = null;
+let cloudSyncInFlight: {
+  agentId: string;
+  sessionId: string;
+  gap: boolean;
+  current: () => boolean;
+  promise: Promise<void>;
+} | null = null;
 let localLogSyncInFlight: { agentId: string; promise: Promise<void> } | null = null;
 /** 本次运行中显式新建的空会话号：在有新消息前不从云端旧会话反灌覆盖 */
 let explicitEmptySessionId = '';
@@ -437,8 +443,8 @@ export const useAmChatStore = defineStore('am-chat', {
      * 4. 与 WS 握手并行执行，不阻塞底部字幕条显示最新 AI 回复。
      */
     async syncCloudHistory(targetAgentId?: string, opts?: { force?: boolean }): Promise<void> {
-      const auth = useAmAuthStore() as { token?: string; isLoggedIn?: boolean };
-      if (auth.isLoggedIn === false || (!auth.token && auth.isLoggedIn !== true)) return;
+      const account = historyAccount();
+      if (!account) return;
 
       const device = useAmDeviceStore();
       let id = (targetAgentId ?? this.agentId ?? device.activeAgentId).trim();
@@ -454,7 +460,7 @@ export const useAmChatStore = defineStore('am-chat', {
           return;
         }
       }
-      if (!id) return;
+      if (!id || account !== historyAccount()) return;
 
       this.hydrate(id);
       if (!opts?.force && explicitEmptySessionId && explicitEmptySessionId === this.sessionId) {
@@ -464,83 +470,7 @@ export const useAmChatStore = defineStore('am-chat', {
       if (!opts?.force && this.historySyncedAgentId === id && this.hasVisibleAssistant) {
         return;
       }
-      if (cloudSyncInFlight && cloudSyncInFlight.agentId === id) {
-        return cloudSyncInFlight.promise;
-      }
-
-      const seq = ++cloudSyncSeq;
-      const task = (async () => {
-        if (!this.hasVisibleAssistant) {
-          await this.hydrateLocalSessionLog(id);
-        }
-        if (seq !== cloudSyncSeq || (this.agentId && this.agentId !== id)) return;
-
-        const activeSessionId = (this.sessionId || restoreSessionId(id)).trim();
-        let allOk = true;
-        let merged: ChatMessage[] = [];
-
-        if (activeSessionId && !activeSessionId.startsWith('legacy-')) {
-          try {
-            const items = await agentApi.history(id, activeSessionId);
-            if (seq !== cloudSyncSeq || (this.agentId && this.agentId !== id)) return;
-            if (Array.isArray(items)) {
-              merged = items
-                .map((item: ChatHistoryItem, idx: number) =>
-                  toChatMessageFromHistory(item, activeSessionId, idx),
-                )
-                .filter((m): m is ChatMessage => m !== null);
-            }
-          } catch {
-            allOk = false;
-          }
-        }
-
-        if (!merged.length && !this.hasVisibleAssistant) {
-          const page = await agentApi.sessions(id, 1, 20).catch(() => {
-            allOk = false;
-            return null;
-          });
-          if (!page || seq !== cloudSyncSeq || (this.agentId && this.agentId !== id)) return;
-
-          const sessions = unwrapPaged(page);
-          const nonEmpty = sessions.filter((s) => Boolean(s?.sessionId) && (s.chatCount ?? 1) > 0);
-          const recentSessions = (
-            nonEmpty.length ? nonEmpty : sessions.filter((s) => Boolean(s?.sessionId))
-          ).slice(0, CLOUD_SYNC_SESSIONS);
-
-          if (recentSessions.length) {
-            const groups = await Promise.all(
-              recentSessions.map(async (session) => {
-                try {
-                  const items = await agentApi.history(id, session.sessionId);
-                  if (!Array.isArray(items)) return [] as ChatMessage[];
-                  return items
-                    .map((item: ChatHistoryItem, idx: number) =>
-                      toChatMessageFromHistory(item, session.sessionId, idx),
-                    )
-                    .filter((m): m is ChatMessage => m !== null);
-                } catch {
-                  allOk = false;
-                  return [] as ChatMessage[];
-                }
-              }),
-            );
-            if (seq !== cloudSyncSeq || (this.agentId && this.agentId !== id)) return;
-            // sessions 按最近会话倒序返回，反转为从旧到新后合并排序
-            merged = groups.reverse().flat();
-          }
-        }
-
-        if (merged.length) {
-          this.mergeHistory(merged, id);
-        }
-        if (allOk) this.historySyncedAgentId = id;
-      })().finally(() => {
-        if (cloudSyncInFlight?.promise === task) cloudSyncInFlight = null;
-      });
-
-      cloudSyncInFlight = { agentId: id, promise: task };
-      return task;
+      return pullCloudHistory(this, id, false);
     },
 
     /**
@@ -696,12 +626,18 @@ export const useAmChatStore = defineStore('am-chat', {
     async connect(opts: ConnectOptions) {
       this.teardownListeners();
       this.ensurePlayer();
+      const account = historyAccount();
+      const agentId = opts.agentId || this.resolveAgentId();
 
       detach = [
         wsManager.on('state', (s) => {
           this.connection = s;
           if (s === 'failed' || s === 'reconnecting') stopSfx('dialing');
           if (s !== 'connected') {
+            if (cloudSyncInFlight?.gap) {
+              cloudSyncSeq += 1;
+              cloudSyncInFlight = null;
+            }
             discardReplyAudio = false;
             this.finishAssistant();
             suppressAudioForTurn = false;
@@ -782,6 +718,13 @@ export const useAmChatStore = defineStore('am-chat', {
             stopped.pendingFrames -= 1;
             if (stopped.pendingFrames === 0 && !stopped.restoreEmotion) this.armPlaybackFallback();
           }
+        }),
+        wsManager.on('gap', ({ sessionId }) => {
+          const id = this.resolveAgentId();
+          if (!account || account !== historyAccount() || !this.isConnected || this.authBlocked ||
+              !id || id !== agentId || !sessionId || sessionId !== this.sessionId ||
+              sessionId === this.clearedSessionId || sessionId.startsWith('legacy-')) return;
+          void pullCloudHistory(this, id, true).catch(() => {});
         }),
         wsManager.on('message', (m) => this.onServerMessage(m)),
         // 用户看到的是她的口吻，console 保留技术原文（personaText 的约定）
@@ -1109,6 +1052,7 @@ export const useAmChatStore = defineStore('am-chat', {
       const lastAt = this.messages.reduce((max, m) => Math.max(max, m.at || 0), 0);
       cloudSyncSeq += 1;
       explicitEmptySessionId = '';
+      this.clearedSessionId = this.sessionId;
       this.messages = [];
       if (id) {
         removeStorage(chatStorageKey(id));
@@ -1513,6 +1457,7 @@ export const useAmChatStore = defineStore('am-chat', {
 
     /** 清掉历史镜像、待注入的会话上下文和刷新恢复点，不打断当前连接。 */
     clearLocalHistory() {
+      cloudSyncSeq += 1;
       clearQuotes();
       clearHistory(useAmAuthStore().userId, this.chatAgentId);
       pendingSessionContext = '';
@@ -2136,3 +2081,102 @@ export const useAmChatStore = defineStore('am-chat', {
     },
   },
 });
+
+function historyAccount(): string {
+  const auth = useAmAuthStore();
+  if (auth.isLoggedIn === false || !auth.token) return '';
+  return auth.userId || auth.token;
+}
+
+// 普通同步与缺口补拉共用一次会话请求。补拉不走缓存、日志或其他会话的兜底路径。
+function pullCloudHistory(chat: ReturnType<typeof useAmChatStore>, id: string, gap: boolean): Promise<void> {
+  const sessionId = chat.sessionId;
+  const active = cloudSyncInFlight;
+  if (active && active.agentId === id && (!gap || active.sessionId === sessionId) && active.current()) {
+    active.gap ||= gap;
+    return active.promise;
+  }
+
+  const account = historyAccount();
+  const token = useAmAuthStore().token;
+  const seq = ++cloudSyncSeq;
+  const current = (): boolean => {
+    if (seq !== cloudSyncSeq || account !== historyAccount() || token !== useAmAuthStore().token) return false;
+    if ((chat.agentId && chat.agentId !== id) || (sessionId && sessionId !== chat.sessionId)) return false;
+    return !request.gap || (chat.isConnected && !chat.authBlocked && chat.sessionId !== chat.clearedSessionId);
+  };
+  const request = { agentId: id, sessionId, gap, current, promise: Promise.resolve() };
+  cloudSyncInFlight = request;
+  request.promise = (async () => {
+    if (!gap && !chat.hasVisibleAssistant) {
+      await chat.hydrateLocalSessionLog(id);
+    }
+    if (!current()) return;
+
+    const activeSessionId = (chat.sessionId || restoreSessionId(id)).trim();
+    let allOk = true;
+    const fetchSession = async (sid: string): Promise<ChatMessage[]> => {
+      try {
+        const items = await agentApi.history(id, sid);
+        if (!current() || !Array.isArray(items)) return [];
+        return items
+          .map((item, idx) => {
+            if (request.gap && /^(audio|image|video)$/i.test(item.contentType ?? '')) return null;
+            return toChatMessageFromHistory(item, sid, idx);
+          })
+          .filter((m): m is ChatMessage => m !== null);
+      } catch {
+        allOk = false;
+        return [];
+      }
+    };
+
+    request.sessionId = activeSessionId;
+    let merged = activeSessionId && !activeSessionId.startsWith('legacy-')
+      ? await fetchSession(activeSessionId) : [];
+    if (!current()) return;
+
+    if (!request.gap && !merged.length && !chat.hasVisibleAssistant) {
+      // 已进入跨会话兜底。此时若收到缺口，要让新的当前会话请求取代本次同步。
+      request.sessionId = '';
+      const page = await agentApi.sessions(id, 1, 20).catch(() => {
+        allOk = false;
+        return null;
+      });
+      if (!page || !current()) return;
+
+      const sessions = unwrapPaged(page);
+      const nonEmpty = sessions.filter((s) => Boolean(s?.sessionId) && (s.chatCount ?? 1) > 0);
+      const recentSessions = (
+        nonEmpty.length ? nonEmpty : sessions.filter((s) => Boolean(s?.sessionId))
+      ).slice(0, CLOUD_SYNC_SESSIONS);
+
+      if (recentSessions.length) {
+        const groups = await Promise.all(recentSessions.map(s => fetchSession(s.sessionId)));
+        // sessions 按最近会话倒序返回，反转为从旧到新后合并排序
+        merged = groups.reverse().flat();
+      }
+    }
+
+    if (!current()) return;
+    if (request.gap) {
+      // 补拉只取文字。流式气泡由实时帧继续拼接，不能再插一份已落库的同一回复。
+      merged = merged.filter(m => m.text && !m.image && m.sessionId === chat.sessionId);
+      const pending = chat.messages.find(m => m.pending && m.role === 'assistant' && m.text);
+      if (pending) {
+        const index = findMatchingTimelineEntry(merged, pending);
+        if (index >= 0) {
+          const matchedId = merged[index].id;
+          merged = merged.filter(m => m.id !== matchedId);
+        }
+      }
+    }
+    if (merged.length) {
+      chat.mergeHistory(merged, id);
+    }
+    if (allOk && !request.gap) chat.historySyncedAgentId = id;
+  })().finally(() => {
+    if (cloudSyncInFlight === request) cloudSyncInFlight = null;
+  });
+  return request.promise;
+}

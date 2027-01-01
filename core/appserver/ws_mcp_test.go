@@ -59,11 +59,14 @@ func TestWSLocalMCPBridgeMergesBuiltinAndWebViewTools(t *testing.T) {
 	defer srv.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/xiaozhi/v1"
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	socket, _, err := websocket.DefaultDialer.DialContext(t.Context(), wsURL, nil)
 	if err != nil {
 		t.Fatalf("dial ws: %v", err)
 	}
-	defer func() { _ = conn.Close() }()
+	conn := testWSConn{socket}
+	var reader sync.WaitGroup
+	defer reader.Wait()
+	defer conn.Close()
 
 	// Send hello advertising features.mcp = true.
 	if err := conn.WriteJSON(map[string]any{
@@ -76,7 +79,7 @@ func TestWSLocalMCPBridgeMergesBuiltinAndWebViewTools(t *testing.T) {
 	var compositeClient *mcp.Client
 	select {
 	case compositeClient = <-mcpReadyCh:
-	case <-time.After(3 * time.Second):
+	case <-time.After(wsTestTimeout):
 		t.Fatal("timed out waiting for SessionStarter")
 	}
 	if compositeClient == nil {
@@ -104,10 +107,8 @@ func TestWSLocalMCPBridgeMergesBuiltinAndWebViewTools(t *testing.T) {
 		return conn.WriteJSON(v)
 	}
 
-	readerDone := make(chan struct{})
 	var gotHello bool
-	go func() {
-		defer close(readerDone)
+	reader.Go(func() {
 		for {
 			_, raw, rerr := conn.ReadMessage()
 			if rerr != nil {
@@ -209,12 +210,12 @@ func TestWSLocalMCPBridgeMergesBuiltinAndWebViewTools(t *testing.T) {
 				})
 			}
 		}
-	}()
+	})
 
 	// Wait for post-hello WebView MCP initialization notification.
 	select {
 	case <-toolsChangedCh:
-	case <-time.After(3 * time.Second):
+	case <-time.After(wsTestTimeout):
 		t.Fatal("timed out waiting for OnToolsChanged after WebView MCP initialize")
 	}
 
@@ -294,12 +295,9 @@ func TestWSLocalMCPBridgeMergesBuiltinAndWebViewTools(t *testing.T) {
 	}
 	select {
 	case <-toolsChangedCh:
-	case <-time.After(3 * time.Second):
+	case <-time.After(wsTestTimeout):
 		t.Fatal("timed out waiting for OnToolsChanged after notifications/tools/list_changed")
 	}
-
-	_ = conn.Close()
-	<-readerDone
 }
 
 func TestWSLocalMCPBridgeGracefulWithoutMCPFeature(t *testing.T) {
@@ -341,6 +339,7 @@ func TestWSLocalMCPBridgeGracefulWithoutMCPFeature(t *testing.T) {
 	}
 	defer func() { _ = conn.Close() }()
 
+	_ = conn.SetWriteDeadline(time.Now().Add(wsTestTimeout))
 	// Hello without features.mcp -> server must not send unsolicited MCP frames.
 	if err := conn.WriteJSON(map[string]any{"type": "hello"}); err != nil {
 		t.Fatalf("write hello: %v", err)
@@ -349,11 +348,11 @@ func TestWSLocalMCPBridgeGracefulWithoutMCPFeature(t *testing.T) {
 	var compositeClient *mcp.Client
 	select {
 	case compositeClient = <-mcpReadyCh:
-	case <-time.After(3 * time.Second):
+	case <-time.After(wsTestTimeout):
 		t.Fatal("timed out waiting for SessionStarter")
 	}
 
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(wsTestTimeout))
 	_, raw, err := conn.ReadMessage()
 	if err != nil {
 		t.Fatalf("read hello reply: %v", err)

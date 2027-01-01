@@ -814,6 +814,9 @@ func (c *wsClient) handleAbort() {
 	// abort is a fresh user action, so force a new epoch.
 	if c.stopEmittedEpoch != 0 && c.stopEmittedEpoch == c.ttsEpoch {
 		c.ttsEpoch++
+		// The peer may have seen the previous stop before writeLoop
+		// reacquires audioMu. Its completion belongs to the old epoch.
+		c.ttsStopOutstanding = 0
 		c.stopEmittedEpoch = 0
 	}
 	_ = c.emitTTSStopOnceLocked()

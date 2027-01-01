@@ -128,6 +128,7 @@ export interface ServerHello {
 }
 
 export interface ServerTts {
+  text_cursor?: number;
   interrupted?: boolean;
   type: 'tts';
   /**
@@ -141,6 +142,7 @@ export interface ServerTts {
 }
 
 export interface ServerLlm {
+  text_cursor?: number;
   type: 'llm';
   emotion: Emotion;
   text?: string;
@@ -176,7 +178,7 @@ export type ServerMessage =
   | ServerMcp
   | ServerError
   | ServerGoodbye
-  | { type: 'stt'; text: string; session_id?: string }
+  | { type: 'stt'; text: string; session_id?: string; text_cursor?: number }
   | { type: 'pong'; session_id?: string }
   | { type: 'iot'; commands?: unknown[]; text?: string; state?: string }
   | { type: 'alarm'; action: string; alarms?: unknown[] }

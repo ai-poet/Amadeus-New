@@ -324,21 +324,14 @@ func TestHTTPStaticAndEndpoints(t *testing.T) {
 }
 
 func TestWSHandshakeAudioEventsAndControls(t *testing.T) {
-	var (
-		mu       sync.Mutex
-		fakeSess *fakeSession
-	)
-	started := make(chan struct{}, 1)
-
+	started := make(chan *fakeSession, 1)
 	h, err := NewHandler(Options{
-		SessionStarter: func(_ context.Context, req SessionRequest, out transport.ServerTransport) (Session, error) {
+		SessionStarter: func(ctx context.Context, req SessionRequest, out transport.ServerTransport) (Session, error) {
 			fs := newFakeSession(out)
-			mu.Lock()
-			fakeSess = fs
-			mu.Unlock()
 			select {
-			case started <- struct{}{}:
-			default:
+			case started <- fs:
+			case <-ctx.Done():
+				return nil, ctx.Err()
 			}
 			return fs, nil
 		},
@@ -346,14 +339,16 @@ func TestWSHandshakeAudioEventsAndControls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer h.CloseAll()
 	ts := httptest.NewServer(h)
 	defer ts.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/xiaozhi/v1?device-id=02:41:4D:41:44:01&client-id=test&agent-id=local&protocol-version=1"
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	socket, _, err := websocket.DefaultDialer.DialContext(t.Context(), wsURL, nil)
 	if err != nil {
 		t.Fatalf("WS dial: %v", err)
 	}
+	conn := testWSConn{socket}
 	defer conn.Close()
 
 	// 1. Hello handshake
@@ -372,11 +367,6 @@ func TestWSHandshakeAudioEventsAndControls(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The first read covers the hello handshake plus the session start and
-	// the upstream round trip a real session does, so it gets more room than
-	// the per-step reads below; the full suite run in parallel can take
-	// seconds to schedule.
-	_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 	var helloResp struct {
 		Type        string        `json:"type"`
 		SessionID   string        `json:"session_id"`
@@ -395,11 +385,7 @@ func TestWSHandshakeAudioEventsAndControls(t *testing.T) {
 		t.Fatalf("unexpected hello response: %+v", helloResp)
 	}
 
-	<-started
-	mu.Lock()
-	sess := fakeSess
-	mu.Unlock()
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	sess := awaitSession(t, started)
 
 	// 2. Ping and the MCP handshake can arrive in either order. Complete both
 	// before testing audio: ignoring initialize triggers a retry during abort.
@@ -472,7 +458,7 @@ func TestWSHandshakeAudioEventsAndControls(t *testing.T) {
 	}
 
 	// Wait until fake session received all client inputs.
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(wsTestTimeout)
 	for time.Now().Before(deadline) {
 		sess.mu.Lock()
 		ready := len(sess.audio) == 1 && len(sess.texts) == 1 && len(sess.videoCtrls) == 1 && len(sess.images) == 1
@@ -482,32 +468,36 @@ func TestWSHandshakeAudioEventsAndControls(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	sess.mu.Lock()
-	if len(sess.audio) != 1 || len(sess.audio[0]) != 960*2 {
-		t.Fatalf("uplink audio: count=%d len=%d", len(sess.audio), func() int {
-			if len(sess.audio) > 0 {
-				return len(sess.audio[0])
-			}
-			return 0
-		}())
-	}
-	if len(sess.texts) != 1 || sess.texts[0].text != "你好" || !sess.texts[0].textOnly {
-		t.Fatalf("texts = %+v", sess.texts)
-	}
-	if len(sess.videoCtrls) != 1 || sess.videoCtrls[0] != "start" {
-		t.Fatalf("videoCtrls = %+v", sess.videoCtrls)
-	}
-	if len(sess.images) != 1 || !bytes.Equal(sess.images[0], jpegSample) {
-		t.Fatalf("images = %+v", sess.images)
-	}
-	sess.mu.Unlock()
+	func() {
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		if len(sess.audio) != 1 || len(sess.audio[0]) != 960*2 {
+			t.Fatalf("uplink audio: count=%d len=%d", len(sess.audio), func() int {
+				if len(sess.audio) > 0 {
+					return len(sess.audio[0])
+				}
+				return 0
+			}())
+		}
+		if len(sess.texts) != 1 || sess.texts[0].text != "你好" || !sess.texts[0].textOnly {
+			t.Fatalf("texts = %+v", sess.texts)
+		}
+		if len(sess.videoCtrls) != 1 || sess.videoCtrls[0] != "start" {
+			t.Fatalf("videoCtrls = %+v", sess.videoCtrls)
+		}
+		if len(sess.images) != 1 || !bytes.Equal(sess.images[0], jpegSample) {
+			t.Fatalf("images = %+v", sess.images)
+		}
+	}()
 
 	// 5. Emit downlink transport events (stt, emotion, assistant transcript, tts start/sentence/audio(24k)/sentence_end/stop)
 	pcm24k := make([]int16, 2400) // 100 ms @ 24kHz -> 1600 samples @ 16kHz -> 2 opus frames (960 + padded 640)
 	for i := range pcm24k {
 		pcm24k[i] = int16(10000 * math.Sin(2*math.Pi*520*float64(i)/24000))
 	}
-	go func() {
+	var downlink sync.WaitGroup
+	t.Cleanup(downlink.Wait) // On early failure close the socket and handler before joining.
+	downlink.Go(func() {
 		_ = sess.out.SendAsrResult("测试一下")
 		_ = sess.out.SendLLMEmotionOnly("happy")
 		_ = sess.out.Emit(transport.Event{Kind: transport.AssistantTranscript, Text: "听到了哦"})
@@ -516,7 +506,7 @@ func TestWSHandshakeAudioEventsAndControls(t *testing.T) {
 		_ = sess.out.SendAudio(opus.Int16ToPCM16LE(pcm24k))
 		_ = sess.out.SendSentenceEnd("听到了哦")
 		_ = sess.out.SendTtsStop()
-	}()
+	})
 
 	dec, err := opus.NewDecoder(16000)
 	if err != nil {
@@ -581,6 +571,7 @@ func TestWSHandshakeAudioEventsAndControls(t *testing.T) {
 		}
 	}
 
+	downlink.Wait()
 	if gotSTT != "测试一下" {
 		t.Fatalf("gotSTT=%q", gotSTT)
 	}
@@ -606,6 +597,12 @@ func TestWSHandshakeAudioEventsAndControls(t *testing.T) {
 	if abortStop["type"] != "tts" || abortStop["state"] != "stop" {
 		t.Fatalf("expected tts:stop after abort, got %+v", abortStop)
 	}
+	// handleAbort queues the stop before it invokes Interrupt.
+	waitFor(t, "session Interrupt", func() bool {
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		return sess.interrupts > 0
+	})
 	sess.mu.Lock()
 	interrupts := sess.interrupts
 	sess.mu.Unlock()
@@ -624,9 +621,11 @@ func TestWSHandshakeAudioEventsAndControls(t *testing.T) {
 	if goodbye["type"] != "goodbye" {
 		t.Fatalf("expected goodbye, got %+v", goodbye)
 	}
+	closed := time.NewTimer(10 * time.Second)
+	defer closed.Stop()
 	select {
 	case <-sess.Done():
-	case <-time.After(2 * time.Second):
+	case <-closed.C:
 		t.Fatal("session was not closed on goodbye")
 	}
 }

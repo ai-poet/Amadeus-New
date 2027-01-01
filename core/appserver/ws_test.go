@@ -16,6 +16,53 @@ import (
 	"github.com/ai-poet/amadeus-system-new/core/transport"
 )
 
+const wsTestTimeout = 30 * time.Second
+
+// Each operation gets its own budget. In particular, codec setup and waiting for
+// session callbacks must not eat into the next read's absolute deadline.
+type testWSConn struct{ *websocket.Conn }
+
+func (c testWSConn) ReadJSON(v any) error {
+	if err := c.SetReadDeadline(time.Now().Add(wsTestTimeout)); err != nil {
+		return err
+	}
+	return c.Conn.ReadJSON(v)
+}
+
+func (c testWSConn) ReadMessage() (int, []byte, error) {
+	if err := c.SetReadDeadline(time.Now().Add(wsTestTimeout)); err != nil {
+		return 0, nil, err
+	}
+	return c.Conn.ReadMessage()
+}
+
+func (c testWSConn) WriteJSON(v any) error {
+	if err := c.SetWriteDeadline(time.Now().Add(wsTestTimeout)); err != nil {
+		return err
+	}
+	return c.Conn.WriteJSON(v)
+}
+
+func (c testWSConn) WriteMessage(kind int, data []byte) error {
+	if err := c.SetWriteDeadline(time.Now().Add(wsTestTimeout)); err != nil {
+		return err
+	}
+	return c.Conn.WriteMessage(kind, data)
+}
+
+func awaitSession(t *testing.T, started <-chan *fakeSession) *fakeSession {
+	t.Helper()
+	timer := time.NewTimer(wsTestTimeout)
+	defer timer.Stop()
+	select {
+	case sess := <-started:
+		return sess
+	case <-timer.C:
+		t.Fatal("timed out waiting for SessionStarter")
+		return nil
+	}
+}
+
 // newTestClient builds a bare wsClient (no socket, no writeLoop) whose
 // enqueue calls exercise the queue-full paths. With fill == true the supplied
 // writeCh is pre-filled so that the next enqueue has to wait and drop.
@@ -25,6 +72,7 @@ func newTestClient(t *testing.T, queueSize int, fill bool) *wsClient {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = dl.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	c := &wsClient{
@@ -46,7 +94,7 @@ func newTestClient(t *testing.T, queueSize int, fill bool) *wsClient {
 
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(wsTestTimeout)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return
@@ -385,22 +433,20 @@ func TestWSAbortDuringTTSGetsExactlyOneStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer h.CloseAll()
 	ts := httptest.NewServer(h)
 	defer ts.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/xiaozhi/v1?device-id=02:41:4D:41:44:01&client-id=test&agent-id=local&protocol-version=1"
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	socket, _, err := websocket.DefaultDialer.DialContext(t.Context(), wsURL, nil)
 	if err != nil {
 		t.Fatalf("WS dial: %v", err)
 	}
+	conn := testWSConn{socket}
 	defer conn.Close()
 	if err := conn.WriteJSON(map[string]any{"type": "hello", "device_id": "02:41:4D:41:44:01", "agent_id": "local"}); err != nil {
 		t.Fatal(err)
 	}
-	// The handshake also starts the session, so give it more room than the
-	// per-step reads below: the full suite running in parallel can delay the
-	// goroutines that answer it by seconds.
-	_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 	var hello map[string]any
 	if err := conn.ReadJSON(&hello); err != nil {
 		t.Fatalf("read hello: %v", err)
@@ -408,8 +454,7 @@ func TestWSAbortDuringTTSGetsExactlyOneStop(t *testing.T) {
 	if hello["type"] != "hello" {
 		t.Fatalf("unexpected hello: %v", hello)
 	}
-	sess := <-started
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	sess := awaitSession(t, started)
 
 	// Put the session into the middle of a TTS utterance: tts:start, two opus
 	// frames of audio, then sentence_end as a marker.
@@ -474,7 +519,7 @@ func TestWSAbortDuringTTSGetsExactlyOneStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Wait until the server processed the abort.
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(wsTestTimeout)
 	for {
 		sess.mu.Lock()
 		n := sess.interrupts
@@ -560,6 +605,7 @@ func TestResumeTextCursorAndDiscardOldSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer h.CloseAll()
 	c.handler = h
 	defer c.closeSession()
 	c.handleHello(wsInbound{SessionID: "timeline", TextCursor: 11})
@@ -640,5 +686,35 @@ func TestTextOnlyAfterInterruptionGetsItsOwnStop(t *testing.T) {
 	stops := ttsStops(frames)
 	if len(frames) != 2 || len(stops) != 1 || stops[0]["interrupted"] != false {
 		t.Fatal("text-only response lost its stop or replayed audio")
+	}
+}
+
+// The peer can read the final stop and send abort before writeLoop gets
+// audioMu back to acknowledge the previous write.
+func TestIdleAbortBeforePreviousStopWriteCompletion(t *testing.T) {
+	c := newTestClient(t, 8, false)
+	for _, kind := range []transport.Kind{transport.TTSStart, transport.TTSStop} {
+		if err := c.onSessionEvent(transport.Event{Kind: kind}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := drainFrames(c)
+	if len(first) != 2 || first[1].stopEpoch == 0 {
+		t.Fatal("missing initial stop")
+	}
+
+	c.handleAbort()
+	next := drainFrames(c)
+	stops := ttsStops(next)
+	if len(next) != 1 || len(stops) != 1 || stops[0]["interrupted"] != true {
+		t.Fatal("idle abort did not receive its own stop")
+	}
+	c.ttsStopDone(first[1].stopEpoch)
+	if next[0].stopEpoch == 0 || c.ttsStopOutstanding != next[0].stopEpoch {
+		t.Fatal("previous write completion cleared the abort stop")
+	}
+	c.ttsStopDone(next[0].stopEpoch)
+	if len(driveStop(c, transport.Event{Kind: transport.Interrupted}, transport.Event{Kind: transport.TTSStop})) != 0 {
+		t.Fatal("late callbacks duplicated the abort stop")
 	}
 }

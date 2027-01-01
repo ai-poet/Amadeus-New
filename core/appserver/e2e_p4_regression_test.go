@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -270,9 +271,12 @@ func TestResaveActiveProfileKeepsLiveConnections(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WS dial: %v", err)
 	}
+	var reader sync.WaitGroup
+	defer reader.Wait()
 	defer conn.Close()
+	_ = conn.SetWriteDeadline(time.Now().Add(wsTestTimeout))
 	_ = conn.WriteJSON(map[string]any{"type": "hello", "device_id": "local-device", "agent_id": "local"})
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(wsTestTimeout))
 	for {
 		var frame map[string]any
 		if err := conn.ReadJSON(&frame); err != nil {
@@ -282,19 +286,24 @@ func TestResaveActiveProfileKeepsLiveConnections(t *testing.T) {
 			break
 		}
 	}
-	<-started
+	select {
+	case <-started:
+	case <-time.After(wsTestTimeout):
+		t.Fatal("timed out waiting for SessionStarter")
+	}
 	_ = conn.SetReadDeadline(time.Time{})
 
 	// Re-save the active profile with the same key (rename only) but without
 	// an ID, as the editor sends after the page reloads, and nick the
 	// handshake window: the server must neither cut the socket nor make the
 	// client read a close frame.
+	// Timing out a Gorilla read permanently poisons subsequent reads. Keep
+	// one read pending across both phases and time out only the wait.
 	readDone := make(chan error, 1)
-	go func() {
-		_ = conn.SetReadDeadline(time.Now().Add(600 * time.Millisecond))
+	reader.Go(func() {
 		_, _, rErr := conn.ReadMessage()
 		readDone <- rErr
-	}()
+	})
 	rec, body = h.do(http.MethodPut, "/api/system/providers", map[string]any{
 		"name":   "Local",
 		"kind":   "realtime_qwen",
@@ -320,10 +329,14 @@ func TestResaveActiveProfileKeepsLiveConnections(t *testing.T) {
 	if custom != 1 {
 		t.Fatalf("custom profiles after re-save = %d, want 1", custom)
 	}
-	if rErr := <-readDone; rErr == nil {
-		t.Fatal("re-saving the active profile with the same key must keep the live connection open")
-	} else if !isTimeoutErr(rErr) {
-		t.Fatalf("live connection closed during re-save: %v", rErr)
+	select {
+	case rErr := <-readDone:
+		if rErr == nil {
+			t.Fatal("re-saving the active profile with the same key must keep the live connection open")
+		} else if !isTimeoutErr(rErr) {
+			t.Fatalf("live connection closed during re-save: %v", rErr)
+		}
+	case <-time.After(600 * time.Millisecond):
 	}
 
 	// Changing the key of the active profile must still cut the socket so the
@@ -337,9 +350,13 @@ func TestResaveActiveProfileKeepsLiveConnections(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT rotated key status = %d body=%s", rec.Code, rec.Body.String())
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, _, rErr := conn.ReadMessage(); rErr == nil {
-		t.Fatal("expected the socket to be closed after the active key changed")
+	select {
+	case rErr := <-readDone:
+		if rErr == nil {
+			t.Fatal("expected the socket to be closed after the active key changed")
+		}
+	case <-time.After(wsTestTimeout):
+		t.Fatal("timed out waiting for the active key change to close the socket")
 	}
 }
 
@@ -379,8 +396,9 @@ func TestWSSessionStartAuthFailureIsReported(t *testing.T) {
 		t.Fatalf("WS dial: %v", err)
 	}
 	defer conn.Close()
+	_ = conn.SetWriteDeadline(time.Now().Add(wsTestTimeout))
 	_ = conn.WriteJSON(map[string]any{"type": "hello", "device_id": "local-device", "agent_id": "local"})
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(wsTestTimeout))
 	var frame map[string]any
 	for i := 0; i < 3; i++ {
 		if err := conn.ReadJSON(&frame); err != nil {
