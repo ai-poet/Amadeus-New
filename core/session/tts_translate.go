@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	log "github.com/ai-poet/amadeus-system-new/core/internal/diag"
+	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
 	"github.com/ai-poet/amadeus-system-new/core/internal/sentence"
 	"github.com/ai-poet/amadeus-system-new/core/session/textutil"
 )
@@ -22,7 +22,7 @@ func (t *TTSManager) prepareTTSText(ctx context.Context, text string) string {
 	translated, err := t.translator.Translate(ctx, text, qwenMTTargetLang(t.targetLanguage))
 	if err != nil || !sentence.HasSpeakableText(translated) {
 		if ctx.Err() == nil {
-			log.Warnf("TTS translation unavailable; synthesizing original text: %v", err)
+			diag.Warn("session", "translation_failed")
 		}
 		return text
 	}

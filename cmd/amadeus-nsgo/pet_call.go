@@ -180,7 +180,7 @@ type petCallOptions struct {
 	After        func(d time.Duration, fn func()) (stop func())
 	IntN         func(n int) int
 	InitialDelay time.Duration
-	OnLog        func(format string, args ...any)
+	OnLog        func(reason string, _ ...any)
 }
 
 // petCallScheduler arms one timer for the next random call moment inside the
@@ -199,7 +199,7 @@ type petCallScheduler struct {
 	afterFn    func(d time.Duration, fn func()) (stop func())
 	intN       func(n int) int
 	initialDly time.Duration
-	onLog      func(format string, args ...any)
+	onLog      func(reason string, _ ...any)
 
 	loadMu   sync.Mutex
 	mu       sync.Mutex
@@ -308,7 +308,7 @@ func (s *petCallScheduler) loadUnlocked() error {
 	var st petCallState
 	if err := json.Unmarshal(raw, &st); err != nil {
 		if s.onLog != nil {
-			s.onLog("amadeus-nsgo: pet calls state parse warning (resetting): %v", err)
+			s.onLog("state_invalid")
 		}
 		s.mu.Lock()
 		s.loaded = true
@@ -364,7 +364,7 @@ func (s *petCallScheduler) Start() {
 	s.mu.Unlock()
 
 	if err := s.ensureLoaded(); err != nil && s.onLog != nil {
-		s.onLog("amadeus-nsgo: pet calls state load warning: %v", err)
+		s.onLog("state_load_failed")
 	}
 
 	s.mu.Lock()
@@ -1095,7 +1095,7 @@ func (s *petCallScheduler) onTimer(gen uint64) {
 
 	if fire != nil && fireFn != nil {
 		if err := fireFn(*fire); err != nil && s.onLog != nil {
-			s.onLog("amadeus-nsgo: pet call notification failed: %v", err)
+			s.onLog("notify_failed")
 		}
 	}
 }

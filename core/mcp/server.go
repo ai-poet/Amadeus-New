@@ -31,7 +31,7 @@ type ServerOptions struct {
 	// context (which carries the pinned generation when Capture is set).
 	// Enabled is the plain fallback for callers not using Capture.
 	EnabledCtx func(ctx context.Context) bool
-	OnLog      func(format string, args ...any)
+	OnLog      func(reason string, _ ...any)
 }
 
 // RequestContext carries the configuration generation pinned by Capture for
@@ -96,7 +96,7 @@ type Server struct {
 	enabled         func() bool
 	enabledCtxFn    func(ctx context.Context) bool
 	capture         func() any
-	onLog           func(format string, args ...any)
+	onLog           func(reason string, _ ...any)
 
 	// evalMu serialises the change bookkeeping: every evaluation (Refresh and a
 	// publish's CommitPublish) captures its hash AND records it while holding
@@ -251,9 +251,9 @@ func (s *Server) isEnabled(ctx context.Context) bool {
 	return s.enabled()
 }
 
-func (s *Server) logf(format string, args ...any) {
+func (s *Server) logReason(reason string) {
 	if s.onLog != nil {
-		s.onLog(format, args...)
+		s.onLog(reason)
 	}
 }
 
@@ -581,7 +581,7 @@ func (s *Server) HandleNotification(data []byte) {
 		return
 	}
 	if in.Method == MethodNotificationInitialized {
-		s.logf("mcp: peer initialized")
+		s.logReason("peer_initialized")
 	}
 }
 

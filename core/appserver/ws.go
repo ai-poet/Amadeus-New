@@ -111,9 +111,8 @@ type wsClient struct {
 	// Cleared by TTSStart. Guarded by audioMu.
 	stopEmittedEpoch uint64
 
-	// debugf, when set, receives low-volume diagnostics (e.g. dropped frames).
-	// Defaults to diag.Debugf (no-op unless slog debug logging is enabled).
-	debugf func(format string, args ...any)
+	// Only a fixed reason code may reach the debug hook.
+	debugf func(reason string, _ ...any)
 
 	// sessionEndedAt marks the last time the upstream session ended (idle
 	// close, backend switch, fatal error). A server socket that dies while
@@ -210,7 +209,7 @@ func (h *Handler) handleWS(w http.ResponseWriter, r *http.Request) {
 		writeDone:     make(chan struct{}),
 		agentID:       localAgentID,
 		lastEmotion:   "neutral",
-		debugf:        diag.Debugf,
+		debugf:        func(reason string, _ ...any) { diag.Debug("ws", reason) },
 	}
 	client.mcpPeer = newWSMCPPeer(func(payload json.RawMessage) error {
 		return client.sendJSON(map[string]any{
@@ -379,11 +378,7 @@ func (c *wsClient) enqueueOutbound(m wsOutbound) error {
 			return c.ctx.Err()
 		case <-timer.C:
 			// Queue still full after the timeout: drop the frame.
-			kind := "control"
-			if m.msgType == websocket.BinaryMessage {
-				kind = "audio"
-			}
-			c.logDebugf("ws: write queue full, dropped %s frame (%d bytes)", kind, len(m.data))
+			c.logReason("write_queue_full")
 			if m.stopEpoch != 0 {
 				// The connection is still alive; keep coalescing tts:stop so the next
 				// caller does not try again on every event. Callers of enqueueOutbound
@@ -402,9 +397,9 @@ func (c *wsClient) enqueueOutbound(m wsOutbound) error {
 	}
 }
 
-func (c *wsClient) logDebugf(format string, args ...any) {
+func (c *wsClient) logReason(reason string) {
 	if c.debugf != nil {
-		c.debugf(format, args...)
+		c.debugf(reason)
 	}
 }
 
@@ -619,7 +614,7 @@ func (c *wsClient) initWebViewMCP() {
 		case <-time.After(200 * time.Millisecond):
 		}
 		if err := c.mcpPeer.Initialize(c.ctx); err != nil {
-			c.logDebugf("ws: webview mcp initialize skipped: %v", err)
+			c.logReason("mcp_init_failed")
 			return
 		}
 	}

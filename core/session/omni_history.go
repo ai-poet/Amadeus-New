@@ -7,7 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	log "github.com/ai-poet/amadeus-system-new/core/internal/diag"
+	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
 	"github.com/ai-poet/amadeus-system-new/core/omni"
 	"github.com/ai-poet/amadeus-system-new/core/store"
 )
@@ -17,7 +17,7 @@ func (s *ChatSession) saveOmniMessage(role, text string) {
 		return
 	}
 	if err := s.history.Append(store.Message{Role: role, Text: text, Time: time.Now()}); err != nil {
-		log.Warnf("保存本地 Omni 历史失败: %v", err)
+		diag.Warn("session", "history_save_failed")
 	}
 }
 

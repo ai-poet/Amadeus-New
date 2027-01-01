@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ai-poet/amadeus-system-new/core/config"
+	"github.com/ai-poet/amadeus-system-new/core/diag"
 	"github.com/ai-poet/amadeus-system-new/core/host/system"
 )
 
@@ -23,7 +23,7 @@ type reminderBootOptions struct {
 	now                func() time.Time
 	onChange           func(list []system.Reminder)
 	onFailed           func(id string)
-	logf               func(format string, args ...any)
+	logf               func(reason string, _ ...any)
 	loadConfig         func(ctx context.Context, provider config.LocalConfigProvider) (config.SystemCapabilities, bool, string)
 }
 
@@ -93,7 +93,7 @@ func prepareReminders(ctx context.Context, opts reminderBootOptions) reminderBoo
 	}
 	if err := svc.Load(); err != nil {
 		if opts.logf != nil {
-			opts.logf("amadeus-nsgo: load reminders warning: %v", err)
+			opts.logf("load_failed")
 		}
 	}
 	boot.starter = svc
@@ -113,15 +113,15 @@ func loadInitialSystemCapabilities(ctx context.Context, provider config.LocalCon
 				sidecar, found, sErr := provider.LoadSystemCapabilitiesSidecar()
 				if sErr != nil {
 					if strings.Contains(sErr.Error(), "invalid capabilities sidecar JSON") {
-						backupPath, bErr := provider.BackupCorruptCapabilitiesSidecar()
+						_, bErr := provider.BackupCorruptCapabilitiesSidecar()
 						if bErr != nil {
-							log.Printf("amadeus-nsgo: corrupt capabilities sidecar (%v), backup failed: %v", sErr, bErr)
+							diag.Warn("boot", "backup_failed")
 							return failSafeSystemCapabilities(), true, fmt.Sprintf("%v (backup failed: %v)", sErr, bErr)
 						}
-						log.Printf("amadeus-nsgo: corrupt capabilities sidecar (%v), backed up to %s and reset to fail-safe defaults", sErr, backupPath)
+						diag.Warn("boot", "config_reset")
 						return failSafeSystemCapabilities(), false, ""
 					}
-					log.Printf("amadeus-nsgo: failed to read capabilities sidecar: %v", sErr)
+					diag.Warn("boot", "config_read_failed")
 					return failSafeSystemCapabilities(), true, sErr.Error()
 				}
 				if found {
@@ -138,7 +138,7 @@ func loadInitialSystemCapabilities(ctx context.Context, provider config.LocalCon
 	// config.json is present and valid: remove any stale capabilities.json sidecar
 	// so deleting config.json later can never silently resurrect obsolete sidecar settings.
 	if rmErr := provider.RemoveSystemCapabilitiesSidecar(); rmErr != nil {
-		log.Printf("amadeus-nsgo: remove obsolete capabilities sidecar warning: %v", rmErr)
+		diag.Warn("boot", "config_cleanup_failed")
 	}
 	return cfg.SystemCapabilities.Normalized(), false, ""
 }

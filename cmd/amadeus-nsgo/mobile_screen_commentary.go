@@ -277,7 +277,7 @@ type mobileScreenCommentaryOptions struct {
 	AckWaitTimeout        time.Duration
 	ReplyWaitTimeout      time.Duration
 	PendingFrameTTL       time.Duration
-	OnLog                 func(format string, args ...any)
+	OnLog                 func(reason string, _ ...any)
 }
 
 // mobileScreenCommentaryController orchestrates the Android L1「看看这条」end-to-end
@@ -313,7 +313,7 @@ type mobileScreenCommentaryController struct {
 	ackWaitTimeout        time.Duration
 	replyWaitTimeout      time.Duration
 	pendingFrameTTL       time.Duration
-	onLog                 func(format string, args ...any)
+	onLog                 func(reason string, _ ...any)
 
 	reqSeq atomic.Uint64
 
@@ -953,7 +953,7 @@ func (c *mobileScreenCommentaryController) triggerLook(req host.MobileScreenLook
 		}
 		if !errors.Is(dErr, errDirectGoUnavailable) {
 			if c.onLog != nil {
-				c.onLog("amadeus-nsgo: direct-go commentary error: %v", dErr)
+				c.onLog("commentary_failed")
 			}
 			errMsg := strings.TrimSpace(dErr.Error())
 			if errMsg == "" {
@@ -973,7 +973,7 @@ func (c *mobileScreenCommentaryController) triggerLook(req host.MobileScreenLook
 			return res
 		}
 		if dErr != nil && c.onLog != nil {
-			c.onLog("amadeus-nsgo: direct-go commentary fallback to webview: %v", dErr)
+			c.onLog("commentary_fallback")
 		}
 	}
 

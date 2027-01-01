@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	log "github.com/ai-poet/amadeus-system-new/core/internal/diag"
+	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
 )
 
 const (
@@ -81,7 +81,7 @@ func compressContext(
 		summary, err := summarize(ctx, older, req.Language)
 		if err != nil || strings.TrimSpace(summary) == "" {
 			if err != nil {
-				log.Warnf("上下文压缩: 摘要模型调用失败，退化为截断: %v", err)
+				diag.Warn("session", "summary_failed")
 			}
 			break
 		}

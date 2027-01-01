@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	log "github.com/ai-poet/amadeus-system-new/core/internal/diag"
+	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
 	"github.com/ai-poet/amadeus-system-new/core/omni"
 )
 
@@ -98,10 +98,10 @@ func (s *OmniSession) deletePreviousVideoImageItem() {
 		err = client.DeleteConversationItem(itemID)
 	}
 	if err != nil {
-		log.Warnf("omni: 删除上一轮带图 user item 失败（忽略，不影响本轮）: item_id=%s err=%v", itemID, err)
+		diag.Warn("session", "item_delete_failed")
 		return
 	}
-	log.Infof("omni: 删除上一轮带图 user item item_id=%s", itemID)
+	diag.Debug("session", "item_deleted")
 }
 
 // HandleVideoControl 响应 video_control（start/stop/clear），重置本轮视频计数并同步视频通话状态。
@@ -210,18 +210,18 @@ func (s *OmniSession) appendTurnVideoFramesLocked(client *omni.Client) (int, err
 		frame := frames[i]
 		raw, _, ok := decodeVideoFrame(frame.Image)
 		if !ok {
-			log.Warnf("omni 视频帧解码失败，已跳过: turn_frames=%d", s.videoTurnFrames)
+			diag.Warn("session", "frame_decode_failed")
 			continue
 		}
 		if len(raw) > omniVideoMaxFrameBytes {
-			log.Warnf("omni 视频帧过大，已跳过: bytes=%d limit=%d", len(raw), omniVideoMaxFrameBytes)
+			diag.Warn("session", "frame_too_large")
 			continue
 		}
 		if err := client.AppendImage(raw); err != nil {
 			return 0, err
 		}
 		source := sourceOrDefault(frame.Source)
-		log.Infof("omni 视频帧: source=%s bytes=%d frame_index=%d", source, len(raw), s.videoFrameSeq)
+		diag.Debug("session", "frame_sent")
 		s.videoFrameSeq++
 		s.videoTurnFrames++
 		if s.videoCallActive || source == videoFrameSourceLive {
@@ -335,7 +335,7 @@ func injectOmniVideoFrames(client *omni.Client, frames []VideoFrame, content []o
 			if err := client.AppendImage(raw); err != nil {
 				return err, content
 			}
-			log.Infof("omni 视频帧: source=%s bytes=%d (无文本续答)", sourceOrDefault(frame.Source), len(raw))
+			diag.Debug("session", "frame_sent")
 		}
 		return nil, content
 	}

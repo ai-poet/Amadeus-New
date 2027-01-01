@@ -281,7 +281,7 @@ type mobileVideoWatchOptions struct {
 	EmitEvent        func(event string, data any)
 	Now              func() time.Time
 	IntN             func(int) int
-	OnLog            func(format string, args ...any)
+	OnLog            func(reason string, _ ...any)
 }
 
 // mobileVideoWatchController coordinates Android L0 UsageStats short-video
@@ -300,7 +300,7 @@ type mobileVideoWatchController struct {
 	emitEvent        func(event string, data any)
 	nowFn            func() time.Time
 	intN             func(int) int
-	onLog            func(format string, args ...any)
+	onLog            func(reason string, _ ...any)
 
 	mu                sync.Mutex
 	leaseUntil        time.Time
@@ -544,7 +544,7 @@ func (c *mobileVideoWatchController) HandleUsageThreshold(ev platform.UsageStats
 			Silent: overlayMuted,
 		})
 		if err != nil && c.onLog != nil {
-			c.onLog("amadeus-nsgo: videoWatch notification warning: %v", err)
+			c.onLog("notify_failed")
 		}
 	}
 

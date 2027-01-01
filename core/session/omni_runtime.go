@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/ai-poet/amadeus-system-new/core/config"
-	log "github.com/ai-poet/amadeus-system-new/core/internal/diag"
+	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
 	"github.com/ai-poet/amadeus-system-new/core/omni"
 	"github.com/ai-poet/amadeus-system-new/core/providers/qwenmt"
 	"github.com/ai-poet/amadeus-system-new/core/providers/tts/openaitts"
@@ -62,21 +62,21 @@ func qwenTurnDetectionForConfig(modelConfig map[string]interface{}) *omni.TurnDe
 			}
 			detection.Threshold = &threshold
 		} else {
-			log.Warnf("忽略非法的 threshold=%q（需 0–1 的数值）", rawThreshold)
+			diag.Warn("session", "invalid_threshold")
 		}
 	}
 	if rawPrefix := omniConfigString(modelConfig, "prefix_padding_ms", ""); rawPrefix != "" {
 		if prefixMS, convErr := strconv.Atoi(strings.TrimSpace(rawPrefix)); convErr == nil && prefixMS >= 0 && prefixMS <= 3000 {
 			detection.PrefixPaddingMS = &prefixMS
 		} else {
-			log.Warnf("忽略非法的 prefix_padding_ms=%q（需 0–3000 的整数）", rawPrefix)
+			diag.Warn("session", "invalid_prefix_padding_ms")
 		}
 	}
 	if rawSilence := omniConfigString(modelConfig, "silence_duration_ms", ""); rawSilence != "" {
 		if silenceMS, convErr := strconv.Atoi(strings.TrimSpace(rawSilence)); convErr == nil && silenceMS >= 200 && silenceMS <= 6000 {
 			detection.SilenceDurationMS = &silenceMS
 		} else {
-			log.Warnf("忽略非法的 silence_duration_ms=%q（需 200–6000 的整数）", rawSilence)
+			diag.Warn("session", "invalid_silence_duration_ms")
 		}
 	}
 	return detection
@@ -304,7 +304,7 @@ func (s *ChatSession) startOmniSession(o Options) error {
 		// before the session was published.
 		s.relistOmniToolsLocked(s.ctx)
 		if err := s.pushOmniToolsLocked(); err != nil {
-			log.Warnf("omni: final tool alignment failed: %v", err)
+			diag.Warn("session", "tool_alignment_failed")
 		}
 	}
 	unlockRefresh()

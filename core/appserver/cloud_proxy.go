@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
 )
 
 // Cloud HTTP proxy helpers (DEF-01/DEF-02).
@@ -71,15 +72,14 @@ func NewCloudHTTPTransport() *http.Transport {
 // connection happens before the upstream ever reads the request, so replaying
 // it does not duplicate a side effect in practice.
 type cloudProxyRetryTransport struct {
-	base   http.RoundTripper
-	logged func(format string, args ...any)
+	base http.RoundTripper
 }
 
 func newCloudProxyRetryTransport(base http.RoundTripper) *cloudProxyRetryTransport {
 	if base == nil {
 		base = NewCloudHTTPTransport()
 	}
-	return &cloudProxyRetryTransport{base: base, logged: log.Printf}
+	return &cloudProxyRetryTransport{base: base}
 }
 
 func (t *cloudProxyRetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -103,9 +103,7 @@ func (t *cloudProxyRetryTransport) RoundTrip(req *http.Request) (*http.Response,
 		}
 		retryReq.Body = body
 	}
-	if t.logged != nil {
-		t.logged("amadeus appserver: 云端代理 %s %s 连接被重置（%v），重试一次", req.Method, req.URL.Path, err)
-	}
+	diag.Warn("proxy", "connect_retry")
 	return t.base.RoundTrip(retryReq)
 }
 

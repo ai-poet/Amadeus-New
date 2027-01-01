@@ -32,8 +32,12 @@ func TestWarnIfExposed(t *testing.T) {
 	}
 	for _, addr := range []string{"0.0.0.0:8080", ":8080", "192.168.1.5:8080", "[::]:8080", "example.local:8080", "192.168.1.5"} {
 		out := capture(addr)
-		if !strings.Contains(out, "WARNING") || !strings.Contains(out, addr) {
-			t.Errorf("warnIfExposed(%q) = %q, want a WARNING naming the address", addr, out)
+		reason := "unauthenticated_non_loopback"
+		if addr == ":8080" {
+			reason = "unauthenticated_all_interfaces"
+		}
+		if !strings.HasPrefix(out, "WARNING ") || !strings.Contains(out, `"phase":"boot","reason":"`+reason+`"`) || strings.Contains(out, addr) {
+			t.Errorf("warnIfExposed(%q) = %q, want redacted WARNING with reason %s", addr, out, reason)
 		}
 	}
 }

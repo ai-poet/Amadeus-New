@@ -277,7 +277,7 @@ type petBubbleOptions struct {
 	After        func(d time.Duration, fn func()) (stop func())
 	IntN         func(n int) int
 	InitialDelay time.Duration
-	OnLog        func(format string, args ...any)
+	OnLog        func(reason string, _ ...any)
 }
 
 // petBubbleScheduler schedules time-aware desktop pet bubbles using a single
@@ -294,7 +294,7 @@ type petBubbleScheduler struct {
 	afterFn        func(d time.Duration, fn func()) (stop func())
 	intN           func(n int) int
 	initialDelay   time.Duration
-	onLog          func(format string, args ...any)
+	onLog          func(reason string, _ ...any)
 
 	mu       sync.Mutex
 	state    petBubbleState
@@ -375,7 +375,7 @@ func (s *petBubbleScheduler) Load() error {
 	var st petBubbleState
 	if err := json.Unmarshal(raw, &st); err != nil {
 		if s.onLog != nil {
-			s.onLog("amadeus-nsgo: pet bubble state parse warning (resetting): %v", err)
+			s.onLog("state_invalid")
 		}
 		s.mu.Lock()
 		s.loaded = true
@@ -414,7 +414,7 @@ func (s *petBubbleScheduler) Start() {
 
 	if needLoad {
 		if err := s.Load(); err != nil && s.onLog != nil {
-			s.onLog("amadeus-nsgo: pet bubble state load warning: %v", err)
+			s.onLog("state_load_failed")
 		}
 	}
 

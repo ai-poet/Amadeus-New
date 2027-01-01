@@ -215,7 +215,7 @@ func (s *ReminderService) commitLoadLocked(loaded map[string]Reminder) error {
 		toNotify, changed = s.reconcileLocked(kept)
 		if changed {
 			if perr := s.persistLocked(); perr != nil {
-				s.logf("reminders: persist on reload: %v", perr)
+				s.logReason("persist_failed")
 			}
 		}
 		s.armRetryLocked()

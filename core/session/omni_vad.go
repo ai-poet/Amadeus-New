@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	log "github.com/ai-poet/amadeus-system-new/core/internal/diag"
+	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
 )
 
 func (s *OmniSession) isTurnActiveLocked() bool {
@@ -101,7 +101,7 @@ func (s *OmniSession) scheduleVADRetryLocked(intentSeq uint64, delay time.Durati
 		s.mu.Unlock()
 		if triggered {
 			s.noteActivity()
-			log.Infof("omni: 限流退避结束后重试自动 VAD response.create: intent_seq=%d", intentSeq)
+			diag.Debug("session", "vad_retry")
 		}
 	})
 	s.vadRetryTimer = timer
@@ -125,7 +125,7 @@ func (s *OmniSession) scheduleVADCancelWaitLocked(intentSeq uint64, delay time.D
 		s.mu.Unlock()
 		if triggered {
 			s.noteActivity()
-			log.Warnf("omni: 等待旧回复 cancelled done 超时，触发独立恢复重试自动 VAD response.create: intent_seq=%d", intentSeq)
+			diag.Warn("session", "cancel_timeout")
 		}
 	})
 	s.vadCancelWaitTimer = timer

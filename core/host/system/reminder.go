@@ -140,7 +140,7 @@ type ReminderOptions struct {
 	// notification could not be shown" hint (§5.1 fallback) without exposing
 	// reminder content to the WebView.
 	OnDeliveryFailed func(id string)
-	OnLog            func(format string, args ...any)
+	OnLog            func(reason string, _ ...any)
 }
 
 type activeTimer struct {
@@ -161,7 +161,7 @@ type ReminderService struct {
 	missedPolicy     string
 	onChange         func()
 	onDeliveryFailed func(id string)
-	onLog            func(format string, args ...any)
+	onLog            func(reason string, _ ...any)
 
 	mu      sync.Mutex
 	items   map[string]Reminder
@@ -361,9 +361,9 @@ func truncateRunes(s string, max int) string {
 	return s
 }
 
-func (s *ReminderService) logf(format string, args ...any) {
+func (s *ReminderService) logReason(reason string) {
 	if s.onLog != nil {
-		s.onLog(format, args...)
+		s.onLog(reason)
 	}
 }
 
@@ -386,7 +386,7 @@ func (s *ReminderService) Start() {
 	toNotify, changed := s.reconcileLocked(nil)
 	if changed {
 		if err := s.persistLocked(); err != nil {
-			s.logf("reminders: persist on start: %v", err)
+			s.logReason("persist_failed")
 		}
 	}
 	onChange := s.onChange
@@ -1126,7 +1126,7 @@ func (s *ReminderService) fireLockedOrDirect(id string, expectedGen uint64, forc
 
 	if changed {
 		if err := s.persistLocked(); err != nil {
-			s.logf("reminders: persist after fire %s: %v", id, err)
+			s.logReason("persist_failed")
 		}
 	}
 	onChange := s.onChange

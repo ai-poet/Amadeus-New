@@ -17,6 +17,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/ai-poet/amadeus-system-new/core/config"
+	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
 )
 
 // Default production cloud endpoints; overridable at build time via -ldflags -X.
@@ -263,6 +264,7 @@ func (h *Handler) handleCloudHTTP(w http.ResponseWriter, r *http.Request, sub st
 	target.RawPath = ""
 
 	proxy := &httputil.ReverseProxy{
+		ErrorLog: log.New(httpDiagnosticWriter{}, "", 0),
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = target.Scheme
 			pr.Out.URL.Host = target.Host
@@ -285,15 +287,7 @@ func (h *Handler) handleCloudHTTP(w http.ResponseWriter, r *http.Request, sub st
 			if errors.Is(pErr, context.Canceled) {
 				return
 			}
-			// Keep the real upstream failure in the desktop log so a 502 can be
-			// diagnosed (the by-design envelope hides transport details).
-			method, path := "", ""
-			if outgoing != nil {
-				method, path = outgoing.Method, outgoing.URL.Path
-			} else if r != nil {
-				method, path = r.Method, r.URL.Path
-			}
-			log.Printf("amadeus appserver: 云端代理失败 %s %s: %v", method, path, pErr)
+			diag.Warn("proxy", diag.ReasonOf(pErr))
 			rw.Header().Set("Content-Type", "application/json; charset=utf-8")
 			rw.Header().Set("Cache-Control", "no-store")
 			rw.WriteHeader(http.StatusBadGateway)

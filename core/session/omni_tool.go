@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	log "github.com/ai-poet/amadeus-system-new/core/internal/diag"
+	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
 	"github.com/ai-poet/amadeus-system-new/core/mcp"
 	"github.com/ai-poet/amadeus-system-new/core/omni"
 	"github.com/ai-poet/amadeus-system-new/core/session/intent"
@@ -60,7 +60,7 @@ func (t *mcpInvokableTool) InvokableRun(ctx context.Context, arguments string) (
 	if !res.IsError && t.onImage != nil {
 		for _, img := range mcp.ResultImages(res) {
 			if attachErr := t.onImage(img.MIMEType, img.Data); attachErr != nil {
-				log.Warnf("omni: attach MCP tool %s image failed: %v", t.originalName, attachErr)
+				diag.Warn("session", "tool_image_failed")
 			}
 		}
 	}
@@ -93,7 +93,7 @@ func (s *ChatSession) loadOmniTools(ctx context.Context) (map[string]intent.Invo
 	err := s.mcpClient.Initialize(initCtx)
 	cancel()
 	if err != nil {
-		log.Warnf("omni: local MCP initialize failed (degrading without tools): %v", err)
+		diag.Warn("session", "mcp_init_failed")
 		return map[string]intent.InvokableTool{}, []omni.Tool{}, nil
 	}
 	tools, defs, err := s.fetchMCPTools(ctx)
@@ -101,7 +101,7 @@ func (s *ChatSession) loadOmniTools(ctx context.Context) (map[string]intent.Invo
 		// The initial tools/list failure degrades to "no tools" like the handshake
 		// failure above: a chat-only session must still start. Runtime refreshes
 		// keep the previous snapshot and return the error (see refreshOmniTools).
-		log.Warnf("omni: local MCP tools/list failed on startup (degrading without tools): %v", err)
+		diag.Warn("session", "mcp_list_failed")
 		return map[string]intent.InvokableTool{}, []omni.Tool{}, nil
 	}
 	return tools, defs, nil
@@ -115,7 +115,7 @@ func (s *ChatSession) fetchMCPTools(ctx context.Context) (map[string]intent.Invo
 	mcpTools, err := s.mcpClient.ListTools(listCtx)
 	cancel()
 	if err != nil {
-		log.Warnf("omni: local MCP tools/list failed: %v", err)
+		diag.Warn("session", "mcp_list_failed")
 		return nil, nil, err
 	}
 	tools := make(map[string]intent.InvokableTool, len(mcpTools))
@@ -129,7 +129,7 @@ func (s *ChatSession) fetchMCPTools(ctx context.Context) (map[string]intent.Invo
 		// "self.a.b" and "self_a_b") would silently overwrite each other and
 		// make a function call ambiguous. Reject any colliding tool entirely.
 		if prev, dup := owners[sanitized]; dup && prev != mt.Name {
-			log.Warnf("omni: MCP tools %q and %q collide after sanitize (%q); skipping both", prev, mt.Name, sanitized)
+			diag.Warn("session", "tool_name_collision")
 			delete(tools, sanitized)
 			owners[sanitized] = ""
 			continue
@@ -292,14 +292,14 @@ func (s *ChatSession) relistOmniToolsLocked(ctx context.Context) bool {
 		err := s.mcpClient.Initialize(initCtx)
 		cancel()
 		if err != nil {
-			log.Warnf("omni: local MCP re-initialize failed: %v", err)
+			diag.Warn("session", "mcp_init_failed")
 			return false
 		}
 	}
 	tools, defs, err := s.fetchMCPTools(ctx)
 	if err != nil {
 		// Keep the previous snapshot; the next notification retries.
-		log.Warnf("omni: refresh local MCP tools failed: %v", err)
+		diag.Warn("session", "mcp_refresh_failed")
 		return false
 	}
 	s.setOmniTools(tools, defs)
@@ -313,7 +313,7 @@ func (s *ChatSession) refreshOmniToolsLocked(ctx context.Context) {
 		return
 	}
 	if err := s.pushOmniToolsLocked(); err != nil {
-		log.Warnf("omni: UpdateTools after MCP change failed: %v", err)
+		diag.Warn("session", "mcp_update_failed")
 	}
 }
 

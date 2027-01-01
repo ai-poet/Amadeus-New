@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/ai-poet/amadeus-system-new/core/config"
 	"github.com/ai-poet/amadeus-system-new/core/host"
+	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
 	"github.com/ai-poet/amadeus-system-new/core/mcp"
 	"github.com/ai-poet/amadeus-system-new/core/session"
 	"github.com/ai-poet/amadeus-system-new/core/transport"
@@ -351,6 +353,7 @@ func Start(ctx context.Context, opts Options) (*Server, error) {
 		return nil, fmt.Errorf("appserver listen %s: %w", addr, err)
 	}
 	httpSrv := &http.Server{
+		ErrorLog:          log.New(httpDiagnosticWriter{}, "", 0),
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -444,4 +447,12 @@ func (h *Handler) closeActiveWSConns() {
 	for _, p := range proxies {
 		p.close()
 	}
+}
+
+// net/http may include request data and a stack trace in its default error log.
+type httpDiagnosticWriter struct{}
+
+func (httpDiagnosticWriter) Write(p []byte) (int, error) {
+	diag.Crash("http", "server_error")
+	return len(p), nil
 }

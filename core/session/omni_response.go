@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	log "github.com/ai-poet/amadeus-system-new/core/internal/diag"
+	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
 	"github.com/ai-poet/amadeus-system-new/core/omni"
 )
 
@@ -394,7 +394,7 @@ func (s *OmniSession) createResponseLocked(turnCtx context.Context, req omniResp
 				s.maybeTriggerPendingVADResponse("greeting_failed")
 				return err, ""
 			}
-			log.Warnf("omni: 本轮个性化 instructions 更新失败，降级为当前角色基线: %v", err)
+			diag.Warn("session", "instructions_update_failed")
 		}
 	}
 	if lockDecode {
@@ -522,7 +522,7 @@ func (s *OmniSession) createResponseLocked(turnCtx context.Context, req omniResp
 		return sendErr, TurnEndedUpstreamError
 	}
 	if fromVAD {
-		log.Infof("omni: 已发送自动 VAD response.create: reason=%s event_id=%s reused=%t", vadReason, eventID, reusedRetry)
+		diag.Debug("session", "vad_sent")
 	}
 	s.noteActivity()
 	return nil, ""
@@ -647,17 +647,16 @@ func (s *OmniSession) prepareQwenImageTurn(client *omni.Client, images [][]byte,
 				retErr = errors.Join(retErr, fmt.Errorf("omni: 恢复 Qwen turn_detection 失败: %w", err))
 				return
 			}
-			log.Infof("omni: Qwen 附图已恢复 turn_detection=%s", detection.Type)
+			diag.Debug("session", "detection_restored")
 		}()
 		if err := s.sendImageStep(omni.EventSessionUpdated, false, suppressTTS, func() error {
 			return client.UpdateTurnDetection(nil)
 		}); err != nil {
 			return fmt.Errorf("omni: 切换 Qwen manual 模式失败: %w", err)
 		}
-		log.Infof("omni: Qwen 附图临时切换 manual 模式（原 turn_detection=%s）", detection.Type)
+		diag.Debug("session", "manual_mode")
 	}
 
-	totalImageBytes := 0
 	// 在 append 前就接收上游错误，避免图片被拒后仍按成功提交处理。
 	if err := s.sendImageStep(omni.EventInputAudioBufferCommitted, false, suppressTTS, func() error {
 		if err := client.AppendAudio(make([]byte, omniQwenImageAudioPrerollBytes)); err != nil {
@@ -667,13 +666,12 @@ func (s *OmniSession) prepareQwenImageTurn(client *omni.Client, images [][]byte,
 			if err := client.AppendImage(jpegBytes); err != nil {
 				return fmt.Errorf("omni: 发送输入图片[%d]失败: %w", i, err)
 			}
-			totalImageBytes += len(jpegBytes)
 		}
 		return client.CommitInputAudio()
 	}); err != nil {
 		return err
 	}
-	log.Infof("omni: Qwen 附图缓冲区提交已确认 images=%d audio_preroll=%dB total_image_bytes=%d", len(images), omniQwenImageAudioPrerollBytes, totalImageBytes)
+	diag.Debug("session", "image_committed")
 	return nil
 }
 

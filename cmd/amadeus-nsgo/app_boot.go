@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"io/fs"
-	"log"
 	"net/url"
 	"path/filepath"
 	"runtime"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/ai-poet/amadeus-system-new/core/appserver"
 	"github.com/ai-poet/amadeus-system-new/core/config"
+	"github.com/ai-poet/amadeus-system-new/core/diag"
 	"github.com/ai-poet/amadeus-system-new/core/host"
 	"github.com/ai-poet/amadeus-system-new/core/host/system"
 	"github.com/ai-poet/amadeus-system-new/core/mcp"
@@ -23,10 +23,11 @@ import (
 type appOptions struct {
 	// Self-boot mode (default in production across desktop & mobile):
 	// makeApp starts appserver + reminders + MCP using cx.DataDir() on mobile.
-	ConfigPath  string
-	WebDir      string
-	ListenAddr  string
-	BackendMode string
+	LocalDiagnostics bool
+	ConfigPath       string
+	WebDir           string
+	ListenAddr       string
+	BackendMode      string
 	// CloudManagerURL / CloudWSURL override the built-in cloud endpoints
 	// (D-01: -cloud-url / -cloud-ws flags or AMADEUS_CLOUD_MANAGER_URL /
 	// AMADEUS_CLOUD_WS_URL). Empty keeps the cyberspirit.io defaults.
@@ -79,7 +80,7 @@ func (b *bootedRuntime) close() {
 	}
 	if b.srv != nil {
 		if err := b.srv.Close(); err != nil {
-			log.Printf("amadeus-nsgo: server shutdown: %v", err)
+			diag.Warn("boot", "shutdown_failed")
 		}
 	}
 	if b.mcpClient != nil {
@@ -88,6 +89,26 @@ func (b *bootedRuntime) close() {
 	if b.reminderSvc != nil {
 		b.reminderSvc.Close()
 	}
+}
+
+// The desktop data root is independent of user-supplied config and web paths.
+func configureDiagnostics(dataRoot string, enabled bool) *diag.Store {
+	if dataRoot == "" {
+		if runtime.GOOS == "android" || runtime.GOOS == "ios" {
+			return nil
+		}
+		path, err := (config.LocalConfigProvider{}).ResolvedPath()
+		if err != nil {
+			return nil
+		}
+		dataRoot = filepath.Dir(path)
+	}
+	store := diag.NewStore(dataRoot)
+	if enabled {
+		_ = store.SetEnabled(true)
+	}
+	diag.SetStore(store)
+	return store
 }
 
 func bootEmbeddedRuntime(
@@ -168,7 +189,7 @@ func bootEmbeddedRuntime(
 		InitialMode:            mode,
 	})
 	if err != nil {
-		log.Printf("amadeus-nsgo: provider manager init warning: %v", err)
+		diag.Warn("boot", "provider_init_failed")
 	}
 
 	token, err := host.NewToken()
@@ -218,24 +239,24 @@ func bootEmbeddedRuntime(
 		defaultPersistPath: defaultRemindersPath,
 		agentName:          agentNameFn,
 		onChange: func(list []system.Reminder) {
-			log.Printf("amadeus-nsgo: reminders updated (total=%d)", len(list))
+			diag.Debug("reminder", "updated")
 			if onRemChanged != nil {
 				onRemChanged(list)
 			}
 		},
 		onFailed: func(id string) {
-			log.Printf("amadeus-nsgo: reminder %s notification failed", id)
+			diag.Warn("reminder", "notify_failed")
 			if onRemFailed != nil {
 				onRemFailed(id)
 			}
 		},
-		logf: log.Printf,
+		logf: diag.Callback("reminder"),
 	})
 	reminderSvc := boot.service
 	capsHolder := boot.capsHolder
 	sc := boot.capsHolder.Load().caps
 	if boot.configInvalid {
-		log.Printf("amadeus-nsgo: local config is invalid; reminder storage is left untouched until it is fixed")
+		diag.Warn("boot", "invalid_config")
 	}
 
 	mcpReg := mcp.NewRegistry()
@@ -287,11 +308,11 @@ func bootEmbeddedRuntime(
 		EnabledCtx: func(c context.Context) bool {
 			return pinnedCaps(c).MCP.Enabled
 		},
-		OnLog: log.Printf,
+		OnLog: diag.Callback("mcp"),
 	})
 	mcpClient := mcp.NewClientWithOptions(mcp.ClientOptions{
 		Server: mcpSrv,
-		OnLog:  log.Printf,
+		OnLog:  diag.Callback("mcp"),
 	})
 
 	mcpInitOK := false
@@ -299,14 +320,14 @@ func bootEmbeddedRuntime(
 	initCtx, initCancel := context.WithTimeout(ctx, 3*time.Second)
 	if err := mcpClient.Initialize(initCtx); err != nil {
 		mcpLastErr = err.Error()
-		log.Printf("amadeus-nsgo: local MCP initialize warning: %v", err)
+		diag.Warn("boot", "mcp_init_failed")
 	} else {
 		mcpInitOK = true
-		if tools, err := mcpClient.ListTools(initCtx); err != nil {
+		if _, err := mcpClient.ListTools(initCtx); err != nil {
 			mcpLastErr = err.Error()
-			log.Printf("amadeus-nsgo: local MCP tools/list warning: %v", err)
+			diag.Warn("boot", "mcp_list_failed")
 		} else {
-			log.Printf("amadeus-nsgo: built-in MCP ready (%d tools)", len(tools))
+			diag.Info("boot", "mcp_ready")
 		}
 	}
 	initCancel()
@@ -370,7 +391,7 @@ func bootEmbeddedRuntime(
 	if stageHub != nil && activeEv.ProfileName != "" {
 		stageHub.SetBackendName(activeEv.ProfileName)
 	}
-	log.Printf("amadeus-nsgo: serving UI at %s (platform=%s, backend=%s, profile=%s)", srv.URL, host.CurrentPlatform(), activeMode, activeEv.ProfileName)
+	diag.Info("boot", "ui_ready")
 	warnIfExposed(resolvedListen)
 
 	// Wait for android-host ping probe (up to 1500ms; returns immediately on reply or non-embedded builds)

@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"io/fs"
-	"log"
 	"sort"
 	"strings"
 	"sync"
@@ -12,6 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/widget"
 
+	"github.com/ai-poet/amadeus-system-new/core/diag"
 	"github.com/ai-poet/amadeus-system-new/core/host"
 )
 
@@ -664,7 +664,7 @@ func (c *mobileWidgetController) RefreshNow() host.WidgetRefreshResult {
 	if err != nil {
 		c.lastError = err.Error()
 		c.mu.Unlock()
-		log.Printf("amadeus-nsgo: widget.Update(%s) warning: %v", amadeusWidgetKind, err)
+		diag.Warn("widget", "update_failed")
 		return host.WidgetRefreshResult{
 			OK:      false,
 			Updated: false,

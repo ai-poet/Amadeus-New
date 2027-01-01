@@ -89,7 +89,7 @@ type ClientOptions struct {
 	Name      string
 	Version   string
 	Debounce  time.Duration
-	OnLog     func(format string, args ...any)
+	OnLog     func(reason string, _ ...any)
 }
 
 // Client is a local MCP client communicating over a JSON-RPC Transport.
@@ -98,7 +98,7 @@ type Client struct {
 	name      string
 	version   string
 	debounce  time.Duration
-	onLog     func(format string, args ...any)
+	onLog     func(reason string, _ ...any)
 
 	nextID atomic.Int64
 
@@ -166,9 +166,9 @@ func NewClientWithOptions(opts ClientOptions) *Client {
 	return c
 }
 
-func (c *Client) logf(format string, args ...any) {
+func (c *Client) logReason(reason string) {
 	if c.onLog != nil {
-		c.onLog(format, args...)
+		c.onLog(reason)
 	}
 }
 
@@ -209,7 +209,7 @@ func (c *Client) handleInbound(msg []byte) {
 	// Reverse request (method present AND id): the built-in server never sends
 	// one. Log and drop it without replying, as the MCP role contract requires.
 	if parsed.Method != "" && hasValidID(parsed.ID) {
-		c.logf("mcp: dropped unsolicited reverse request %q from server", parsed.Method)
+		c.logReason("reverse_request_dropped")
 		return
 	}
 	// Response to our pending request.

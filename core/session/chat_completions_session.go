@@ -15,7 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
-	log "github.com/ai-poet/amadeus-system-new/core/internal/diag"
+	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
 	util "github.com/ai-poet/amadeus-system-new/core/internal/sentence"
 	"github.com/ai-poet/amadeus-system-new/core/providers/openaichat"
 	"github.com/ai-poet/amadeus-system-new/core/providers/qwenmt"
@@ -525,7 +525,7 @@ func (c *chatCompletionsSession) runTurn(ctx context.Context, userMsg openaichat
 			toolOut, execErr := executeOmniTool(ctx, tools, tc.Function.Name, tc.Function.Arguments)
 			if execErr != nil {
 				toolOut = fmt.Sprintf(`{"error":%q}`, execErr.Error())
-				log.Warnf("openaichat: tool %s failed: %v", tc.Function.Name, execErr)
+				diag.Warn("session", "tool_failed")
 			}
 			toolMsg := openaichat.Message{
 				Role:       "tool",
@@ -585,7 +585,7 @@ func (c *chatCompletionsSession) runTurn(ctx context.Context, userMsg openaichat
 		}
 	} else {
 		if err := c.tts.Flush(ctx, responseID); err != nil && !errors.Is(err, context.Canceled) {
-			log.Warnf("openaichat: TTS flush failed: %v", err)
+			diag.Warn("session", "tts_flush_failed")
 			_ = c.owner.transport.SendServerError("语音合成失败：" + err.Error())
 		}
 	}

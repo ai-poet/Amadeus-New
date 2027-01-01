@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	log "github.com/ai-poet/amadeus-system-new/core/internal/diag"
+	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
 	"github.com/ai-poet/amadeus-system-new/core/omni"
 )
 
@@ -36,9 +36,9 @@ func (s *OmniSession) reportUpstreamError(summary, code string) {
 	}
 }
 
-// truncateForLog keeps upstream error messages short enough for a log line
+// truncateForUI keeps upstream error messages short enough for the UI
 // while still naming the field or value that was rejected.
-func truncateForLog(msg string, max int) string {
+func truncateForUI(msg string, max int) string {
 	msg = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(msg, "\n", " "), "\r", " "))
 	runes := []rune(msg)
 	if len(runes) <= max {
@@ -53,10 +53,10 @@ func truncateForLog(msg string, max int) string {
 // bounded so a hostile or chatty upstream cannot flood the UI.
 func omniUpstreamErrorSummary(detail omni.ErrorDetail) string {
 	code := safeOmniErrorCode(detail.Code)
-	msg := truncateForLog(detail.Message, 200)
+	msg := truncateForUI(detail.Message, 200)
 	// param is a field path like "session.voice" (not a [a-z0-9_] code);
 	// flatten and bound it rather than forcing it through safeOmniErrorCode.
-	param := truncateForLog(detail.Param, 64)
+	param := truncateForUI(detail.Param, 64)
 	switch {
 	case msg != "" && param != "":
 		return fmt.Sprintf("omni: upstream error: %s (%s; param=%s)", code, msg, param)
@@ -312,7 +312,6 @@ func (s *OmniSession) rejectPendingRequest(detail omni.ErrorDetail, topEventID s
 	s.handledErrorEventIDs.remember(topEventID)
 	drain = drain || s.requestCancelled(nil)
 	var lifecycle *omniResponseLifecycle
-	var matchedBy string
 	if kind == rejectAckTimeout {
 		if drain || len(s.pendingResponses) == 0 || s.pendingResponses[0].eventID != detail.EventID {
 			s.mu.Unlock()
@@ -333,7 +332,6 @@ func (s *OmniSession) rejectPendingRequest(detail omni.ErrorDetail, topEventID s
 			}
 			s.expiredCreates = append(s.expiredCreates, detail.EventID)
 			lifecycle.explicitRetryCount++
-			retryCount := lifecycle.explicitRetryCount
 			newEventID := uuid.NewString()
 			lifecycle.eventID = newEventID
 			lifecycle.cancelled = false
@@ -349,8 +347,7 @@ func (s *OmniSession) rejectPendingRequest(detail omni.ErrorDetail, topEventID s
 				s.mu.Unlock()
 
 				s.noteActivity()
-				log.Warnf("omni: 显式 response.create ACK 超时补发重试失败: event_id=%s retry=%d/%d err=%v",
-					newEventID, retryCount, maxExplicitRejectRetries, sendErr)
+				diag.Warn("session", "ack_retry_failed")
 				s.endTurn(TurnEndedUpstreamTimeout, sendErr)
 				if suppressTTS {
 					return omniRejectTextOnly
@@ -361,11 +358,10 @@ func (s *OmniSession) rejectPendingRequest(detail omni.ErrorDetail, topEventID s
 			s.pendingResponses = append(s.pendingResponses, lifecycle)
 			s.mu.Unlock()
 			s.noteActivity()
-			log.Warnf("omni: 显式 response.create ACK 超时，补发一次重试: event_id=%s retry=%d/%d source=explicit",
-				newEventID, retryCount, maxExplicitRejectRetries)
+			diag.Warn("session", "ack_timeout_retry")
 			return omniRejectRetryScheduled
 		}
-		lifecycle, matchedBy = s.pendingResponses[0], "create_ack_timeout"
+		lifecycle = s.pendingResponses[0]
 
 		s.pendingResponses = s.pendingResponses[1:]
 		if len(s.expiredCreates) == maxRecentOmniIDs {
@@ -377,7 +373,7 @@ func (s *OmniSession) rejectPendingRequest(detail omni.ErrorDetail, topEventID s
 			s.mu.Unlock()
 			return omniRejectIgnored
 		}
-		lifecycle, matchedBy = s.pendingResponses[0], "rate_limit_timeout"
+		lifecycle = s.pendingResponses[0]
 		s.pendingResponses = nil
 	} else {
 		for i, id := range s.expiredCreates {
@@ -387,7 +383,7 @@ func (s *OmniSession) rejectPendingRequest(detail omni.ErrorDetail, topEventID s
 				return omniRejectIgnored
 			}
 		}
-		lifecycle, matchedBy = s.popRejectedPendingLifecycleLocked(detail.EventID, topEventID, kind)
+		lifecycle, _ = s.popRejectedPendingLifecycleLocked(detail.EventID, topEventID, kind)
 	}
 	if lifecycle == nil {
 		if !drain && kind == rejectRateLimit && detail.EventID == "" && s.soleVADPendingLocked() {
@@ -429,18 +425,13 @@ func (s *OmniSession) rejectPendingRequest(detail omni.ErrorDetail, topEventID s
 		return omniRejectCancelledCleaned
 	}
 
-	remaining := len(s.pendingResponses)
 	cancelled := lifecycle.cancelled
-	eventID := lifecycle.eventID
 	intentSeq := lifecycle.vadIntentSeq
 	source := lifecycle.source
 
 	var (
-		result           omniRejectResult
-		retryCount       int
-		triggered        bool
-		waitingCancel    bool
-		backoffScheduled bool
+		result    omniRejectResult
+		triggered bool
 	)
 
 	staleVAD := source == omniResponseSourceVAD && intentSeq != s.vadIntentSeq
@@ -472,7 +463,6 @@ func (s *OmniSession) rejectPendingRequest(detail omni.ErrorDetail, topEventID s
 			s.vadRetryLifecycle = lifecycle
 
 			s.vadRetryCount++
-			retryCount = s.vadRetryCount
 			s.vadResponsePending = true
 			if !isOmniTerminalState(s.state) {
 				s.state = OmniStateThinking
@@ -482,10 +472,8 @@ func (s *OmniSession) rejectPendingRequest(detail omni.ErrorDetail, topEventID s
 				s.vadWaitingCancelledDone = false
 				s.stopVADCancelWaitTimerLocked()
 				s.scheduleVADRetryLocked(intentSeq, omniVADRateLimitRetryDelay)
-				backoffScheduled = true
 			} else if !rateLimited && kind != rejectAckTimeout && s.hasCancelledResponseAwaitingDoneLocked() {
 				// 非限流的 active/并发冲突且仍有已 cancel 未 done 的旧回复：先等待旧 done，并设独立恢复定时器防卡死。
-				waitingCancel = true
 				s.vadWaitingCancelledDone = true
 				s.stopVADRetryTimerLocked()
 				s.scheduleVADCancelWaitLocked(intentSeq, s.vadCancelWaitDuration())
@@ -528,14 +516,11 @@ func (s *OmniSession) rejectPendingRequest(detail omni.ErrorDetail, topEventID s
 
 	switch result {
 	case omniRejectCancelledCleaned:
-		log.Infof("omni: 静默清理已取消/过期的被拒 pending response.create: match=%s event_id=%s cancelled=%t remaining_pending=%d triggered=%t",
-			matchedBy, eventID, cancelled, remaining, triggered)
+		diag.Debug("session", "rejected_cancelled")
 	case omniRejectRetryScheduled:
-		log.Warnf("omni: 自动 VAD response.create 被拒后安排重试: match=%s event_id=%s intent_seq=%d retry=%d/%d waiting_cancel_done=%t backoff=%t triggered=%t",
-			matchedBy, eventID, intentSeq, retryCount, maxVADRejectRetries, waitingCancel, backoffScheduled, triggered)
+		diag.Warn("session", "vad_retry")
 	default:
-		log.Warnf("omni: 清理不可恢复的被拒 pending response.create: match=%s event_id=%s source=%d cancelled=%t remaining_pending=%d",
-			matchedBy, eventID, source, cancelled, remaining)
+		diag.Warn("session", "response_rejected")
 	}
 	if result == omniRejectUnrecoverable && lifecycle.suppressTTS {
 		return omniRejectTextOnly

@@ -17,7 +17,7 @@ import (
 	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
-	log "github.com/ai-poet/amadeus-system-new/core/internal/diag"
+	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
 	"github.com/ai-poet/amadeus-system-new/core/omni"
 )
 
@@ -185,7 +185,7 @@ func prepareOmniContentForDialect(dialect omni.Dialect, content []omni.Conversat
 			if err != nil {
 				return nil, nil, fmt.Errorf("压缩输入图片失败: %w", err)
 			}
-			log.Infof("omni 输入图片适配: dialect=qwen raw_bytes=%d raw_mime=%s jpeg_bytes=%d", len(raw), mime, len(jpegBytes))
+			diag.Debug("session", "image_converted")
 			appendImages = append(appendImages, jpegBytes)
 			continue
 		}
@@ -193,7 +193,7 @@ func prepareOmniContentForDialect(dialect omni.Dialect, content []omni.Conversat
 		if len(raw) <= omniInputImageMaxBytes &&
 			(mime == "image/jpeg" || mime == "image/png") &&
 			strings.HasPrefix(strings.ToLower(strings.TrimSpace(item.ImageURL)), "data:") {
-			log.Infof("omni 输入图片适配: dialect=openai raw_bytes=%d raw_mime=%s kept=true", len(raw), mime)
+			diag.Debug("session", "image_kept")
 			updated = append(updated, item)
 			continue
 		}
@@ -202,7 +202,7 @@ func prepareOmniContentForDialect(dialect omni.Dialect, content []omni.Conversat
 			return nil, nil, fmt.Errorf("压缩输入图片失败: %w", err)
 		}
 		item.ImageURL = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpegBytes)
-		log.Infof("omni 输入图片适配: dialect=openai raw_bytes=%d raw_mime=%s jpeg_bytes=%d", len(raw), mime, len(jpegBytes))
+		diag.Debug("session", "image_converted")
 		updated = append(updated, item)
 	}
 	if dialect == omni.DialectQwen && len(updated) == 0 {

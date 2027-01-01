@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"strings"
 
-	log "github.com/ai-poet/amadeus-system-new/core/internal/diag"
+	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
 )
 
 // PrewarmUpstreamDNS 对上游 host 做一次 DNS 解析预热，失败由调用方记录警告。
@@ -20,6 +20,6 @@ func PrewarmUpstreamDNS(ctx context.Context, rawURL string) error {
 	if _, err := net.DefaultResolver.LookupHost(ctx, host); err != nil {
 		return err
 	}
-	log.Infof("omni 上游 DNS 预热完成 host=%s", host)
+	diag.Debug("omni", "dns_ready")
 	return nil
 }

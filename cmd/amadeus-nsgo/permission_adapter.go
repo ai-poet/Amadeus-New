@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"runtime"
 	"strings"
 	"time"
 
+	"github.com/ai-poet/amadeus-system-new/core/diag"
 	"github.com/ai-poet/amadeus-system-new/core/host"
 	"github.com/ai-poet/amadeus-system-new/core/mcp"
 )
@@ -214,7 +214,7 @@ func (h *ScopeHost) setupBroker(ctx context.Context, reg *mcp.Registry, emit fun
 }
 func (h *ScopeHost) startPermissionSession(profile string) {
 	if err := h.broker.BeginSession(profile, h.policyDir); err != nil {
-		log.Printf("agent-policy: unable to read profile settings")
+		diag.Warn("permission", "settings_read_failed")
 	}
 }
 func (h *ScopeHost) registerSummary(reg *mcp.Registry) {

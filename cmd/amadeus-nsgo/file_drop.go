@@ -2,13 +2,13 @@ package main
 
 import (
 	"io"
-	"log"
 	"path/filepath"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
 
 	"github.com/ai-poet/amadeus-system-new/core/appserver"
+	"github.com/ai-poet/amadeus-system-new/core/diag"
 	"github.com/ai-poet/amadeus-system-new/core/host"
 )
 
@@ -38,7 +38,7 @@ func handleDroppedFiles(scopeHost *ScopeHost, uris []string, emitEvent func(stri
 	for _, rawURI := range uris {
 		f, err := core.FileFromURL(rawURI)
 		if err != nil {
-			log.Printf("amadeus-nsgo: ignore dropped URI %q: %v", rawURI, err)
+			diag.Warn("file", "drop_invalid")
 			continue
 		}
 		if !isAcceptedDropFile(f.Name, f.MIME) {

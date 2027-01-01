@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"log"
 	"math"
 	"strconv"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 
 	"github.com/ai-poet/amadeus-system-new/core/config"
+	"github.com/ai-poet/amadeus-system-new/core/diag"
 	"github.com/ai-poet/amadeus-system-new/core/host"
 )
 
@@ -452,7 +452,7 @@ func (c *desktopPetController) openWindowOnEngine() {
 	}
 	check := c.capabilitiesCheck()
 	if !check.supported {
-		log.Printf("amadeus-nsgo: desktop pet unavailable: %s", check.reason)
+		diag.Warn("overlay", "unavailable")
 		return
 	}
 

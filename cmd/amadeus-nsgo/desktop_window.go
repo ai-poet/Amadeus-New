@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/json"
-	"log"
 	"sync/atomic"
 	"time"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 
 	"github.com/ai-poet/amadeus-system-new/core/config"
+	"github.com/ai-poet/amadeus-system-new/core/diag"
 )
 
 const windowFrameStorageKey = "desktop.window.frame.v2"
@@ -170,7 +170,7 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 				petCtrl.showLocalBubbleWithSlot(slot, text, emotion, dur)
 			},
 			InitialDelay: 3 * time.Second,
-			OnLog:        log.Printf,
+			OnLog:        diag.Callback("bubble"),
 		})
 		rt.petBubbles = sched
 		rt.sysHost.petBubbleState = sched.Snapshot

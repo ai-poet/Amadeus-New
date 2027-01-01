@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"log"
 	"net/url"
 	"runtime"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 
 	"github.com/ai-poet/amadeus-system-new/core/appserver"
+	"github.com/ai-poet/amadeus-system-new/core/diag"
 	"github.com/ai-poet/amadeus-system-new/core/host"
 	"github.com/ai-poet/amadeus-system-new/core/host/system"
 	"github.com/ai-poet/amadeus-system-new/internal/platform"
@@ -333,7 +333,7 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 						ref.PostMessage(payload)
 					})
 				},
-				OnLog: log.Printf,
+				OnLog: diag.Callback("bridge"),
 			})
 			bridgePtr.Store(b)
 			if sysHost != nil {
@@ -370,10 +370,10 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 					}
 					delay, ok := recovery.nextDelay()
 					if !ok {
-						log.Printf("amadeus-nsgo: webview recovery exhausted (3 crashes in 60s)")
+						diag.Crash("webview", "recovery_exhausted")
 						return
 					}
-					log.Printf("amadeus-nsgo: scheduling webview auto-reload in %v", delay)
+					diag.Warn("webview", "reload_pending")
 					b.ResetReady()
 					cx.AfterFunc(delay, func() {
 						if !cx.Disposed() {
@@ -432,6 +432,7 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 		})
 
 		go func() {
+			configureDiagnostics(dataRoot, opts.LocalDiagnostics)
 			rt, err := bootEmbeddedRuntime(
 				appCtx,
 				opts,
@@ -445,7 +446,7 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 				},
 			)
 			if err != nil {
-				log.Printf("amadeus-nsgo: startup failed: %v", err)
+				diag.Crash("boot", "startup_failed")
 				cx.Post(func() {
 					readySig.Set(&readyPayload{err: err})
 				})

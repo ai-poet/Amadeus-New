@@ -6,12 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
 )
 
 type Invocation struct {
@@ -227,8 +228,8 @@ func (b *PermissionBroker) SetPolicy(ctx context.Context, u PolicyUpdate, truste
 			b.finishLocked(p, "cancelled", "revoked")
 		}
 	}
-	log.Printf("agent-policy profile=%x source=local_settings id=%s old=%s new=%s revision=%d at=%d", sha256.Sum256([]byte(b.profile)), u.ID, a.AgentPolicy, next.Value, next.Revision, b.now().UnixMilli())
 	b.mu.Unlock()
+	diag.Info("permission", "policy_changed")
 	if b.changed != nil {
 		b.changed(u.ID, "policy")
 	}

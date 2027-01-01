@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	log "github.com/ai-poet/amadeus-system-new/core/internal/diag"
+	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
 	"github.com/ai-poet/amadeus-system-new/core/omni"
 )
 
@@ -50,7 +50,6 @@ func (s *OmniSession) interruptTarget(expectedID string, requireMatch, sendCance
 	}
 	responseID := s.activeResponseID
 	inProgress := s.responseInProgress
-	var cancelledPendingEventID string
 	var cancelledPendingCount int
 	if responseID != "" {
 		s.rememberCancelledLocked(responseID)
@@ -63,7 +62,6 @@ func (s *OmniSession) interruptTarget(expectedID string, requireMatch, sendCance
 		if !pending.cancelled {
 			pending.cancelled = true
 			s.interruptedGreeting = pending.greeting
-			cancelledPendingEventID = pending.eventID
 			cancelledPendingCount = len(s.pendingResponses)
 		}
 	}
@@ -118,8 +116,7 @@ func (s *OmniSession) interruptTarget(expectedID string, requireMatch, sendCance
 	s.pcmMu.Unlock()
 
 	if cancelledPendingCount > 0 {
-		log.Infof("omni: 打断尚未收到 response.created 的 pending 请求，待创建后补发 cancel: event_id=%s pending=%d",
-			cancelledPendingEventID, cancelledPendingCount)
+		diag.Debug("session", "cancel_pending")
 	}
 	if persistDone != nil {
 		// 历史落库先于网络取消/通知，且登记已就绪，Close 会等待其完成。

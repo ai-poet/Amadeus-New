@@ -19,7 +19,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	log "github.com/ai-poet/amadeus-system-new/core/internal/diag"
+	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
 )
 
 const (
@@ -151,10 +151,11 @@ func dialWithRetry(ctx context.Context, dialer *websocket.Dialer, targetURL stri
 	}
 
 	for attempt := 1; ; attempt++ {
+		started := time.Now()
 		conn, resp, err := policy.DialOnce(ctx, dialer, targetURL, header)
 		if err == nil {
 			if attempt > 1 {
-				log.Infof("omni 上游建连成功 attempt=%d", attempt)
+				diag.Timing("omni", "connected", time.Since(started))
 			}
 			return conn, nil
 		}
@@ -173,7 +174,7 @@ func dialWithRetry(ctx context.Context, dialer *websocket.Dialer, targetURL stri
 		if policy.Jitter > 0 {
 			d += rand.N(policy.Jitter)
 		}
-		log.Infof("omni 上游建连重试 attempt=%d/%d after=%s err=%v", attempt+1, policy.MaxAttempts, d.String(), err)
+		diag.Info("omni", "connect_retry")
 		if err := policy.Sleep(ctx, d); err != nil {
 			return nil, err
 		}

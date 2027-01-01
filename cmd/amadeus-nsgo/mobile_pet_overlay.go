@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"log"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/mobile"
 
+	"github.com/ai-poet/amadeus-system-new/core/diag"
 	"github.com/ai-poet/amadeus-system-new/core/host"
 )
 
@@ -859,7 +859,7 @@ func (c *mobilePetOverlayController) handleOverlayEndedOnEngine(source *mobile.O
 	c.permissionPending = false
 	c.desired = ""
 	c.actual = ""
-	log.Printf("amadeus-nsgo: mobile overlay ended (%s): %s", reason.String(), msg)
+	diag.Warn("overlay", "ended")
 
 	c.input = nil
 	c.win = nil

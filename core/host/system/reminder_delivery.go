@@ -105,7 +105,7 @@ func (s *ReminderService) deliverJob(job deliveryJob) error {
 			}
 			s.items[job.id] = r
 			if perr := s.persistLocked(); perr != nil {
-				s.logf("reminders: persist skipped missed %s: %v", job.id, perr)
+				s.logReason("persist_failed")
 			}
 			s.armRetryLocked()
 			onChange := s.onChange
@@ -222,7 +222,7 @@ func (s *ReminderService) handleDeliveryResult(job deliveryJob, err error) {
 		// (another instance may own the file by now).
 		s.mu.Unlock()
 		if err != nil {
-			s.logf("reminders: notify %s failed after close: %v", job.id, err)
+			s.logReason("notify_failed")
 		}
 		return
 	}
@@ -230,7 +230,7 @@ func (s *ReminderService) handleDeliveryResult(job deliveryJob, err error) {
 	if !ok {
 		s.mu.Unlock()
 		if err != nil {
-			s.logf("reminders: notify %s failed: %v", job.id, err)
+			s.logReason("notify_failed")
 		}
 		return
 	}
@@ -256,7 +256,7 @@ func (s *ReminderService) handleDeliveryResult(job deliveryJob, err error) {
 		if changed {
 			s.items[job.id] = r
 			if perr := s.persistLocked(); perr != nil {
-				s.logf("reminders: persist delivery status %s: %v", job.id, perr)
+				s.logReason("persist_failed")
 			}
 		}
 		// Each scheduled occurrence is a separate event: always notify and
@@ -268,7 +268,7 @@ func (s *ReminderService) handleDeliveryResult(job deliveryJob, err error) {
 		onFailed := s.onDeliveryFailed
 		s.mu.Unlock()
 		if err != nil {
-			s.logf("reminders: notify %s failed: %v", job.id, err)
+			s.logReason("notify_failed")
 		}
 		if notifyChange && onChange != nil {
 			onChange()
@@ -283,7 +283,7 @@ func (s *ReminderService) handleDeliveryResult(job deliveryJob, err error) {
 		// Stale result for a settled / superseded occurrence: ignore.
 		s.mu.Unlock()
 		if err != nil {
-			s.logf("reminders: notify %s failed: %v", job.id, err)
+			s.logReason("notify_failed")
 		}
 		return
 	}
@@ -339,7 +339,7 @@ func (s *ReminderService) handleDeliveryResult(job deliveryJob, err error) {
 	if changed {
 		s.items[job.id] = r
 		if perr := s.persistLocked(); perr != nil {
-			s.logf("reminders: persist delivery status %s: %v", job.id, perr)
+			s.logReason("persist_failed")
 		}
 	}
 	s.armRetryLocked()
@@ -347,7 +347,7 @@ func (s *ReminderService) handleDeliveryResult(job deliveryJob, err error) {
 	onFailed := s.onDeliveryFailed
 	s.mu.Unlock()
 	if err != nil {
-		s.logf("reminders: notify %s failed: %v", job.id, err)
+		s.logReason("notify_failed")
 	}
 	if notifyChange && onChange != nil {
 		onChange()
@@ -410,7 +410,7 @@ func (s *ReminderService) armRetryLocked() {
 		skippedIDs := s.skippedSinceArm
 		if len(skippedIDs) > 0 {
 			if perr := s.persistLocked(); perr != nil {
-				s.logf("reminders: persist skipped missed: %v", perr)
+				s.logReason("persist_failed")
 			}
 			s.skippedSinceArm = nil
 		}

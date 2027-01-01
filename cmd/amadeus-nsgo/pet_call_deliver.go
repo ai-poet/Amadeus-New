@@ -1,7 +1,6 @@
 package main
 
 import (
-	"log"
 	"strings"
 	"sync"
 	"time"
@@ -9,6 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 
 	"github.com/ai-poet/amadeus-system-new/core/config"
+	"github.com/ai-poet/amadeus-system-new/core/diag"
 )
 
 const (
@@ -95,7 +95,7 @@ func attachProactiveCallService(
 				proactiveCallSource,
 			)
 		},
-		OnLog: log.Printf,
+		OnLog: diag.Callback("call"),
 	})
 	rt.petCalls = callSched
 	rt.sysHost.petCallState = callSched.Snapshot
@@ -242,7 +242,7 @@ func deliverPetCallWithHostAndFront(
 		}
 	})
 	if err != nil {
-		log.Printf("amadeus-nsgo: pet call notification failed: %v", err)
+		diag.Warn("call", "notify_failed")
 		return err
 	}
 	// The scheduler goroutine does not wait for the OS answer: on some targets
@@ -255,7 +255,7 @@ func deliverPetCallWithHostAndFront(
 				petCallLastDeliver = time.Now()
 				petCallDeliverMu.Unlock()
 			} else {
-				log.Printf("amadeus-nsgo: pet call notification was not shown (system refused or notifications unavailable)")
+				diag.Warn("call", "notify_refused")
 			}
 		case <-time.After(uiCallTimeout):
 		}

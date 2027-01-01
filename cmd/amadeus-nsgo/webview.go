@@ -3,13 +3,14 @@ package main
 import (
 	"errors"
 	"fmt"
-	"log"
 	"runtime"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+
+	"github.com/ai-poet/amadeus-system-new/core/diag"
 )
 
 type webviewConfig struct {
@@ -152,9 +153,9 @@ func newRoot(url, initJS string, opts ...webviewOpt) func(*core.Scope) core.Node
 			Ref:            cfg.Ref,
 			OnError: func(err error) {
 				if errors.Is(err, core.ErrWebProcessGone) {
-					log.Printf("amadeus-nsgo: webview renderer process ended: %v", err)
+					diag.Crash("webview", "renderer_ended")
 				} else {
-					log.Printf("amadeus-nsgo: webview error: %v", err)
+					diag.Warn("webview", "load_failed")
 				}
 				if cfg.OnError != nil {
 					cfg.OnError(err)

@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	log "github.com/ai-poet/amadeus-system-new/core/internal/diag"
+	"github.com/ai-poet/amadeus-system-new/core/internal/diag"
 	"github.com/ai-poet/amadeus-system-new/core/omni"
 	"github.com/ai-poet/amadeus-system-new/core/session/textutil"
 )
@@ -426,7 +426,7 @@ func NewOmniSession(config OmniSessionConfig) (*OmniSession, error) {
 			session.mu.Unlock()
 			if triggered {
 				session.noteActivity()
-				log.Infof("omni: 工具执行收尾后触发待发起的自动 VAD response.create")
+				diag.Debug("session", "vad_after_tool")
 			}
 		},
 		OnError: func(err error) {
@@ -556,7 +556,7 @@ func (s *OmniSession) idleLoop() {
 			}
 			s.state = OmniStateClosing
 			s.mu.Unlock()
-			log.Infof("omni 会话空闲 %d 秒，主动关闭等待下次输入", int(elapsed/time.Second))
+			diag.Debug("session", "idle_closed")
 			s.endTurn(TurnEndedIdleClosed, nil)
 			return
 		}
@@ -752,7 +752,7 @@ func (s *OmniSession) restoreTurnInstructionsLocked() {
 	}
 	base := s.effectiveBaseInstructions()
 	if err := s.client.UpdateInstructions(base); err != nil {
-		log.Warnf("omni: 恢复角色 instructions 失败: %v", err)
+		diag.Warn("session", "instructions_restore_failed")
 		return
 	}
 	s.appliedInstructions = base
@@ -823,7 +823,7 @@ func (s *OmniSession) stopInputLocked() (error, TurnEndReason) {
 		return nil, ""
 	}
 	s.mu.RLock()
-	manual, state := s.manualInput, s.state
+	manual := s.manualInput
 	s.mu.RUnlock()
 	if !manual {
 		// server_vad（自动拾音）：断句与提交归上游，客户端的一次 listen:stop 不能永久关闭上行。
@@ -831,7 +831,7 @@ func (s *OmniSession) stopInputLocked() (error, TurnEndReason) {
 		// inputStopped 置位，而此后并不会再补 listen:start，AppendAudio 会静默丢弃全部音频，
 		// 表现为"模型听不见我说话、也不打断"，而上游 WS 心跳/hello 一切正常。
 		// 因此自动拾音下把 stop 视为无操作（仅记录一次），上行只由 listen:start/manual 控制。
-		log.Infof("omni: server_vad 模式忽略 listen:stop（上行保持开启）: device_state=%s", state)
+		diag.Debug("session", "stop_ignored")
 		return nil, ""
 	}
 	s.inputStopped = true
@@ -903,15 +903,11 @@ func pcm16Amplitude(payload []byte) (sumSquares float64, peak float64, samples i
 func (s *OmniSession) noteUplinkAudio(payload []byte) {
 	pcmBytes := len(payload)
 	sumSq, framePeak, samples := pcm16Amplitude(payload)
-	codec := "pcm"
 
 	var (
 		first      bool
 		frames     int
-		totalBytes int64
 		emitWindow bool
-		rms        float64
-		peak       float64
 	)
 	s.uplinkMu.Lock()
 	s.uplinkFrames++
@@ -923,13 +919,8 @@ func (s *OmniSession) noteUplinkAudio(payload []byte) {
 	s.uplinkWindowSamples += samples
 	first = s.uplinkFrames == 1
 	frames = s.uplinkFrames
-	totalBytes = s.uplinkBytes
 	if frames%300 == 0 {
 		emitWindow = true
-		if s.uplinkWindowSamples > 0 {
-			rms = math.Sqrt(s.uplinkWindowSumSquares / float64(s.uplinkWindowSamples))
-		}
-		peak = s.uplinkWindowPeak
 		s.uplinkWindowSumSquares = 0
 		s.uplinkWindowPeak = 0
 		s.uplinkWindowSamples = 0
@@ -937,12 +928,11 @@ func (s *OmniSession) noteUplinkAudio(payload []byte) {
 	s.uplinkMu.Unlock()
 
 	if first {
-		log.Infof("omni 上行音频开始: codec=%s pcm_bytes=%d", codec, pcmBytes)
+		diag.Debug("session", "audio_started")
 		return
 	}
 	if emitWindow {
-		log.Infof("omni 上行音频累计: frames=%d pcm_bytes=%d", frames, totalBytes)
-		log.Infof("omni 上行音量: frames=%d rms=%.4f peak=%.4f codec=%s", frames, rms, peak, codec)
+		diag.Debug("session", "audio_window")
 	}
 }
 
@@ -1285,7 +1275,7 @@ func (s *OmniSession) handleEvent(event any) {
 			s.recordVideoImageItemCommitted(value.ItemID)
 		}
 	case *omni.ConversationItemDeletedEvent:
-		log.Debugf("omni: 上游已确认删除对话项 item_id=%s", value.ItemID)
+		diag.Debug("session", "item_deleted")
 	case *omni.SpeechEvent:
 		s.mu.RLock()
 		manual := s.manualInput
@@ -1298,7 +1288,7 @@ func (s *OmniSession) handleEvent(event any) {
 		if value.Type == omni.EventInputAudioBufferSpeechStarted {
 			s.deletePreviousVideoImageItem()
 			s.beginTurnVideoWithItem(value.ItemID)
-			log.Infof("omni: 上游检测到用户开口 speech_started（便于排障：确认音频是否被上游判轮）")
+			diag.Debug("session", "speech_started")
 			if s.callbacks.SpeechStarted != nil {
 				s.callbacks.SpeechStarted()
 			}
@@ -1312,7 +1302,7 @@ func (s *OmniSession) handleEvent(event any) {
 				_ = s.interruptBargeIn()
 			} else {
 				if toolPending {
-					log.Infof("omni: 用户开口打断仍在执行的旧轮工具调用，取消在途工具续答")
+					diag.Debug("session", "tool_interrupted")
 					s.toolBridge.CancelAll()
 				}
 				s.mu.Lock()
@@ -1344,10 +1334,6 @@ func (s *OmniSession) handleEvent(event any) {
 				triggered         bool
 				alreadyDispatched bool
 				deferred          bool
-				inProgress        bool
-				activeID          string
-				pendingCount      int
-				toolPending       bool
 			)
 			if autoVAD {
 				s.vadHandledItems.remember(value.ItemID)
@@ -1359,10 +1345,6 @@ func (s *OmniSession) handleEvent(event any) {
 				s.stopVADRetryTimerLocked()
 				s.stopVADCancelWaitTimerLocked()
 				s.vadRetryLifecycle = nil
-				inProgress = s.responseInProgress
-				activeID = s.activeResponseID
-				pendingCount = len(s.pendingResponses)
-				toolPending = s.toolBridge != nil && s.toolBridge.HasPending()
 				if s.canStartVADResponseLocked() {
 					if s.vadDispatching {
 						alreadyDispatched = true
@@ -1377,24 +1359,17 @@ func (s *OmniSession) handleEvent(event any) {
 
 			if autoVAD {
 				if triggered {
-					log.Infof("omni: speech_stopped 收到断句，已调度自动 VAD response.create: item_id=%s", value.ItemID)
+					diag.Debug("session", "vad_scheduled")
 				} else if alreadyDispatched {
-					log.Infof("omni: speech_stopped 收到相邻断句，合并到在途自动 VAD 调度: item_id=%s", value.ItemID)
+					diag.Debug("session", "vad_merged")
 				} else if deferred {
-					log.Infof("omni: speech_stopped 延迟发起 response.create（等待前序回复/工具结束或取消落定）: item_id=%s in_progress=%t active_id=%s pending=%d tool_pending=%t",
-						value.ItemID, inProgress, activeID, pendingCount, toolPending)
+					diag.Debug("session", "vad_deferred")
 				}
 			}
 			s.noteActivity()
 		}
 	case *omni.ErrorEvent:
-		param := ""
-		if strings.TrimSpace(value.Error.Param) != "" {
-			param = " param=" + safeOmniErrorCode(value.Error.Param)
-		}
-		log.Warnf("omni: 收到上游错误事件: type=%s code=%s%s message=%q",
-			safeOmniErrorCode(value.Error.Type), safeOmniErrorCode(value.Error.Code),
-			param, truncateForLog(value.Error.Message, 200))
+		diag.Warn("session", "upstream_error")
 		// cancel 与自然结束交错时，上游可能只返回 code。它不是新一轮的
 		// session.update 拒绝，也不是连接级故障。
 		if value.Error.Code == "response_cancel_not_active" {
@@ -1414,7 +1389,7 @@ func (s *OmniSession) handleEvent(event any) {
 			}
 		}
 		if s.isIgnorableItemDeleteError(value.Error) {
-			log.Debugf("omni: 忽略 conversation.item.delete 上游错误")
+			diag.Debug("session", "delete_error_ignored")
 			return
 		}
 		switch value.Error.Type {
@@ -1610,7 +1585,6 @@ func (s *OmniSession) finishCreatedLocked(event *omni.ResponseEvent, expired boo
 
 		}
 		client := s.client
-		remainingPending := len(s.pendingResponses)
 		var cancelBarrier, prevCancelBarrier chan struct{}
 		if client != nil {
 			s.markCancelAwaitingDoneLocked(event.Response.ID)
@@ -1633,8 +1607,7 @@ func (s *OmniSession) finishCreatedLocked(event *omni.ResponseEvent, expired boo
 		}
 		var cancelErr error
 		if client != nil {
-			log.Infof("omni: 收到已打断/取消轮次的 response.created，补发 response.cancel: response_id=%s cancelled_pending=%t remaining_pending=%d",
-				event.Response.ID, cancelledPending, remainingPending)
+			diag.Debug("session", "cancel_retried")
 			cancelErr = client.CancelResponse(event.Response.ID)
 		}
 		if cancelBarrier != nil {
@@ -1658,7 +1631,7 @@ func (s *OmniSession) finishCreatedLocked(event *omni.ResponseEvent, expired boo
 		s.mu.Unlock()
 		s.noteActivity()
 		if triggered {
-			log.Infof("omni: 已取消旧回复并调度后续自动 VAD response.create: cancelled_id=%s", event.Response.ID)
+			diag.Debug("session", "vad_after_cancel")
 		}
 		return
 	}
@@ -1676,7 +1649,7 @@ func (s *OmniSession) finishCreatedLocked(event *omni.ResponseEvent, expired boo
 		s.stopVADRetryTimerLocked()
 		s.stopVADCancelWaitTimerLocked()
 	}
-	log.Infof("omni: 上游创建回复 response_created response_id=%s", event.Response.ID)
+	diag.Debug("session", "response_created")
 	parent := s.ctx
 	if lifecycle != nil && lifecycle.suppressTTS {
 		parent = withSuppressTTS(parent, true)
@@ -1733,17 +1706,8 @@ func (s *OmniSession) handleResponseDone(event *omni.ResponseEvent) {
 	s.mu.Unlock()
 
 	status := event.Response.Status
-	incompleteReason := ""
-	if event.Response.IncompleteDetails != nil {
-		incompleteReason = event.Response.IncompleteDetails.Reason
-	}
-	outputTokens := 0
-	if event.Response.Usage != nil {
-		outputTokens = event.Response.Usage.OutputTokens
-	}
 	if active || lifecycle != nil || !cancelled {
-		log.Infof("omni: response.done response_id=%s status=%s incomplete_reason=%s output_tokens=%d cancelled=%t active=%t",
-			responseID, status, incompleteReason, outputTokens, cancelled, active)
+		diag.Debug("session", "response_done")
 	}
 	failed := status == "failed" || status == "cancelled" || status == "incomplete"
 	if active && !failed {
@@ -1841,7 +1805,7 @@ func (s *OmniSession) handleResponseDone(event *omni.ResponseEvent) {
 	}
 	// 工具桥仍有在途调用时由 ToolBridge.OnDrained 或工具续答的 response.done 统一触发 pending VAD，避免与工具续答抢占。
 	if !s.toolBridge.HasPending() && s.maybeTriggerPendingVADResponse("response_done") {
-		log.Infof("omni: response.done 收尾后触发待发起的自动 VAD response.create: finished_id=%s status=%s", responseID, status)
+		diag.Debug("session", "vad_after_response")
 	}
 }
 

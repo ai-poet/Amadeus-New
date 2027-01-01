@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/ai-poet/amadeus-system-new/core/appserver"
 	"github.com/ai-poet/amadeus-system-new/core/config"
+	"github.com/ai-poet/amadeus-system-new/core/diag"
 	"github.com/ai-poet/amadeus-system-new/core/host"
 	"github.com/ai-poet/amadeus-system-new/internal/platform"
 )
@@ -185,7 +185,7 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 				overlayCtrl.ShowBubbleWithSlot(slot, text, emotion, dur)
 			},
 			InitialDelay: 5 * time.Second,
-			OnLog:        log.Printf,
+			OnLog:        diag.Callback("bubble"),
 		})
 		rt.petBubbles = sched
 		rt.sysHost.petBubbleState = sched.Snapshot
@@ -234,12 +234,12 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 			// H6: Post notification asynchronously so engine-goroutine host event
 			// callbacks never self-deadlock waiting on ops.post + <-ch.
 			rt.scopeHost.NotifyAsync(req, func(err error) {
-				log.Printf("amadeus-nsgo: videoWatch notification warning: %v", err)
+				diag.Warn("video", "notify_failed")
 			})
 			return true, nil
 		},
 		EmitEvent: emitEvent,
-		OnLog:     log.Printf,
+		OnLog:     diag.Callback("video"),
 	})
 
 	mobileScreenCtrl = newMobileScreenCommentaryController(mobileScreenCommentaryOptions{
@@ -303,7 +303,7 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 				rt.scopeHost.DropQueuedEvent("screen.lookFrame")
 			}
 		},
-		OnLog: log.Printf,
+		OnLog: diag.Callback("screen"),
 	})
 
 	overlayCtrl.SetLookHandlers(

@@ -18,7 +18,7 @@ type BridgeOptions struct {
 	// SendLookFrame validates the one-time claim on the UI thread at delivery.
 	SendLookFrame      func(requestID string, msg []byte)
 	AllowedOrigins     []string
-	OnLog              func(format string, args ...any)
+	OnLog              func(reason string, _ ...any)
 	EnableReplayBuffer bool
 	Now                func() time.Time
 }
@@ -41,7 +41,7 @@ type Bridge struct {
 	send               func(msg []byte)
 	sendLookFrame      func(requestID string, msg []byte)
 	allowedOrigins     []string
-	onLog              func(format string, args ...any)
+	onLog              func(reason string, _ ...any)
 	enableReplayBuffer bool
 	nowFn              func() time.Time
 
@@ -74,9 +74,9 @@ func NewBridge(opts BridgeOptions) *Bridge {
 	}
 }
 
-func (b *Bridge) logf(format string, args ...any) {
+func (b *Bridge) logReason(reason string) {
 	if b.onLog != nil {
-		b.onLog(format, args...)
+		b.onLog(reason)
 	}
 }
 
@@ -153,12 +153,12 @@ func originMatchesPattern(o parsedOrigin, pattern string) bool {
 // Returns (reply, true) for valid requests and invokes Send when configured.
 func (b *Bridge) HandleMessage(origin, data string) ([]byte, bool) {
 	if !b.OriginAllowed(origin) {
-		b.logf("host bridge: dropped message from disallowed origin %q", origin)
+		b.logReason("origin_denied")
 		return nil, false
 	}
 	var req Request
 	if err := json.Unmarshal([]byte(data), &req); err != nil {
-		b.logf("host bridge: invalid JSON: %v", err)
+		b.logReason("invalid_json")
 		return nil, false
 	}
 	if strings.TrimSpace(req.ID) == "" {
