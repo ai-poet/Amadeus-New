@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"strings"
 
@@ -417,6 +418,16 @@ func (b *Bridge) dispatchMedia(req Request) Response {
 }
 
 func (b *Bridge) dispatchAppUpdate(req Request) Response {
+	var install AppUpdateInstallRequest
+	if req.Op == "appUpdate.install" || req.Op == "appUpdate.downloadAndInstall" {
+		if req.remote || (b.v2.ticket != "" && !req.localUI) || !validFields(req.Args, operations[req.Op].Fields) || unmarshalArgs(req.Args, &install) != nil {
+			return errResp("denied", "需要本机已核验的候选")
+		}
+		if raw, err := hex.DecodeString(install.CandidateID); err != nil || len(raw) != 32 {
+			return errResp("denied", "更新候选无效")
+		}
+		install.Context = req.ctx
+	}
 	switch req.Op {
 	case "appUpdate.canInstall":
 		upd, ok := b.host.(AppUpdateBackend)
@@ -445,17 +456,7 @@ func (b *Bridge) dispatchAppUpdate(req Request) Response {
 		if !ok {
 			return errResp("unsupported", "appUpdate.downloadAndInstall unsupported")
 		}
-		var args struct {
-			URL string `json:"url"`
-			MD5 string `json:"md5"`
-		}
-		if err := unmarshalArgs(req.Args, &args); err != nil {
-			return errResp("invalid_args", err.Error())
-		}
-		if !allowedDownloadURL(args.URL) {
-			return errResp("denied", "download URL must use https or loopback http")
-		}
-		err := upd.DownloadAndInstallAPK(strings.TrimSpace(args.URL), strings.TrimSpace(args.MD5), func(p AppUpdateProgress) {
+		err := upd.DownloadAndInstallAPK(install.Context, install.CandidateID, func(p AppUpdateProgress) {
 			b.EmitEvent("appUpdate.progress", p)
 		})
 		if err != nil {
@@ -494,11 +495,7 @@ func (b *Bridge) dispatchAppUpdate(req Request) Response {
 		if !ok {
 			return errResp("unsupported", "appUpdate.install unsupported")
 		}
-		var args AppUpdateInstallRequest
-		if err := unmarshalArgs(req.Args, &args); err != nil {
-			return errResp("invalid_args", err.Error())
-		}
-		res, err := upd.AppUpdateInstall(args, func(p AppUpdateProgress) {
+		res, err := upd.AppUpdateInstall(install, func(p AppUpdateProgress) {
 			b.EmitEvent("appUpdate.progress", p)
 		})
 		if err != nil {

@@ -12,6 +12,9 @@ import (
 )
 
 type petSpriteManifest struct {
+	Group, Source, AssetRevision string
+	LogicalWidth, FileCount      int
+	Bytes                        int64
 	petPublication
 	Skin      string                      `json:"skin"`
 	TestOnly  bool                        `json:"testOnly"`
@@ -111,6 +114,7 @@ type petClipFrame struct {
 }
 
 type petExpressionSpec struct {
+	Poses         map[string]struct{ Files map[string]string }
 	SupportsBlink bool                      `json:"supportsBlink"`
 	Underlay      string                    `json:"underlay"`
 	MouthOffsets  map[string]petMouthOffset `json:"mouthOffsets"`
@@ -157,6 +161,8 @@ type petSpriteLibrary struct {
 
 	mu                   sync.RWMutex
 	builtinTried         bool
+	builtinDone          chan struct{}
+	selectedSkin         string
 	packs                map[string]*petSkinPack
 	cache                petLRU
 	staticJobs, clipJobs petDecodeQueue

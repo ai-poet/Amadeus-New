@@ -37,3 +37,26 @@ it('接管拉取当前进度，去重旧消息，镜像不回送 start，完成�
   owner.receive({ ...s, ownerEpoch: 5, petBusy: true });
   expect(owner.owns()).toBe(false);
 });
+
+it('重建画布保留序号，只续播当前快照一次，拖动立即停止', () => {
+  vi.stubGlobal('document', { visibilityState: 'visible' });
+  const owner = new StageOwner(() => 'default', vi.fn());
+  const engine = {
+    setIdleOwner: vi.fn(), setLowPower: vi.fn(), hasClip: () => true,
+    playClip: vi.fn(async () => true), stopClip: vi.fn(),
+  };
+  const cue: PlayCue = { v: 1, ownerEpoch: 4, seq: 9, id: 'wave_hello', skin: 'default',
+    elapsedMs: 300, issuedAtMs: 1, seed: 8, reason: 'gesture', action: 'start' };
+  const snapshot = { owner: 'web' as const, ownerEpoch: 4, clipSeq: 9, lowPower: false,
+    petBusy: false, history: { seed: 8, recent: [], until: {} }, cue };
+  owner.receive(snapshot);
+  owner.bind(engine as unknown as StageEngine);
+  owner.receive({ ...snapshot, clipSeq: 8, cue: { ...cue, seq: 8 } });
+  expect(engine.playClip).not.toHaveBeenCalled();
+  owner.receive(snapshot);
+  owner.receive(snapshot);
+  expect(engine.playClip).toHaveBeenCalledOnce();
+  owner.receive({ ...snapshot, petBusy: true });
+  expect(engine.stopClip).toHaveBeenCalledOnce();
+  expect(owner.owns()).toBe(false);
+});

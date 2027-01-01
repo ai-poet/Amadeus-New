@@ -33,6 +33,7 @@ export interface NativeVersion {
   description: string;
   changelog: string;
   // NSGo 原生 updater 扩展字段（旧云端版本省略）
+  candidateId?: string;
   source?: 'nsgo' | 'cloud';
   canInstall?: boolean;
   restart?: boolean;

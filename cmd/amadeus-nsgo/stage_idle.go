@@ -121,7 +121,7 @@ func (h *StageStateHub) pickPetIdleLocked(lib *petSpriteLibrary, skin string, bl
 	family := []string{"look", "quiet", "hand", "quiet", "stretch", "stretch"}
 	for i, id := range petIdleIDs {
 		c, ok := pack.clips[id]
-		if !ok || c.Loop || c.From.Pose != "" && c.From.Pose != s.Pose || h.history.Until[id] > now.UnixMilli() ||
+		if !ok || c.Loop || c.PackWidth > 960 || len(c.Frames) > 32 || c.FPS > 8 || (c.Skin != "" && c.Skin != skin) || c.From.Pose != "" && c.From.Pose != s.Pose || h.history.Until[id] > now.UnixMilli() ||
 			slices.Contains(recent[max(0, len(recent)-2):], id) {
 			w[i] = 0
 			continue

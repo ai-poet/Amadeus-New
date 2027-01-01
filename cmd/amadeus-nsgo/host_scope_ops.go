@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"os"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -55,6 +56,9 @@ type scopeOps struct {
 	captureScreen          func(req host.ScreenCaptureRequest, done func(host.ScreenCaptureResult, error)) (cancel func())
 
 	// Native NSGo updater hooks.
+	updaterStaged           func() (core.UpdateCheck, string, bool)
+	updaterDiscard          func()
+	updaterProfile          func() string
 	updaterStatus           func() updater.State
 	updaterFind             func(background bool, done func(updater.Update))
 	updaterLoadNotes        func(n updater.Notes, done func(string, error))
@@ -266,11 +270,31 @@ func opsFromScopeFor(cx *core.Scope, scopeHost *ScopeHost, trayVisible func() bo
 			return startPlatformScreenCapture(scopeHost, cx, req, done)
 		},
 
+		updaterStaged: func() (core.UpdateCheck, string, bool) { return core.StagedUpdate(cx) },
+		updaterDiscard: func() {
+			_, path, ok := core.StagedUpdate(cx)
+			core.DiscardStagedUpdate(cx)
+			if ok && path != "" {
+				_ = os.Remove(path)
+			}
+		},
+		updaterProfile: func() string {
+			if s := scopeHost.profiles.current.Load(); s != nil {
+				return s.alias
+			}
+			return ""
+		},
 		updaterStatus: func() updater.State {
 			return updater.Status(cx)
 		},
 		updaterFind: func(background bool, done func(updater.Update)) {
-			updater.Find(cx, background, done)
+			nativeUpdates.setChannel(updater.Status(cx).Channel)
+			updater.Find(cx, background, func(u updater.Update) {
+				if u.Err != nil {
+					u.Err = errUpdatePolicy
+				}
+				done(u)
+			})
 		},
 		updaterLoadNotes: func(n updater.Notes, done func(string, error)) {
 			updater.LoadNotes(cx, n, done)
@@ -291,6 +315,7 @@ func opsFromScopeFor(cx *core.Scope, scopeHost *ScopeHost, trayVisible func() bo
 			updater.SetAutomaticDownloads(cx, on)
 		},
 		updaterSetChannel: func(channel string) {
+			nativeUpdates.setChannel(channel)
 			updater.SetChannel(cx, channel)
 		},
 		requestRestart: func() {

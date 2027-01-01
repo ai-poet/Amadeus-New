@@ -154,6 +154,25 @@ func newDesktopPetController(
 		handDotSig:       core.NewSignal(cx, petHandDot{}),
 		handDotExpireSig: core.NewSignal(cx, time.Time{}),
 	}
+	// The main stage publishes the effective outfit. Keep the phone frame,
+	// its gesture lookup and the next desktop toggle on that same skin.
+	if hub != nil && hub.Signal() != nil {
+		if prefs.Skin == "christmas" {
+			hub.SetSkin(prefs.Skin)
+		}
+		cx.Effect(func() {
+			skin := hub.Signal().Get().Skin
+			c.mu.Lock()
+			changed := skin != c.prefs.Skin
+			if changed {
+				c.prefs.Skin = skin
+			}
+			c.mu.Unlock()
+			if changed {
+				c.skinOverrideSig.Set(skin)
+			}
+		})
+	}
 	check := c.capabilitiesCheck()
 	c.mu.Lock()
 	c.capsCache = check

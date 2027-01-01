@@ -160,7 +160,10 @@ type ScopeHost struct {
 	videoWatchCtrl   *mobileVideoWatchController
 	mobileScreenCtrl *mobileScreenCommentaryController
 	dropQueuedEvent  func(event string)
+	updateMu         sync.Mutex
 	lastFoundUpdate  *updater.Update
+	candidate        updateCandidate
+	updates          *updateGate
 
 	pipCached          bool
 	pipCache           host.PipStatusResult

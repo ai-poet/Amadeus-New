@@ -140,6 +140,7 @@ export function useStageEngine(opts: UseStageEngineOptions) {
   /** 当前这次 mount 用的 <canvas>：每次 mountEngine 都新建一块（见 makeCanvas） */
   let canvasEl: HTMLCanvasElement | null = null;
   let engine: StageEngine | null = null;
+  let preparing: StageEngine | null = null;
   let ro: ResizeObserver | null = null;
   let reducedMotionMql: MediaQueryList | null = null;
   const onReducedMotionChange = () => {
@@ -207,7 +208,7 @@ export function useStageEngine(opts: UseStageEngineOptions) {
     if (prevKey !== nextKey && bgLoopsMap.value[nextKey]?.src !== bgLoopsMap.value[prevKey]?.src) {
       bgLoopFailed.value = false;
     }
-    if (bgEl.value) engine?.setScene(props.place, props.time, bgEl.value);
+    if (bgEl.value) (preparing ?? engine)?.setScene(props.place, props.time, bgEl.value);
   }
 
   function isDocumentVisible(): boolean {
@@ -253,13 +254,12 @@ export function useStageEngine(opts: UseStageEngineOptions) {
     c.style.height = '100%';
     // 不靠 DOM 顺序赌层级：显式压在背景 <img> 之上（bg 是 opacity 0.5 的整屏图）
     c.style.zIndex = '1';
-    const prev = canvasEl;
-    if (prev && prev.parentNode === host) host.replaceChild(c, prev);
+    c.style.visibility = 'hidden';
     // 必须在背景 <img>（及背景循环 <video>）之后、状态文字之前：DOM 顺序决定绘制顺序，插在 <img> 前面
     // 会让不透明的背景盖住 canvas（立绘看不见）
-    else if (bgLoopEl?.value && bgLoopEl.value.parentNode === host) host.insertBefore(c, bgLoopEl.value.nextSibling);
+    if (bgLoopEl?.value && bgLoopEl.value.parentNode === host) host.insertBefore(c, bgLoopEl.value.nextSibling);
     else host.insertBefore(c, bgEl.value?.nextSibling ?? host.firstChild);
-    canvasEl = c;
+
     return c;
   }
 
@@ -292,9 +292,10 @@ export function useStageEngine(opts: UseStageEngineOptions) {
       // 快速切几次路由 WebGL 上下文就耗尽了（WebView 上限 8~16 个）
       if (unmounted || seq !== mountSeq || !stageEl.value) return;
 
-      // 桌面内置 512/2048 静态档；移动端或读取/摘要校验失败时返回 undefined，继续使用 960 基包。
-      const variants = await loadReleasePack(activeSkin).catch(() => undefined);
-      if (unmounted || seq !== mountSeq || !stageEl.value) return;
+      if (activeSkin !== skin.effectiveSkin || version !== skin.skinVersion) return;
+      if (activeSkin === 'christmas' && manifest.baseUrl === SPRITES_BASE) {
+        throw new Error('当前服装素材不可用');
+      }
 
       const wt = manifest.windowTransitions ?? defaultManifest.windowTransitions;
       const wtBase = manifest.windowTransitions
@@ -325,54 +326,49 @@ export function useStageEngine(opts: UseStageEngineOptions) {
       bgLoopBaseUrl.value = manifest.baseUrl ?? spritesBase(activeSkin);
       bgLoopFailed.value = false;
 
-      const prev = engine;
-      if (prev) {
-        stageBus.detach(prev);
-        engine = null;
-        await prev.destroy();
-      }
-      if (unmounted || seq !== mountSeq) return;
-
       const canvas = makeCanvas();
       if (!canvas) return;
-
-      const baseUrl = manifest.baseUrl ?? spritesBase(activeSkin);
       const eng = new StageEngine({
-        baseUrl,
+        baseUrl: manifest.baseUrl ?? spritesBase(activeSkin),
+        skin: activeSkin,
         manifest,
         defaultManifest,
         defaultBaseUrl: SPRITES_BASE,
-        variants,
         topInset: props.topInset ?? 0,
         bottomInset: props.bottomInset,
       });
-      engine = eng;
-      updateBackground();
-      await eng.mount(canvas);
-      if (unmounted || seq !== mountSeq) {
-        // mount 途中被卸载或被新一轮皮肤切换取代：这里自己收尾
-        await eng.destroy();
-        if (engine === eng) engine = null;
-        return;
+      const stale = () => unmounted || seq !== mountSeq ||
+        skin.effectiveSkin !== activeSkin || skin.skinVersion !== version;
+      // Keep the previous complete frame until its replacement can render.
+      try {
+        preparing = eng;
+        updateBackground();
+        await eng.mount(canvas);
+        if (stale()) return;
+        if (props.emotion !== 'neutral') await eng.applyEmotion(props.emotion);
+        if (stale()) return;
+        const prev = engine;
+        if (prev) stageBus.detach(prev);
+        canvasEl?.parentNode?.removeChild(canvasEl);
+        canvasEl = canvas;
+        engine = eng;
+        canvas.style.visibility = 'visible';
+        void prev?.destroy();
+      } finally {
+        if (preparing === eng) preparing = null;
+        if (engine !== eng) {
+          canvas.parentNode?.removeChild(canvas);
+          await eng.destroy();
+        }
       }
+      canvas.addEventListener?.('webglcontextlost', (event) => {
+        event.preventDefault();
+        if (!stale() && engine === eng) void mountEngine(null, { keepReadyWhileLoading: true });
+      }, { once: true });
       eng.setAutoBlink(props.autoBlink);
       eng.setBreathing(props.breathing);
       eng.setTopInset(props.topInset ?? 0);
       eng.setBottomInset(props.bottomInset);
-      // 首帧表情：chat.emotion 可能早已是 sad —— 不补这一下，重进舞台会干等
-      // 下一条 llm 消息才纠正。
-      //
-      // 但默认的 neutral 要跳过：它映射到 fallback 表情，会把 mount 挑好的开场形态
-      // 冲回闭眼微笑，于是每次进来又是同一张脸。开场形态本身就是「中性」的一种表达，
-      // 不需要再被中性覆盖一次。服务端之后真的下发 neutral 走下面的 watch，值变了
-      // 才触发，不受这里影响
-      if (props.emotion !== 'neutral') await eng.applyEmotion(props.emotion);
-      if (unmounted || seq !== mountSeq) {
-        await eng.destroy();
-        if (engine === eng) engine = null;
-        return;
-      }
-
       ro?.disconnect();
       ro = new ResizeObserver(() => engine?.resize());
       if (canvas.parentElement) ro.observe(canvas.parentElement);
@@ -381,9 +377,12 @@ export function useStageEngine(opts: UseStageEngineOptions) {
       stageBus.attach(eng);
       status.value = 'ready';
       onReady?.(eng);
+      void loadReleasePack(activeSkin).then(pack => {
+        if (pack && !stale() && engine === eng) eng.mountVerified(pack);
+      }).catch(() => {});
     } catch (e) {
       if (unmounted || seq !== mountSeq) return;
-      status.value = 'error';
+      status.value = engine ? 'ready' : 'error';
       errorText.value = e instanceof Error ? e.message : String(e);
       onError?.(errorText.value);
     }
@@ -424,6 +423,7 @@ export function useStageEngine(opts: UseStageEngineOptions) {
   // 若开启主窗转场且 manifest 配置了 skin_switch，则并行预拉 manifest 并在遮蔽峰值 onSwap 处原子换画布（零闪白）
   watch([() => skin.effectiveSkin, () => skin.skinVersion], () => {
     if (unmounted || !stageEl.value) return;
+    const requested = ++mountSeq;
     const skinSwitch = loadedWindowTransitions?.skin_switch;
     if (engine !== null && skinSwitch && canPlayWindowTransitions()) {
       const nextSkin = skin.effectiveSkin;
@@ -440,7 +440,7 @@ export function useStageEngine(opts: UseStageEngineOptions) {
         entry: skinSwitch,
         baseUrl: loadedWindowTransitionsBase,
         onSwap: () => {
-          if (!unmounted && stageEl.value) {
+          if (!unmounted && requested === mountSeq && stageEl.value) {
             void mountEngine(preloaded, { keepReadyWhileLoading: true });
           }
         },

@@ -215,6 +215,7 @@ func bootEmbeddedRuntime(
 		}
 		return host.CapabilitiesSnapshot{Version: host.FormatVersion, Platform: host.CurrentPlatform()}
 	})
+	scopeHost.updates = &nativeUpdates
 	scopeHost.SetNativeBridge(nativeBridge)
 	scopeHost.SetStageHub(stageHub)
 
@@ -451,6 +452,7 @@ func bootEmbeddedRuntime(
 		}
 	}
 	bindProfile(activeEv)
+	scopeHost.updates.start(hostStateDir(dataRoot), scopeHost.updateDataOK)
 	scopeHost.startPermissionSession(activeEv)
 	if stageHub != nil && activeEv.ProfileName != "" {
 		stageHub.SetBackendName(activeEv.ProfileName)

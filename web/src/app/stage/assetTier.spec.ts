@@ -60,3 +60,25 @@ describe('分档与独立包', () => {
     expect(commitPointer).not.toHaveBeenCalled();
   });
 });
+
+it('960 基包按实际像素严格越过 1280，播放中重计稳态，拔屏和预算压力回基包', () => {
+  const selector = new TierSelector();
+  const choose = (now: number, cssWidth: number, extra = {}) =>
+    selector.select(index, { ...demand, baseWidth: 960, now, cssWidth, ...extra });
+  expect(choose(0, 640)).toBeUndefined();
+  expect(choose(2400, 640)).toBeUndefined();
+  expect(choose(2600, 641)).toBeUndefined();
+  expect(choose(5000, 641, { playing: true })).toBeUndefined();
+  expect(choose(5100, 641)).toBeUndefined();
+  expect(choose(7099, 641)).toBeUndefined();
+  expect(choose(7100, 641)).toBe(tier);
+  expect(choose(7200, 350, { dpr: 1 })).toBe(tier);
+  expect(choose(9200, 350, { dpr: 1 })).toBeUndefined();
+  expect(choose(9400, 900)).toBeUndefined();
+  expect(choose(11400, 900)).toBe(tier);
+  expect(choose(11401, 900, { pressure: true, playing: true })).toBeUndefined();
+  for (const extra of [{ mobile: true }, { budget: (64 << 20) - 1 }]) {
+    expect(choose(12000, 900, extra)).toBeUndefined();
+    expect(choose(15000, 900, extra)).toBeUndefined();
+  }
+});

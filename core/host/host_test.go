@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -366,9 +367,9 @@ func (f *fullFakeBackend) TakePhoto(_ TakePhotoRequest) (*PickedFileInfo, error)
 }
 func (f *fullFakeBackend) CanInstallPackages() (bool, error)  { return true, nil }
 func (f *fullFakeBackend) OpenInstallSettings() (bool, error) { return true, nil }
-func (f *fullFakeBackend) DownloadAndInstallAPK(u, md5 string, onProgress func(AppUpdateProgress)) error {
+func (f *fullFakeBackend) DownloadAndInstallAPK(_ context.Context, u string, onProgress func(AppUpdateProgress)) error {
 	f.apkURL = u
-	f.apkMD5 = md5
+
 	if onProgress != nil {
 		onProgress(AppUpdateProgress{Percent: 50, Bytes: 500, Total: 1000})
 		onProgress(AppUpdateProgress{Percent: 100, Bytes: 1000, Total: 1000})
@@ -473,7 +474,11 @@ func TestBridgeExtendedMobileAndMediaOps(t *testing.T) {
 	if r := call(`{"id":"10","op":"appUpdate.downloadAndInstall","args":{"url":"file:///tmp/evil.apk"}}`); r.OK || r.Error.Code != "denied" {
 		t.Fatalf("file:// apk URL must be denied: %+v", r)
 	}
-	if r := call(`{"id":"11","op":"appUpdate.downloadAndInstall","args":{"url":"https://cdn.example.com/a.apk","md5":"abc"}}`); !r.OK || fb.apkURL != "https://cdn.example.com/a.apk" {
+	if r := call(`{"id":"11","op":"appUpdate.downloadAndInstall","args":{"url":"https://cdn.example.com/a.apk","md5":"abc"}}`); r.OK || r.Error.Code != "denied" || fb.apkURL != "" {
+		t.Fatal("page URL/MD5 reached installer")
+	}
+	id := strings.Repeat("a", 64)
+	if r := call(`{"id":"11a","op":"appUpdate.downloadAndInstall","args":{"candidateId":"` + id + `"}}`); !r.OK || fb.apkURL != id {
 		t.Fatalf("appUpdate.downloadAndInstall failed: %+v", r)
 	}
 	if len(events) != 2 || events[0].Event != "appUpdate.progress" {

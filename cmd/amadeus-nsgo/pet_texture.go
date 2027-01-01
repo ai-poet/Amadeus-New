@@ -18,6 +18,7 @@ type petTexture struct {
 	key              string
 	src              core.ImageSource
 	encoded, decoded int
+	peak             int
 }
 type petLRU struct {
 	order                   list.List
@@ -65,9 +66,10 @@ func (c *petLRU) put(t petTexture) bool {
 // A cache owns one worker. No goroutine remains parked after the queue drains.
 type petDecodeQueue struct {
 	sync.Mutex
-	epoch   uint64
-	pending map[string]bool
-	jobs    []func()
+	peakBytes int
+	epoch     uint64
+	pending   map[string]bool
+	jobs      []func()
 }
 
 func (q *petDecodeQueue) submit(epoch uint64, key string, job func()) {
@@ -161,6 +163,7 @@ func readPetTexture(files fs.FS, key, rel string, target int) petTexture {
 	}
 	t.src = core.ImageSource{Pixels: pixels, Frozen: true}
 	t.decoded = len(pixels.Pix)
+	t.peak = len(data) + cfg.Width*cfg.Height*4 + t.decoded
 	return t
 }
 
@@ -185,6 +188,9 @@ func (l *petSpriteLibrary) texture(files fs.FS, c *petLRU, q *petDecodeQueue, ke
 			return
 		}
 		t := readPetTexture(files, key, rel, target)
+		q.Lock()
+		q.peakBytes = max(q.peakBytes, t.peak)
+		q.Unlock()
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		if epoch != c.epoch {
@@ -217,5 +223,11 @@ func (l *petSpriteLibrary) clearTextures() {
 	l.clipCache.reset()
 	l.clipCacheKey = ""
 	l.overBudget = false
+	clear(l.selected)
+	if l.variants != nil {
+		for _, sel := range l.variants.selectors {
+			*sel = petTierSelector{}
+		}
+	}
 	l.revision++
 }

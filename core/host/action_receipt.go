@@ -191,6 +191,21 @@ func (b *PermissionBroker) finishAction(a actionContext, op string, res Response
 			row.State = "cancelled"
 			row.Code = res.Error.Code
 		}
+	case op == "appUpdate.install" || op == "appUpdate.downloadAndInstall":
+		// Persist only coarse disposition. Release notes and URLs never enter receipts.
+		result, ok := res.Result.(AppUpdateInstallResult)
+		if !ok {
+			result = AppUpdateInstallResult{OK: true, Mode: "install"}
+		}
+		row.State = "committed"
+		if result.OK && result.Mode != "onQuit" {
+			row.State = "handedOff"
+		}
+		disposition := row.State
+		if result.OK && result.Mode == "onQuit" {
+			disposition = "downloaded"
+		}
+		row.Result, _ = json.Marshal(map[string]any{"ok": result.OK, "state": disposition, "mode": result.Mode, "needsPermission": result.NeedsPermission})
 	case op == "openUrl" || op == "notify":
 		flags := res.Result.(map[string]any)
 		if flags["opened"] == true || flags["shown"] == true {

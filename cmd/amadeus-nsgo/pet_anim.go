@@ -125,9 +125,10 @@ func newPetAnimState(scope *core.Scope, cfg petAnimConfig) *petAnimState {
 			skin = cfg.normalizeSkin(skin)
 			// Preserve explicit v1 greeting gestures with subtitles. Ambient and
 			// focus clips must always give way to speech and input.
-			if a.hidden || (snap.Speaking && snap.Clip != "wave_hello") || snap.InCall || snap.Recording || a.reduced || snap.LowPower || (snap.Cue.Reason == "idle" && snap.IsBusyForProactive()) {
+			if a.hidden || snap.PetBusy || (snap.Speaking && snap.Clip != "wave_hello") || snap.InCall || snap.Recording || a.reduced || snap.LowPower || (snap.Cue.Reason == "idle" && snap.IsBusyForProactive()) {
 				a.stopClip()
 				a.lastHubClipSeq = snap.ClipSeq
+				a.lastEpoch = snap.OwnerEpoch
 				a.clipEffectInited = true
 				return
 			}
@@ -265,11 +266,12 @@ func (a *petAnimState) step() time.Time {
 	}
 	if a.cfg.hub != nil && lib != nil && !now.Before(a.nextIdlePoll) {
 		a.nextIdlePoll = now.Add(time.Second)
-		skin := a.cfg.hub.Snapshot().Skin
+		snap := a.cfg.hub.Snapshot()
+		skin := snap.Skin
 		if a.cfg.skinOverride != nil && a.cfg.skinOverride.GetUntracked() != "" {
 			skin = a.cfg.skinOverride.GetUntracked()
 		}
-		lib.selectGroups(skin, a.pixels, now, a.clipPlaying, a.reduced)
+		lib.selectGroups(skin, a.pixels, now, a.clipPlaying || busy || snap.InCall, a.reduced || snap.LowPower)
 		a.cfg.hub.petIdle(lib, skin, a.reduced || busy)
 	}
 	if busy {

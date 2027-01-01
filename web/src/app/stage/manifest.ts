@@ -392,6 +392,7 @@ export function normalizeSpriteManifest(raw: unknown, baseUrl?: string): SpriteM
 
   return {
     version: input.version ?? 2,
+    assetRevision: input.assetRevision,
     canvas: input.canvas ?? { width: 1024, height: 1024 },
     packWidth: input.packWidth ?? 768,
     layerOrder: input.layerOrder ?? ['underlay', 'body', 'head', 'mouth'],

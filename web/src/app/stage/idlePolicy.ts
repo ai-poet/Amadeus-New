@@ -57,7 +57,10 @@ export class IdlePolicy {
       if ((id === 'idle_window' && !c.scene.window) || (id === 'idle_book' && (!c.scene.book || c.lowEnd)) ||
           (id === 'idle_light' && !c.scene.lamp) || (id === 'idle_keys' && !c.scene.keyboard)) continue;
       const asset = c.available(id);
-      if (!asset || (asset.skin ?? 'default') !== c.skin ||
+      if (!asset || asset.loop || (asset.packWidth ?? 960) > 960 ||
+          (asset.frames && (!asset.frames.length || asset.frames.length > 32)) ||
+          (asset.fps !== undefined && (asset.fps <= 0 || asset.fps > 8)) ||
+          (asset.skin ?? 'default') !== c.skin ||
           (asset.backgrounds?.length && !asset.backgrounds.includes(c.place)) ||
           (asset.from?.pose !== undefined && asset.from.pose !== (c.pose ?? null)) ||
           (asset.from?.poses?.length && !asset.from.poses.includes(c.pose ?? '')) ||

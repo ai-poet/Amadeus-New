@@ -268,6 +268,41 @@
     {
       "version": 2,
       "kind": "request",
+      "capability": "appUpdate",
+      "op": "appUpdate.install",
+      "requestResponse": true,
+      "permissions": [
+        "local",
+        "gesture"
+      ],
+      "timeout": 300000,
+      "queueClass": "normal",
+      "mode": "write",
+      "fields": {
+        "candidateId": "string",
+        "onQuit": "bool?"
+      }
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "appUpdate",
+      "op": "appUpdate.downloadAndInstall",
+      "requestResponse": true,
+      "permissions": [
+        "local",
+        "gesture"
+      ],
+      "timeout": 300000,
+      "queueClass": "normal",
+      "mode": "write",
+      "fields": {
+        "candidateId": "string"
+      }
+    },
+    {
+      "version": 2,
+      "kind": "request",
       "capability": "clipboard",
       "op": "clipboard.write",
       "requestResponse": true,

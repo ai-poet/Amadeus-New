@@ -87,7 +87,7 @@ func (h *StageStateHub) applyCueLocked(p host.StageStatePayload) {
 	}
 	h.electLocked()
 	if c := p.Cue; c != nil {
-		if c.V == 1 && c.OwnerEpoch == h.snap.OwnerEpoch && c.Seq > h.snap.ClipSeq && c.Skin == h.snap.Skin &&
+		if c.V == 1 && c.OwnerEpoch == h.snap.OwnerEpoch && c.Seq > h.snap.ClipSeq && c.Seq < 1<<53 && c.Skin == h.snap.Skin &&
 			c.ElapsedMs >= 0 && c.ElapsedMs < 86400000 && c.ID != "" && h.snap.Owner == "web" &&
 			slices.Contains([]string{"idle", "focus", "gesture", "voice"}, c.Reason) &&
 			(c.Action == "start" || c.Action == "stop" && c.ID == h.snap.Clip) {
@@ -110,7 +110,7 @@ func (h *StageStateHub) applyCueLocked(p host.StageStatePayload) {
 		}
 		h.cueLocked(id, reason, 0)
 	}
-	if h.snap.Clip != "" && (h.snap.Skin != h.snap.Cue.Skin || h.snap.Cue.Reason == "idle" && (!h.idleEnabled || h.snap.IsBusyForProactive() || h.snap.LowPower)) {
+	if h.snap.Clip != "" && (h.snap.Skin != h.snap.Cue.Skin || h.snap.InCall || h.snap.PetBusy || h.snap.Cue.Reason == "idle" && (!h.idleEnabled || h.snap.IsBusyForProactive() || h.snap.LowPower)) {
 		h.cueLocked("", "idle", 0)
 	}
 }
@@ -135,7 +135,7 @@ func (h *StageStateHub) presence(main, pet, busy, power *bool) {
 		h.snap.LowPower = *power
 	}
 	h.electLocked()
-	if h.snap.Clip != "" && (h.snap.LowPower || h.snap.PetBusy && h.snap.Cue.Reason == "idle") {
+	if h.snap.Clip != "" && (h.snap.LowPower || h.snap.PetBusy) {
 		h.cueLocked("", "idle", 0)
 	}
 	next := h.snap

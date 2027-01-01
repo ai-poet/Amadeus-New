@@ -588,3 +588,14 @@ describe('E3 专注进入触发 focus_enter 转场与 Overlay/AppShell 挂载契
     expect(mountMatches).toHaveLength(1);
   });
 });
+
+it.each(['skin_switch','focus_enter','focus_exit'] as const)('%s 跳过并迟到结束只提交一次', async id => {
+  vi.useFakeTimers();
+  const onSwap = vi.fn();
+  const p = playWindowTransition(id, { entry: FOCUS_ENTER_ENTRY, onSwap });
+  expect(skipWindowTransition()).toBe(true);
+  expect(skipWindowTransition()).toBe(false);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(await p).toBe('skipped');
+  expect(onSwap).toHaveBeenCalledTimes(1);
+});

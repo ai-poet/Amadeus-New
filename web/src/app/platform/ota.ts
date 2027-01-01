@@ -1,28 +1,17 @@
 import {
   checkNativeUpdater,
-  formatUpdateBytes,
+  formatUpdateBytes, manualUpdate, releasePage, validCandidate,
   getNativeUpdateStatus,
   type NativeUpdateCheckResult,
   type NativeUpdateManaged,
   type NativeUpdateStatus,
 } from './appUpdate';
-import { http } from './http';
-import { appProfile } from './native';
 import { getPlatformCapabilities } from './platformCapabilities';
 import { getStorage, setStorage } from './storage';
 import type { ApplyResult, NativeVersion, WebBundleUpdate } from './updateTypes';
 
 export type { ApplyResult, NativeVersion, WebBundleUpdate };
 
-/**
- * 版本检查与更新编排。
- *
- * - NSGo 混合壳优先走原生 `updater`（校验签名清单 `nsgo-update.yaml`，覆盖
- *   macOS / Windows / Linux / Android direct 及 iOS App Store 检查）。
- * - 非 NSGo 或旧版无原生 updater 桥的壳保留旧云端 `/public/app-version/latest` 兼容回退。
- */
-
-const PRODUCT = 'amadeus';
 const BUNDLE_VERSION_KEY = 'ota.bundleVersion';
 const NOTIFIED_NATIVE_KEY = 'ota.notifiedVersionCode';
 
@@ -70,11 +59,12 @@ export function nativeVersionFromNsgoCheck(res: NativeUpdateCheckResult): Native
   const versionName = res.version || res.status?.available?.version || '';
   const buildNum = parseBuildNumber(res.build || res.status?.available?.build);
   const notes = (res.notes || res.status?.available?.notes || '').trim();
-  const pageUrl = (res.page || res.status?.available?.page || '').trim();
+  const pageUrl = releasePage;
   const sizeBytes = res.size && res.size > 0 ? res.size : 0;
-  const ready = res.status?.phase === 'ready';
+  const ready = res.status?.phase === 'ready' || res.status?.phase === 'downloaded';
 
   return {
+    candidateId: res.candidateId,
     id: `nsgo:${versionName || buildNum || 'restart'}`,
     versionCode: buildNum,
     versionName: versionName || (res.restart ? '新版本' : ''),
@@ -85,7 +75,7 @@ export function nativeVersionFromNsgoCheck(res: NativeUpdateCheckResult): Native
     description: notes || (res.restart ? '新版本已就绪，重启后生效。' : '包含功能改进与问题修复。'),
     changelog: notes,
     source: 'nsgo',
-    canInstall: Boolean(res.canInstall || ready || res.restart),
+    canInstall: validCandidate(res.candidateId) && Boolean(res.canInstall || ready || res.restart),
     restart: Boolean(res.restart),
     ready,
     managed: res.managed,
@@ -95,12 +85,13 @@ export function nativeVersionFromNsgoCheck(res: NativeUpdateCheckResult): Native
 
 /** 若原生更新器已后台下载好新版本（phase === 'ready'），构造可直接安装的 NativeVersion。 */
 export function nativeVersionFromStatus(st: NativeUpdateStatus | null | undefined): NativeVersion | null {
-  if (!st || st.phase !== 'ready' || !st.available?.version) return null;
+  if (!st || !validCandidate(st.candidateId) || !['ready', 'downloaded'].includes(st.phase) || !st.available?.version) return null;
   const avail = st.available;
   const sizeBytes = st.total > 0 ? st.total : 0;
   const notes = (avail.notes ?? '').trim();
-  const pageUrl = (avail.page ?? '').trim();
+  const pageUrl = releasePage;
   return {
+    candidateId: st.candidateId,
     id: `nsgo:${avail.version}`,
     versionCode: parseBuildNumber(avail.build),
     versionName: avail.version,
@@ -118,27 +109,6 @@ export function nativeVersionFromStatus(st: NativeUpdateStatus | null | undefine
   };
 }
 
-/** 旧版云端版本接口（仅作为非 NSGo 或老版本宿主兼容回退）。 */
-async function checkLegacyCloudVersion(): Promise<NativeVersion | null> {
-  try {
-    const latest = await http.get<NativeVersion | null>('/public/app-version/latest', {
-      ignoreAuth: true,
-      silent: true,
-      params: { product: PRODUCT },
-    });
-    if (!latest) return null;
-    return { ...latest, source: 'cloud' };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 统一跨端更新检查入口：
- * - NSGo 宿主优先调用原生 `appUpdate.check`；
- * - 旧宿主不支持 `appUpdate.check` 时自动回退到旧云端接口；
- * - 返回结构化状态（发现更新 / 已就绪 / 已最新 / 商店托管 / 开发构建 / 未开启 / 网页不支持 / 网络错误）。
- */
 export async function checkForAppUpdate(opts?: {
   background?: boolean;
 }): Promise<AppUpdateCheckOutcome> {
@@ -199,21 +169,8 @@ export async function checkForAppUpdate(opts?: {
     }
 
     const res = await checkNativeUpdater({ background });
-    if (res === null) {
-      // 旧版 Go 壳未实现 appUpdate.check，回退云端接口保持兼容
-      const cloud = await checkLegacyCloudVersion();
-      if (cloud && (await isNewerThanInstalled(cloud))) {
-        return {
-          kind: 'available',
-          update: cloud,
-          pageUrl: cloud.downloadUrl,
-          message: `发现新版本 ${cloud.versionName}`,
-        };
-      }
-      return {
-        kind: 'up-to-date',
-        message: '当前已是最新版本',
-      };
+    if (!res || (res.found && (!validCandidate(res.candidateId) || !(caps.isDesktop || caps.isAndroid)))) {
+      return { kind: 'unsupported', pageUrl: releasePage, message: manualUpdate };
     }
 
     if (res.found) {
@@ -271,21 +228,13 @@ export async function checkForAppUpdate(opts?: {
       status: res.status,
       message: cur ? `当前已是最新版本（v${cur}）` : '当前已是最新版本',
     };
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : '网络异常';
-    return {
-      kind: 'error',
-      message: `检查更新失败：${detail}`,
-    };
+  } catch {
+    return { kind: 'error', message: `检查失败，请联网重试或前往 ${releasePage} 手动核验签名和 SHA-256。`, pageUrl: releasePage };
   }
 }
 
 export async function isNewerThanInstalled(latest: NativeVersion): Promise<boolean> {
-  // NSGo 原生 updater 已由 Go 侧校验签名清单并比对 build_number / 版本号
-  if (latest.source === 'nsgo') return true;
-  const { build } = await appProfile();
-  const installed = Number(build) || 0;
-  return installed <= 0 || latest.versionCode > installed;
+  return latest.source === 'nsgo' && validCandidate(latest.candidateId);
 }
 
 export function nativeUpdateNotificationKey(ver: Pick<NativeVersion, 'versionCode' | 'versionName'>): string {
@@ -326,12 +275,5 @@ export async function runStartupUpdateCheck(deviceId?: string): Promise<{
     return { bundle, nativeUpdate, outcome };
   }
 
-  const native = await checkLegacyCloudVersion();
-  const key = native ? nativeUpdateNotificationKey(native) : '';
-  const nativeUpdate =
-    native && key && !wasNativeVersionNotified(key) && (await isNewerThanInstalled(native))
-      ? native
-      : null;
-
-  return { bundle, nativeUpdate };
+  return { bundle, nativeUpdate: null };
 }

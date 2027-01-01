@@ -197,6 +197,10 @@ func readPetGroup(files fs.FS, t petTier, logical int) (petSpriteManifest, error
 		m.Canvas.Width != logical || m.Canvas.Height != logical || m.PackWidth != t.PackWidth || len(m.Files) == 0 {
 		return m, errors.New("incompatible group")
 	}
+	if m.Group != t.Group || m.AssetRevision != t.AssetRevision || m.Skin != t.Skin ||
+		m.Source != t.Source || m.LogicalWidth != logical || m.FileCount != len(m.Files) || m.Bytes != t.Bytes {
+		return m, errors.New("group identity mismatch")
+	}
 	var total int64
 	for name, f := range m.Files {
 		if !safeAsset(name) || (!strings.HasSuffix(name, ".webp") && !strings.HasSuffix(name, ".webm")) || f.Width < 1 || f.Height < 1 {
@@ -231,6 +235,19 @@ func readPetGroup(files fs.FS, t petTier, logical int) (petSpriteManifest, error
 			if e.Underlay != "" {
 				layers = append(layers, e.Underlay)
 			}
+			if strings.HasPrefix(name, "xmas_") != (t.Skin == "christmas") {
+				return m, errors.New("wrong skin")
+			}
+			for _, pose := range e.Poses {
+				if pose.Files["full"] == "" {
+					return m, errors.New("missing pose")
+				}
+				for _, file := range pose.Files {
+					if file != "" {
+						layers = append(layers, file)
+					}
+				}
+			}
 			for _, f := range layers {
 				if !assetName.MatchString(name) || !assetName.MatchString(f) || m.Files[path.Join("sprites", name, f)].Bytes <= 0 {
 					return m, errors.New("missing rig layer")
@@ -242,6 +259,15 @@ func readPetGroup(files fs.FS, t petTier, logical int) (petSpriteManifest, error
 		for _, f := range []string{m.Gaze.Left, m.Gaze.Center, m.Gaze.Right, m.Gaze.Up, m.Gaze.Down} {
 			if m.Files[f].Bytes <= 0 {
 				return m, errors.New("missing gaze")
+			}
+		}
+	}
+	if t.Group == "background" {
+		for _, times := range m.Backgrounds {
+			for _, file := range times {
+				if m.Files[file].Bytes <= 0 {
+					return m, errors.New("missing background")
+				}
 			}
 		}
 	}
@@ -291,24 +317,50 @@ type petVariants struct {
 }
 
 func (l *petSpriteLibrary) mountVerified(files fs.FS, idx petVariantIndex) error {
+	return l.mountGroups(files, idx, false)
+}
+
+// The immutable index can be shared across skins. Only selectGroups may
+// activate a tier, against the skin and viewport current at that frame.
+func (l *petSpriteLibrary) mountGroups(files fs.FS, idx petVariantIndex, builtin bool) error {
+	if idx.Version != 1 || idx.LogicalWidth != 1024 || idx.offline() || idx.TestOnly {
+		return errors.New("invalid variants")
+	}
 	v := &petVariants{index: idx, groups: map[petTier]*petGroup{}, selectors: map[string]*petTierSelector{}}
+	v.index.Tiers = nil
 	for _, t := range idx.Tiers {
-		if idx.offline() || t.offline() || t.TestOnly || idx.TestOnly || !slices.Contains([]string{"default", "christmas"}, t.Skin) {
+		if t.offline() || t.TestOnly || !slices.Contains([]string{"default", "christmas"}, t.Skin) {
 			return errors.New("offline artwork")
+		}
+		if builtin {
+			base := l.packs[t.Skin]
+			if (t.Group != "rig" && t.Group != "gaze") || base == nil || base.manifest.AssetRevision != t.AssetRevision || t.Manifest != t.key(t.Group+".json") {
+				continue
+			}
 		}
 		m, err := readPetGroup(files, t, idx.LogicalWidth)
 		if err != nil {
+			if builtin {
+				continue
+			}
 			return err
 		}
-		sub, err := fs.Sub(files, path.Dir(t.Manifest))
+		media, err := fs.Sub(files, path.Dir(t.Manifest))
 		if err != nil {
 			return err
 		}
-		v.groups[t] = &petGroup{t, m, sub}
+		v.groups[t] = &petGroup{t, m, media}
+		v.index.Tiers = append(v.index.Tiers, t)
 		v.selectors[t.Group] = &petTierSelector{}
+	}
+	if len(v.groups) == 0 {
+		return errors.New("no compatible tiers")
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if builtin && l.variants != nil {
+		return nil
+	}
 	l.variants = v
 	l.selected = map[string]*petGroup{}
 	l.revision++
@@ -333,8 +385,10 @@ func (l *petSpriteLibrary) ensureBuiltinVariants() {
 		return
 	}
 	l.builtinTried = true
+	done := make(chan struct{})
+	l.builtinDone = done
 	l.mu.Unlock()
-	_ = l.mountBuiltinVariants()
+	go func() { defer close(done); _ = l.mountBuiltinVariants() }()
 }
 
 // mountBuiltinVariants loads the embedded desktop HD pack lazily. Missing or
@@ -355,40 +409,7 @@ func (l *petSpriteLibrary) mountBuiltinVariants() error {
 	if err != nil {
 		return err
 	}
-	valid := idx
-	valid.Tiers = nil
-	groups := map[petTier]*petGroup{}
-	selectors := map[string]*petTierSelector{}
-	for _, t := range idx.Tiers {
-		if idx.offline() || t.offline() || t.TestOnly || !slices.Contains([]string{"default", "christmas"}, t.Skin) {
-			continue
-		}
-		if t.Group != "rig" && t.Group != "gaze" {
-			continue
-		}
-		m, err := readPetGroup(sub, t, idx.LogicalWidth)
-		if err != nil {
-			continue
-		}
-		media, err := fs.Sub(sub, path.Dir(t.Manifest))
-		if err != nil {
-			continue
-		}
-		groups[t] = &petGroup{tier: t, manifest: m, media: media}
-		valid.Tiers = append(valid.Tiers, t)
-		if selectors[t.Group] == nil {
-			selectors[t.Group] = &petTierSelector{}
-		}
-	}
-	if len(groups) == 0 {
-		return errors.New("no compatible builtin tiers")
-	}
-	l.mu.Lock()
-	l.variants = &petVariants{index: valid, groups: groups, selectors: selectors}
-	l.selected = map[string]*petGroup{}
-	l.revision++
-	l.mu.Unlock()
-	return nil
+	return l.mountGroups(sub, idx, true)
 }
 
 func (l *petSpriteLibrary) selectGroups(skin string, pixels float64, now time.Time, playing, pressure bool) {
@@ -396,6 +417,20 @@ func (l *petSpriteLibrary) selectGroups(skin string, pixels float64, now time.Ti
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	v := l.variants
+	if l.selectedSkin == "" {
+		l.selectedSkin = skin
+	} else if skin != l.selectedSkin {
+		l.selectedSkin = skin
+		l.cache.reset()
+		l.clipCache.reset()
+		clear(l.selected)
+		l.revision++
+		if v != nil {
+			for _, sel := range v.selectors {
+				*sel = petTierSelector{}
+			}
+		}
+	}
 	if v == nil {
 		return
 	}
@@ -404,7 +439,11 @@ func (l *petSpriteLibrary) selectGroups(skin string, pixels float64, now time.Ti
 		clear(l.selected)
 		return
 	}
-	for group, selector := range v.selectors {
+	for _, group := range []string{"rig", "clips", "gaze"} {
+		selector := v.selectors[group]
+		if selector == nil {
+			continue
+		}
 		width, budget := base.manifest.PackWidth, l.cache.limit
 		if group == "clips" {
 			width, budget = 960, l.clipCache.limit
@@ -412,12 +451,19 @@ func (l *petSpriteLibrary) selectGroups(skin string, pixels float64, now time.Ti
 		if group == "gaze" {
 			width = base.manifest.Gaze.PackWidth
 		}
-		// Workers decode at target (1024 desktop / 512 mobile), so allow the
-		// 2048 source tier when the desktop statically downscales it to 1024.
 		if group != "clips" && l.target >= 1024 {
-			if minBudget := 96 << 20; budget < minBudget {
-				budget = minBudget
+			budget = (192 << 20) - l.clipCache.limit
+			other, layers, w := "gaze", 1, base.manifest.Gaze.PackWidth
+			if group == "gaze" {
+				other, layers, w = "rig", 4, base.manifest.PackWidth
 			}
+			if g := l.selected[other]; g != nil {
+				w = g.tier.PackWidth
+			}
+			budget -= 4 * w * w * layers
+		}
+		if l.target > 0 && l.target < 1024 {
+			budget = min(budget, (16<<20)-1)
 		}
 		next := v.groups[selector.choose(v.index, skin, group, width, pixels, budget, now, playing, pressure)]
 		if l.selected[group] != next {

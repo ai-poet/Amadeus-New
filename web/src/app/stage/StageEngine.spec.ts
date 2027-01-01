@@ -341,3 +341,35 @@ describe('StageEngine 渲染清晰度与自然呼吸', () => {
     expect(tick).toContain('this.face.scale.set(u * (1 + inhale * 0.0015));');
   });
 });
+
+it('内置圣诞皮肤缺动作、错皮肤高清包均保留本皮肤静帧', async () => {
+  const xmas: SpriteManifest = JSON.parse(readFileSync(new URL('../../../public/sprites/christmas/manifest.json', import.meta.url), 'utf8'));
+  delete xmas.motionMap.wave;
+  const eng = new StageEngine({ skin: 'christmas', manifest: xmas, defaultManifest: manifest, baseUrl: '/sprites/christmas' });
+  await eng.setExpression('xmas_normal');
+  await eng.playMotion('wave');
+  expect(await eng.playClip('wave_hello')).toBe(false);
+  expect(eng.currentExpression).toBe('xmas_normal');
+  expect(eng.currentPose).toBeNull();
+  eng.mountVerified({ skin: 'default', budget: 192 << 20, index: { version: 1, logicalWidth: 1024, tiers: [] }, groups: new Map() });
+  expect(eng['variants']).toBeUndefined();
+  await eng.destroy();
+});
+
+it('其他组占用从总预算扣除，低电立即中断闲动', async () => {
+  const tier = { skin: 'default', group: 'rig' as const, packWidth: 2048, bytes: 10, sha256: 'a'.repeat(64),
+    source: 'restored' as const, manifest: 'rig.json', assetRevision: manifest.assetRevision! };
+  const eng = new StageEngine({ skin: 'default', manifest, baseUrl: '/sprites' });
+  await eng.setExpression('normal');
+  eng.mountVerified({skin:'default', index:{version:1, logicalWidth:1024,tiers:[tier]},
+    budget: 75 << 20, groups: new Map([[tier.manifest,{...manifest, packWidth:2048,baseUrl:'/hd'}]])});
+  eng['cssWidth'] = 1500;
+  eng['checkTiers'](0);
+  eng['checkTiers'](2200);
+  expect(eng['rigGroup']).toBeUndefined();
+  expect(await eng.playClip('idle_glance')).toBe(true);
+  eng.setLowPower(true);
+  expect(eng.isPlayingClip()).toBe(false);
+  expect(await eng.playClip('idle_hum')).toBe(false);
+  await eng.destroy();
+});

@@ -174,7 +174,7 @@ if(ticket)meta.postV2=function(raw){
   if("ticket" in packet||"uiProof" in packet)throw Object.assign(Error("invalid proof"),{code:"DENIED"});
   var local={ticket:ticket};
   var op=packet.op;
-  if(op==="ability.execute"||op==="ability.resolve"||op==="ability.setPolicy"||op==="bridge.writer"){
+  if(op==="ability.execute"||op==="ability.resolve"||op==="ability.setPolicy"||op==="bridge.writer"||op==="appUpdate.install"||op==="appUpdate.downloadAndInstall"){
     var route=location.hash.slice(1).split("?")[0]||location.pathname;
     if(document.hidden||!gestureUntil||performance.now()>gestureUntil||(op==="ability.setPolicy"&&route!=="/settings/abilities"&&route!=="/permissions"))throw Object.assign(Error("请在本机页面点击操作"),{code:"DENIED"});
     if(op==="ability.execute"){

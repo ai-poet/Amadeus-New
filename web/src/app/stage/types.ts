@@ -103,6 +103,7 @@ export interface BgLoopEntry {
 
 /** scripts/build-sprites.mjs 产出的运行时清单 */
 export interface SpriteManifest {
+  assetRevision?: string;
   version: number;
   canvas: { width: number; height: number };
   packWidth: number;

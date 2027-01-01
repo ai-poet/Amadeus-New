@@ -25,6 +25,7 @@ export class StageOwner {
   policy = new IdlePolicy();
   private epoch = 0;
   private seq = 0;
+  private replayAfterBind = false;
   private owner = true;
   private blocked = false;
   private visible = true;
@@ -48,7 +49,9 @@ export class StageOwner {
     engine.setLowPower(this.power);
     engine.setIdleOwner(this.owns());
     this.remote = this.current = '';
-    this.seq = 0;
+    // A rebuilt canvas can resume the current snapshot once. Keep the high
+    // watermark so a delayed event cannot revive a superseded action.
+    this.replayAfterBind = true;
     this.pull();
   }
 
@@ -85,7 +88,9 @@ export class StageOwner {
         (s.ownerEpoch === this.epoch && s.clipSeq < this.seq)) return;
     const handoff = s.ownerEpoch !== this.epoch;
     const play = s.cue?.ownerEpoch === s.ownerEpoch && s.cue.seq === s.clipSeq &&
-      newerCue(s.cue, this.epoch, this.seq);
+      (newerCue(s.cue, this.epoch, this.seq) ||
+        (this.replayAfterBind && s.cue.v === 1 && !handoff && s.clipSeq === this.seq));
+    this.replayAfterBind = false;
     this.epoch = s.ownerEpoch;
     this.seq = s.clipSeq;
     this.owner = s.owner === 'web';
@@ -99,6 +104,10 @@ export class StageOwner {
       this.engine?.setLowPower(this.power);
       window.dispatchEvent(new CustomEvent('amadeus:stagepower', {detail: this.power}));
     }
+    if ((this.blocked || !this.owner) && (this.remote || this.engine?.currentClip)) {
+      this.remote = '';
+      this.engine?.stopClip();
+    }
     this.refresh();
     const c = s.cue;
     const eng = this.engine;
@@ -108,13 +117,19 @@ export class StageOwner {
       if (c.action === 'stop') {
         if (eng.currentClip === c.id || this.remote === c.id) eng.stopClip();
         this.remote = '';
-      } else if (this.visible && this.owner && !this.power && eng.hasClip(c.id)) {
+      } else if (this.owns() && c.action === 'start') {
+        if (!eng.hasClip(c.id)) {
+          this.applyingCue = false;
+          this.current = c.id;
+          this.publish(null);
+          return;
+        }
         this.remote = c.id;
         void eng.playClip(c.id, {
           elapsedMs: c.elapsedMs, ignoreCooldown: true, managedCooldown: true,
           interruptOnSpeech: true,
         }).then(ok => {
-          if (!ok && this.epoch === c.ownerEpoch && this.seq === c.seq && this.remote === c.id) {
+          if (!ok && eng === this.engine && this.epoch === c.ownerEpoch && this.seq === c.seq && this.remote === c.id) {
             this.current = c.id;
             this.publish(null);
           }

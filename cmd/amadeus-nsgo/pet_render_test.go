@@ -185,7 +185,7 @@ func TestVerifiedPackAndSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta := map[string]any{"width": 960, "height": 960, "bytes": len(img), "sha256": digest(img)}
-	m, _ := json.Marshal(map[string]any{"version": 3, "packWidth": 960, "canvas": map[string]int{"width": 1024, "height": 1024}, "files": map[string]any{"a.webp": meta}, "backgrounds": map[string]any{"desk": map[string]string{"noon": "a.webp"}}})
+	m, _ := json.Marshal(map[string]any{"version": 3, "skin": "default", "group": "background", "source": "restored", "assetRevision": "r1", "logicalWidth": 1024, "fileCount": 1, "bytes": len(img), "packWidth": 960, "canvas": map[string]int{"width": 1024, "height": 1024}, "files": map[string]any{"a.webp": meta}, "backgrounds": map[string]any{"desk": map[string]string{"noon": "a.webp"}}})
 	tier := petTier{Group: "background", Skin: "default", Manifest: "m.json", PackWidth: 960, Bytes: int64(len(img)), SHA256: digest(m), AssetRevision: "r1", Source: "restored"}
 	idx := petVariantIndex{Version: 1, LogicalWidth: 1024, Tiers: []petTier{tier}}
 	raw, _ := json.Marshal(idx)
@@ -244,6 +244,12 @@ func TestBuiltinReleaseVariantsSelectAndResolve(t *testing.T) {
 	lib := newPetSpriteLibrary(files)
 	lib.enableWorkers(false)
 	now := time.Now()
+	lib.ensureBuiltinVariants()
+	select {
+	case <-lib.builtinDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("HD validation stalled")
+	}
 	lib.selectGroups("default", 1600, now, false, false)
 	lib.selectGroups("default", 1600, now.Add(3*time.Second), false, false)
 	lib.mu.RLock()
@@ -347,6 +353,143 @@ func TestPetDeliveryIsolation(t *testing.T) {
 		lib := &petSpriteLibrary{}
 		if lib.mountVerified(files, idx) == nil || lib.variants != nil {
 			t.Fatal("unexpected mount", dir)
+		}
+	}
+}
+
+type delayedVariants struct {
+	fs.FS
+	started, release chan struct{}
+}
+
+func (d delayedVariants) Open(name string) (fs.File, error) {
+	if name == "sprites-hd/variants.v1.json" {
+		close(d.started)
+		<-d.release
+	}
+	return d.FS.Open(name)
+}
+
+func TestVariantColdFrameAndLateSkin(t *testing.T) {
+	files, err := web.Dist()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := delayedVariants{files, make(chan struct{}), make(chan struct{})}
+	l := newPetSpriteLibrary(d)
+	now := time.Now()
+	returned := make(chan struct{})
+	go func() { l.selectGroups("default", 1700, now, false, false); close(returned) }()
+	select {
+	case <-d.started:
+	case <-time.After(time.Second):
+		t.Fatal("not scheduled")
+	}
+	select {
+	case <-returned:
+	case <-time.After(time.Second):
+		close(d.release)
+		t.Fatal("first frame blocked")
+	}
+	l.selectGroups("christmas", 1700, now, false, false)
+	if f := l.ResolveFrame("christmas", "normal", false, 0); f.Body.Empty() || f.ExpressionKey != "xmas_normal" {
+		t.Fatal("no same skin base")
+	}
+	if !l.ClipFrame("christmas", "idle_hair", 0).Done {
+		t.Fatal("borrowed missing clip")
+	}
+	close(d.release)
+	<-l.builtinDone
+	if len(l.selected) != 0 {
+		t.Fatal("late verification activated stale tier")
+	}
+	l.selectGroups("christmas", 1700, now, false, false)
+	l.selectGroups("christmas", 1700, now.Add(3*time.Second), false, false)
+	if rig := l.selected["rig"]; rig != nil && rig.tier.Skin != "christmas" {
+		t.Fatal("wrong skin")
+	}
+	l.selectGroups("christmas", 300, now.Add(4*time.Second), true, true)
+	if l.selected["rig"] != nil {
+		t.Fatal("pressure failed to release tier")
+	}
+}
+
+func TestVariantRejectIdentityAndMedia(t *testing.T) {
+	files, err := web.Dist()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hd, _ := fs.Sub(files, "sprites-hd")
+	raw, _ := fs.ReadFile(hd, "variants.v1.json")
+	idx, err := parsePetVariants(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tier := idx.Tiers[0]
+	for _, key := range []string{"skin", "group", "assetRevision", "sha256", "pose"} {
+		t.Run(key, func(t *testing.T) {
+			bad := tier
+			switch key {
+			case "skin":
+				bad.Skin = "default"
+			case "group":
+				bad.Group = "gaze"
+			case "assetRevision":
+				bad.AssetRevision = "old"
+			case "sha256":
+				bad.SHA256 = strings.Repeat("0", 64)
+			case "pose":
+				raw, _ := fs.ReadFile(hd, tier.Manifest)
+				var m petSpriteManifest
+				_ = json.Unmarshal(raw, &m)
+				e := m.Expressions["xmas_normal"]
+				e.Poses = map[string]struct{ Files map[string]string }{"bad": {map[string]string{"full": "missing.webp"}}}
+				m.Expressions["xmas_normal"] = e
+				data, _ := json.Marshal(m)
+				bad.SHA256 = digest(data)
+				hd = overrideManifest{hd, tier.Manifest, data}
+			}
+			if _, err := readPetGroup(hd, bad, 1024); err == nil {
+				t.Fatal("bad group mounted")
+			}
+		})
+	}
+}
+
+type overrideManifest struct {
+	fs.FS
+	name string
+	data []byte
+}
+
+func (f overrideManifest) ReadFile(name string) ([]byte, error) {
+	if name == f.name {
+		return f.data, nil
+	}
+	return fs.ReadFile(f.FS, name)
+}
+
+func TestStageCueCallAndDragPreempt(t *testing.T) {
+	for _, kind := range []string{"call", "drag", "power"} {
+		h := newStageStateHub(nil)
+		h.ApplyPatch(host.StageStatePayload{Clip: "idle_sigh"})
+		before := h.Snapshot()
+		yes := true
+		switch kind {
+		case "call":
+			h.ApplyPatch(host.StageStatePayload{InCall: &yes})
+		case "drag":
+			h.presence(nil, nil, &yes, nil)
+		case "power":
+			h.presence(nil, nil, nil, &yes)
+		}
+		s := h.Snapshot()
+		if s.Clip != "" || s.ClipSeq != before.ClipSeq+1 || s.Cue.Action != "stop" {
+			t.Fatal(kind, s)
+		}
+		h.ApplyPatch(host.StageStatePayload{Cue: &before.Cue, Clip: before.Clip, Pull: true})
+		if h.Snapshot().ClipSeq != s.ClipSeq {
+			t.Fatal("duplicate start")
 		}
 	}
 }

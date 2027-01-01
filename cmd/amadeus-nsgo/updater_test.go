@@ -35,6 +35,9 @@ func TestNSGoYAMLUpdatesConfigAndVersionAlignment(t *testing.T) {
 	if pub.Algorithm() != updatekey.Ed25519 {
 		t.Fatalf("updates.key algorithm = %q, want ed25519", pub.Algorithm())
 	}
+	if cfg.Updates.Key != updatePublicKey || cfg.ID != updateAppID {
+		t.Fatal("update trust anchor drift")
+	}
 	if pub.ID() != "41be6e13f1aef0b1" {
 		t.Fatalf("updates.key ID = %q, want 41be6e13f1aef0b1", pub.ID())
 	}
@@ -88,7 +91,7 @@ func TestNSGoYAMLUpdatesConfigAndVersionAlignment(t *testing.T) {
 	}
 }
 
-func newTestUpdaterScopeHost(ops scopeOps) *ScopeHost {
+func newTestUpdaterScopeHost(t *testing.T, ops scopeOps) *ScopeHost {
 	if ops.post == nil {
 		ops.post = func(fn func()) bool {
 			go fn()
@@ -109,6 +112,7 @@ func newTestUpdaterScopeHost(ops scopeOps) *ScopeHost {
 		return host.CapabilitiesSnapshot{Version: host.FormatVersion, Platform: "macos"}
 	})
 	h.timeout = 2 * time.Second
+	h.updates = &updateGate{path: filepath.Join(t.TempDir(), "update.v1.json")}
 	h.Attach(ops)
 	return h
 }
@@ -167,7 +171,18 @@ func TestScopeHostNativeUpdaterStatusCheckInstallAndPrefs(t *testing.T) {
 		Managed: updater.ManagedSelf,
 	}
 
-	h := newTestUpdaterScopeHost(scopeOps{
+	path := filepath.Join(t.TempDir(), "verified.dmg")
+	data := make([]byte, nextUpdate.Size)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := updateCandidate{Build: "210", Version: "2.1.0", Kind: "dmg", URL: releaseRoot + "latest/download/verified.dmg", Size: nextUpdate.Size, ArtifactHash: digest(data), Expires: time.Now().Add(time.Hour)}
+	h := newTestUpdaterScopeHost(t, scopeOps{
+		updaterProfile: func() string { return "opaque" },
+		updaterStaged: func() (core.UpdateCheck, string, bool) {
+			return core.UpdateCheck{Version: c.Version, Download: c.URL, SHA256: c.ArtifactHash, Size: c.Size}, path, true
+		},
+		updaterDiscard: func() { _ = os.Remove(path) },
 		updaterStatus: func() updater.State {
 			mu.Lock()
 			defer mu.Unlock()
@@ -236,6 +251,7 @@ func TestScopeHostNativeUpdaterStatusCheckInstallAndPrefs(t *testing.T) {
 		},
 	})
 
+	h.updates.candidates = []updateCandidate{c}
 	// 1. Status mapping
 	st, err := h.AppUpdateStatus()
 	if err != nil {
@@ -260,9 +276,17 @@ func TestScopeHostNativeUpdaterStatusCheckInstallAndPrefs(t *testing.T) {
 		t.Fatalf("combined notes missing entries: %q", checkRes.Notes)
 	}
 
+	if checkRes.CandidateID != c.id() {
+		t.Fatal("candidate binding")
+	}
+	for _, id := range []string{"", "2.1.0", strings.Repeat("f", 64)} {
+		if _, err := h.AppUpdateInstall(host.AppUpdateInstallRequest{CandidateID: id}, nil); err == nil || downloadCalled {
+			t.Fatal("unbound install")
+		}
+	}
 	// 3. Install with OnQuit stages package and schedules install-on-quit.
 	var progressPts []int
-	instRes, err := h.AppUpdateInstall(host.AppUpdateInstallRequest{OnQuit: true}, func(p host.AppUpdateProgress) {
+	instRes, err := h.AppUpdateInstall(host.AppUpdateInstallRequest{CandidateID: checkRes.CandidateID, OnQuit: true}, func(p host.AppUpdateProgress) {
 		progressPts = append(progressPts, p.Percent)
 	})
 	if err != nil {
@@ -277,7 +301,7 @@ func TestScopeHostNativeUpdaterStatusCheckInstallAndPrefs(t *testing.T) {
 
 	// 4. Immediate install from PhaseReady skips re-download and runs updaterInstall.
 	downloadCalled = false
-	instRes2, err := h.AppUpdateInstall(host.AppUpdateInstallRequest{OnQuit: false}, nil)
+	instRes2, err := h.AppUpdateInstall(host.AppUpdateInstallRequest{CandidateID: checkRes.CandidateID, OnQuit: false}, nil)
 	if err != nil {
 		t.Fatalf("AppUpdateInstall(now): %v", err)
 	}
@@ -349,15 +373,22 @@ func TestScopeHostNativeUpdaterStatusCheckInstallAndPrefs(t *testing.T) {
 	nextUpdate = updater.Update{
 		App:     "Amadeus",
 		Current: "2.0.0-alpha-5",
-		Release: updater.Release{Version: "2.2.0", Page: "https://apps.apple.com/app/id123456"},
+		Release: updater.Release{Version: "2.2.0", Build: "220", Channel: "beta", Page: "https://apps.apple.com/app/id123456"},
 		Size:    0,
 		Managed: updater.ManagedPage,
 	}
-	if _, err := h.AppUpdateCheck(host.AppUpdateCheckRequest{}); err != nil {
+	page := updateCandidate{Build: "220", Stream: "beta", Version: "2.2.0", Expires: time.Now().Add(time.Hour)}
+	h.updates.candidates = []updateCandidate{page}
+	if _, err := h.AppUpdateCheck(host.AppUpdateCheckRequest{}); err == nil || openedURL != "" {
+		t.Fatal("non-Release page accepted")
+	}
+	nextUpdate.Page = releaseRoot + "tag/v2.2.0"
+	pageCheck, err := h.AppUpdateCheck(host.AppUpdateCheckRequest{})
+	if err != nil {
 		t.Fatalf("page check: %v", err)
 	}
-	pageRes, err := h.AppUpdateInstall(host.AppUpdateInstallRequest{}, nil)
-	if err != nil || !pageRes.OK || pageRes.Mode != "page" || openedURL != "https://apps.apple.com/app/id123456" {
+	pageRes, err := h.AppUpdateInstall(host.AppUpdateInstallRequest{CandidateID: pageCheck.CandidateID}, nil)
+	if err != nil || !pageRes.OK || pageRes.Mode != "page" || openedURL != releaseRoot+"tag/v2.2.0" {
 		t.Fatalf("unexpected page install result: %+v url=%q err=%v", pageRes, openedURL, err)
 	}
 
@@ -367,10 +398,11 @@ func TestScopeHostNativeUpdaterStatusCheckInstallAndPrefs(t *testing.T) {
 		Restart: true,
 		Managed: updater.ManagedSelf,
 	}
-	if _, err := h.AppUpdateCheck(host.AppUpdateCheckRequest{}); err != nil {
+	restartCheck, err := h.AppUpdateCheck(host.AppUpdateCheckRequest{})
+	if err != nil {
 		t.Fatalf("restart check: %v", err)
 	}
-	restartRes, err := h.AppUpdateInstall(host.AppUpdateInstallRequest{}, nil)
+	restartRes, err := h.AppUpdateInstall(host.AppUpdateInstallRequest{CandidateID: restartCheck.CandidateID}, nil)
 	if err != nil || !restartRes.OK || restartRes.Mode != "restart" {
 		t.Fatalf("unexpected restart result: %+v err=%v", restartRes, err)
 	}
@@ -389,7 +421,7 @@ func TestScopeHostNativeUpdaterAndroidPermissionAndErrors(t *testing.T) {
 	updaterTargetOS = func() string { return "android" }
 
 	settingsOpened := false
-	h := newTestUpdaterScopeHost(scopeOps{
+	h := newTestUpdaterScopeHost(t, scopeOps{
 		updaterStatus: func() updater.State {
 			return updater.State{
 				Capability: updater.Capability{Managed: updater.ManagedSelf},
@@ -400,7 +432,7 @@ func TestScopeHostNativeUpdaterAndroidPermissionAndErrors(t *testing.T) {
 			done(updater.Update{
 				App:     "Amadeus",
 				Current: "2.0.0-alpha-5",
-				Release: updater.Release{Version: "2.1.0", Build: "210"},
+				Release: updater.Release{Version: "2.1.0", Build: "210", Page: releaseRoot + "tag/v2.1.0"},
 				Size:    50 * 1024 * 1024,
 				Managed: updater.ManagedSelf,
 			})
@@ -414,10 +446,12 @@ func TestScopeHostNativeUpdaterAndroidPermissionAndErrors(t *testing.T) {
 		},
 	})
 
-	if _, err := h.AppUpdateCheck(host.AppUpdateCheckRequest{}); err != nil {
+	h.updates.candidates = []updateCandidate{{Build: "210", Version: "2.1.0", Kind: "apk", Size: 50 << 20, Expires: time.Now().Add(time.Hour)}}
+	androidCheck, err := h.AppUpdateCheck(host.AppUpdateCheckRequest{})
+	if err != nil {
 		t.Fatalf("android check: %v", err)
 	}
-	res, err := h.AppUpdateInstall(host.AppUpdateInstallRequest{}, nil)
+	res, err := h.AppUpdateInstall(host.AppUpdateInstallRequest{CandidateID: androidCheck.CandidateID}, nil)
 	if err != nil {
 		t.Fatalf("android install permission gate returned error: %v", err)
 	}
@@ -426,7 +460,7 @@ func TestScopeHostNativeUpdaterAndroidPermissionAndErrors(t *testing.T) {
 	}
 
 	// Find error propagates cleanly.
-	errHost := newTestUpdaterScopeHost(scopeOps{
+	errHost := newTestUpdaterScopeHost(t, scopeOps{
 		updaterFind: func(background bool, done func(updater.Update)) {
 			done(updater.Update{Err: errors.New("feed unreachable")})
 		},

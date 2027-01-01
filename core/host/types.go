@@ -144,7 +144,7 @@ type AppUpdateProgress struct {
 type AppUpdateBackend interface {
 	CanInstallPackages() (bool, error)
 	OpenInstallSettings() (bool, error)
-	DownloadAndInstallAPK(downloadURL, md5Hex string, onProgress func(AppUpdateProgress)) error
+	DownloadAndInstallAPK(ctx context.Context, candidateID string, onProgress func(AppUpdateProgress)) error
 }
 
 // AppUpdateRelease describes one release entry reported by NSGo's native updater.
@@ -170,6 +170,7 @@ type AppUpdateOrigin struct {
 
 // AppUpdateStatus mirrors NSGo's updater.Status snapshot for frontend display.
 type AppUpdateStatus struct {
+	CandidateID        string             `json:"candidateId,omitempty"`
 	Supported          bool               `json:"supported"`
 	Managed            string             `json:"managed"` // "unavailable" | "self" | "page" | "development" | "channel" | "store"
 	Store              string             `json:"store,omitempty"`
@@ -196,33 +197,36 @@ type AppUpdateCheckRequest struct {
 
 // AppUpdateCheckResult reports the outcome of NSGo updater.Find + release notes loading.
 type AppUpdateCheckResult struct {
-	Found      bool               `json:"found"`
-	App        string             `json:"app,omitempty"`
-	Current    string             `json:"current,omitempty"`
-	Version    string             `json:"version,omitempty"`
-	Build      string             `json:"build,omitempty"`
-	Channel    string             `json:"channel,omitempty"`
-	Published  string             `json:"published,omitempty"`
-	Page       string             `json:"page,omitempty"`
-	Notes      string             `json:"notes,omitempty"`
-	Size       int64              `json:"size,omitempty"`
-	CanInstall bool               `json:"canInstall"`
-	Restart    bool               `json:"restart,omitempty"`
-	Shown      bool               `json:"shown,omitempty"`
-	Managed    string             `json:"managed"`
-	Store      string             `json:"store,omitempty"`
-	Releases   []AppUpdateRelease `json:"releases,omitempty"`
-	Status     AppUpdateStatus    `json:"status"`
+	CandidateID string             `json:"candidateId,omitempty"`
+	Found       bool               `json:"found"`
+	App         string             `json:"app,omitempty"`
+	Current     string             `json:"current,omitempty"`
+	Version     string             `json:"version,omitempty"`
+	Build       string             `json:"build,omitempty"`
+	Channel     string             `json:"channel,omitempty"`
+	Published   string             `json:"published,omitempty"`
+	Page        string             `json:"page,omitempty"`
+	Notes       string             `json:"notes,omitempty"`
+	Size        int64              `json:"size,omitempty"`
+	CanInstall  bool               `json:"canInstall"`
+	Restart     bool               `json:"restart,omitempty"`
+	Shown       bool               `json:"shown,omitempty"`
+	Managed     string             `json:"managed"`
+	Store       string             `json:"store,omitempty"`
+	Releases    []AppUpdateRelease `json:"releases,omitempty"`
+	Status      AppUpdateStatus    `json:"status"`
 }
 
 // AppUpdateInstallRequest configures an appUpdate.install call.
 type AppUpdateInstallRequest struct {
-	OnQuit  bool   `json:"onQuit,omitempty"`
-	Version string `json:"version,omitempty"`
+	CandidateID string          `json:"candidateId,omitempty"`
+	OnQuit      bool            `json:"onQuit,omitempty"`
+	Context     context.Context `json:"-"`
 }
 
 // AppUpdateInstallResult reports how appUpdate.install proceeded.
 type AppUpdateInstallResult struct {
+	State           string          `json:"state,omitempty"`
 	OK              bool            `json:"ok"`
 	Mode            string          `json:"mode"` // "install" | "onQuit" | "restart" | "page" | "permission" | "noop"
 	Opened          bool            `json:"opened,omitempty"`

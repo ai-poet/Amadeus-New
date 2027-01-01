@@ -87,9 +87,12 @@ const versionRowDesc = computed(() => {
   const st = nativeUpdateStatus.value;
   if (st?.phase === 'downloading') return '正在后台下载并校验更新包…';
   if (st?.phase === 'installing') return '正在启动系统安装程序…';
-  if (st?.phase === 'ready' && st.available?.version) {
-    return `新版本 v${st.available.version} 已下载完成，点击立即安装`;
-  }
+  if (st?.phase === 'handedOff') return '已交给系统安装，重开应用后核验版本和资料';
+  if (st?.phase === 'verified') return '已核验新版本，原有资料可读';
+  if (st?.phase === 'cancelled') return '更新已取消，当前版本可继续使用';
+  if (st?.phase === 'unknown') return '更新结果待核，请重新打开应用确认版本和资料';
+  const ready = nativeVersionFromStatus(st);
+  if (ready) return `新版本 v${ready.versionName} 已下载完成，点击立即安装`;
   if (st?.managed === 'development') return '开发构建（不自动检查线上发布）';
   if (st?.managed === 'store') {
     return st.store ? `由 ${st.store} 托管更新` : '由应用商店托管更新';
@@ -220,7 +223,8 @@ const versionRowValue = computed(() => {
   const st = nativeUpdateStatus.value;
   if (st?.phase === 'downloading') return `下载中 ${st.percent}%`;
   if (st?.phase === 'installing') return '正在安装…';
-  if (st?.phase === 'ready' && st.available?.version) return `安装 v${st.available.version}`;
+  const ready = nativeVersionFromStatus(st);
+  if (ready) return `安装 v${ready.versionName}`;
   return appVersion.value;
 });
 
@@ -346,11 +350,11 @@ async function runUpdate(opts?: { onQuit?: boolean }) {
       // 停在授权引导：Android 用户从系统设置回来后需要重新点一次
       toast('请先在系统设置中允许安装应用更新，返回后再点一次「应用版本」', 'info', 4500);
     } else if (opts?.onQuit) {
-      toast('新版本已下载完成，退出应用时会自动完成安装', 'success', 4500);
+      toast('新版本已下载完成，退出时将尝试安装，重开后核验', 'info', 4500);
     } else if (ver.canInstall === false) {
       toast(caps.value.isIOS ? '已打开 App Store 更新页' : '已打开版本下载页', 'info');
     } else if (caps.value.isDesktop) {
-      toast('更新包已校验通过，正在重启并应用新版本…', 'success', 4000);
+      toast('更新包已校验通过，重开后将核验版本和资料', 'info', 4000);
     } else {
       toast('已调起系统安装器，请按提示完成更新', 'info', 4000);
     }

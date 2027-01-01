@@ -97,6 +97,7 @@ func main() {
 		diag.Info("boot", "cloud_override")
 	}
 
+	setupUpdateTransport()
 	nsgo.Run(makeApp(appOptions{
 		journal:          journal,
 		ConfigPath:       *configPath,

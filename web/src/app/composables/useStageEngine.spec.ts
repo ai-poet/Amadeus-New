@@ -2,7 +2,7 @@ import { nextTick, reactive, ref } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Emotion } from '@/app/services/websocket/types';
 import type { StageEngineProps } from './useStageEngine';
-import { loadSpriteManifest, type ScenePlace, type SceneTime } from '@/app/stage';
+import { loadReleasePack, loadSpriteManifest, type ScenePlace, type SceneTime } from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
 import {
   resetWindowTransitionForTests,
@@ -15,6 +15,7 @@ const h = vi.hoisted(() => {
   const hooks: Record<string, () => unknown> = {};
   const engines: InstanceType<typeof EngineSpy>[] = [];
   class EngineSpy {
+    mountVerified = vi.fn();
     mount = vi.fn(async () => {});
     destroy = vi.fn(async () => {});
     setScene = vi.fn();
@@ -56,6 +57,7 @@ vi.mock('@/app/stores/skin', () => ({ useAmSkinStore: () => h.holder.skin }));
 
 /** 最小 DOM 节点：只需要 useStageEngine 用到的那几样（children / insertBefore / replaceChild / nextSibling） */
 class FakeNode {
+  addEventListener = vi.fn();
   parentNode: FakeNode | null = null;
   children: FakeNode[] = [];
   className = '';
@@ -648,4 +650,29 @@ describe('useStageEngine', () => {
     vi.advanceTimersByTime(400);
     expect(windowTransitionState.activeId).toBeNull();
   });
+});
+
+it('基包先显示，快速换装和 WebGL 丢失重建后忽略旧引擎的高清结果', async () => {
+  const { useStageEngine } = await import('./useStageEngine');
+  let finish!: (pack: never) => void;
+  vi.mocked(loadReleasePack).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  vi.mocked(loadSpriteManifest).mockImplementation(async skin => ({ baseUrl: skin === 'christmas' ? '/sprites/christmas' : '/sprites' }) as never);
+  const ready = vi.fn();
+  useStageEngine({ stageEl: ref(host.root as unknown as HTMLElement), bgEl: ref(host.img as unknown as HTMLImageElement), props: makeProps(), onReady: ready });
+  await h.hooks.mounted();
+  expect(ready).toHaveBeenCalledTimes(1);
+  h.holder.skin.effectiveSkin = 'christmas';
+  await nextTick();
+  h.holder.skin.effectiveSkin = 'default';
+  await flush();
+  const canvas = host.created.at(-1)!;
+  const lost = canvas.addEventListener.mock.calls.find(([name]) => name === 'webglcontextlost')![1];
+  lost({ preventDefault: vi.fn() });
+  await flush();
+  expect(host.created.at(-1)).not.toBe(canvas);
+  finish({skin:'default'} as never);
+  await flush();
+  expect(h.engines.every(e => !e.mountVerified.mock.calls.length)).toBe(true);
+  expect(host.root.children).toEqual([host.img, host.created.at(-1), host.text]);
+  await h.hooks.beforeUnmount();
 });

@@ -1,4 +1,4 @@
-import { effectiveDpr, layerScale, TierSelector, type VerifiedPack } from './assetTier';
+import { effectiveDpr, layerScale, textureCost, TierSelector, type VerifiedPack } from './assetTier';
 import { Application, Container, Sprite, Texture } from 'pixi8';
 import type { Emotion } from '@/app/services/websocket/types';
 import {
@@ -101,6 +101,7 @@ export { EMOTION_POSE_POOL, ENTRY_EXPRESSIONS, posePoolFor, resetEntryMemory };
 
 export interface StageOptions {
   variants?: VerifiedPack;
+  skin?: string;
   /** 素材包根路径，manifest.json 与图都在这下面 */
   baseUrl: string;
   manifest: SpriteManifest;
@@ -268,6 +269,7 @@ export class StageEngine {
    */
   private unit = 1;
   private variants?: VerifiedPack;
+  private readonly skin?: string;
   private selectors = { rig: new TierSelector(), gaze: new TierSelector(), clips: new TierSelector() };
   private rigGroup?: SpriteManifest;
   // 眼口刷新只读取已整组换上的档位，不能读仍在解码的目标。
@@ -348,7 +350,8 @@ export class StageEngine {
 
   constructor(opts: StageOptions) {
     this.manifest = opts.manifest;
-    if (opts.variants?.index.logicalWidth === opts.manifest.canvas.width) this.variants = opts.variants;
+    this.skin = opts.skin;
+    if (opts.variants) this.mountVerified(opts.variants);
     this.bottomInset = sanitizeInset(opts.bottomInset);
     this.topInset = sanitizeInset(opts.topInset);
     this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
@@ -508,6 +511,7 @@ export class StageEngine {
     const entry = this.pickEntryLook();
     await this.setExpression(entry.expression, entry.pose);
     this.layout();
+    if (!this.destroyed) app.render?.();
     this.scheduleBlink();
     this.scheduleIdlePose(800, 'entry');
   }
@@ -601,6 +605,7 @@ export class StageEngine {
   }
 
   resize(): void {
+    if (this.app) this.app.renderer.resolution = effectiveDpr();
     this.app?.renderer.resize(
       this.app.canvas.parentElement?.clientWidth ?? this.app.renderer.screen.width,
       this.app.canvas.parentElement?.clientHeight ?? this.app.renderer.screen.height,
@@ -609,6 +614,15 @@ export class StageEngine {
   }
 
   // ---------------------------------------------------------------- 资源
+
+  mountVerified(pack: VerifiedPack) {
+    if (this.destroyed || (this.skin && pack.skin !== this.skin) ||
+        pack.index.logicalWidth !== this.manifest.canvas.width ||
+        pack.index.logicalWidth !== this.manifest.canvas.height) return;
+    const tiers = pack.index.tiers.filter(t => t.skin === pack.skin && pack.groups.has(t.manifest) &&
+      (!this.skin || !this.manifest.assetRevision || this.manifest.assetRevision === t.assetRevision));
+    this.variants = { ...pack, index: { ...pack.index, tiers }, groups: new Map(pack.groups) };
+  }
 
   setIdleOwner(value: boolean) {
     if (value && !this.idleOwner && !this.destroyed && !this.idlePoseTimer) {
@@ -622,25 +636,38 @@ export class StageEngine {
     if (value) {
       this.stopClip();
       void this.setGaze(null);
+      this.lastTierCheck = -Infinity;
+      this.checkTiers(performance.now());
     }
   }
 
   private checkTiers(now: number) {
     const pack = this.variants;
-    if (!pack || !this.cssWidth || this.activeClip || this.pendingClip ||
-        this.gazeDirection || now - this.lastTierCheck < 250) return;
+    if (!pack || (!this.lowPower && !this.cssWidth) || now - this.lastTierCheck < 250) return;
     this.lastTierCheck = now;
-    for (const group of ['rig', 'clips', 'gaze'] as const) {
+    const groups = ['rig', 'clips', 'gaze'] as const;
+    const widths = { rig: this.manifest.packWidth, clips: 960, gaze: this.manifest.gaze?.packWidth ?? 0 };
+    const live = {
+      rig: this.rigGroup?.packWidth ?? widths.rig,
+      clips: this.clipGroup?.packWidth ?? widths.clips,
+      gaze: this.gazeGroup?.packWidth ?? widths.gaze,
+    };
+    for (const group of groups) {
+      const reserved = groups.reduce((sum, g) => g === group ? sum :
+        sum + textureCost({ group: g, packWidth: live[g] }), 0);
       const tier = this.selectors[group].select(pack.index, {
         skin: pack.skin, group, now, cssWidth: this.cssWidth, dpr: effectiveDpr(),
-        baseWidth: group === 'clips' ? 960 :
-          (group === 'gaze' ? this.manifest.gaze?.packWidth : undefined) ?? this.manifest.packWidth,
-        budget: pack.budget * (group === 'gaze' ? 0.12 : 0.44), pressure: this.lowPower,
+        baseWidth: widths[group] || widths.rig, mobile: pack.budget <= 64 * 1024 ** 2,
+        playing: Boolean(this.activeClip || this.pendingClip || this.gazeDirection),
+        budget: pack.budget - reserved, pressure: this.lowPower,
       });
+      live[group] = tier?.packWidth ?? widths[group];
       const selected = tier && pack.groups.get(tier.manifest);
-      if (group === 'rig' && this.rigGroup !== selected && !this.pose) {
+      if (group === 'rig' && this.rigGroup !== selected) {
         this.rigGroup = selected;
-        void this.setExpression(this.expression);
+        if (this.pose && this.expressionSource(this.expression)?.entry.poses[this.pose]) {
+          void this.applyPose(this.expression, this.pose);
+        } else void this.setExpression(this.expression);
       } else if (group === 'clips' && this.clipGroup !== selected) {
         this.clipGroup = selected;
         this.clipsMap = normalizeClipsMap(this.manifest.clips, this.manifest.transitions);
@@ -682,7 +709,7 @@ export class StageEngine {
     }
     const primary = this.manifest.expressions?.[target];
     if (primary) return { manifest: this.manifest, baseUrl: this.baseUrl, entry: primary };
-    if (this.defaultManifest !== this.manifest) {
+    if (!this.skin && this.defaultManifest !== this.manifest) {
       const fallback = this.defaultManifest.expressions?.[target];
       if (fallback) return { manifest: this.defaultManifest, baseUrl: this.defaultBaseUrl, entry: fallback };
     }
@@ -775,7 +802,7 @@ export class StageEngine {
     const primary = filterIn(this.manifest.emotionMap?.[emotion], this.manifest.expressions);
     if (primary.length) return primary;
 
-    if (this.defaultManifest !== this.manifest) {
+    if (!this.skin && this.defaultManifest !== this.manifest) {
       const fallbackMapped = filterIn(this.defaultManifest.emotionMap?.[emotion], this.defaultManifest.expressions);
       if (fallbackMapped.length) return fallbackMapped;
     }
@@ -1021,7 +1048,7 @@ export class StageEngine {
     if (this.isSinging()) return '唱歌中，保持 singing 立绘';
     if (!isMotionAction(action)) return `未知动作: ${action}`;
 
-    const spec = this.manifest.motionMap?.[action] ?? this.defaultManifest.motionMap?.[action];
+    const spec = this.manifest.motionMap?.[action] ?? (!this.skin && this.defaultManifest.motionMap?.[action]);
     if (!spec) return `动作 ${action} 未配置`;
 
     const clipId = spec.clip ?? spec.transition;
@@ -1698,7 +1725,7 @@ export class StageEngine {
     if (this.destroyed) return false;
     const key = id.trim();
     const entry = key ? this.clipsMap[key] : undefined;
-    if (!entry || !entry.frames.length) return false;
+    if (!entry || !entry.frames.length || (this.skin && (entry.skin ?? 'default') !== this.skin)) return false;
     if (this.isSinging()) return false;
 
     const loop = opts?.loop ?? Boolean(entry.loop);
@@ -2149,7 +2176,7 @@ export class StageEngine {
     } catch {
       // A missing/corrupt HD gaze file drops that immutable group and retries
       // the base gaze sheet; never leave gaze stuck on a dead URL.
-      if (this.gazeGroup) {
+      if (this.gazeGroup && !this.destroyed && token === this.gazeVersion) {
         const failed = this.gazeGroup;
         this.gazeGroup = undefined;
         this.variants?.groups.forEach((m, id) => {

@@ -29,11 +29,11 @@ export const layerScale = (logicalWidth: number, packWidth = 768) => logicalWidt
 
 type Demand = {
   group: Tier['group']; skin: string; cssWidth: number; dpr: number;
-  budget: number; baseWidth: number; now: number; playing?: boolean; pressure?: boolean;
+  budget: number; baseWidth: number; now: number; playing?: boolean; pressure?: boolean; mobile?: boolean;
 };
 
 // Budget is the available share for this group, after reserving the other groups.
-export function textureCost(t: Tier) {
+export function textureCost(t: Pick<Tier, 'group' | 'packWidth'>) {
   return 4 * t.packWidth ** 2 * (t.group === 'rig' || t.group === 'clips' ? 4 : 1);
 }
 
@@ -45,7 +45,7 @@ export class TierSelector {
   select(index: VariantIndex, d: Demand): Tier | undefined {
     const pixels = d.cssWidth * effectiveDpr(d.dpr);
     const tiers = index.tiers.filter(t => !offlineOnly(index) && !offlineOnly(t) && t.skin === d.skin && t.group === d.group &&
-      textureCost(t) <= d.budget).sort((a, b) => a.packWidth - b.packWidth);
+      (!d.mobile || t.packWidth < 2048) && textureCost(t) <= d.budget).sort((a, b) => a.packWidth - b.packWidth);
     const prev = this.selected;
     if (d.pressure || (prev && !tiers.includes(prev))) {
       this.pending = undefined;

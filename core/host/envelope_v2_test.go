@@ -398,3 +398,30 @@ func TestBridgeWriterGrantRequiresLiveGesture(t *testing.T) {
 		t.Fatal("old ticket still live")
 	}
 }
+
+func (h *countedHost) CanInstallPackages() (bool, error)  { return true, nil }
+func (h *countedHost) OpenInstallSettings() (bool, error) { return true, nil }
+func (h *countedHost) DownloadAndInstallAPK(_ context.Context, _ string, _ func(AppUpdateProgress)) error {
+	h.calls.Add(1)
+	return nil
+}
+
+func TestUpdaterReceiptHandoffAndReplay(t *testing.T) {
+	dir := t.TempDir()
+	p := testPage(t, dir)
+	p.handshake()
+	args := `{"candidateId":"` + strings.Repeat("a", 64) + `"}`
+	const op = "appUpdate.downloadAndInstall"
+	a := p.call(op, args, "install-one", "")
+	b := p.call(op, args, "install-one", "")
+	if p.host.calls.Load() != 1 || !strings.Contains(string(a.Result), "handedOff") || string(a.Result) != string(b.Result) {
+		t.Fatal("duplicate handoff")
+	}
+	p.call(op, strings.Replace(args, strings.Repeat("a", 64), strings.Repeat("b", 64), 1), "install-one", "CONFLICT")
+	q := testPage(t, dir)
+	q.handshake()
+	q.call(op, args, "install-one", "")
+	if q.host.calls.Load() != 0 {
+		t.Fatal("replayed on restart")
+	}
+}

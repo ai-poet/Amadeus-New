@@ -66,3 +66,10 @@ it('回推按 epoch 和 seq 去重，忽略远端墙钟', () => {
   expect(newerCue(cue,2,7)).toBe(false);
   expect(newerCue(cue,3,1)).toBe(false);
 });
+
+it('闲动拒绝无限循环、超帧数、过快或高分辨率资源', () => {
+  const p = new IdlePolicy();
+  for (const patch of [{loop:true}, {frames:Array<string>(33).fill('frame')}, {fps:9}, {packWidth:2048}]) {
+    expect(p.candidates({...context, available: id => ({...context.available(id), ...patch})})).toEqual([]);
+  }
+});

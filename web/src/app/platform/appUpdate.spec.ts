@@ -5,7 +5,7 @@ import {
   downloadAndInstall,
   formatUpdateBytes,
   getNativeUpdateStatus,
-  md5FromUrl,
+  validCandidate,
   setNativeAutoUpdate,
   setNativeUpdateChannel,
   type NativeUpdateCheckResult,
@@ -108,22 +108,21 @@ describe('NSGo 原生自动更新链路（appUpdate + ota）', () => {
     mockHttpGet.mockReset();
   });
 
-  it('formatUpdateBytes 与 md5FromUrl 正确格式化与提取', () => {
+  it('格式化字节数，拒绝从 URL 或 MD5 派生候选', () => {
     expect(formatUpdateBytes(0)).toBe('');
     expect(formatUpdateBytes(-1)).toBe('');
     expect(formatUpdateBytes(512)).toBe('512 B');
     expect(formatUpdateBytes(15 * 1024)).toBe('15 KB');
     expect(formatUpdateBytes(42.5 * 1024 * 1024)).toBe('42.5 MB');
-    expect(md5FromUrl('https://cdn.example.com/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4.apk?v=1')).toBe(
-      'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4',
-    );
-    expect(md5FromUrl('https://cdn.example.com/amadeus-2.1.0-android-arm64.apk')).toBe('');
+    expect(validCandidate('https://cdn.example.com/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4.apk?v=1')).toBe(false);
+    expect(validCandidate('https://cdn.example.com/amadeus-2.1.0-android-arm64.apk')).toBe(false);
+    expect(validCandidate('a'.repeat(32))).toBe(false);
   });
 
   it('桌面端 NSGo 原生检查、下载进度与退出时/立即安装流程完整', async () => {
     const calls: Array<{ op: string; args?: Record<string, unknown> }> = [];
     const checkResult: NativeUpdateCheckResult = {
-      found: true,
+      found: true, candidateId: 'a'.repeat(64),
       app: 'Amadeus',
       current: '2.0.0-alpha-5',
       version: '2.1.0',
@@ -181,6 +180,7 @@ describe('NSGo 原生自动更新链路（appUpdate + ota）', () => {
       if (p) percents.push(p.percent);
     });
     expect(done).toBe(true);
+    expect(calls.find(c => c.op === 'appUpdate.install')?.args).toEqual({candidateId: 'a'.repeat(64), onQuit: false});
     expect(stages).toContain('downloading');
     expect(stages).toContain('installing');
     expect(percents).toContain(50);
@@ -222,7 +222,7 @@ describe('NSGo 原生自动更新链路（appUpdate + ota）', () => {
       },
     });
     const ver = nativeVersionFromNsgoCheck({
-      found: true,
+      found: true, candidateId: 'a'.repeat(64),
       version: '2.1.0',
       build: '210',
       size: 40 * 1024 * 1024,
@@ -285,7 +285,7 @@ describe('NSGo 原生自动更新链路（appUpdate + ota）', () => {
       call: async (op) => {
         if (op === 'appUpdate.status') {
           return makeStatus({
-            phase: 'ready',
+            phase: 'ready', candidateId: 'b'.repeat(64),
             loaded: 30 * 1024 * 1024,
             total: 30 * 1024 * 1024,
             percent: 100,
@@ -310,7 +310,7 @@ describe('NSGo 原生自动更新链路（appUpdate + ota）', () => {
     expect(second.nativeUpdate).toBeNull();
   });
 
-  it('旧版无原生 updater 桥的宿主安全回退旧云端接口，网页版给出诚实提示', async () => {
+  it('旧版无验签宿主只引导可信 Release，网页版给出诚实提示', async () => {
     stubNsgoRuntime({
       platform: 'android',
       call: async () => {
@@ -333,15 +333,33 @@ describe('NSGo 原生自动更新链路（appUpdate + ota）', () => {
     });
 
     const fallback = await checkForAppUpdate({ background: false });
-    expect(fallback.kind).toBe('available');
-    expect(fallback.update?.source).toBe('cloud');
-    expect(fallback.update?.versionName).toBe('2.0.5');
+    expect(fallback.kind).toBe('unsupported');
+    expect(fallback.update).toBeUndefined();
+    expect(fallback.message).toContain('https://github.com/ai-poet/Amadeus-New/releases');
+    expect(mockHttpGet).not.toHaveBeenCalled();
+    await expect(downloadAndInstall({ source: 'cloud', downloadUrl: 'https://cdn.example.com/amadeus.apk' } as never,
+      vi.fn())).rejects.toThrow('手动核验');
 
     // 纯网页版
     vi.unstubAllGlobals();
     const webOutcome = await checkForAppUpdate({ background: false });
     expect(webOutcome.kind).toBe('unsupported');
     expect(webOutcome.message).toContain('网页版');
+  });
+
+  it('旧壳即使返回 ready 和 URL 也无法触发下载，离线不回退云端', async () => {
+    const calls: string[] = [];
+    stubNsgoRuntime({ platform: 'android', call: async op => {
+      calls.push(op);
+      const status = makeStatus({ phase: 'ready', available: { version: '9.0.0' } });
+      if (op === 'appUpdate.status') return status;
+      return { status, found: true, canInstall: true, page: 'https://example.org/bad.apk' };
+    } });
+    expect((await runStartupUpdateCheck()).nativeUpdate).toBeNull();
+    expect(calls).toEqual(['appUpdate.status', 'appUpdate.check']);
+    stubNsgoRuntime({ platform: 'android', call: async () => { throw Error('offline'); } });
+    expect((await checkForAppUpdate()).kind).toBe('error');
+    expect(mockHttpGet).not.toHaveBeenCalled();
   });
 
   it('SettingsView 与 AppShell 已接入原生自动更新开关、进度展示与启动弹窗', () => {

@@ -73,15 +73,19 @@ async function fetchBytes(url: string, fetchImpl: typeof fetch): Promise<Uint8Ar
 
 function validGroupManifest(raw: unknown, t: Tier, logicalWidth: number): raw is SpriteManifest {
   const m = raw as Partial<SpriteManifest> & {
-    skin?: string;
+    skin?: string; group?: string; source?: string; logicalWidth?: number;
+    bytes?: number; fileCount?: number; testOnly?: boolean;
     files?: Record<string, unknown>;
     gaze?: Record<string, unknown> & { packWidth?: number };
     expressions?: Record<string, unknown>;
   };
   if (!m || m.version !== 3 || m.packWidth !== t.packWidth) return false;
   if (m.canvas?.width !== logicalWidth || m.canvas?.height !== logicalWidth) return false;
-  if (m.skin && m.skin !== t.skin) return false;
+  if (offlineOnly(m) || m.skin !== t.skin || m.group !== t.group || m.assetRevision !== t.assetRevision ||
+      m.logicalWidth !== logicalWidth || m.source !== t.source || m.bytes !== t.bytes ||
+      t.manifest !== [t.skin, t.group, t.packWidth, t.assetRevision, t.group + '.json'].join('/')) return false;
   if (!m.files || typeof m.files !== 'object' || Array.isArray(m.files)) return false;
+  if (m.fileCount !== Object.keys(m.files).length) return false;
   let total = 0;
   for (const [rel, meta] of Object.entries(m.files)) {
     if (!safeAssetPath(rel) || !rel.endsWith('.webp')) return false;
@@ -93,15 +97,18 @@ function validGroupManifest(raw: unknown, t: Tier, logicalWidth: number): raw is
   }
   if (total !== t.bytes) return false;
   if (t.group === 'rig') {
-    if (!m.expressions || typeof m.expressions !== 'object') return false;
+    if (!m.expressions || !Object.keys(m.expressions).length) return false;
     for (const [name, value] of Object.entries(m.expressions)) {
       const expr = value as {
         underlay?: string | null;
         rig?: Record<string, string>;
         poses?: Record<string, { files?: Record<string, string | null> }>;
       };
+      if (name.startsWith('xmas_') !== (t.skin === 'christmas') ||
+          !['body','headOpen','headClosed','mouthOpen','mouthSmall','mouthClosed'].every(k => expr.rig?.[k])) return false;
       const slots: Array<string | null | undefined> = [expr.underlay, ...Object.values(expr.rig ?? {})];
       for (const pose of Object.values(expr.poses ?? {})) {
+        if (!pose.files?.full) return false;
         slots.push(...Object.values(pose.files ?? {}));
       }
       for (const file of slots) {
@@ -120,6 +127,39 @@ function validGroupManifest(raw: unknown, t: Tier, logicalWidth: number): raw is
     return true;
   }
   return false;
+}
+
+// Check actual WebP headers without allocating hundreds of decoded bitmaps.
+function squareWebp(b: Uint8Array, width: number) {
+  if (b.length < 30) return false;
+  const tag = (i: number) => String.fromCharCode(...b.subarray(i, i + 4));
+  if (tag(0) !== 'RIFF' || tag(8) !== 'WEBP') return false;
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  switch (tag(12)) {
+    case 'VP8X': return (v.getUint32(24, true) & 0xffffff) + 1 === width &&
+      (v.getUint32(26, true) >>> 8) + 1 === width;
+    case 'VP8L': {
+      const bits = v.getUint32(21, true);
+      return b[20] === 47 && (bits & 16383) + 1 === width && ((bits >>> 14) & 16383) + 1 === width;
+    }
+    case 'VP8 ': return (v.getUint16(26, true) & 16383) === width && (v.getUint16(28, true) & 16383) === width;
+    default: return false;
+  }
+}
+
+async function verifyMedia(root: string, manifest: SpriteManifest, fetchImpl: typeof fetch) {
+  const files = (manifest as SpriteManifest & { files: Record<string, { bytes: number; sha256: string }> }).files;
+  const entries = Object.entries(files);
+  // Bound requests and transient buffers. Never publish part of a group.
+  for (let i = 0; i < entries.length; i += 4) {
+    const ok = await Promise.all(entries.slice(i, i + 4).map(async ([name, meta]) => {
+      const bytes = await fetchBytes(root + '/' + name, fetchImpl);
+      return bytes && bytes.length === meta.bytes && squareWebp(bytes, manifest.packWidth) &&
+        await sha256Hex(bytes) === meta.sha256;
+    }));
+    if (!ok.every(Boolean)) return false;
+  }
+  return true;
 }
 
 function prepareReleasePack(
@@ -164,7 +204,12 @@ function prepareReleasePack(
       } catch {
         continue;
       }
-      if (!validGroupManifest(manifest, t, logicalWidth)) continue;
+      try {
+        if (!validGroupManifest(manifest, t, logicalWidth) ||
+            !await verifyMedia(basePath + '/' + t.manifest.slice(0, t.manifest.lastIndexOf('/')), manifest, fetchImpl)) continue;
+      } catch {
+        continue;
+      }
       manifests.set(t.manifest, manifest);
       validTiers.push(t);
     }

@@ -218,6 +218,9 @@ func TestPetPhoneBackgroundRendersBelowSpriteAndSyncsWithHub(t *testing.T) {
 	hub.ApplyPatch(host.StageStatePayload{SceneTime: "noon"})
 	app.Advance(20 * time.Millisecond)
 	bg = app.Find("id:pet-phone-bg")
+	if ctrl.Status().Skin != "christmas" {
+		t.Fatal("portrait and background skin diverged")
+	}
 	if !bytes.Equal(bg.Image.Source.Data, deskNoon) {
 		t.Fatalf("christmas desk/noon pet-phone-bg bytes = %d, want fallback desk-noon (%d)", len(bg.Image.Source.Data), len(deskNoon))
 	}

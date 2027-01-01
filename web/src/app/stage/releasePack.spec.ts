@@ -135,3 +135,11 @@ describe('内置 release 高清档加载与回退', () => {
     expect(stageTextureBudget()).toBe(DESKTOP_TEXTURE_BUDGET);
   });
 });
+
+it('清单摘要正确但组内一张 WebP 损坏，丢弃整档并保留健康组', async () => {
+  const pack = await loadReleasePack('christmas', { fetchImpl: builtinFetch((rel, bytes) => {
+    if (rel.includes('/512/') && rel.endsWith('xmas_normal/body.webp')) bytes[bytes.length-1] ^= 1;
+    return bytes;
+  }) });
+  expect(pack?.index.tiers.map(t => t.packWidth)).toEqual([2048]);
+});

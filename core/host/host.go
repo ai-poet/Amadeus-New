@@ -398,22 +398,6 @@ func (b *Bridge) EmitEvent(event string, data any) {
 	b.send(msg)
 }
 
-func allowedDownloadURL(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" {
-		return false
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "https":
-		return true
-	case "http":
-		h := strings.ToLower(u.Hostname())
-		return h == "127.0.0.1" || h == "localhost"
-	default:
-		return false
-	}
-}
-
 func validUpdateChannel(name string) bool {
 	if len(name) == 0 || len(name) > 32 {
 		return false

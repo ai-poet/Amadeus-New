@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -146,27 +147,6 @@ func combineReleaseNotes(releases []host.AppUpdateRelease) string {
 	return strings.Join(parts, "\n\n")
 }
 
-func (h *ScopeHost) setLastFoundUpdate(u *updater.Update) {
-	h.mu.Lock()
-	if u == nil {
-		h.lastFoundUpdate = nil
-	} else {
-		cp := *u
-		h.lastFoundUpdate = &cp
-	}
-	h.mu.Unlock()
-}
-
-func (h *ScopeHost) getLastFoundUpdate() *updater.Update {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	if h.lastFoundUpdate == nil {
-		return nil
-	}
-	cp := *h.lastFoundUpdate
-	return &cp
-}
-
 func (h *ScopeHost) readUpdaterStateOnEngine(ops *scopeOps) (updater.State, error) {
 	if ops.updaterStatus == nil {
 		return updater.State{}, errors.New("native updater unavailable")
@@ -204,7 +184,43 @@ func (h *ScopeHost) AppUpdateStatus() (host.AppUpdateStatus, error) {
 	if err != nil {
 		return host.AppUpdateStatus{}, err
 	}
-	return mapUpdaterState(st), nil
+	return h.updates.mapStatus(st), nil
+}
+
+// Never attach an installable identifier to an unverified cached NSGo status.
+func (g *updateGate) mapStatus(st updater.State) host.AppUpdateStatus {
+	out := mapUpdaterState(st)
+	if g == nil {
+		return out
+	}
+	j := g.status()
+	if out.Phase == "ready" && st.Capability.Managed == updater.ManagedSelf {
+		u := updater.Update{App: "Amadeus", Managed: updater.ManagedSelf, Release: st.Available, Size: st.Total}
+		if c, err := g.match(u, st.Channel); err == nil {
+			out.CandidateID = c.id()
+		}
+	}
+	if j.Phase != "" && (out.Phase == "idle" || out.Phase == "ready") &&
+		(out.Available == nil || out.Available.Build == j.Build && (out.CandidateID == "" || out.CandidateID == j.ID)) {
+		out.Phase = j.Phase
+		if j.Phase == "executing" {
+			out.Phase = "unknown"
+		}
+	}
+	return out
+}
+
+// DiscardStagedUpdate also revokes NSGo's pending install-on-quit callback.
+func (h *ScopeHost) revokeDownload(ops *scopeOps) {
+	if h.updates == nil || ops.updaterDiscard == nil {
+		return
+	}
+	j := h.updates.status()
+	if j.Phase != "downloaded" {
+		return
+	}
+	ops.post(ops.updaterDiscard)
+	h.updates.cancelDownload(j.ID)
 }
 
 func (h *ScopeHost) loadUpdaterNotes(ops *scopeOps, releases []updater.Release) []string {
@@ -244,10 +260,23 @@ func (h *ScopeHost) loadUpdaterNotes(ops *scopeOps, releases []updater.Release) 
 
 // AppUpdateCheck checks for a newer release via NSGo updater.Find and loads release notes.
 func (h *ScopeHost) AppUpdateCheck(req host.AppUpdateCheckRequest) (host.AppUpdateCheckResult, error) {
+	h.updateMu.Lock()
+	defer h.updateMu.Unlock()
+	return h.checkUpdate(req)
+}
+
+func (h *ScopeHost) checkUpdate(req host.AppUpdateCheckRequest) (host.AppUpdateCheckResult, error) {
+	h.lastFoundUpdate = nil
+	h.candidate = updateCandidate{}
 	ops, err := h.getOps()
 	if err != nil {
 		return host.AppUpdateCheckResult{}, err
 	}
+	defer func() {
+		if h.updates != nil && h.updates.status().ID != h.candidate.id() {
+			h.revokeDownload(ops)
+		}
+	}()
 	if ops.updaterFind == nil {
 		return host.AppUpdateCheckResult{}, errors.New("native updater unavailable")
 	}
@@ -273,8 +302,29 @@ func (h *ScopeHost) AppUpdateCheck(req host.AppUpdateCheckRequest) (host.AppUpda
 	}
 
 	found := u.Found()
+	var candidateID string
 	if found {
-		h.setLastFoundUpdate(&u)
+		if h.updates == nil {
+			return host.AppUpdateCheckResult{}, errUpdatePolicy
+		}
+		st, err := h.readUpdaterStateOnEngine(ops)
+		if err != nil {
+			return host.AppUpdateCheckResult{}, err
+		}
+		if u.Restart && u.Size == 0 && u.Version == "" {
+			// Platform-prepared reload has no package or URL.
+			h.candidate = updateCandidate{Kind: "restart", Build: appBuild}
+		} else {
+			if u.Managed != updater.ManagedSelf && u.Managed != updater.ManagedPage {
+				return host.AppUpdateCheckResult{}, errUpdatePolicy
+			}
+			h.candidate, err = h.updates.match(u, st.Channel)
+			if err != nil {
+				return host.AppUpdateCheckResult{}, err
+			}
+		}
+		candidateID = h.candidate.id()
+		h.lastFoundUpdate = &u
 	}
 
 	var mappedReleases []host.AppUpdateRelease
@@ -299,9 +349,7 @@ func (h *ScopeHost) AppUpdateCheck(req host.AppUpdateCheckRequest) (host.AppUpda
 			CurrentBuild:   appBuild,
 		}
 	}
-	if !found && st.Phase != "ready" {
-		h.setLastFoundUpdate(nil)
-	}
+	st.CandidateID = candidateID
 
 	published := ""
 	if !u.Published.IsZero() {
@@ -313,7 +361,7 @@ func (h *ScopeHost) AppUpdateCheck(req host.AppUpdateCheckRequest) (host.AppUpda
 	}
 
 	return host.AppUpdateCheckResult{
-		Found:      found,
+		CandidateID: candidateID, Found: found,
 		App:        u.App,
 		Current:    current,
 		Version:    u.Version,
@@ -333,188 +381,179 @@ func (h *ScopeHost) AppUpdateCheck(req host.AppUpdateCheckRequest) (host.AppUpda
 	}, nil
 }
 
-// AppUpdateInstall downloads (if needed) and installs the latest found NSGo update.
-func (h *ScopeHost) AppUpdateInstall(req host.AppUpdateInstallRequest, onProgress func(host.AppUpdateProgress)) (host.AppUpdateInstallResult, error) {
+// Install is bound to one approved candidate. A cached PhaseReady is never
+// authority to install. Re-read the live feed and hash the actual staged file.
+func (h *ScopeHost) AppUpdateInstall(req host.AppUpdateInstallRequest, progress func(host.AppUpdateProgress)) (host.AppUpdateInstallResult, error) {
+	h.updateMu.Lock()
+	defer h.updateMu.Unlock()
+	var empty host.AppUpdateInstallResult
+	if h.updates == nil || req.CandidateID == "" {
+		return empty, errUpdatePolicy
+	}
+	if h.lastFoundUpdate == nil || req.CandidateID != h.candidate.id() {
+		st, err := h.AppUpdateStatus()
+		if err != nil || st.CandidateID != req.CandidateID {
+			return empty, errUpdatePolicy
+		}
+	}
+	ctx := req.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, updaterInstallTimeout)
+	defer cancel()
+	if ctx.Err() != nil {
+		return empty, ctx.Err()
+	}
 	ops, err := h.getOps()
 	if err != nil {
-		return host.AppUpdateInstallResult{}, err
+		return empty, err
 	}
-	if ops.updaterStatus == nil {
-		return host.AppUpdateInstallResult{}, errors.New("native updater unavailable")
+	old := h.updates.status()
+	if old.ID == req.CandidateID && old.Phase == "handedOff" {
+		return host.AppUpdateInstallResult{OK: true, Mode: "install", State: "handedOff"}, nil
 	}
-
-	rawSt, err := h.readUpdaterStateOnEngine(ops)
-	if err != nil {
-		return host.AppUpdateInstallResult{}, err
+	if old.Phase == "executing" {
+		return empty, errors.New("安装结果待核，请重开应用确认")
 	}
-	u := h.getLastFoundUpdate()
-
-	if u == nil && rawSt.Phase != updater.PhaseReady {
-		checkRes, checkErr := h.AppUpdateCheck(host.AppUpdateCheckRequest{Background: false})
-		if checkErr != nil {
-			return host.AppUpdateInstallResult{}, checkErr
+	checked, err := h.checkUpdate(host.AppUpdateCheckRequest{})
+	if err != nil || checked.CandidateID != req.CandidateID || ctx.Err() != nil {
+		return empty, errUpdatePolicy
+	}
+	u := h.lastFoundUpdate
+	c := h.candidate
+	if c.Kind == "restart" {
+		if ops.requestRestart == nil || !ops.post(ops.requestRestart) {
+			return empty, errUpdatePolicy
 		}
-		if !checkRes.Found {
-			return host.AppUpdateInstallResult{
-				OK:      false,
-				Mode:    "noop",
-				Message: "当前已是最新版本",
-				Status:  checkRes.Status,
-			}, nil
-		}
-		u = h.getLastFoundUpdate()
-		if rawSt2, err2 := h.readUpdaterStateOnEngine(ops); err2 == nil {
-			rawSt = rawSt2
-		}
+		h.lastFoundUpdate = nil
+		return host.AppUpdateInstallResult{OK: true, Mode: "restart", State: "handedOff", Status: checked.Status}, nil
 	}
-
-	wantVer := strings.TrimSpace(req.Version)
-	if wantVer != "" && u != nil && u.Version != "" && u.Version != wantVer {
-		return host.AppUpdateInstallResult{}, fmt.Errorf("待安装版本已变更为 %s，请重新检查更新", u.Version)
+	if u.Managed == updater.ManagedPage {
+		ok, err := h.OpenURL(u.Page)
+		return host.AppUpdateInstallResult{OK: ok, Mode: "page", Page: u.Page, Opened: ok, Status: checked.Status}, err
 	}
-
-	st := mapUpdaterState(rawSt)
-
-	// 1. Platform-prepared update (e.g. Web reload): restart directly.
-	if u != nil && u.Restart {
-		if ops.requestRestart != nil {
-			_ = ops.post(func() {
-				ops.requestRestart()
-			})
-		}
-		return host.AppUpdateInstallResult{
-			OK:      true,
-			Mode:    "restart",
-			Message: "正在重启以应用新版本…",
-			Status:  st,
-		}, nil
+	android := updaterTargetOS() == "android"
+	if android != (c.Kind == "apk") || (android && req.OnQuit) {
+		return empty, errUpdatePolicy
 	}
-
-	// 2. Page-only / store-page update (Size == 0 and nothing staged): open the release/store URL.
-	if rawSt.Phase != updater.PhaseReady && (u == nil || u.Size <= 0) {
-		page := ""
-		if u != nil {
-			page = strings.TrimSpace(u.Page)
+	if android {
+		allowed, err := h.CanInstallPackages()
+		if err != nil {
+			return empty, errUpdatePolicy
 		}
-		if page != "" && host.AllowedURL(page) {
-			opened, openErr := h.OpenURL(page)
-			if openErr != nil {
-				return host.AppUpdateInstallResult{}, openErr
-			}
-			return host.AppUpdateInstallResult{
-				OK:      opened,
-				Mode:    "page",
-				Opened:  opened,
-				Page:    page,
-				Message: "已打开更新页面",
-				Status:  st,
-			}, nil
-		}
-		return host.AppUpdateInstallResult{}, errors.New("当前安装方式不支持应用内自动安装，请前往发布页或应用商店更新")
-	}
-
-	// 3. Android direct APK update requires install-unknown-apps permission before invoking installer.
-	if updaterTargetOS() == "android" && ops.canInstallPackages != nil {
-		allowed, permErr := h.CanInstallPackages()
-		if permErr == nil && !allowed {
+		if !allowed {
 			_, _ = h.OpenInstallSettings()
-			return host.AppUpdateInstallResult{
-				OK:              false,
-				Mode:            "permission",
-				NeedsPermission: true,
-				Message:         "请先在系统设置中允许安装应用更新，授权后再次点击安装",
-				Status:          st,
-			}, nil
+			return host.AppUpdateInstallResult{Mode: "permission", NeedsPermission: true, Status: checked.Status}, nil
 		}
 	}
-
-	// 4. Download verified package if not already staged in PhaseReady.
-	if rawSt.Phase != updater.PhaseReady {
-		if ops.updaterDownload == nil || u == nil {
-			return host.AppUpdateInstallResult{}, errors.New("native updater download unavailable")
-		}
-		if onProgress != nil {
-			onProgress(host.AppUpdateProgress{Percent: 0, Bytes: 0, Total: u.Size})
-		}
-		dlCh := make(chan error, 1)
-		target := *u
+	if ops.updaterStaged == nil || ops.updaterDiscard == nil || ops.updaterProfile == nil || ops.updaterDownload == nil ||
+		req.OnQuit && ops.updaterInstallOnQuit == nil || !req.OnQuit && ops.updaterInstall == nil {
+		return empty, errUpdatePolicy
+	}
+	profile := ops.updaterProfile()
+	if progress != nil {
+		progress(host.AppUpdateProgress{Total: u.Size})
+	}
+	// NSGo reuses staged data only for the same URL, version and SHA-256.
+	if old.ID != req.CandidateID || old.Phase != "downloaded" {
+		done := make(chan error, 1)
 		if !ops.post(func() {
-			ops.updaterDownload(target, func(dlErr error) {
-				dlCh <- dlErr
+			if ctx.Err() != nil {
+				return
+			}
+			ops.updaterDownload(*u, func(e error) {
+				if ctx.Err() != nil || e != nil {
+					ops.updaterDiscard()
+				}
+				done <- e
 			})
 		}) {
-			return host.AppUpdateInstallResult{}, errors.New("host scope disposed")
+			return empty, errUpdatePolicy
 		}
 		select {
-		case dlErr := <-dlCh:
-			if dlErr != nil {
-				return host.AppUpdateInstallResult{}, fmt.Errorf("下载更新包失败: %w", dlErr)
+		case e := <-done:
+			if e != nil {
+				return empty, errors.New("下载或校验失败，已保留当前版本")
 			}
-		case <-time.After(updaterInstallTimeout):
-			return host.AppUpdateInstallResult{}, errors.New("下载更新包超时")
-		}
-		if onProgress != nil {
-			onProgress(host.AppUpdateProgress{Percent: 100, Bytes: u.Size, Total: u.Size})
+		case <-ctx.Done():
+			return empty, ctx.Err()
 		}
 	}
-
-	// 5. Schedule install on quit (desktop) or trigger immediate install + restart/installer.
-	if req.OnQuit && updaterTargetOS() != "android" {
-		if ops.updaterInstallOnQuit == nil {
-			return host.AppUpdateInstallResult{}, errors.New("install on quit unavailable")
-		}
-		doneCh := make(chan struct{}, 1)
-		if !ops.post(func() {
-			ops.updaterInstallOnQuit()
-			doneCh <- struct{}{}
-		}) {
-			return host.AppUpdateInstallResult{}, errors.New("host scope disposed")
-		}
-		select {
-		case <-doneCh:
-		case <-time.After(h.timeout):
-			return host.AppUpdateInstallResult{}, errors.New("设置退出时安装超时")
-		}
-		freshSt, _ := h.AppUpdateStatus()
-		return host.AppUpdateInstallResult{
-			OK:      true,
-			Mode:    "onQuit",
-			Message: "新版本已下载完成，将在退出应用时自动安装",
-			Status:  freshSt,
-		}, nil
+	type staged struct {
+		info core.UpdateCheck
+		path string
+		ok   bool
 	}
-
-	if ops.updaterInstall == nil {
-		return host.AppUpdateInstallResult{}, errors.New("native updater install unavailable")
+	file, err := postAndWaitContext(ctx, h, h.timeout, "暂存检查超时", func(o *scopeOps, done func(staged)) {
+		info, path, ok := ops.updaterStaged()
+		done(staged{info, path, ok && o == ops})
+	})
+	handed := false
+	defer func() {
+		if !handed {
+			ops.post(ops.updaterDiscard)
+			_ = h.updates.record(c, "cancelled", "")
+		}
+	}()
+	if err != nil || !file.ok || !verifyStaged(c, file.info, file.path) || ctx.Err() != nil ||
+		h.updates.record(c, "downloaded", profile) != nil {
+		return empty, errUpdatePolicy
 	}
-	instCh := make(chan error, 1)
+	if progress != nil {
+		progress(host.AppUpdateProgress{Percent: 100, Bytes: u.Size, Total: u.Size})
+	}
+	if profile != ops.updaterProfile() || ctx.Err() != nil {
+		return empty, errUpdatePolicy
+	}
+	if live, err := h.updates.match(*u, c.Stream); err != nil || live.id() != req.CandidateID {
+		return empty, errUpdatePolicy
+	}
+	// Persist intent before crossing the OS boundary. After a lost callback,
+	// only the next boot can tell whether the installer completed.
+	if req.OnQuit && old.ID == req.CandidateID && old.Phase == "downloaded" {
+		handed = true
+		return host.AppUpdateInstallResult{OK: true, State: "downloaded", Mode: "onQuit", Status: checked.Status}, nil
+	}
+	if !req.OnQuit && h.updates.record(c, "executing", profile) != nil {
+		return empty, errUpdatePolicy
+	}
+	done := make(chan error, 1)
 	if !ops.post(func() {
-		ops.updaterInstall(func(instErr error) {
-			instCh <- instErr
-		})
+		current, path, ok := ops.updaterStaged()
+		if ctx.Err() != nil || !ok || file.path != path || current.SHA256 != c.ArtifactHash ||
+			current.Download != c.URL || ops.updaterStatus().Channel != c.Stream || !time.Now().Before(c.Expires) || profile != ops.updaterProfile() {
+			done <- errUpdatePolicy
+			return
+		}
+		if req.OnQuit {
+			ops.updaterInstallOnQuit()
+			done <- nil
+			return
+		}
+		ops.updaterInstall(func(e error) { done <- e })
 	}) {
-		return host.AppUpdateInstallResult{}, errors.New("host scope disposed")
+		return empty, errUpdatePolicy
 	}
 	select {
-	case instErr := <-instCh:
-		if instErr != nil {
-			return host.AppUpdateInstallResult{}, fmt.Errorf("启动更新安装失败: %w", instErr)
+	case err := <-done:
+		if err != nil {
+			return empty, errors.New("未能启动安装，已保留当前版本")
 		}
-	case <-time.After(updaterInstallTimeout):
-		return host.AppUpdateInstallResult{}, errors.New("安装更新超时")
+	case <-ctx.Done():
+		handed = true
+		return empty, errors.New("安装结果待核，请重开应用确认")
 	}
-
-	freshSt, _ := h.AppUpdateStatus()
-	msg := "更新已准备就绪，正在重启以完成安装…"
-	if updaterTargetOS() == "android" {
-		msg = "已调起系统安装器，请按提示完成更新"
+	handed = true
+	if !req.OnQuit && h.updates.record(c, "handedOff", profile) != nil {
+		return empty, errors.New("安装结果待核，请重开应用确认")
 	}
-	return host.AppUpdateInstallResult{
-		OK:      true,
-		Mode:    "install",
-		Message: msg,
-		Status:  freshSt,
-	}, nil
+	st, _ := h.AppUpdateStatus()
+	mode := "install"
+	if req.OnQuit {
+		mode = "onQuit"
+	}
+	return host.AppUpdateInstallResult{OK: true, State: st.Phase, Mode: mode, Status: st}, nil
 }
 
 // AppUpdateSetAuto persists automatic check and/or automatic download preferences.
@@ -540,7 +579,7 @@ func (h *ScopeHost) AppUpdateSetAuto(req host.AppUpdateAutoRequest) (host.AppUpd
 	}
 	select {
 	case st := <-ch:
-		return mapUpdaterState(st), nil
+		return h.updates.mapStatus(st), nil
 	case <-time.After(h.timeout):
 		return host.AppUpdateStatus{}, errors.New("appUpdate.setAuto timed out")
 	}
@@ -555,7 +594,11 @@ func (h *ScopeHost) AppUpdateSetChannel(channel string) (host.AppUpdateStatus, e
 	if ops.updaterStatus == nil || ops.updaterSetChannel == nil {
 		return host.AppUpdateStatus{}, errors.New("native updater unavailable")
 	}
-	h.setLastFoundUpdate(nil)
+	h.updateMu.Lock()
+	defer h.updateMu.Unlock()
+	h.lastFoundUpdate = nil
+	h.candidate = updateCandidate{}
+	h.revokeDownload(ops)
 	ch := make(chan updater.State, 1)
 	if !ops.post(func() {
 		ops.updaterSetChannel(channel)
@@ -565,7 +608,7 @@ func (h *ScopeHost) AppUpdateSetChannel(channel string) (host.AppUpdateStatus, e
 	}
 	select {
 	case st := <-ch:
-		return mapUpdaterState(st), nil
+		return h.updates.mapStatus(st), nil
 	case <-time.After(h.timeout):
 		return host.AppUpdateStatus{}, errors.New("appUpdate.setChannel timed out")
 	}
@@ -581,7 +624,8 @@ func attachUpdaterObserver(cx *core.Scope, emitEvent func(string, any)) {
 	lastPercent := -1
 	cx.Effect(func() {
 		raw := updater.Status(cx)
-		st := mapUpdaterState(raw)
+		nativeUpdates.setChannel(raw.Channel)
+		st := nativeUpdates.mapStatus(raw)
 
 		if st.Phase == "downloading" && st.Percent != lastPercent {
 			lastPercent = st.Percent
@@ -602,6 +646,7 @@ func attachUpdaterObserver(cx *core.Scope, emitEvent func(string, any)) {
 			st.Supported, st.Managed, st.Store, st.Channels, st.Channel,
 			st.AutomaticChecks, st.AutomaticDownloads, st.Phase, st.Percent,
 			availVer, st.LastCheck)
+		sig += "|" + st.CandidateID
 		if sig != lastSig {
 			lastSig = sig
 			emitEvent("appUpdate.status", st)
