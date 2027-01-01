@@ -28,6 +28,12 @@ func unlock(ctx context.Context, provider KeyProvider, profile string) (Vault, e
 	if err != nil || len(key) != 32 {
 		return nil, Code("LOCKED")
 	}
+	return newVault(key)
+}
+func newVault(key []byte) (Vault, error) {
+	if len(key) != 32 {
+		return nil, Code("LOCKED")
+	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, Code("LOCKED")

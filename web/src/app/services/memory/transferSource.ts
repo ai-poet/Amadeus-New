@@ -2,7 +2,7 @@
 // Never serialize a store, preference bag, provider or native status object.
 import { profilePort } from '@/app/platform/profile';
 import { getEasterEggGalleryStore, SG_EASTER_EGGS } from '@/app/services/easterEgg';
-import { getUserPersona } from '@/app/services/userPersona';
+import { getUserPersona, hydrateUserPersona, personaReady } from '@/app/services/userPersona';
 import { archiveState } from './localMemory';
 import { exportTransfer, type TransferData, type Scope } from './transfer';
 
@@ -18,7 +18,8 @@ export async function exportLocalTransfer(
   const selected = [...selection];
   if (selected.includes('progress')) {
     const result = await client<{ progress: TransferData['progress'] }>('progress');
-    values.progress = result.progress;
+    const { checkpoint, focusSeconds, musicSeconds, completed } = result.progress;
+    values.progress = { checkpoint, focusSeconds, musicSeconds, completed };
   }
   if (selected.includes('notes')) {
     if (archiveState.value !== 'primary') throw Error('LOCKED');
@@ -28,7 +29,11 @@ export async function exportLocalTransfer(
     });
     values.notes = result.content;
   }
-  if (selected.includes('persona')) values.persona = getUserPersona();
+  if (selected.includes('persona')) {
+    await hydrateUserPersona();
+    if (!personaReady()) throw Error('LOCKED');
+    values.persona = getUserPersona();
+  }
   if (selected.includes('gallery')) {
     const gallery = getEasterEggGalleryStore();
     values.gallery = {};

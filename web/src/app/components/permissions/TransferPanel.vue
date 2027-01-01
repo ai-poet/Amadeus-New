@@ -13,7 +13,7 @@ import { isNsgoAndroid } from '@/app/platform/nsgoCore';
 const labels: Record<Scope,string> = { notes:'记忆笔记', persona:'人设', progress:'活动进度', gallery:'图鉴', settings:'悬浮窗停靠位置和皮肤' };
 const checkpoints = {focus:'专注',quiz:'答题',music:'音乐','':'无'};
 const selected = ref<Scope[]>([]);
-const mode = ref<'export'|'import'>();
+const mode = ref<'export'|'import'|'received'>();
 const subject = ref(''), raw = ref(''), secret = ref('');
 const received = shallowRef<Partial<TransferData>>();
 const preview = shallowRef<Awaited<ReturnType<typeof reviewImport>>>();
@@ -84,16 +84,26 @@ function apply() {
   const args={action:'import',scopes:item.selected,subject:subject.value,digest:sha256(raw.value).toString()};
   void run(async (execute,signal)=>{
     applying=true;
+    let current: Partial<TransferData> | undefined;
     try {
       const result=await execute('profile.transfer',args);
       if(result.outcome!=='verified'||signal.aborted)throw Error('CANCELLED');
       await item.apply(true);
-      return '已切换本机迁移库。最后检查点为'+checkpoints[item.checkpoint??'']+'。当前记忆原库保持不变。';
+      try {
+        current = (await item.readCurrent()).values;
+      } catch {
+        return '迁移库已切换。请重新核对权限后查看已接收档案。';
+      }
+      return '已切换本机迁移库。最后检查点为'+checkpoints[current.progress?.checkpoint??'']+'。当前记忆原库保持不变。';
     } finally {
       applying=false;
       item.close();
       preview.value=undefined;
       reset();
+      if (current && !signal.aborted) {
+        mode.value = 'received';
+        received.value = current;
+      }
     }
   });
 }

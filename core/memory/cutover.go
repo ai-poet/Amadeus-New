@@ -7,6 +7,7 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"time"
@@ -46,12 +47,20 @@ func (s *Store) Status(ctx context.Context, p Principal) Object {
 		if v.id != "" && v.MigrationID == "" {
 			return nil, Code("LOCKED")
 		}
-		for _, doc := range v.Files {
-			if _, err := v.body(doc); err != nil {
+		if err := v.verifyObjects(); err != nil {
+			return nil, err
+		}
+		// Publication is final. Parts left after HEAD was switched cannot
+		// resume or replace it, even if the process died before clearParts.
+		pending := false
+		if v.id == "" {
+			entries, err := fs.ReadDir(v.root.FS(), "migration")
+			if err != nil {
 				return nil, err
 			}
+			pending = len(entries) > 0
 		}
-		return Object{"ok": true, "primary": v.id != "", "revision": v.Revision}, nil
+		return Object{"ok": true, "primary": v.id != "", "revision": v.Revision, "pendingMigration": pending}, nil
 	})
 }
 

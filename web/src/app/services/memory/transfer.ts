@@ -80,9 +80,24 @@ function validate(scope: Scope, v: unknown) {
       throw Error('INVALID_TRANSFER');
   }
 }
+// Validate the landing generation too. An old or malformed row must never
+// smuggle an extra scope into a later merge.
+export function validateGeneration(values: Partial<TransferData>) {
+  exact(values, Object.keys(values));
+  for (const name of Object.keys(values)) {
+    const scope = name as Scope;
+    check(scopes.includes(scope));
+    validate(scope, values[scope]);
+  }
+}
+
 const utf8 = new TextEncoder();
 const b64 = (v: Uint8Array) => btoa(Array.from(v, (c) => String.fromCharCode(c)).join(''));
-const binary = (v: string) => Uint8Array.from(atob(v), (c) => c.charCodeAt(0));
+function binary(value: string) {
+  const decoded = atob(value);
+  check(btoa(decoded) === value);
+  return Uint8Array.from(decoded, (c) => c.charCodeAt(0));
+}
 export function transferKey() {
   return crypto.getRandomValues(new Uint8Array(32));
 }
@@ -91,7 +106,7 @@ async function keyFor(key: Uint8Array) {
   return crypto.subtle.importKey('raw', new Uint8Array(key), 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
 function algorithm(subject: string, iv: Uint8Array) {
-  check(subject && iv.length === 12);
+  check(typeof subject === 'string' && subject && !/[\uD800-\uDFFF]/u.test(subject) && iv.length === 12);
   return { name: 'AES-GCM', iv: new Uint8Array(iv), additionalData: utf8.encode('amadeus.transfer/1/' + subject) };
 }
 export async function exportTransfer(
@@ -101,7 +116,8 @@ export async function exportTransfer(
   source: { subject: () => string; stopDelivery: () => Promise<boolean>; confirmed: boolean },
 ) {
   const subject = source.subject();
-  check(subject && source.confirmed && selection.length && new Set(selection).size === selection.length);
+  check(subject && source.confirmed === true && Array.isArray(selection) && selection.length &&
+    selection.length <= scopes.length && new Set(selection).size === selection.length);
   const files: string[] = [];
   const entries = selection.map((scope) => {
     check(scopes.includes(scope));
@@ -123,7 +139,7 @@ export async function exportTransfer(
   return JSON.stringify({ version: 1, iv: b64(iv), ciphertext, sha256: sha256(ciphertext).toString() });
 }
 async function openTransfer(raw: string, key: Uint8Array, subject: string) {
-  check(bytes(raw) <= 512 * 1024);
+  check(typeof raw === 'string' && raw.length <= 512 * 1024 && bytes(raw) <= 512 * 1024);
   const box = parse(raw);
   exact(box, ['version', 'iv', 'ciphertext', 'sha256']);
   check(
@@ -173,8 +189,9 @@ async function openTransfer(raw: string, key: Uint8Array, subject: string) {
   }
   return values;
 }
-async function authorized(target: TransferTarget, signal?: AbortSignal) {
-  const { mic, camera, subject } = await target.verify();
+export async function authorizedSubject(verify: TransferTarget['verify'], signal?: AbortSignal) {
+  check(!signal?.aborted);
+  const { mic, camera, subject } = await verify();
   check(
     !signal?.aborted &&
       subject &&
@@ -195,21 +212,26 @@ async function authorized(target: TransferTarget, signal?: AbortSignal) {
 }
 // Opening a previously published transfer is also a protected read.
 export async function readTransferred(target: TransferTarget, signal: AbortSignal) {
-  const owner = await authorized(target, signal);
+  const owner = await authorizedSubject(target.verify, signal);
   const { revision, values } = await target.snapshot();
-  check(await authorized(target, signal) === owner);
+  validateGeneration(values);
+  check(await authorizedSubject(target.verify, signal) === owner);
   return { revision, values };
 }
 
 export async function previewTransfer(raw: string, key: Uint8Array, target: TransferTarget, signal?: AbortSignal) {
-  const subject = await authorized(target, signal);
+  const subject = await authorizedSubject(target.verify, signal);
   const incoming = await openTransfer(raw, key, subject);
   const { revision, values } = await target.snapshot();
+  validateGeneration(values);
   const selected = scopes.filter((k) => k in incoming);
+  // Scope objects are flat. JSON member order does not constitute a conflict.
+  const ordered = (value: TransferData[Scope] | undefined) =>
+    typeof value === 'object' ? JSON.stringify(value, Object.keys(value).sort()) : JSON.stringify(value);
   const conflicts = selected.filter(
-    (k) => k in values && JSON.stringify(values[k]) !== JSON.stringify(incoming[k]),
+    (k) => k in values && ordered(values[k]) !== ordered(incoming[k]),
   );
-  check((await authorized(target, signal)) === subject);
+  check((await authorizedSubject(target.verify, signal)) === subject);
   let used = false;
   return {
     selected,
@@ -219,13 +241,14 @@ export async function previewTransfer(raw: string, key: Uint8Array, target: Tran
       check(!used);
       used = true;
       if (!confirmed) return false;
-      check((await authorized(target, signal)) === subject);
+      check((await authorizedSubject(target.verify, signal)) === subject);
       const next = { ...values, ...(await openTransfer(raw, key, subject)) };
       const digest = sha256(JSON.stringify(next)).toString();
+      check((await authorizedSubject(target.verify, signal)) === subject);
       const stage = await target.stage(next);
       try {
         check(sha256(JSON.stringify(await stage.read())).toString() === digest);
-        check((await authorized(target, signal)) === subject);
+        check((await authorizedSubject(target.verify, signal)) === subject);
         await stage.commit(revision, subject, signal);
         return true;
       } catch (e) {

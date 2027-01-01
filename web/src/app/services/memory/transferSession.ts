@@ -2,8 +2,8 @@ import { requestValue, transaction } from '@/app/platform/fs';
 import { profilePort, type ProfilePort } from '@/app/platform/profile';
 import { getPlatformCapabilities } from '@/app/platform/platformCapabilities';
 import { newMediaCheck, probeMediaEvidence } from '@/app/platform/mediaPermissions';
-import { openTransferTarget } from './transferTarget';
-import { previewTransfer } from './transfer';
+import { hasTransferHead, openTransferTarget } from './transferTarget';
+import { previewTransfer, readTransferred } from './transfer';
 
 export async function destination(port: ProfilePort | undefined) {
   if (!port || port !== profilePort.value) throw Error('LOCKED');
@@ -19,11 +19,16 @@ async function landingKey(profile: string) {
   request.onupgradeneeded = () => request.result.createObjectStore('keys');
   const db = await requestValue(request);
   try {
+    const existing = await transaction(db, ['keys'], 'readonly', async tx =>
+      await requestValue(tx.objectStore('keys').get(profile)) as CryptoKey | undefined);
+    if (existing) return existing;
+    const occupied = await hasTransferHead(profile);
     const fresh = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt','decrypt']);
     return await transaction(db,['keys'],'readwrite',async tx => {
       const table = tx.objectStore('keys');
       const prior = await requestValue(table.get(profile)) as CryptoKey | undefined;
       if (prior) return prior;
+      if (occupied) throw Error('LOCKED');
       await requestValue(table.add(fresh,profile));
       return fresh;
     });
@@ -48,13 +53,15 @@ export async function openDestination(signal: AbortSignal) {
 }
 
 export async function reviewImport(raw: string, secret: string, signal: AbortSignal) {
-  const key = Uint8Array.from(atob(secret), c=>c.charCodeAt(0));
+  if (secret.length !== 44 || btoa(atob(secret)) !== secret || atob(secret).length !== 32) throw Error('LOCKED');
   const target = await openDestination(signal);
+  const key = Uint8Array.from(atob(secret), c=>c.charCodeAt(0));
   try {
     const preview = await previewTransfer(raw,key,target,signal);
     if(signal.aborted) throw Error('CANCELLED');
     return {
       ...preview,
+      readCurrent: () => readTransferred(target, signal),
       close() { key.fill(0); target.close(); },
     };
   } catch(error) {

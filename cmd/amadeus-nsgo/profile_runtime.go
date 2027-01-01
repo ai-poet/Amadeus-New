@@ -20,11 +20,12 @@ import (
 )
 
 type profileRuntime struct {
-	current  atomic.Pointer[profileSession]
-	mu       sync.Mutex
-	hub      *StageStateHub
-	broker   *host.PermissionBroker
-	registry *mcp.Registry
+	current     atomic.Pointer[profileSession]
+	bindFailure atomic.Value // fixed memory.Code, even when no session can be issued
+	mu          sync.Mutex
+	hub         *StageStateHub
+	broker      *host.PermissionBroker
+	registry    *mcp.Registry
 }
 type grant struct {
 	connection string
@@ -41,6 +42,7 @@ type profileSession struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 	primary    atomic.Bool
+	takeover   sync.Mutex
 	grant      atomic.Pointer[grant]
 	claim      atomic.Pointer[grant]
 	pending    atomic.Pointer[companion.Event]
@@ -51,11 +53,17 @@ func (r *profileRuntime) bind(ctx context.Context, root, profile string, secure 
 	defer r.mu.Unlock()
 	if old := r.current.Swap(nil); old != nil {
 		old.cancel()
+		old.grant.Store(nil)
+		old.primary.Store(false)
 	}
 	r.project(nil, companion.Snapshot{})
 	defer r.registry.Refresh()
+	r.bindFailure.Store(memory.Code("LOCKED"))
 	k, err := provision(root, profile, secure)
 	if err != nil {
+		if err == memory.Code("NOT_READY") || err == memory.Code("BUSY") {
+			r.bindFailure.Store(err)
+		}
 		return
 	}
 	key, err := k.get("companion.v1")
@@ -77,7 +85,36 @@ func (r *profileRuntime) bind(ctx context.Context, root, profile string, secure 
 	s.alias = hex.EncodeToString(alias[:])
 	dest := sha256.Sum256(append([]byte("transfer-destination/v1/"), receipt...))
 	s.transferID = hex.EncodeToString(dest[:])
+	s.refreshPrimary(lifetime)
+	r.bindFailure.Store(memory.Code(""))
 	r.current.Store(s)
+}
+
+// The same authenticated check gates startup, UI refresh and publication.
+// A grant belongs to one live session and cannot survive a failed check.
+func (s *profileSession) refreshPrimary(ctx context.Context) memory.Object {
+	s.takeover.Lock()
+	defer s.takeover.Unlock()
+	result := s.store.Status(ctx, s.principal)
+	reason := "UNMIGRATED"
+	switch {
+	case s.ctx.Err() != nil:
+		result = memory.Error("FORBIDDEN")
+		reason = "FORBIDDEN"
+	case result["ok"] != true:
+		reason = result["code"].(string)
+	case result["pendingMigration"] == true:
+		reason = "MIGRATING"
+	case result["primary"] == true:
+		reason = "PRIMARY"
+	}
+	s.primary.Store(reason == "PRIMARY")
+	if !s.primary.Load() {
+		s.grant.Store(nil)
+	}
+	result["takeover"] = reason
+	result["alias"] = s.alias
+	return result
 }
 func (r *profileRuntime) Enabled() bool {
 	s := r.current.Load()
@@ -160,7 +197,11 @@ func (h *ScopeHost) ProfileData(page context.Context, q host.ProfileRequest) any
 	r := &h.profiles
 	s := r.current.Load()
 	if s == nil || s.ctx.Err() != nil {
-		return memory.Error("NOT_READY")
+		result := memory.Error("NOT_READY")
+		if reason, ok := r.bindFailure.Load().(memory.Code); ok && reason != "" {
+			result["takeover"] = string(reason)
+		}
+		return result
 	}
 	p := s.principal
 	if q.Action == "open" {
@@ -189,14 +230,22 @@ func (h *ScopeHost) ProfileData(page context.Context, q host.ProfileRequest) any
 	case "transferIdentity":
 		return memory.Object{"ok": true, "subject": s.transferID}
 	case "status":
-		result := s.store.Status(ctx, p)
-		result["alias"] = s.alias
-		s.primary.Store(result["primary"] == true)
-		if !s.primary.Load() {
-			s.grant.Store(nil)
+		return s.refreshPrimary(ctx)
+	case "maintain", "rotateKey":
+		if !s.primary.Load() || !r.broker.MemoryEnabled() {
+			return memory.Error("FORBIDDEN")
 		}
-		return result
+		authorized := memory.WithAuthorization(page, func() bool {
+			return s == r.current.Load() && s.ctx.Err() == nil && s.primary.Load() && r.broker.MemoryEnabled()
+		})
+		if q.Action == "maintain" {
+			return s.store.Maintain(authorized, p)
+		}
+		return s.store.RotateKey(authorized, p)
 	case "claim":
+		if status := s.refreshPrimary(ctx); status["ok"] != true {
+			return status
+		}
 		if s.primary.Load() || q.Value == "" {
 			return memory.Error("CONFLICT")
 		}
@@ -208,18 +257,18 @@ func (h *ScopeHost) ProfileData(page context.Context, q host.ProfileRequest) any
 			return memory.Error("FORBIDDEN")
 		}
 		result := s.store.Migrate(memory.WithAuthorization(ctx, func() bool { return s == r.current.Load() && s.claim.Load() == g && s.ctx.Err() == nil }), p, q.Action, q.Migration)
-		if result["primary"] == true {
-			s.primary.Store(true)
-		}
 		if q.Action == "cancel" || result["primary"] == true {
 			s.claim.CompareAndSwap(g, nil)
+		}
+		if result["primary"] == true {
+			return s.refreshPrimary(ctx)
 		}
 		return result
 	case "grant", "revoke":
 		s.grant.Store(nil)
 		defer r.registry.Refresh()
 		if q.Action == "grant" {
-			if _, err := uuid.Parse(q.Connection); err != nil || !s.primary.Load() || !r.broker.MemoryEnabled() {
+			if _, err := uuid.Parse(q.Connection); err != nil || s.refreshPrimary(ctx)["takeover"] != "PRIMARY" || !r.broker.MemoryEnabled() {
 				return memory.Error("FORBIDDEN")
 			}
 			s.grant.Store(&grant{connection: q.Connection, ctx: page, session: uuid.NewString(), append: q.Value == "append"})

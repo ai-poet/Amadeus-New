@@ -107,7 +107,7 @@ async function files<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => Pr
     if (mode === 'readwrite' || state === 'read-error') report('persistent');
     return result;
   } catch (e) {
-    if (e instanceof Error && e.message === 'CONFLICT') throw e;
+    if (e instanceof Error && ['CONFLICT', 'FROZEN'].includes(e.message)) throw e;
     report((e as DOMException)?.name === 'QuotaExceededError' ? 'quota' :
       mode === 'readonly' ? 'read-error' : 'write-error');
     throw e;
@@ -123,6 +123,15 @@ function idbGet(key: string) {
   return files('readonly', async s => checkedText(await requestValue(s.get(key))), () => memoryFiles.get(key));
 }
 
+const ownerKey = 'migration.v2.owner';
+const claimedKey = 'migration.v2.claimedAt';
+const legacyRetention = 30 * 24 * 60 * 60 * 1000;
+
+function protectLegacy(store: IDBObjectStore, key: string) {
+  if (key === ownerKey || key === claimedKey ||
+      (store.transaction.db.version >= 2 && /^memories\/(notes|user)\.md$/.test(key))) throw Error('FROZEN');
+}
+
 type Update = { path: string; data: string; expected?: string };
 async function writeBatch(updates: Update[], append = false) {
   function next(u: Update, old = '') {
@@ -132,7 +141,7 @@ async function writeBatch(updates: Update[], append = false) {
   await files('readwrite', async s => {
     for (const u of updates) {
       const key = normalizePath(u.path);
-      if (s.transaction.db.version >= 2 && /^memories\/(notes|user)\.md$/.test(key)) throw Error('FROZEN');
+      protectLegacy(s, key);
       const old = append || u.expected !== undefined ? checkedText(await requestValue(s.get(key))) : undefined;
       await requestValue(s.put(next(u, old), key));
     }
@@ -146,7 +155,7 @@ async function writeBatch(updates: Update[], append = false) {
 }
 function idbDelete(key: string) {
   return files('readwrite', s => {
-    if (s.transaction.db.version >= 2 && /^memories\/(notes|user)\.md$/.test(key)) throw Error('FROZEN');
+    protectLegacy(s, key);
     return requestValue(s.delete(key));
   }, () => { memoryFiles.delete(key); });
 }
@@ -156,7 +165,7 @@ function idbKeys() {
 
 // 盘点只读取指定域，所有值取自同一个事务快照。
 export async function legacyClaim() {
-  return idbGet('migration.v2.owner');
+  return idbGet(ownerKey);
 }
 export async function legacySnapshot() {
   const allowed = (k: string) => /^(memories\/(user|notes)\.md|sessions\/\d{4}-\d{2}\.jsonl)$/.test(k);
@@ -280,9 +289,33 @@ export async function freezeLegacy(alias?: string) {
   if (!db || db.version !== 2) throw Error('LOCKED');
   await transaction(db, [STORE_NAME], 'readwrite', async (tx) => {
     const store = tx.objectStore(STORE_NAME);
-    const key = 'migration.v2.owner';
-    const existing = await requestValue(store.get(key));
+    const existing = await requestValue(store.get(ownerKey));
     if (existing !== undefined && existing !== alias) throw Error('FORBIDDEN');
-    if (existing === undefined) await requestValue(store.add(alias, key));
+    if (existing === undefined) await requestValue(store.add(alias, ownerKey));
+    if (existing === undefined || (await requestValue(store.get(claimedKey))) === undefined)
+      await requestValue(store.put(String(Date.now()), claimedKey));
+  });
+}
+
+
+// One transaction covers owner, deadline and both deletes. Keep the v2
+// fence permanently. Earlier v2 claims have no trustworthy freeze time.
+export async function purgeLegacyReplicas(now = Date.now(), alias?: string) {
+  if (!alias || !Number.isSafeInteger(now) || now < 0) return false;
+  const db = await openDB();
+  if (db?.version !== 2) return false;
+  return transaction(db, [STORE_NAME], 'readwrite', async (tx) => {
+    const store = tx.objectStore(STORE_NAME);
+    if ((await requestValue(store.get(ownerKey))) !== alias) return false;
+    const stamp = await requestValue(store.get(claimedKey));
+    if (stamp === undefined) {
+      await requestValue(store.add(String(now), claimedKey));
+      return false;
+    }
+    const at = Number(stamp);
+    if (!Number.isSafeInteger(at) || at < 0 || String(at) !== stamp || now - at < legacyRetention) return false;
+    await requestValue(store.delete('memories/notes.md'));
+    await requestValue(store.delete('memories/user.md'));
+    return true;
   });
 }

@@ -2,11 +2,25 @@
 // second writer for the live Go memory store. The host owns the non-exportable
 // device key and the live D2 / account predicate.
 import { requestValue, transaction } from '@/app/platform/fs';
-import type { TransferData, TransferTarget } from './transfer';
+import { authorizedSubject, validateGeneration, type TransferData, type TransferTarget } from './transfer';
 
 type Row = { token?: string; revision: number; iv: Uint8Array; ciphertext: ArrayBuffer };
 const encoder = new TextEncoder();
 const store = 'generations';
+
+function openGenerations() {
+  const request = indexedDB.open('amadeus-transfer-v1', 1);
+  request.onupgradeneeded = () => request.result.createObjectStore(store);
+  return requestValue(request);
+}
+
+export async function hasTransferHead(profile: string) {
+  const db = await openGenerations();
+  try {
+    return await transaction(db, [store], 'readonly', async tx =>
+      (await requestValue(tx.objectStore(store).count(profile + '/HEAD'))) !== 0);
+  } finally { db.close(); }
+}
 
 export async function openTransferTarget(options: {
   key: CryptoKey;
@@ -22,9 +36,7 @@ export async function openTransferTarget(options: {
     (key.algorithm as AesKeyAlgorithm).length !== 256
   )
     throw Error('LOCKED');
-  const request = indexedDB.open('amadeus-transfer-v1', 1);
-  request.onupgradeneeded = () => request.result.createObjectStore(store);
-  const db = await requestValue(request);
+  const db = await openGenerations();
   const header = profile + '/HEAD';
   const read = (name: string) =>
     transaction(
@@ -40,7 +52,9 @@ export async function openTransferTarget(options: {
   });
   async function decode(row: Row, purpose: string) {
     const data = await crypto.subtle.decrypt(algorithm(row, purpose), key, row.ciphertext);
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data)) as Partial<TransferData>;
+    const values = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data)) as Partial<TransferData>;
+    validateGeneration(values);
+    return values;
   }
   function guard(subject: string, signal?: AbortSignal) {
     if (!subject || !active(subject) || signal?.aborted) throw Error('FORBIDDEN');
@@ -49,7 +63,7 @@ export async function openTransferTarget(options: {
     verify,
     close: () => db.close(),
     async snapshot() {
-      const { subject } = await verify();
+      const subject = await authorizedSubject(verify);
       guard(subject);
       const row = await read(header);
       const values = row ? await decode(row, 'HEAD') : {};
@@ -57,7 +71,8 @@ export async function openTransferTarget(options: {
       return { revision: row?.revision ?? 0, values };
     },
     async stage(next) {
-      const { subject } = await verify();
+      validateGeneration(next);
+      const subject = await authorizedSubject(verify);
       guard(subject);
       // A single unpublished slot bounds leftovers after a crash. A later
       // attempt supersedes it. Handles may discard only their own candidate.
@@ -103,6 +118,7 @@ export async function openTransferTarget(options: {
             key,
             new Uint8Array(verified),
           );
+          if (await authorizedSubject(verify, signal) !== owner) throw Error('FORBIDDEN');
           await transaction(db, [store], 'readwrite', async (tx) => {
             const table = tx.objectStore(store);
             const head = (await requestValue(table.get(header))) as Row | undefined;

@@ -19,20 +19,24 @@ func (r receipt) state() string {
 
 type memoryAction struct{ key, fingerprint, op string }
 
-func (s *Store) lookupAction(v *snapshot, p Principal, op, id string, args Object) (memoryAction, Object) {
+func (s *Store) bindReceipts(v *snapshot) error {
 	// A native receipt key must not silently disappear or change on a rebind.
 	// Bind the ledger inside the authenticated commit, never to a UI session.
 	if keys, ok := s.keys.(interface{ ReceiptKey() ([]byte, error) }); ok {
 		secret, err := keys.ReceiptKey()
 		if err != nil || len(secret) != 32 {
-			return memoryAction{}, Error("LOCKED")
+			return Code("LOCKED")
 		}
-		binding := digest("receipt.v2", p.ProfileID, secret)
+		binding := digest("receipt.v2", v.Profile, secret)
 		if v.ReceiptBinding != "" && v.ReceiptBinding != binding {
-			return memoryAction{}, Error("LOCKED")
+			return Code("LOCKED")
 		}
 		v.ReceiptBinding = binding
-	} else if v.ReceiptBinding != "" {
+	}
+	return nil
+}
+func (s *Store) lookupAction(v *snapshot, p Principal, op, id string, args Object) (memoryAction, Object) {
+	if _, ok := s.keys.(interface{ ReceiptKey() ([]byte, error) }); !ok && v.ReceiptBinding != "" {
 		return memoryAction{}, Error("LOCKED")
 	}
 	a := memoryAction{digest(p.ProfileID, p.Actor, op, id), digest(args), op}

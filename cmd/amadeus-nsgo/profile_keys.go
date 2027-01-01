@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -42,6 +43,10 @@ func provision(root, profile string, secure config.SecretStore) (profileKeys, er
 	if !opaqueProfile.MatchString(profile) || secure == nil || !filepath.IsAbs(root) {
 		return k, memory.Code("NOT_READY")
 	}
+	switch secure.(type) {
+	case *config.FileSecretStore, *config.FallbackSecretStore:
+		return k, memory.Code("LOCKED")
+	}
 	r, e := os.OpenRoot(root)
 	if e != nil {
 		return k, e
@@ -71,7 +76,7 @@ func provision(root, profile string, secure config.SecretStore) (profileKeys, er
 			}
 			// Memory action receipts live inside the encrypted document HEAD.
 			if kind == "receipt.v2" {
-				if _, err = r.Lstat("memory/v2/" + profile + "/HEAD"); !os.IsNotExist(err) {
+				if _, err = r.Lstat("memory/v2/" + profile); !os.IsNotExist(err) {
 					return k, memory.Code("LOCKED")
 				}
 			}
@@ -86,4 +91,58 @@ func provision(root, profile string, secure config.SecretStore) (profileKeys, er
 		}
 	}
 	return k, nil
+}
+
+// These slots are only ever accessed through the native profile keychain.
+// The file-backed provider fallback is not a recovery or rotation source.
+func (k profileKeys) NextKey(profile string) ([]byte, error) {
+	if profile != k.profile {
+		return nil, memory.Code("FORBIDDEN")
+	}
+	raw, ok, err := k.secure.Get("memory.v2.next." + profile)
+	if err != nil {
+		return nil, memory.Code("LOCKED")
+	}
+	if !ok {
+		return nil, nil
+	}
+	key, err := hex.DecodeString(raw)
+	if err != nil || len(key) != 32 {
+		return nil, memory.Code("LOCKED")
+	}
+	return key, nil
+}
+func (k profileKeys) setVerified(kind string, key []byte) error {
+	if len(key) != 32 || k.secure.Set(kind+"."+k.profile, hex.EncodeToString(key)) != nil {
+		return memory.Code("LOCKED")
+	}
+	got, err := k.get(kind)
+	if err != nil || !bytes.Equal(key, got) {
+		return memory.Code("LOCKED")
+	}
+	return nil
+}
+func (k profileKeys) StageKey(profile string, key []byte) error {
+	if profile != k.profile {
+		return memory.Code("FORBIDDEN")
+	}
+	return k.setVerified("memory.v2.next", key)
+}
+func (k profileKeys) FinishKey(profile string, promote []byte) error {
+	if profile != k.profile {
+		return memory.Code("FORBIDDEN")
+	}
+	if promote != nil {
+		next, err := k.get("memory.v2.next")
+		if err != nil || !bytes.Equal(next, promote) {
+			return memory.Code("LOCKED")
+		}
+		if err = k.setVerified("memory.v2", next); err != nil {
+			return err
+		}
+	}
+	if k.secure.Delete("memory.v2.next."+profile) != nil {
+		return memory.Code("LOCKED")
+	}
+	return nil
 }

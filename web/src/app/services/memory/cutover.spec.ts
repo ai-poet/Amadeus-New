@@ -160,3 +160,83 @@ it('清空回执待核时只读回最新修订，不换号重发', async () => {
   expect(local.archiveState.value).toBe('primary');
   expect(local.getMemory('user')).toBe('');
 });
+
+it('冻结满 30 天仅清本人旧双档案，删除后保留认领和写保护', async () => {
+  vi.resetModules();
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  const start = Date.UTC(2027, 0, 1);
+  const due = start + 30 * 86400000;
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  try {
+    const fs = await import('@/app/platform/fs');
+    const api = fs.AppFilesystem;
+    const docs = ['memories/notes.md', 'memories/user.md'];
+    const keep = ['sessions/2026-12.jsonl', 'memories/persona.md'];
+    await api.writeBatch([...docs, ...keep].map(path => ({ path, data: path })));
+    expect(await fs.purgeLegacyReplicas(due, 'owner')).toBe(false);
+    await fs.freezeLegacy();
+    expect(await fs.purgeLegacyReplicas(due, 'owner')).toBe(false);
+    await fs.freezeLegacy('owner');
+    clock.mockReturnValue(due - 1);
+    await fs.freezeLegacy('owner');
+    for (const [at, alias] of [[due - 1, 'owner'], [due, 'someone'], [due, undefined]] as const)
+      expect(await fs.purgeLegacyReplicas(at, alias)).toBe(false);
+    for (const path of docs) {
+      expect((await api.readFile({ path })).data).toBe(path);
+      await expect(api.deleteFile({ path })).rejects.toThrow('FROZEN');
+    }
+    expect(await fs.purgeLegacyReplicas(due, 'owner')).toBe(true);
+    const db = await fs.requestValue(indexedDB.open('amadeus-fs'));
+    const keys = await fs.requestValue(db.transaction('files').objectStore('files').getAllKeys());
+    db.close();
+    for (const path of docs) {
+      expect(keys).not.toContain(path);
+      await expect(api.readFile({ path })).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    for (const path of keep) expect((await api.readFile({ path })).data).toBe(path);
+    for (const path of [...docs, 'migration.v2.owner', 'migration.v2.claimedAt']) {
+      await expect(api.writeBatch([{ path, data: 'again' }])).rejects.toThrow('FROZEN');
+      await expect(api.deleteFile({ path })).rejects.toThrow('FROZEN');
+    }
+    expect(await fs.legacyClaim()).toBe('owner');
+    await expect(fs.freezeLegacy('someone')).rejects.toThrow('FORBIDDEN');
+  } finally {
+    clock.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('切主回读成功才清旧档案，清理事务中断不影响主库读写', async () => {
+  vi.resetModules();
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    const fs = await import('@/app/platform/fs');
+    const local = await import('./localMemory');
+    const path = 'memories/notes.md';
+    await fs.AppFilesystem.writeFile({ path, data: 'legacy' });
+    await fs.freezeLegacy('owner');
+    clock.mockReturnValue(1000 + 30 * 86400000);
+    let text = '';
+    const port: ProfilePort = async <T>(action: string, args?: Record<string, unknown>) => {
+      if (action === 'status') return { alias: 'owner', primary: true, revision: 2 } as T;
+      if (action === 'write') text = (args?.input as { content: string }).content;
+      if (!text || (args?.input as { path: string }).path !== path) throw Error('NOT_FOUND');
+      return { content: text, fileRevision: 2, revision: 2, modifiedAtMs: 1 } as T;
+    };
+    const { IDBObjectStore } = await import('fake-indexeddb');
+    const failure = vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementationOnce(() => { throw Error('IO_ERROR'); });
+    await local.connectArchive(port);
+    expect(failure).toHaveBeenCalledOnce();
+    failure.mockRestore();
+    expect(local.archiveState.value).toBe('primary');
+    expect((await fs.legacySnapshot()).get(path)).toBe('legacy');
+    await local.setMemory('notes', 'current');
+    await local.connectArchive(port);
+    expect((await fs.legacySnapshot()).has(path)).toBe(false);
+    expect(local.getMemory('notes')).toBe('current');
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});

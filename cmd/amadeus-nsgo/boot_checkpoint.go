@@ -54,3 +54,7 @@ func resumeCheckpoint(ctx context.Context, root string, secure config.SecretStor
 		diag.Warn("boot", "state_load_failed")
 	}
 }
+
+func (k checkpointKeys) NextKey(profile string) ([]byte, error) {
+	return (profileKeys{profile, k.secure}).NextKey(profile)
+}

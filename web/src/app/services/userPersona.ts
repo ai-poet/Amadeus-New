@@ -81,6 +81,8 @@ function assertReady(): void {
 
 const enqueuePersist = createTextFileQueue();
 
+export function personaReady() { return ready; }
+
 /** 同步读取本机覆盖设定 */
 export function getUserPersona(): string {
   return cache;

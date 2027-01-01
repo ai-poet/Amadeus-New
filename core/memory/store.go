@@ -193,7 +193,10 @@ func (v *snapshot) load(profile string) error {
 	if e != nil {
 		return e
 	}
-	v.id = string(head)
+	return v.loadCommit(profile, string(head))
+}
+func (v *snapshot) loadCommit(profile, id string) error {
+	v.id = id
 	if !validID(v.id) {
 		return Code("CORRUPT")
 	}
@@ -233,6 +236,26 @@ func (v *snapshot) body(doc document) (string, error) {
 	return string(b), nil
 }
 func (v *snapshot) save(ctx context.Context) error {
+	return v.publish(ctx, false)
+}
+
+// Republish maintenance changes without a logical write. Verify the entire
+// object graph immediately before Rename, then reopen from the real pointer
+// before deleting any key or ciphertext.
+func (v *snapshot) republish(ctx context.Context) error {
+	if err := v.publish(ctx, true); err != nil {
+		return err
+	}
+	disk := &snapshot{root: v.root, vault: v.vault}
+	if err := disk.load(v.Profile); err != nil {
+		return err
+	}
+	if disk.id != v.id {
+		return Code("CORRUPT")
+	}
+	return disk.verifyObjects()
+}
+func (v *snapshot) publish(ctx context.Context, verifyAll bool) error {
 	id := uuid.NewString()
 	v.Parent = v.id
 	raw, e := json.Marshal(v.commit)
@@ -260,6 +283,11 @@ func (v *snapshot) save(ctx context.Context) error {
 	plain, err := v.vault.Open(sealed, aad(v.Profile, "commit", id, 0))
 	if err != nil || !bytes.Equal(raw, plain) {
 		return Code("CORRUPT")
+	}
+	if verifyAll {
+		if e = v.verifyObjects(); e != nil {
+			return e
+		}
 	}
 	if e = immutable(v.root, "staging", id, []byte(id)); e != nil {
 		return e
@@ -304,9 +332,8 @@ func (s *Store) transaction(ctx context.Context, p Principal, fn func(*snapshot)
 	if e := checkAccess(ctx); e != nil {
 		return errorResult(e)
 	}
-	vault, e := unlock(ctx, s.keys, p.ProfileID)
-	if e != nil {
-		return errorResult(e)
+	if s.keys == nil {
+		return Error("LOCKED")
 	}
 	root, e := privateRoot(s.root, p.ProfileID)
 	if e != nil {
@@ -325,8 +352,8 @@ func (s *Store) transaction(ctx context.Context, p Principal, fn func(*snapshot)
 	if lock(f) != nil {
 		return Error("BUSY")
 	}
-	v := &snapshot{root: root, vault: vault, fault: s.fault}
-	if e = v.load(p.ProfileID); e != nil {
+	v := &snapshot{root: root, fault: s.fault}
+	if e = s.openHead(ctx, p.ProfileID, v); e != nil {
 		return errorResult(e)
 	}
 	if e := checkAccess(ctx); e != nil {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -160,17 +161,28 @@ func (s *Store) change(ctx context.Context, p Principal, v *snapshot, name strin
 }
 func (v *snapshot) put(path, body string, at int64) (document, error) {
 	doc := document{uuid.NewString(), v.Revision, len(body), at}
-	data := v.vault.Seal([]byte(body), aad(v.Profile, "object", doc.ID, doc.Revision))
-	if e := immutable(v.root, "objects", doc.ID+".bin", data); e != nil {
+	if e := v.writeObject(doc, body); e != nil {
 		return document{}, e
-	}
-	if got, e := v.body(doc); e != nil || got != body {
-		return document{}, Code("CORRUPT")
 	}
 	v.Files[path] = doc
 	return doc, nil
 }
+func (v *snapshot) writeObject(doc document, body string) error {
+	data := v.vault.Seal([]byte(body), aad(v.Profile, "object", doc.ID, doc.Revision))
+	if e := immutable(v.root, "objects", doc.ID+".bin", data); e != nil {
+		return e
+	}
+	if got, e := v.body(doc); e != nil || got != body {
+		return Code("CORRUPT")
+	}
+	return nil
+}
 func (v *snapshot) record(p Principal, name string, paths []string, now time.Time, confirmed bool) {
+	v.prune(now)
+	v.Audit = append(v.Audit, audit{now.UnixMilli(), digest(p.Actor), name, digest(paths), v.Revision, confirmed})
+}
+func (v *snapshot) prune(now time.Time) bool {
+	before := len(v.Receipts) + len(v.Trash) + len(v.Audit)
 	for k, r := range v.Receipts {
 		if actionreceipt.Expired(r.state(), r.Until, now.UnixMilli()) {
 			delete(v.Receipts, k)
@@ -182,10 +194,8 @@ func (v *snapshot) record(p Principal, name string, paths []string, now time.Tim
 		}
 	}
 	cutoff := now.Add(-90 * day).UnixMilli()
-	for len(v.Audit) > 0 && v.Audit[0].At < cutoff {
-		v.Audit = v.Audit[1:]
-	}
-	v.Audit = append(v.Audit, audit{now.UnixMilli(), digest(p.Actor), name, digest(paths), v.Revision, confirmed})
+	v.Audit = slices.DeleteFunc(v.Audit, func(a audit) bool { return a.At <= cutoff })
+	return before != len(v.Receipts)+len(v.Trash)+len(v.Audit)
 }
 
 // Restore is not registered as a model tool. It never replaces a recreated name.

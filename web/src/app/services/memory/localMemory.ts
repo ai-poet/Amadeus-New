@@ -3,7 +3,7 @@ import { randomId } from '@/app/platform/uuid';
 import type { ProfilePort } from '@/app/platform/profile';
 import { migrateArchive } from './migrate';
 
-import { AppFilesystem as Filesystem, Directory, Encoding, legacyClaim } from '@/app/platform/fs';
+import { AppFilesystem as Filesystem, Directory, Encoding, legacyClaim, purgeLegacyReplicas } from '@/app/platform/fs';
 import { createTextFileQueue, isFileMissingError, serialQueue, writeFailure } from './textFileStore';
 
 // 旧版双档案仅供本机用户维护。模型走单独的授权出口。
@@ -240,6 +240,7 @@ export function renderMemory(): string {
 export const archiveState = ref<'legacy' | 'readonly' | 'primary' | 'locked' | 'migrating'>('legacy');
 let port: ProfilePort | undefined;
 let alias = '';
+let cleanupEpoch = -1;
 let revision = 0;
 const revisions = { user: 0, notes: 0 };
 export const notesModified = ref(0);
@@ -332,6 +333,11 @@ async function reloadPrimary(client: ProfilePort, epoch: number) {
   archiveState.value = 'primary';
   ready = true;
   emit();
+  if (alias && cleanupEpoch !== epoch && epoch === archiveOwner.value) {
+    cleanupEpoch = epoch;
+    // A failed legacy transaction must not lock a verified native archive.
+    if (await purgeLegacyReplicas(Date.now(), alias).catch(() => false)) legacy = { notes: '', user: '' };
+  }
 }
 
 export async function claimArchive() {
