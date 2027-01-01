@@ -84,7 +84,7 @@ const SUBTITLE_FADE_TAIL_MS = 450;
  */
 export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageHandTouchHandler {
   const getEngine = opts.getEngine ?? (() => stageBus.engine);
-  const playAudio = opts.playAudio ?? playSfx;
+  const playAudio = opts.playAudio ?? ((file, options) => playSfx(file, { ...options, egg: true }));
   const nowFn = opts.now ?? (() => Date.now());
   const durationMs = Math.max(800, opts.subtitleDurationMs ?? DEFAULT_SUBTITLE_DURATION_MS);
   const pokeRepeatWindowMs = Math.max(0, opts.pokeRepeatWindowMs ?? STAGE_POKE_REPEAT_WINDOW_MS);
@@ -96,6 +96,7 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
   let restoreEmotion: Emotion | null = null;
   let appliedEmotion: Emotion | null = null;
   let lastPokeAt = -Infinity;
+  let recentPokes: number[] = [];
   let pokeStreak = 0;
   let lastShyAt = -Infinity;
   let lastTriplePokeFile = '';
@@ -172,8 +173,14 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
     const emotion = STAGE_PET_TOUCH_EMOTION[gesture];
     let sfx = STAGE_PET_TOUCH_SFX[gesture];
     const { clipIds, isShy } = resolveClipsForGesture(gesture, ts);
-    const isTriplePoke = gesture === 'poke' && pokeStreak >= 3;
+    // 动作保持连续升级，奖励只消费同一窗口内互不重叠的三次戳。
+    if (gesture === 'poke') {
+      recentPokes = recentPokes.filter(at => ts >= at && ts - at < pokeRepeatWindowMs);
+      recentPokes.push(ts);
+    }
+    const isTriplePoke = recentPokes.length === 3;
     if (isTriplePoke) {
+      recentPokes = [];
       const triple = unlockTriplePokeEasterEgg(lastTriplePokeFile, opts.random, ts);
       lastTriplePokeFile = triple.line.file;
       sfx = triple.line.file;
@@ -317,6 +324,7 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
     appliedEmotion = null;
     lastPokeAt = -Infinity;
     pokeStreak = 0;
+    recentPokes = [];
     lastShyAt = -Infinity;
     lastTriplePokeFile = '';
     opts.onSubtitle('', false);

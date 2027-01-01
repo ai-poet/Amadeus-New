@@ -1,6 +1,9 @@
 import type { RouteLocationNormalized, RouteRecordRaw } from 'vue-router';
 import { getLastPage, setLastPage } from '@/app/platform/lastPage';
 
+// 舞台加载后即使断网，首次进入三题局也无需再获取页面分块。
+import OfflineQuiz from '@/app/views/chat/OfflineQuiz.vue';
+
 export function rootRedirect(): string {
   return `/${getLastPage()}`;
 }
@@ -31,6 +34,7 @@ export const appRoutes: RouteRecordRaw[] = [
   // 全屏实时通话。曾经这一屏还兼做陪伴/沉浸模式（/immersive → mode=stay），
   // 那套形态已整个移除，只剩通话一种
   { path: '/voice', name: 'voice', component: () => import('@/app/views/chat/TogetherView.vue') },
+  { path: '/quiz', name: 'quiz', component: OfflineQuiz },
   { path: '/vision', name: 'vision', component: () => import('@/app/views/chat/VisionView.vue') },
   { path: '/alarms', name: 'alarms', component: () => import('@/app/views/tools/AlarmsView.vue') },
   { path: '/reminders', name: 'reminders', component: () => import('@/app/views/tools/RemindersView.vue') },

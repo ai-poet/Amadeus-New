@@ -1,7 +1,8 @@
+import { ref } from 'vue';
 import type { Emotion } from '@/app/services/websocket';
 import { getPrefs, isInDndPeriod } from '@/app/platform/prefs';
 import { getStorage, getStorageJson, setStorage, setStorageJson } from '@/app/platform/storage';
-import { playSfx } from './audio/sfx';
+import { playSfx, playSfxAudio, stopSfx, type PlaySfxOptions } from './audio/sfx';
 
 /**
  * Steins;Gate 本地原声彩蛋与图鉴系统。
@@ -19,6 +20,7 @@ export interface EggLine {
   text: string;
   file: string;
   emotion: Emotion;
+  clue?: string;
 }
 
 export type EasterEggId =
@@ -71,6 +73,7 @@ export interface EasterEggGalleryEntryView {
 }
 
 export interface EasterEggAudioGuard {
+  inCall?: boolean;
   muted?: boolean;
   suppressTts?: boolean;
   speaking?: boolean;
@@ -98,11 +101,11 @@ const GAH: readonly EggLine[] = [
 
 /** 第 5~9 次的 Leskinen 连锁，顺序与老版 switch 完全一致 */
 const LESKINEN: readonly EggLine[] = [
-  { text: '太棒了，他真的可以。', file: 'leskinen-awesome.ogg', emotion: 'winking' },
-  { text: '太棒了！', file: 'leskinen-nice.ogg', emotion: 'winking' },
-  { text: '天呐！', file: 'leskinen-oh-no.ogg', emotion: 'winking' },
-  { text: '被称为日本特色的巫女在哪？伦太郎。', file: 'leskinen-shaman.ogg', emotion: 'winking' },
-  { text: '天呐，所以我说咱们应该来早点。', file: 'leskinen-holy-cow.ogg', emotion: 'winking' },
+  { text: '太棒了，他真的可以。', file: 'leskinen-awesome.ogg', clue: '第四声过后，实验室里换了个人接话。', emotion: 'winking' },
+  { text: '太棒了！', file: 'leskinen-nice.ogg', clue: '听听这位教授的第二句夸奖。', emotion: 'winking' },
+  { text: '天呐！', file: 'leskinen-oh-no.ogg', clue: '教授忽然吃了一惊。他在找谁？', emotion: 'winking' },
+  { text: '被称为日本特色的巫女在哪？伦太郎。', file: 'leskinen-shaman.ogg', clue: '他向伦太郎打听的是一位巫女。', emotion: 'winking' },
+  { text: '天呐，所以我说咱们应该来早点。', file: 'leskinen-holy-cow.ogg', clue: '来晚了一步。下一声又轮到红莉栖了。', emotion: 'winking' },
 ];
 
 /** 舞台 20s 三连戳随机原声池（文件名全部核对自 web/src/app/assets/audio/） */
@@ -317,8 +320,10 @@ export function unlockEasterEgg(
   id: EasterEggId,
   line?: Pick<EggLine, 'file'>,
   now: number = Date.now(),
+  // 三题局传入待提交的副本，随本局一次发布，不另写设备图鉴。
+  draft?: EasterEggGalleryStore,
 ): { newlyUnlocked: boolean; record: EasterEggUnlockRecord; store: EasterEggGalleryStore } {
-  const store = getEasterEggGalleryStore();
+  const store = draft ?? getEasterEggGalleryStore();
   const prev = store[id];
   const newlyUnlocked = !prev;
   const record: EasterEggUnlockRecord = {
@@ -327,8 +332,10 @@ export function unlockEasterEgg(
     lastFile: line?.file ?? prev?.lastFile,
   };
   store[id] = record;
-  setStorageJson(GALLERY_KEY, store);
-  emitGalleryChange(store);
+  if (!draft) {
+    setStorageJson(GALLERY_KEY, store);
+    emitGalleryChange(store);
+  }
   return { newlyUnlocked, record, store };
 }
 
@@ -372,14 +379,35 @@ export function getEasterEggGallerySnapshot(
   };
 }
 
+// 覆盖收到原生来电到路由加载完成的间隙，包括没有页面上下文的聊天触发。
+const callActive = ref(false);
+export function setEasterEggCallActive(active: boolean) {
+  callActive.value = active;
+  if (active) stopSfx('egg');
+}
+
 /** 判定当前是否允许播放彩蛋本地原声（遵守静音 / 抑制 TTS / 通话说话录音 / 免打扰时段 / 设置开关） */
 export function shouldPlayEasterEggAudio(guard: EasterEggAudioGuard = {}): boolean {
   const enabled = guard.enabled ?? getPrefs().easterEggAudio;
   if (!enabled) return false;
-  if (guard.muted || guard.suppressTts || guard.speaking || guard.recording) return false;
+  if (callActive.value || guard.inCall || guard.muted || guard.suppressTts || guard.speaking || guard.recording) return false;
   const dnd = guard.inDnd ?? isInDndPeriod();
   if (dnd) return false;
   return true;
+}
+
+export function replayEasterEgg(
+  id: EasterEggId,
+  file: string,
+  guard: EasterEggAudioGuard = {},
+  callbacks: Pick<PlaySfxOptions, 'onEnded' | 'onError'> = {},
+  store = getEasterEggGalleryStore(),
+): boolean {
+  const entry = SG_EASTER_EGGS.find(egg => egg.id === id);
+  if (!store[id] || !entry?.lines.some(line => line.file === file) || !shouldPlayEasterEggAudio(guard)) {
+    return false;
+  }
+  return !!playSfxAudio(file, { ...callbacks, egg: true, volume: 0.78 });
 }
 
 function pickFromPool(
@@ -416,7 +444,7 @@ export function triggerNullpo(playAudio = true): EggLine {
   }
 
   unlockEasterEgg('nullpo', line);
-  if (playAudio) playSfx(line.file);
+  if (playAudio && shouldPlayEasterEggAudio()) playSfx(line.file, { egg: true });
   return line;
 }
 
@@ -457,9 +485,9 @@ export function triggerChatEasterEgg(
 
   let audioPlayed = false;
   if (shouldPlayEasterEggAudio(opts)) {
-    const player = opts.playAudioFn ?? playSfx;
     try {
-      player(line.file, { volume: 0.72 });
+      if (opts.playAudioFn) opts.playAudioFn(line.file, { volume: 0.72 });
+      else playSfx(line.file, { volume: 0.72, egg: true });
       audioPlayed = true;
     } catch {
       // 音频失败不影响主流程

@@ -19,6 +19,7 @@ import {
   type NativeVersion,
 } from '@/app/platform/ota';
 import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
+import { setEasterEggCallActive } from '@/app/services/easterEgg';
 import { stageBus } from '@/app/stage/bus';
 import { toast } from '@/app/platform/feedback';
 import { ackNativeNavigate, navigateToPath, onNativeNavigate } from '@/app/platform/nsgoNavigate';
@@ -43,6 +44,7 @@ import {
   runPetSendText,
   runPetStartRealtime,
   setStageCallNotice,
+  stageCallNotice,
   setStageReminderNotice,
   type PetQuickActionPayload,
 } from '@/app/platform/nsgoDesktopBridge';
@@ -187,16 +189,27 @@ function onBootLogoDone() {
   markBootLogoActive(false);
 }
 
-function goToCall(call: IncomingCall) {
-  if (call.answered) {
-    // H5: 原生锁屏页已点「接听 CONNECT」，直达通话页避免二次响铃。
-    void router.replace({ name: 'voice', query: { from: 'call' } });
-    return;
+const pendingCalls = ref(0);
+watch(() => pendingCalls.value > 0 || !!stageCallNotice.value || chat.realtimeCall ||
+  route.name === 'call' || route.name === 'voice', setEasterEggCallActive,
+  { flush: 'sync', immediate: true });
+cleanups.push(() => setEasterEggCallActive(false));
+
+async function goToCall(call: IncomingCall) {
+  pendingCalls.value++;
+  try {
+    if (call.answered) {
+      // H5: 原生锁屏页已点「接听 CONNECT」，直达通话页避免二次响铃。
+      await router.replace({ name: 'voice', query: { from: 'call' } });
+      return;
+    }
+    await router.push({
+      name: 'call',
+      query: { message: call.message, source: call.source, alarmId: call.alarmId },
+    });
+  } finally {
+    pendingCalls.value--;
   }
-  void router.push({
-    name: 'call',
-    query: { message: call.message, source: call.source, alarmId: call.alarmId },
-  });
 }
 
 onMounted(() => {

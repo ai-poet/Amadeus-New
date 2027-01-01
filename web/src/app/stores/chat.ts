@@ -744,7 +744,7 @@ export const useAmChatStore = defineStore('am-chat', {
           if (this.reviewing || this.aborted || suppressAudioForTurn) return;
           if (activeEasterEggSfx) {
             activeEasterEggSfx = false;
-            stopSfx();
+            stopSfx('egg');
           }
           cancelScheduledReview();
           // 口型闸门不能只信 tts:start：它漏发/晚于首批音频帧时，
@@ -848,7 +848,7 @@ export const useAmChatStore = defineStore('am-chat', {
             if (suppressAudioForTurn === 'text-only' && (this.awaitingReply || this.messages.some((m) => m.role === 'assistant' && m.pending))) break;
             if (activeEasterEggSfx) {
               activeEasterEggSfx = false;
-              stopSfx();
+              stopSfx('egg');
             }
             suppressAudioForTurn = false;
             resetTtsDedup();
@@ -1370,6 +1370,7 @@ export const useAmChatStore = defineStore('am-chat', {
         });
         const allowNullpoAudio = shouldPlayEasterEggAudio({
           muted: this.muted,
+          inCall: this.realtimeCall,
           suppressTts: options?.suppressTts,
           speaking: this.speaking,
           recording: this.recording,
@@ -1379,7 +1380,7 @@ export const useAmChatStore = defineStore('am-chat', {
         this.pushMessage({
           id: nextId('a-egg'),
           role: 'assistant',
-          text: line.text,
+          text: line.clue ? `${line.text}\n线索：${line.clue}` : line.text,
           at: this.nextTimestamp(),
           ...(this.sessionId ? { sessionId: this.sessionId } : {}),
         });
@@ -1392,6 +1393,7 @@ export const useAmChatStore = defineStore('am-chat', {
       // 绝不拦截或改写下方正常 LLM 对话主流程
       const eggHit = triggerChatEasterEgg(trimmed, {
         muted: this.muted,
+        inCall: this.realtimeCall,
         suppressTts: options?.suppressTts,
         speaking: this.speaking,
         recording: this.recording,

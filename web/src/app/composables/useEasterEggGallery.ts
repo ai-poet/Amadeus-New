@@ -3,9 +3,13 @@ import {
   getEasterEggGallerySnapshot,
   getEasterEggGalleryStore,
   onEasterEggGalleryChange,
+  replayEasterEgg,
+  type EasterEggId,
+  type EasterEggAudioGuard,
   type EasterEggGalleryStore,
 } from '@/app/services/easterEgg';
-import { playSfx, stopSfx } from '@/app/services/audio/sfx';
+import { useQuizStore } from '@/app/stores/quiz';
+import { stopSfx, type PlaySfxOptions } from '@/app/services/audio/sfx';
 
 const galleryOpenRef = ref(false);
 const galleryStoreRef = ref<EasterEggGalleryStore>(getEasterEggGalleryStore());
@@ -27,19 +31,23 @@ export function openEasterEggGallery(): void {
 }
 
 export function closeEasterEggGallery(): void {
-  stopSfx();
+  stopSfx('egg');
   galleryOpenRef.value = false;
 }
 
 export function useEasterEggGallery() {
   ensureSubscribed();
-  const snapshot = computed(() => getEasterEggGallerySnapshot(galleryStoreRef.value));
+  const quiz = useQuizStore();
+  // 本局点亮的条目只在当前主体下投影，不抄进旧设备图鉴或覆盖原来的触发次数。
+  const store = computed(() => ({ ...quiz.progress?.unlocks, ...galleryStoreRef.value }));
+  const snapshot = computed(() => getEasterEggGallerySnapshot(store.value));
   const unlockedCount = computed(() => snapshot.value.unlockedCount);
   const totalCount = computed(() => snapshot.value.totalCount);
   const entries = computed(() => snapshot.value.entries);
 
-  function replayLine(file: string): void {
-    playSfx(file, { volume: 0.78 });
+  function replayLine(id: EasterEggId, file: string, guard: EasterEggAudioGuard,
+    callbacks: Pick<PlaySfxOptions, 'onEnded' | 'onError'>) {
+    return replayEasterEgg(id, file, guard, callbacks, store.value);
   }
 
   return {
@@ -47,7 +55,10 @@ export function useEasterEggGallery() {
     unlockedCount,
     totalCount,
     entries,
-    openGallery: openEasterEggGallery,
+    openGallery() {
+      quiz.refresh();
+      openEasterEggGallery();
+    },
     closeGallery: closeEasterEggGallery,
     replayLine,
   };

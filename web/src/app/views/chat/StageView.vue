@@ -9,6 +9,7 @@ import {
   Cpu,
   Eye,
   EyeOff,
+  Gamepad2,
   Gift,
   ImageIcon,
   LampDesk,
@@ -640,7 +641,7 @@ const handTouchHandler = createStageHandTouchHandler({
   setEmotion: (emotion) => chat.setEmotion(emotion),
   isSpeaking: () => chat.speaking,
   isRecording: () => chat.recording,
-  isMuted: () => chat.muted,
+  isMuted: () => chat.muted || chat.realtimeCall || !!stageCallNotice.value,
   onTriplePokeUnlock: (title) => {
     toast(`解锁 S;G 彩蛋：${title}`, 'success', 3200);
   },
@@ -2359,6 +2360,17 @@ function cancelLonerPress(e?: PointerEvent) {
       </span>
     </button>
 
+    <button
+      type="button"
+      class="stage__egg-trigger stage__quiz-trigger"
+      title="离线小游戏 · 猜梗"
+      aria-label="小游戏 · 猜梗"
+      data-testid="stage-quiz-trigger"
+      @click="isGuest ? promptLogin() : router.push({ name: 'quiz' })"
+    >
+      <span class="stage__skin-btn"><Gamepad2 :size="15" aria-hidden="true" />猜梗</span>
+    </button>
+
     <div
       class="stage__spacer"
       @pointerdown="startLonerPress"
@@ -2974,6 +2986,14 @@ function cancelLonerPress(e?: PointerEvent) {
   background: rgba(10, 10, 10, 0.8);
   color: var(--gold);
   transition: border-color var(--t-fast) ease, background var(--t-fast) ease;
+}
+.stage__quiz-trigger { top: calc(50% - 46px); }
+.stage__quiz-trigger .stage__skin-btn {
+  flex-direction: column;
+  height: 38px;
+  gap: 2px;
+  font-size: 10px;
+  line-height: 1;
 }
 .stage__egg-btn {
   border-color: rgba(255, 215, 0, 0.34);

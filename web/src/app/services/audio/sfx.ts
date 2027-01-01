@@ -20,6 +20,10 @@ function urlOf(file: string): string {
   return hit?.[1] ?? '';
 }
 
+export function hasSfx(file: string): boolean {
+  return !!urlOf(file);
+}
+
 /** 闹钟铃声全集 —— 老版 preferences.xml 里那 7 首 S;G 原声 */
 export const RINGTONES = [
   { id: 'gate-of-steiner', label: 'Gate of Steiner', file: 'ringtone-gate-of-steiner.ogg' },
@@ -32,11 +36,14 @@ export const RINGTONES = [
 ] as const;
 
 let channel: HTMLAudioElement | null = null;
+let eggChannel = false;
 let channelCleanup: (() => void) | null = null;
 
 export interface PlaySfxOptions {
   loop?: boolean;
   volume?: number;
+  egg?: boolean;
+  onError?: () => void;
   onEnded?: () => void;
 }
 
@@ -48,51 +55,69 @@ export function playSfxAudio(file: string, opts: PlaySfxOptions = {}): HTMLAudio
   const url = urlOf(file);
   if (!url) {
     console.warn(`[sfx] 找不到音效 ${file}，先跑 pnpm audio`);
+    opts.onError?.();
     opts.onEnded?.();
     return null;
   }
   stopSfx();
   if (typeof Audio === 'undefined') {
+    opts.onError?.();
     opts.onEnded?.();
     return null;
   }
-  const el = new Audio(url);
+  let el: HTMLAudioElement;
+  try {
+    el = new Audio(url);
+  } catch {
+    opts.onError?.();
+    opts.onEnded?.();
+    return null;
+  }
   el.loop = opts.loop ?? false;
   el.volume = opts.volume ?? 1;
   channel = el;
+  eggChannel = !!opts.egg;
 
   let settled = false;
   const finish = () => {
     if (settled) return;
     settled = true;
     el.removeEventListener('ended', finish);
-    el.removeEventListener('error', finish);
+    el.removeEventListener('error', fail);
     if (channel === el) {
       channel = null;
+      eggChannel = false;
       channelCleanup = null;
     }
     opts.onEnded?.();
   };
+  const fail = () => {
+    if (settled) return;
+    finish();
+    opts.onError?.();
+  };
   channelCleanup = finish;
   el.addEventListener('ended', finish, { once: true });
-  el.addEventListener('error', finish, { once: true });
+  el.addEventListener('error', fail, { once: true });
 
-  const playResult = el.play();
-  if (playResult && typeof playResult.catch === 'function') {
-    void playResult.catch(() => {
-      // 自动播放被浏览器策略拦下不是错误；原生 WebView 不受限
-      finish();
-    });
+  try {
+    void el.play()?.catch(fail);
+  } catch {
+    fail();
+    return null;
   }
   return el;
 }
 
 /** 播放一个音效文件（覆盖当前正在播的）。文件名见 src/assets/audio/ */
-export function playSfx(file: string, opts: { loop?: boolean; volume?: number } = {}): void {
+export function playSfx(file: string, opts: PlaySfxOptions = {}): void {
   playSfxAudio(file, opts);
 }
 
-export function stopSfx(): void {
+export function stopSfx(only?: 'egg'): void {
+  // 退出图鉴、暂停游戏或 TTS 抢占时，不得误停后来接管通道的来电铃声。
+  if (only === 'egg' && !eggChannel) return;
+  eggChannel = false;
   const cleanup = channelCleanup;
   channelCleanup = null;
   if (channel) {

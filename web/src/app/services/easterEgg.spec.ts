@@ -11,6 +11,7 @@ import {
   matchChatEasterEgg,
   MAX_EASTER_EGG_INPUT_LENGTH,
   pickTriplePokeVoiceLine,
+  replayEasterEgg,
   SG_EASTER_EGGS,
   shouldPlayEasterEggAudio,
   triggerChatEasterEgg,
@@ -24,6 +25,32 @@ describe('S;G 彩蛋图鉴与 41+ 原声接入（easterEgg）', () => {
     removeStorage('egg.shamanGirls');
     removeStorage('egg.gallery.v1');
     removeStorage('appPrefs');
+  });
+
+  it('nullpo 十次为 4 + 5 + 1，五段原创线索各异，第九次归零', () => {
+    const lines = Array.from({ length: 10 }, () => triggerNullpo(false));
+    for (const index of [0, 1, 2, 3, 9]) {
+      expect(lines[index].file).toMatch(/^gah(-extended)?\.ogg$/);
+      expect(lines[index].clue).toBeUndefined();
+    }
+    const chain = lines.slice(4, 9);
+    expect(chain.map(line => line.file)).toEqual(['awesome', 'nice', 'oh-no', 'shaman', 'holy-cow']
+      .map(name => `leskinen-${name}.ogg`));
+    expect(chain.every(line => line.clue?.trim())).toBe(true);
+    expect(new Set(chain.map(line => line.clue)).size).toBe(5);
+    expect(getEasterEggGallerySnapshot().entries[0].count).toBe(10);
+  });
+
+  it('试听拒绝未解锁、跨条目、来电和静音请求，快照不泄露文件名', () => {
+    const guard = { enabled: true, inDnd: false };
+    expect(shouldPlayEasterEggAudio({ ...guard, inCall: true })).toBe(false);
+    expect(JSON.stringify(getEasterEggGallerySnapshot())).not.toContain('.ogg');
+    expect(replayEasterEgg('christina', 'christina.ogg', guard)).toBe(false);
+    unlockEasterEgg('christina');
+    expect(replayEasterEgg('christina', 'gah.ogg', guard)).toBe(false);
+    expect(replayEasterEgg('christina', 'christina.ogg', { ...guard, inCall: true })).toBe(false);
+    expect(replayEasterEgg('christina', 'christina.ogg', { ...guard, muted: true })).toBe(false);
+    expect(getEasterEggGallerySnapshot().entries.find(e => e.id === 'christina')?.count).toBe(1);
   });
 
   it('图鉴条目 >= 12，且引用的每一条 .ogg 文件均真实存在于 assets/audio 目录', () => {
@@ -201,6 +228,22 @@ describe('S;G 彩蛋图鉴与 41+ 原声接入（easterEgg）', () => {
     expect(playAudio).toHaveBeenLastCalledWith(third?.sfx, { volume: 0.48 });
     expect(unlockedTitles).toEqual(['三连戳警戒线']);
     expect(getEasterEggGallerySnapshot().entries.find((e) => e.id === 'triple_poke')?.unlocked).toBe(true);
+
+    const poke = (delay: number) => {
+      nowMs += delay;
+      handler.trigger({ gesture: 'poke', x: 0.5, y: 0.5 });
+    };
+    const count = () => getEasterEggGallerySnapshot().entries.find(e => e.id === 'triple_poke')?.count;
+    poke(1000);
+    poke(1000);
+    expect(count()).toBe(1);
+    poke(1000);
+    expect(count()).toBe(2);
+    poke(21000);
+    poke(12000);
+    poke(12000);
+    expect(count()).toBe(2);
+    expect(unlockedTitles).toEqual(['三连戳警戒线']);
 
     stageBus.engine = null;
     handler.dispose();

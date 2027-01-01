@@ -2,6 +2,8 @@
 import { BookMarked, Lock, Volume2, X } from 'lucide-vue-next';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { AmSwitch } from '@/app/components/am';
+import { useEasterEggAudio } from '@/app/composables/useEasterEggAudio';
+import type { EasterEggId } from '@/app/services/easterEgg';
 import { useEasterEggGallery } from '@/app/composables/useEasterEggGallery';
 import { tapFeedback } from '@/app/platform/feedback';
 import { onBackButton } from '@/app/platform/navigation';
@@ -9,6 +11,9 @@ import { getPrefs, onPrefsChange, setPrefs } from '@/app/platform/prefs';
 
 const { open, unlockedCount, totalCount, entries, closeGallery, replayLine } = useEasterEggGallery();
 
+const { guard, allowed, inCall } = useEasterEggAudio();
+const failed = ref(false);
+watch(inCall, active => { if (active && open.value) closeGallery(); }, { flush: 'sync' });
 const audioEnabled = ref(getPrefs().easterEggAudio);
 const activeFile = ref('');
 let offBack: (() => void) | null = null;
@@ -25,10 +30,15 @@ function toggleAudio(next: boolean) {
   setPrefs({ easterEggAudio: next });
 }
 
-function playUnlockedLine(file: string) {
+function playUnlockedLine(id: EasterEggId, file: string) {
   void tapFeedback();
-  activeFile.value = file;
-  replayLine(file);
+  failed.value = false;
+  const started = replayLine(id, file, guard.value, {
+    onEnded: () => { activeFile.value = ''; },
+    onError: () => { failed.value = true; },
+  });
+  activeFile.value = started ? file : '';
+  if (!started) failed.value = true;
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -41,6 +51,7 @@ function onKeydown(e: KeyboardEvent) {
 watch(open, (isOpen) => {
   if (isOpen) {
     activeFile.value = '';
+    failed.value = false;
     audioEnabled.value = getPrefs().easterEggAudio;
     offBack = onBackButton(() => {
       closeGallery();
@@ -60,6 +71,7 @@ watch(open, (isOpen) => {
 });
 
 onBeforeUnmount(() => {
+  if (open.value) closeGallery();
   offBack?.();
   offBack = null;
   offPrefs();
@@ -113,7 +125,7 @@ onBeforeUnmount(() => {
           <div class="egg-audio-row">
             <div>
               <div class="egg-audio-row__label">命中时播放本地原声</div>
-              <div class="egg-audio-row__desc">遵守静音、免打扰时段与通话状态，不改变正常聊天</div>
+              <div class="egg-audio-row__desc">{{ !allowed ? '静音、免打扰、通话或原声关闭时暂停试听' : failed ? '原声暂不可用，可以阅读台词' : '点击已解锁的台词试听，不增加次数' }}</div>
             </div>
             <AmSwitch
               :model-value="audioEnabled"
@@ -146,7 +158,8 @@ onBeforeUnmount(() => {
                   class="egg-line-btn"
                   :class="{ 'egg-line-btn--playing': activeFile === line.file }"
                   :title="`试听原声：${line.text}`"
-                  @click="playUnlockedLine(line.file)"
+                  :disabled="!allowed"
+                  @click="playUnlockedLine(item.id, line.file)"
                 >
                   <Volume2 :size="12" aria-hidden="true" />
                   <span>{{ line.text }}</span>
@@ -212,15 +225,17 @@ onBeforeUnmount(() => {
 .egg-head__close {
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
+  width: 44px;
+  height: 44px;
   border-radius: 8px;
   color: var(--text-2);
   cursor: pointer;
 }
-.egg-head__close:hover {
-  color: var(--text-hi);
-  background: rgba(255, 255, 255, 0.06);
+@media (hover: hover) {
+  .egg-head__close:hover {
+    color: var(--text-hi);
+    background: rgba(255, 255, 255, 0.06);
+  }
 }
 .egg-bar {
   height: 2px;
@@ -239,6 +254,12 @@ onBeforeUnmount(() => {
   gap: 12px;
   padding: 10px 16px;
   border-bottom: 1px solid var(--line);
+}
+.egg-audio-row :deep(.sw) { position: relative; }
+.egg-audio-row :deep(.sw)::before {
+  content: '';
+  position: absolute;
+  inset: -12px -3px;
 }
 .egg-audio-row__label {
   font-size: 12.5px;
@@ -309,6 +330,8 @@ onBeforeUnmount(() => {
   margin-top: 8px;
 }
 .egg-line-btn {
+  min-height: 44px;
+  min-width: 44px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -324,7 +347,10 @@ onBeforeUnmount(() => {
   cursor: pointer;
   transition: border-color var(--t-fast) ease, background-color var(--t-fast) ease, color var(--t-fast) ease;
 }
-.egg-line-btn:hover,
+.egg-line-btn:disabled { opacity: 0.7; cursor: default; }
+@media (hover: hover) {
+  .egg-line-btn:enabled:hover { border-color: var(--gold); color: var(--gold); }
+}
 .egg-line-btn--playing {
   border-color: var(--gold);
   background: rgba(255, 215, 0, 0.12);
