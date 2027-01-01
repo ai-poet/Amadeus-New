@@ -14,6 +14,7 @@ import (
 	"github.com/nsgo-dev/nsgo/audio"
 	"github.com/nsgo-dev/nsgo/core"
 
+	"github.com/ai-poet/amadeus-system-new/core/appserver"
 	"github.com/ai-poet/amadeus-system-new/core/config"
 	"github.com/ai-poet/amadeus-system-new/core/host"
 	"github.com/ai-poet/amadeus-system-new/core/session"
@@ -323,6 +324,8 @@ type mobileScreenCommentaryController struct {
 	mu               sync.Mutex
 	taskDeadline     time.Time
 	generation       uint64
+	media            *appserver.MediaLeases
+	screenLease      appserver.Lease
 	epoch            uint64
 	tagged, reopened bool
 	stop             *projectionStop
@@ -541,6 +544,7 @@ type lookAckWindow struct {
 	timer      *time.Timer
 	accepted   bool
 	sent       bool
+	forwarded  bool
 }
 
 func (c *mobileScreenCommentaryController) validLocked(gen uint64) bool {
@@ -603,16 +607,29 @@ func (c *mobileScreenCommentaryController) missingAck(gen uint64) host.MobileLoo
 }
 
 func (c *mobileScreenCommentaryController) AckLook(ack host.MobileScreenLookAck) error {
+	var stale error
+	if ack.Status == "sending" {
+		stale = appserver.ErrMediaBusy
+	}
 	if c == nil || !c.isEnabled() {
-		return nil
+		return stale
 	}
 	c.mu.Lock()
 	w := c.ack
 	if w == nil || w.id != strings.TrimSpace(ack.RequestID) || !c.validLocked(w.generation) || !c.nowFn().Before(w.expires) {
 		c.mu.Unlock()
-		return nil
+		return stale
 	}
 	switch ack.Status {
+	case "sending":
+		// A reconnect may have outlived the screen task. Consume the
+		// accepted frame once at the send boundary without renewing it.
+		defer c.mu.Unlock()
+		if !w.accepted || w.forwarded || c.remainingLocked() <= 0 {
+			return stale
+		}
+		w.forwarded = true
+		return nil
 	case "accepted":
 		if w.accepted {
 			c.mu.Unlock()
@@ -755,6 +772,12 @@ func (c *mobileScreenCommentaryController) triggerLook(req host.MobileScreenLook
 		c.bubble(expected, res.Message, "shy", "", 6*time.Second, true, "/system")
 		return res
 	}
+	if c.media != nil && !c.sessionActive {
+		if held, _ := c.media.Current("screen"); held.Epoch != 0 && held == c.screenLease {
+			c.mu.Unlock()
+			return host.MobileLookLastResult{Status: "error", Code: "busy", Message: "投屏正在释放"}
+		}
+	}
 	if c.stop != nil || (!c.sessionActive && c.epoch != 0) {
 		c.reopened = true
 	}
@@ -855,6 +878,31 @@ func (c *mobileScreenCommentaryController) triggerLook(req host.MobileScreenLook
 
 	if capCtx.Err() != nil || !c.current(gen) {
 		return cancelledLook()
+	}
+	if c.media != nil {
+		ctx, stop := context.WithTimeout(capCtx, 2*time.Second)
+		l, err := c.media.Acquire(ctx, "screen", "look", fmt.Sprint(epoch), time.Now().Add(mobileLookTaskLimit), func(old appserver.Lease) {
+			c.mu.Lock()
+			gen, same := c.generation, c.stop == nil && c.screenLease == old
+			c.mu.Unlock()
+			if same {
+				c.beginStop(gen)
+			}
+		})
+		stop()
+		if err != nil {
+			return host.MobileLookLastResult{Status: "error", Code: "busy", Message: "投屏正在使用或停止中"}
+		}
+		c.mu.Lock()
+		if !c.validLocked(gen) {
+			if c.screenLease != l {
+				c.media.Released(l)
+			}
+			c.mu.Unlock()
+			return cancelledLook()
+		}
+		c.screenLease = l
+		c.mu.Unlock()
 	}
 	capRes, err := c.captureFn(capCtx, host.ScreenCaptureRequest{
 		Epoch:         epoch,

@@ -321,9 +321,8 @@ class MainActivity : AppCompatActivity() {
         val dispatchId = intent.getStringExtra(IncomingCallActivity.EXTRA_CALL_DISPATCH_ID).orEmpty()
         val source = intent.getStringExtra(IncomingCallActivity.EXTRA_SOURCE).orEmpty()
         val alarmId = intent.getStringExtra(IncomingCallActivity.EXTRA_ALARM_ID).orEmpty()
-        val message = intent.getStringExtra(IncomingCallActivity.EXTRA_MESSAGE).orEmpty()
         val answered = intent.getBooleanExtra(IncomingCallActivity.EXTRA_ANSWERED, false)
-        return "$dataStr|$fromCall|$dispatchId|$source|$alarmId|$message|$answered"
+        return "$dataStr|$fromCall|$dispatchId|$source|$alarmId|$answered"
     }
 
     private fun markIntentConsumed(intent: Intent) {
@@ -357,20 +356,18 @@ class MainActivity : AppCompatActivity() {
         }
 
         val targetLink = if (isAmadeusUri) {
-            // Single dispatch via openLink (carries source/alarmId/message/answered in amadeus://call query)
+            // Single dispatch via openLink (carries source/alarmId/answered in amadeus://call query)
             // to avoid double-delivering incoming calls alongside NsgoView.send("amadeusIncomingCall").
             dataUri!!.toString()
         } else {
             val source = intent.getStringExtra(IncomingCallActivity.EXTRA_SOURCE).orEmpty()
             val alarmId = intent.getStringExtra(IncomingCallActivity.EXTRA_ALARM_ID).orEmpty()
-            val message = intent.getStringExtra(IncomingCallActivity.EXTRA_MESSAGE).orEmpty()
             val answered = intent.getBooleanExtra(IncomingCallActivity.EXTRA_ANSWERED, false)
             val builder = Uri.Builder()
                 .scheme("amadeus")
                 .authority("call")
                 .appendQueryParameter("source", source)
                 .appendQueryParameter("alarmId", alarmId)
-                .appendQueryParameter("message", message)
             if (answered) {
                 builder.appendQueryParameter("answered", "1")
             }

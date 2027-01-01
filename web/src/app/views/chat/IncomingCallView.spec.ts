@@ -65,10 +65,12 @@ describe('IncomingCallView 视觉、动画、状态与交互体验', () => {
     expect(script).toContain("router.replace({ name: 'chat' })");
   });
 
-  it('支持来源友好文案、query/props 回退、60s 自动挂断倒计时与清理', () => {
-    expect(script).toContain("props.message ||");
-    expect(script).toContain("fromQuery('message')");
-    expect(script).toContain("props.source || fromQuery('source') || '闹钟'");
+  it('支持来源友好文案、来源回退、拒绝未校验的原文、60s 自动挂断倒计时与清理', () => {
+    expect(script).not.toContain("props.message ||");
+    expect(script).toContain('quote.value === ringingQuote');
+    expect(script).toContain('if (!answerQuote(ringingQuote))');
+    expect(script).not.toContain("fromQuery('message')");
+    expect(script).toContain("props.source || fromQuery('source')");
     expect(script).toContain('定时闹钟');
     expect(script).toContain('主动来电');
     expect(script).toContain('const AUTO_DISMISS_MS = 60_000');

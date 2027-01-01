@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -8,6 +9,16 @@ import (
 )
 
 func (b *Bridge) dispatch(req Request) Response {
+	return b.dispatchContext(context.Background(), req)
+}
+
+func (b *Bridge) dispatchContext(ctx context.Context, req Request) Response {
+	switch req.Op {
+	case "media.acquire", "audioBg.activateCapture", "camera.takePhoto", "screen.lookOnce":
+		if ctx.Err() != nil {
+			return errResp("cancelled", "采集已取消")
+		}
+	}
 	if req.Op == "bridge.ready" {
 		replayed := b.MarkReady()
 		return Response{OK: true, Result: map[string]any{"ok": true, "replayed": replayed}}
@@ -27,6 +38,32 @@ func (b *Bridge) dispatch(req Request) Response {
 	}
 
 	switch req.Op {
+	case "quote.sync":
+		m, ok := b.host.(interface {
+			SyncQuote(QuoteProjection) QuoteProjection
+		})
+		q := QuoteProjection{Redacted: true}
+		if !ok || !req.localUI || unmarshalArgs(req.Args, &q) != nil {
+			return errResp("denied", "local projection required")
+		}
+		return Response{OK: true, Result: m.SyncQuote(q)}
+	case "media.acquire", "media.release", "media.check":
+		if req.remote {
+			return errResp("denied", "local media required")
+		}
+		m, ok := b.host.(interface {
+			MediaCommand(string, MediaRequest) (any, error)
+		})
+		var q MediaRequest
+		if !ok || unmarshalArgs(req.Args, &q) != nil {
+			return errResp("invalid", "invalid media request")
+		}
+		q.StartContext = ctx
+		result, err := m.MediaCommand(req.Op, q)
+		if err != nil {
+			return errResp("busy", err.Error())
+		}
+		return Response{OK: true, Result: result}
 	case "ability.list", "ability.prepare", "ability.resolve", "ability.resume", "ability.cancel", "ability.setPolicy", "permission.probeMany", "device.summary", "videoWatch.lease":
 		return b.dispatchAbility(req)
 	case "notify", "notification.permission", "notification.request", "permission.status", "permission.request", "permission.openSettings", "clipboard.read", "clipboard.write", "openUrl", "keepAwake":
@@ -47,7 +84,7 @@ func (b *Bridge) dispatch(req Request) Response {
 		"audioBg.getStatus", "audioBg.wasServiceKilled", "audioBg.isBatteryOptimizationExempt",
 		"audioBg.requestBatteryOptimizationExemption", "audioBg.getOemProfile",
 		"audioBg.openManufacturerBatterySettings", "audioBg.openBackgroundPopupSettings":
-		return b.dispatchAndroidHost(req)
+		return b.dispatchAndroidHost(ctx, req)
 
 	default:
 		return errResp("unsupported", fmt.Sprintf("unsupported op: %s", req.Op))
@@ -743,7 +780,7 @@ func (b *Bridge) dispatchMobileCompanion(req Request) Response {
 	case "screen.lookAck":
 		ms, ok := b.host.(MobileScreenBackend)
 		if !ok {
-			return Response{OK: true, Result: map[string]any{"ok": true}}
+			return Response{OK: true, Result: map[string]any{"ok": false}}
 		}
 		var args MobileScreenLookAck
 		if err := unmarshalArgs(req.Args, &args); err != nil {
@@ -785,20 +822,51 @@ func (b *Bridge) dispatchMobileCompanion(req Request) Response {
 	}
 }
 
-func (b *Bridge) dispatchAndroidHost(req Request) Response {
+func (b *Bridge) dispatchAndroidHost(ctx context.Context, req Request) Response {
 	ah, ok := b.host.(AndroidHostBackend)
 	if !ok {
 		return errResp("unsupported", fmt.Sprintf("unsupported op: %s", req.Op))
 	}
+	if req.Op == "audioBg.activateCapture" || req.Op == "audioBg.deactivateCapture" || req.Op == "audioBg.stopBackground" {
+		if req.remote {
+			return errResp("denied", "local media required")
+		}
+		var args MediaRequest
+		if len(req.Args) > 0 && unmarshalArgs(req.Args, &args) != nil {
+			return errResp("invalid_args", "invalid audio session")
+		}
+		if m, ok := ah.(interface {
+			AudioBgCommand(string, MediaRequest) (AudioBgStatus, error)
+		}); ok && (args.SessionID != "" || args.Epoch != 0) {
+			args.StartContext = ctx
+			st, err := m.AudioBgCommand(req.Op, args)
+			if err != nil {
+				return errResp("failed", err.Error())
+			}
+			return Response{OK: true, Result: st}
+		}
+	}
 	switch req.Op {
 	case "alarm.sync":
+		if req.remote {
+			return errResp("denied", "local alarm required")
+		}
 		var args struct {
-			Alarms []AlarmRecord `json:"alarms"`
+			Subject string        `json:"subject"`
+			Alarms  []AlarmRecord `json:"alarms"`
 		}
 		if err := unmarshalArgs(req.Args, &args); err != nil {
 			return errResp("invalid_args", err.Error())
 		}
-		caps, err := ah.AlarmSync(args.Alarms)
+		var caps AlarmCapabilities
+		var err error
+		if scoped, ok := ah.(interface {
+			AlarmSyncFor(string, []AlarmRecord) (AlarmCapabilities, error)
+		}); ok {
+			caps, err = scoped.AlarmSyncFor(args.Subject, args.Alarms)
+		} else {
+			caps, err = ah.AlarmSync(args.Alarms)
+		}
 		if err != nil {
 			return errResp("failed", err.Error())
 		}

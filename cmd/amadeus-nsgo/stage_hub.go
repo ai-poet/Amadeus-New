@@ -13,6 +13,8 @@ import (
 // StageSnapshot is the shared real-time state synchronized between the main
 // WebView window and the native desktop pet window via NSGo Signals.
 type StageSnapshot struct {
+	Subject       string          `json:"-"`
+	Quote         QuoteProjection `json:"-"`
 	webAuthored   bool
 	Owner         string       `json:"owner"`
 	OwnerEpoch    uint64       `json:"ownerEpoch"`
@@ -58,8 +60,9 @@ type stageListenerEntry struct {
 // StageStateHub holds a cross-window reactive NSGo Signal alongside a
 // concurrency-safe mirror so background goroutines can publish updates cleanly.
 type StageStateHub struct {
-	cx  *core.Scope
-	sig *core.Signal[StageSnapshot]
+	quotes quoteState
+	cx     *core.Scope
+	sig    *core.Signal[StageSnapshot]
 
 	mainVisible, foreground, petVisible, idleEnabled bool
 	cueAt, quietSince, nextIdle                      time.Time

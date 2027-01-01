@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { answerQuote, clearQuotes, quote, subjectGeneration } from '@/app/platform/quoteProjection';
 import {
   Armchair,
   BookMarked,
@@ -373,6 +374,7 @@ onBeforeUnmount(() => {
 
 /** 接听她的来电：收起卡片并进通话屏（与来电屏「接通」同一落点）。 */
 function answerStageCall() {
+  if (!answerQuote(quote.value)) return;
   clearStageCallNotice();
   void router.push({ name: 'voice', query: { from: 'call' } });
 }
@@ -460,6 +462,9 @@ const petTouchFading = ref(false);
 const focusSubtitle = ref('');
 const focusSubtitleFading = ref(false);
 const screenPlaySubtitle = ref('');
+watch(subjectGeneration, () => {
+  guestSubtitle.value = petTouchSubtitle.value = focusSubtitle.value = screenPlaySubtitle.value = '';
+}, { flush: 'sync' });
 const screenPlayFading = ref(false);
 
 function promptLogin() {
@@ -2437,7 +2442,7 @@ function cancelLonerPress(e?: PointerEvent) {
             type="button"
             class="stage__reminder-close"
             aria-label="稍后再接"
-            @click="clearStageCallNotice()"
+            @click="clearQuotes(); clearStageCallNotice()"
           >
             <X :size="13" aria-hidden="true" />
           </button>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Image as ImageIcon, Send } from 'lucide-vue-next';
-import { onMounted, ref } from 'vue';
+import { subjectGeneration } from '@/app/platform/quoteProjection';
+import { onMounted, ref, watch, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { AmButton, AmStatusBar } from '@/app/components/am';
 import { backOrChat } from '@/app/router/backButton';
@@ -20,6 +21,16 @@ const chat = useAmChatStore();
 const question = ref('这是什么？');
 const answer = ref('');
 const busy = ref(false);
+let request = 0;
+let expires: ReturnType<typeof setTimeout>;
+function clearAnswer() {
+  request++;
+  clearTimeout(expires);
+  answer.value = '';
+  busy.value = false;
+}
+watch(subjectGeneration, clearAnswer, { flush: 'sync' });
+onUnmounted(clearAnswer);
 
 // 会话自愈：深链直达时也要有连接，失败则拍照按钮保持禁用
 onMounted(() => {
@@ -31,6 +42,8 @@ onMounted(() => {
  * 用户手动和 LLM 主动调用共用一条链路，只有一处要维护。
  */
 async function capture(source: 'camera' | 'gallery' = 'camera') {
+  clearAnswer();
+  const current = request;
   busy.value = true;
   answer.value = '';
   try {
@@ -38,9 +51,11 @@ async function capture(source: 'camera' | 'gallery' = 'camera') {
       question: question.value,
       source,
     });
+    if (current !== request) return;
+    expires = setTimeout(clearAnswer, 20 * 60_000);
     answer.value = r.content[0]?.text ?? '';
   } finally {
-    busy.value = false;
+    if (current === request) busy.value = false;
   }
 }
 </script>

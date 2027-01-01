@@ -1,3 +1,4 @@
+import { projectionSubject } from './quoteProjection';
 import type { Alarm } from '@/app/types/domain';
 import { nsgoCall } from './nsgo';
 import { getPlatformCapabilities } from './platformCapabilities';
@@ -35,7 +36,7 @@ export interface NativeAlarm {
 export const NativeAlarm: NativeAlarmPlugin = {
   sync: (opts) =>
     hasAndroidHost()
-      ? nsgoCall<AlarmCapabilities>('alarm.sync', { alarms: opts.alarms })
+      ? nsgoCall<AlarmCapabilities>('alarm.sync', { alarms: opts.alarms, subject: projectionSubject() })
       : Promise.resolve({ exactAlarm: false, fullScreenIntent: false }),
   getCapabilities: () =>
     hasAndroidHost()

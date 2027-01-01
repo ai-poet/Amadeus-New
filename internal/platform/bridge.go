@@ -24,6 +24,7 @@ type IncomingCall struct {
 
 // PcmFramePayload mirrors Android AudioBackgroundService's 16kHz/60ms PCM frames.
 type PcmFramePayload struct {
+	Epoch   uint64 `json:"epoch"`
 	Data    string `json:"data"`
 	Samples int    `json:"samples"`
 }
@@ -70,7 +71,7 @@ type NativeBridge struct {
 	linkHandlers          []func(string)
 	pipHandlers           []func(bool)
 	pcmHandlers           []func(PcmFramePayload)
-	errHandlers           []func(string)
+	errHandlers           []func(uint64)
 	usageUpdateHandlers   []func(UsageStatsSnapshot)
 	usageThreshHandlers   []func(UsageStatsThresholdEvent)
 	screenEndHandlers     []func(string)
@@ -175,20 +176,18 @@ func NewNativeBridge(cx *core.Scope) *NativeBridge {
 		}
 	})
 	cx.OnHostEvent("audioBg.captureError", func(data any) {
-		msg := ""
-		if m, ok := data.(map[string]any); ok {
-			if s, ok := m["message"].(string); ok {
-				msg = s
-			}
+		var ev struct {
+			Epoch uint64 `json:"epoch"`
 		}
-		if msg == "" {
+		raw, _ := json.Marshal(data)
+		if json.Unmarshal(raw, &ev) != nil || ev.Epoch == 0 {
 			return
 		}
 		b.mu.Lock()
-		handlers := append([]func(string){}, b.errHandlers...)
+		handlers := append([]func(uint64){}, b.errHandlers...)
 		b.mu.Unlock()
 		for _, fn := range handlers {
-			fn(msg)
+			fn(ev.Epoch)
 		}
 	})
 	cx.OnHostEvent("pip.modeChanged", func(data any) {
@@ -292,7 +291,7 @@ func (b *NativeBridge) OnAudioBgPCM(fn func(PcmFramePayload)) {
 }
 
 // OnAudioBgError subscribes to captureError events emitted by Android AudioBackgroundService.
-func (b *NativeBridge) OnAudioBgError(fn func(string)) {
+func (b *NativeBridge) OnAudioBgError(fn func(uint64)) {
 	b.mu.Lock()
 	b.errHandlers = append(b.errHandlers, fn)
 	b.mu.Unlock()
@@ -560,6 +559,10 @@ func (b *NativeBridge) CancelProactiveCall() {
 // IncomingCallActivity via FullScreenIntent notification. Calls done(true) on
 // success or done(false) when unavailable or rejected.
 func (b *NativeBridge) TriggerIncomingCall(title, message, source, alarmID string, done func(bool)) {
+	b.TriggerProjectedCall(title, message, source, alarmID, nil, done)
+}
+
+func (b *NativeBridge) TriggerProjectedCall(title, message, source, alarmID string, projection any, done func(bool)) {
 	if !b.HasEmbeddedHost() || b.cx == nil || b.cx.Disposed() {
 		if done != nil {
 			done(false)
@@ -567,10 +570,11 @@ func (b *NativeBridge) TriggerIncomingCall(title, message, source, alarmID strin
 		return
 	}
 	payload := map[string]any{
-		"title":   strings.TrimSpace(title),
-		"message": strings.TrimSpace(message),
-		"source":  strings.TrimSpace(source),
-		"alarmId": strings.TrimSpace(alarmID),
+		"title":      strings.TrimSpace(title),
+		"message":    strings.TrimSpace(message),
+		"source":     strings.TrimSpace(source),
+		"alarmId":    strings.TrimSpace(alarmID),
+		"projection": projection,
 	}
 	b.cx.Post(func() {
 		b.cx.CallHost("call.triggerIncoming", payload, func(_ any, err error) {

@@ -18,6 +18,8 @@ export interface NsgoHostInfo {
 }
 
 export interface NsgoCaps {
+  mediaLease?: boolean;
+  quoteProjection?: boolean;
   notify?: boolean;
   clipboard?: boolean;
   camera?: boolean;
@@ -346,7 +348,7 @@ export interface NsgoPendingLookFrame {
 
 export interface NsgoMobileLookAck {
   requestId: string;
-  status: 'accepted' | 'reply' | 'error';
+  status: 'accepted' | 'sending' | 'reply' | 'error';
   text?: string;
   emotion?: string;
   message?: string;

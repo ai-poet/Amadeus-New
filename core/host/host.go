@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"encoding/json"
 	"net/url"
 	"strings"
@@ -152,6 +153,12 @@ func originMatchesPattern(o parsedOrigin, pattern string) bool {
 // HandleMessage processes an inbound message from the WebView page.
 // Returns (reply, true) for valid requests and invokes Send when configured.
 func (b *Bridge) HandleMessage(origin, data string) ([]byte, bool) {
+	return b.HandleMessageContext(context.Background(), origin, data)
+}
+
+// HandleMessageContext carries the host's admission lifetime through queued
+// work. Cleanup and release receipts must still run after cancellation.
+func (b *Bridge) HandleMessageContext(ctx context.Context, origin, data string) ([]byte, bool) {
 	if !b.OriginAllowed(origin) {
 		b.logReason("origin_denied")
 		return nil, false
@@ -167,7 +174,7 @@ func (b *Bridge) HandleMessage(origin, data string) ([]byte, bool) {
 
 	req.remote = !localOrigin(origin)
 	req.localUI = localOrigin(origin) && b.uiProof != "" && req.UIProof == b.uiProof
-	resp := b.dispatch(req)
+	resp := b.dispatchContext(ctx, req)
 	resp.ID = req.ID
 	resp.Source = "bridge"
 

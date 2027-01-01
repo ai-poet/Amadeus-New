@@ -54,15 +54,29 @@ class AudioBackgroundService : Service() {
 
         private val running = AtomicBoolean(false)
         private val capturing = AtomicBoolean(false)
+        private val released = AtomicBoolean(true)
+        @Volatile private var epoch = 0L
+
+        fun bindEpoch(data: Any?): Boolean {
+            val next = ((data as? Map<*, *>)?.get("epoch") as? Number)?.toLong() ?: return false
+            if (next <= epoch || !released.get() || service?.capture != null) return false
+            epoch = next
+            return true
+        }
+
+        fun matchesEpoch(data: Any?): Boolean {
+            val expected = ((data as? Map<*, *>)?.get("epoch") as? Number)?.toLong() ?: 0L
+            return expected == 0L || expected == epoch
+        }
 
         @Volatile
-        private var pcmListener: ((String, Int) -> Unit)? = null
+        private var pcmListener: ((String, Int, Long) -> Unit)? = null
 
         @Volatile
         private var errorListener: ((String) -> Unit)? = null
 
         fun setListeners(
-            onPcm: ((dataBase64: String, samples: Int) -> Unit)?,
+            onPcm: ((dataBase64: String, samples: Int, epoch: Long) -> Unit)?,
             onError: ((message: String) -> Unit)?,
         ) {
             pcmListener = onPcm
@@ -120,6 +134,7 @@ class AudioBackgroundService : Service() {
         }
 
         fun isRunning(): Boolean = running.get()
+        fun currentEpoch(): Long = epoch
         fun isCapturing(): Boolean = capturing.get()
 
         fun wasServiceKilled(context: Context): Boolean {
@@ -137,6 +152,8 @@ class AudioBackgroundService : Service() {
             return mapOf(
                 "running" to running.get(),
                 "capturing" to capturing.get(),
+                "epoch" to epoch,
+                "released" to released.get(),
                 "batteryOptimizationExempt" to isBatteryOptimizationExempt(context),
                 "manufacturer" to Build.MANUFACTURER,
             )
@@ -220,6 +237,8 @@ class AudioBackgroundService : Service() {
 
     private fun startCaptureLoop(session: Capture) {
         capture = session
+        val captureEpoch = epoch
+        released.set(false)
         audioWorker.execute {
             var recorder: AudioRecord? = null
             var error = "录音已停止"
@@ -260,7 +279,7 @@ class AudioBackgroundService : Service() {
                     lastRead = SystemClock.elapsedRealtime()
                     offset += read
                     if (offset == FRAME_BYTES && !session.cancelled.get()) {
-                        pcmListener?.invoke(Base64.encodeToString(frame, Base64.NO_WRAP), FRAME_SAMPLES)
+                        pcmListener?.invoke(Base64.encodeToString(frame, Base64.NO_WRAP), FRAME_SAMPLES, captureEpoch)
                         offset = 0
                     }
                 }
@@ -268,7 +287,7 @@ class AudioBackgroundService : Service() {
                 error = "后台录音中断：${e.message}"
             } finally {
                 runCatching { recorder?.stop() }
-                runCatching { recorder?.release() }
+                released.set(runCatching { recorder?.release() }.isSuccess)
                 main.post {
                     if (capture === session) {
                         capture = null

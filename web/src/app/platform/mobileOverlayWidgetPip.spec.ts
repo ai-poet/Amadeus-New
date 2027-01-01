@@ -6,6 +6,7 @@ import {
   getOverlayPermission,
   getPipStatus,
   getWidgetStatus,
+  nsgoNative,
   isNsgoAndroid,
   onPipModeChanged,
   openOverlaySettings,
@@ -87,6 +88,21 @@ describe('移动端悬浮窗 + 桌面小组件 + 通话 PiP 桥接与界面', ()
     } else {
       (globalThis as Record<string, unknown>).window = originalWindow;
     }
+  });
+
+  it('组件刷新失败保留宿主的上次成功时间，同一份内容仍可重试', async () => {
+    const call = vi.mocked(nsgoNative()!.call!);
+    const previous = { available: true, lastUpdatedAt: '2027-01-01T00:00:00Z' };
+    call.mockResolvedValueOnce(previous)
+      .mockResolvedValueOnce({ ok: false, updated: false })
+      .mockResolvedValueOnce(previous);
+    const before = await getWidgetStatus();
+    expect(await refreshAppWidget()).toMatchObject({ ok: false, updated: false });
+    expect((await getWidgetStatus()).lastUpdatedAt).toBe(before.lastUpdatedAt);
+    expect((await refreshAppWidget()).updated).toBe(true);
+    expect(call.mock.calls.filter(([op]) => op === 'widget.refresh')).toEqual([
+      ['widget.refresh', {}], ['widget.refresh', {}],
+    ]);
   });
 
   it('桥接封装正确转发 overlay / widget / pip / pet.control 移动参数', async () => {

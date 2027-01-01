@@ -83,6 +83,7 @@ func NativeBridgeScript(opts BridgeScriptOptions) string {
 			"ttsMode":            opts.TTSMode,
 		},
 		"capabilities": map[string]any{
+			"mediaLease": true, "quoteProjection": true,
 			"notify":        true,
 			"clipboard":     true,
 			"camera":        true,
@@ -170,6 +171,7 @@ meta.call=function(op,args){
     pending[id]={resolve:resolve,reject:reject,timer:timer};
     try{
       var packet={id:id,op:op,args:args||{}};
+      if(op==="quote.sync")packet.uiProof=proof;
       if(op==="ability.resolve"||op==="ability.setPolicy"||op==="videoWatch.lease"){
         var route=location.hash.slice(1).split("?")[0]||location.pathname;
         if(document.hidden||performance.now()>gestureUntil||(op==="ability.setPolicy"&&route!=="/settings/abilities"&&route!=="/permissions"))throw new Error("请在本机页面点击操作");

@@ -6,8 +6,7 @@ import { requestToolConfirm } from './toolConfirm';
 import {
   createAlarmTools, createCameraTools, createEmailTools, createMemoryTools, createPhoneTools, createStageTools,
 } from './tools';
-import { alarmApi } from '@/app/api';
-import { NativeAlarm, toNativeAlarms } from '@/app/platform/nativeAlarm';
+import { syncNativeAlarms } from '@/app/services/syncNativeAlarms';
 import { audioBus } from '@/app/services/audio/bus';
 import { bindMemoryPolicy, resetMemoryPolicy } from '@/app/services/memory/modelContext';
 import { registerSessionReset } from '@/app/stores/sessionReset';
@@ -169,18 +168,6 @@ export function registerAllTools(): void {
   registerSessionReset(resetMemoryPolicy);
   registerSessionReset(resetCapabilities);
   toolRegistry.registerAll(createMemoryTools());
-}
-
-/** 整体重排本地闹钟。服务端是权威，这里不做增量合并以免两边打架 */
-async function syncNativeAlarms(): Promise<void> {
-  const mac = useAmDeviceStore().activeMac;
-  if (!mac) return;
-  try {
-    const list = await alarmApi.byDevice(mac);
-    await NativeAlarm.sync({ alarms: toNativeAlarms(list) });
-  } catch {
-    // 本地排程失败不该影响服务端已经落库的结果
-  }
 }
 
 function resetCapabilities() {

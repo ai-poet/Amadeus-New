@@ -22,6 +22,7 @@ data class AlarmRecord(
     val repeatDays: String,
     val message: String,
     val enabled: Boolean,
+    val subject: String = "",
 )
 
 /**
@@ -74,6 +75,7 @@ object AlarmScheduler {
         val prev = loadAll(context)
         for (old in prev) {
             cancelOne(context, old.id)
+            if (alarms.none { it == old }) CallQuotes.cancel(context, notificationIdFor(old.id))
         }
         saveAll(context, alarms)
         for (alarm in alarms) {
@@ -242,20 +244,23 @@ object AlarmScheduler {
         title: String,
         message: String,
         source: String,
+        subject: String = "",
+        projection: Map<*, *>? = null,
     ) {
         ensureCallChannel(context)
-        val cleanTitle = title.ifBlank { "牧瀬红莉栖" }
-        val cleanMessage = message.ifBlank { "喂？方便说两句吗。" }
+        val entry = CallQuotes.create(context, notificationIdFor(alarmId), subject, message, projection) ?: return
+        val cleanTitle = if (entry.subject.isEmpty()) "Amadeus" else plainCallText(title).ifBlank { "牧瀬红莉栖" }
+        val cleanMessage = entry.text
         val cleanSource = source.ifBlank { "alarm" }
 
         val notifId = notificationIdFor(alarmId)
         val fullScreenIntent = Intent(context, IncomingCallActivity::class.java).apply {
             action = ACTION_INCOMING_CALL_UI
-            data = Uri.parse("amadeus-incoming://call/${Uri.encode(alarmId.ifBlank { "default" })}")
+            data = Uri.parse("amadeus-incoming://call/${Uri.encode(entry.occurrenceId)}")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             putExtra(IncomingCallActivity.EXTRA_ALARM_ID, alarmId)
             putExtra(IncomingCallActivity.EXTRA_TITLE, cleanTitle)
-            putExtra(IncomingCallActivity.EXTRA_MESSAGE, cleanMessage)
+            putExtra("occurrenceId", entry.occurrenceId)
             putExtra(IncomingCallActivity.EXTRA_SOURCE, cleanSource)
             putExtra(IncomingCallActivity.EXTRA_NOTIFICATION_ID, notifId)
         }
@@ -281,7 +286,10 @@ object AlarmScheduler {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setFullScreenIntent(fullScreenPi, true)
-            .setContentIntent(fullScreenPi)
+            .setTimeoutAfter((entry.expiresAt - System.currentTimeMillis()).coerceAtLeast(1L))
+            .setContentIntent(PendingIntent.getActivity(context, notifId,
+                Intent(Intent.ACTION_VIEW, Uri.parse("amadeus://chat"), context, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             .build()
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -348,6 +356,7 @@ object AlarmScheduler {
             putExtra(IncomingCallActivity.EXTRA_ALARM_ID, alarm.id)
             putExtra(IncomingCallActivity.EXTRA_MESSAGE, alarm.message)
             putExtra(IncomingCallActivity.EXTRA_SOURCE, "alarm")
+            putExtra("subject", alarm.subject)
             putExtra("repeatDays", alarm.repeatDays)
             putExtra("hour", alarm.hour)
             putExtra("minute", alarm.minute)
@@ -416,6 +425,7 @@ object AlarmScheduler {
                             repeatDays = o.optString("repeatDays"),
                             message = o.optString("message", "到点了。"),
                             enabled = o.optBoolean("enabled", true),
+                            subject = o.optString("subject"),
                         ),
                     )
                 }
@@ -434,6 +444,7 @@ object AlarmScheduler {
                     put("repeatDays", a.repeatDays)
                     put("message", a.message)
                     put("enabled", a.enabled)
+                    put("subject", a.subject)
                 },
             )
         }
@@ -453,6 +464,10 @@ class AlarmReceiver : BroadcastReceiver() {
         val repeatDays = intent.getStringExtra("repeatDays").orEmpty()
         val proactive = intent.getBooleanExtra(AlarmScheduler.EXTRA_PROACTIVE, false)
 
+        val subject = intent.getStringExtra("subject").orEmpty()
+        if (!proactive && AlarmScheduler.loadAll(context).none {
+                it.enabled && it.id == alarmId && it.subject == subject && it.message == message
+            }) return
         if (proactive) {
             // One-shot proactive call fired: clear stored backup entry.
             AlarmScheduler.cancelProactiveCall(context)
@@ -467,11 +482,12 @@ class AlarmReceiver : BroadcastReceiver() {
                     repeatDays = repeatDays,
                     message = message,
                     enabled = true,
+                    subject = subject,
                 ),
             )
         }
 
-        AlarmScheduler.showIncomingCallNotification(context, alarmId, title, message, source)
+        AlarmScheduler.showIncomingCallNotification(context, alarmId, title, message, source, subject)
     }
 }
 

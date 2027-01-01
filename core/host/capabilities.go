@@ -281,7 +281,7 @@ func SupportedBridgeOps() []string {
 		"audioBg.startBackground",
 		"audioBg.stopBackground",
 		"audioBg.wasServiceKilled",
-		"bridge.ready",
+		"bridge.ready", "media.acquire", "media.release", "media.check", "quote.sync",
 		"call.consumePending",
 		"camera.takePhoto",
 		"clipboard.read",

@@ -120,6 +120,10 @@ var allPermissionNames = []string{
 // scopeOps isolates NSGo *core.Scope calls behind plain function hooks so
 
 type ScopeHost struct {
+	media            appserver.MediaLeases
+	audioMu          sync.Mutex
+	mediaEvent       func(string, any)
+	lastAudio        appserver.Lease // guarded by audioMu
 	authorization    func(int)
 	broker           *host.PermissionBroker
 	voiceUnavailable bool
@@ -263,6 +267,11 @@ func (h *ScopeHost) SetVideoWatchController(ctrl *mobileVideoWatchController) {
 
 func (h *ScopeHost) SetMobileScreenController(ctrl *mobileScreenCommentaryController) {
 	h.mu.Lock()
+	if ctrl != nil {
+		ctrl.mu.Lock()
+		ctrl.media = &h.media
+		ctrl.mu.Unlock()
+	}
 	h.mobileScreenCtrl = ctrl
 	h.mu.Unlock()
 }
@@ -356,8 +365,22 @@ func (h *ScopeHost) getNativeBridge() *platform.NativeBridge {
 
 func (h *ScopeHost) setCachedPerm(name, status string) {
 	h.mu.Lock()
+	prev := h.perms[name]
 	h.perms[name] = status
+	denied := status == "denied" || status == "blocked" || (prev == "granted" && (status == "prompt" || status == "not-asked"))
+	if name == "microphone" || name == "camera" {
+		resource := name
+		if resource == "microphone" {
+			resource = "mic"
+		}
+		if denied || status == "granted" || status == "not-gated" {
+			h.media.SetDenied(resource, denied)
+		}
+	}
 	h.mu.Unlock()
+	if name == "notifications" && prev == "granted" && denied {
+		h.revokeQuotes()
+	}
 }
 
 func (h *ScopeHost) CachedPermissions() map[string]string {

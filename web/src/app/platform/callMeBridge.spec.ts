@@ -47,8 +47,11 @@ describe('2-1 她主动来电：source=amadeus 走拨号音', () => {
     const off = onNsgoEvent<{ title?: string; body?: string; text?: string }>('pet.callNotice', (ev) => {
       setStageCallNotice(ev);
     });
+    win.dispatch('message', { data: JSON.stringify({ event: 'pet.callNotice', data: { text: 'untrusted' } }) });
+    expect(stageCallNotice.value).toBeNull();
     win.dispatch('message', {
       data: JSON.stringify({
+        source: 'bridge',
         event: 'pet.callNotice',
         data: { title: '牧濑红莉栖', body: '喂？方便说两句吗。', text: '喂？方便说两句吗。' },
       }),
@@ -64,8 +67,10 @@ describe('2-1 她主动来电：source=amadeus 走拨号音', () => {
     expect(stageCallNotice.value).toBeNull();
 
     // AppShell listens for pet.callNotice; StageView shows the card with 接听.
-    expect(appShell).toContain("onNsgoEvent<{ title?: string; body?: string; text?: string }>('pet.callNotice'");
-    expect(appShell).toContain('setStageCallNotice(ev)');
+    expect(appShell).toContain("onNsgoEvent<{ projection?: QuoteProjection }>('pet.callNotice'");
+    expect(appShell).toContain('ev.projection.occurrenceId !== quote.value?.occurrenceId');
+    expect(appShell).toContain('setStageCallNotice({ text: quote.value.text })');
+    expect(stageView).toContain('answerQuote(quote.value)');
     expect(stageView).toContain('stageCallNotice');
     expect(stageView).toContain('data-testid="stage-call-card"');
     expect(stageView).toContain('answerStageCall');

@@ -14,6 +14,7 @@ import {
 } from '@/app/platform/appUpdate';
 import { syncStandbyService } from '@/app/platform/audioBackground';
 import { toast } from '@/app/platform/feedback';
+import { enableQuotes, quoteEnabled } from '@/app/platform/quoteProjection';
 import { getBaseUrl } from '@/app/platform/http';
 import { appProfile } from '@/app/platform/native';
 import { activeBackendState } from '@/app/platform/nsgoProviders';
@@ -484,7 +485,7 @@ function logout() {
               <AmListRow
                 v-if="caps.mobileBackgroundKeepAlive"
                 title="后台保活"
-                desc="锁屏后继续听（录音走前台服务）"
+                desc="录音使用前台服务，切到后台时停麦"
                 data-testid="settings-keepalive-row"
               >
                 <AmSwitch :model-value="prefs.keepAlive" label="后台保活" @update:model-value="(v) => save({ keepAlive: v })" />
@@ -496,6 +497,9 @@ function logout() {
                 data-testid="settings-persistent-row"
               >
                 <AmSwitch :model-value="prefs.persistentNotification" label="常驻通知" @update:model-value="togglePersistent" />
+              </AmListRow>
+              <AmListRow title="在本机显示她的原话" desc="允许锁屏、来电、通知和桌面组件显示当前角色的原话">
+                <AmSwitch :model-value="quoteEnabled" label="在本机显示她的原话" @update:model-value="enableQuotes" />
               </AmListRow>
               <!-- 首启引导只出现一次，这里是回访入口——来电/闹钟不响先来这排查 -->
               <AmListRow

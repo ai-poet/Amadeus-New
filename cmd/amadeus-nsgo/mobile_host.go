@@ -72,6 +72,8 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 			mobileScreenCtrl.beginStop(0)
 		}
 		if h := rt.scopeHost; h != nil {
+			h.stopMedia()
+			h.revokeQuotes()
 			go func() {
 				_, _ = h.VideoWatchLease(0)
 				_, _ = h.broker.ProbeMany(context.Background(), []string{"usage"})
@@ -202,7 +204,27 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 	var hostCaller androidHostCaller
 	if nb != nil {
 		hostCaller = nb.CallHostJSONTimeout
-		overlayCtrl.callHost = hostCaller
+		overlayCtrl.callHost = func(method string, payload any, timeout time.Duration, done func([]byte, error)) {
+			if method != "audioBg.deactivateCapture" || rt.scopeHost == nil {
+				hostCaller(method, payload, timeout, done)
+				return
+			}
+			h := rt.scopeHost
+			l, _ := h.media.Current("mic")
+			if l.Owner == "native" {
+				h.media.Stop(l)
+			}
+			go func() {
+				h.audioMu.Lock()
+				var err error
+				if current, _ := h.media.Current("mic"); current == l && l.Owner == "native" {
+					_, err = h.releaseNative(false)
+				}
+				h.audioMu.Unlock()
+				emitEvent("media.stop", l)
+				cx.Post(func() { done(nil, err) })
+			}()
+		}
 		overlayCtrl.boundControls = hasAndroidHost
 		cx.OnHostEvent("overlay.control", overlayCtrl.handleHostControl)
 	}
@@ -234,6 +256,13 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 			}
 			// H6: Post notification asynchronously so engine-goroutine host event
 			// callbacks never self-deadlock waiting on ops.post + <-ch.
+			if hub != nil {
+				q := hub.localQuote("reminder", req.ID, req.Body, 5*time.Minute)
+				req.Body = q.Text
+				if req.Body == "" {
+					req.Body = "有一条提醒"
+				}
+			}
 			rt.scopeHost.NotifyAsync(req, func(err error) {
 				diag.Warn("video", "notify_failed")
 			})

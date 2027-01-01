@@ -196,10 +196,12 @@ func (a screenCaptureMCPAdapter) CaptureScreen(ctx context.Context, in mcp.Scree
 }
 
 type reminderMCPAdapter struct {
-	svc *system.ReminderService
+	host *ScopeHost
+	svc  *system.ReminderService
 }
 
 func (a reminderMCPAdapter) CreateReminder(in mcp.ReminderCreateParams) (mcp.ReminderItem, error) {
+	subject := a.host.quoteSubject()
 	r, err := a.svc.Create(system.CreateInput{
 		Title:           in.Title,
 		Body:            in.Body,
@@ -213,6 +215,7 @@ func (a reminderMCPAdapter) CreateReminder(in mcp.ReminderCreateParams) (mcp.Rem
 	if err != nil {
 		return mcp.ReminderItem{}, err
 	}
+	a.host.ownReminder(r.ID, subject)
 	return toMCPReminderItem(r), nil
 }
 
@@ -226,7 +229,11 @@ func (a reminderMCPAdapter) ListReminders() []mcp.ReminderItem {
 }
 
 func (a reminderMCPAdapter) DeleteReminder(id string) error {
-	return a.svc.Delete(id)
+	err := a.svc.Delete(id)
+	if err == nil {
+		a.host.forgetReminder(id)
+	}
+	return err
 }
 
 func toMCPReminderItem(r system.Reminder) mcp.ReminderItem {
@@ -559,21 +566,45 @@ func (s *shellSystemHost) CreateReminder(in system.CreateInput) (system.Reminder
 	if err := s.remindersDisabledByConfig(); err != nil {
 		return system.Reminder{}, err
 	}
-	return s.reminders.Create(in)
+	subject := s.scopeHost.quoteSubject()
+	r, err := s.reminders.Create(in)
+	if err == nil {
+		s.scopeHost.ownReminder(r.ID, subject)
+	}
+	return r, err
 }
 
 func (s *shellSystemHost) UpdateReminder(id string, patch system.ReminderPatch) (system.Reminder, error) {
 	if err := s.remindersDisabledByConfig(); err != nil {
 		return system.Reminder{}, err
 	}
-	return s.reminders.Update(id, patch)
+	subject := s.scopeHost.quoteSubject()
+	if hub := s.scopeHost.quoteHub(); hub != nil {
+		hub.mu.RLock()
+		if hub.quotes.owners["amadeus:reminder:"+id] != subject {
+			subject = ""
+		}
+		hub.mu.RUnlock()
+	}
+	r, err := s.reminders.Update(id, patch)
+	if err == nil {
+		s.scopeHost.forgetReminder(id)
+		if r.Enabled {
+			s.scopeHost.ownReminder(id, subject)
+		}
+	}
+	return r, err
 }
 
 func (s *shellSystemHost) DeleteReminder(id string) error {
 	if err := s.remindersDisabledByConfig(); err != nil {
 		return err
 	}
-	return s.reminders.Delete(id)
+	err := s.reminders.Delete(id)
+	if err == nil {
+		s.scopeHost.forgetReminder(id)
+	}
+	return err
 }
 
 func (s *shellSystemHost) RetryReminder(id string) (system.Reminder, error) {

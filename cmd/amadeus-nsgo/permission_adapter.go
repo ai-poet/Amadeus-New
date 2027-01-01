@@ -194,6 +194,12 @@ func (h *ScopeHost) setupBroker(ctx context.Context, reg *mcp.Registry, emit fun
 		return true
 	}, func(id, reason string) {
 		if reason == "policy" || reason == "profile" {
+			if id == "" || id == "realtime.voice" || id == "vision.video" || id == "vision.camera" {
+				h.stopMedia()
+			}
+			if reason == "profile" || id == "notify.voice" || id == "call.incoming" || id == "notify.send" || id == "reminder.local" {
+				h.revokeQuotes()
+			}
 			if id == "video.watch" || id == "" {
 				_, _ = h.VideoWatchLease(0)
 			}
@@ -216,6 +222,11 @@ func (h *ScopeHost) setupBroker(ctx context.Context, reg *mcp.Registry, emit fun
 			case <-ctx.Done():
 				return
 			case <-adapter.Changes():
+				// Re-probe on Android AppOps changes, including revocation
+				// while a foreground service is still running.
+				if h.hasPermissionBridge() {
+					_, _ = h.broker.ProbeMany(ctx, []string{"mic", "camera", "notification.post"})
+				}
 				h.broker.Invalidate("permissions")
 			}
 		}

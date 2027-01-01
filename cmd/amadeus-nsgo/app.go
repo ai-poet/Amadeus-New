@@ -15,7 +15,6 @@ import (
 	"github.com/ai-poet/amadeus-system-new/core/appserver"
 	"github.com/ai-poet/amadeus-system-new/core/diag"
 	"github.com/ai-poet/amadeus-system-new/core/host"
-	"github.com/ai-poet/amadeus-system-new/core/host/system"
 	"github.com/ai-poet/amadeus-system-new/internal/platform"
 )
 
@@ -34,6 +33,12 @@ func (q *audioCommandQueue) enqueue(command func()) {
 		}
 		command()
 	}()
+}
+
+func isQuoteCommand(data string) bool {
+	var req host.Request
+	return (strings.Contains(data, "quote.sync") || strings.Contains(data, "alarm.sync")) &&
+		json.Unmarshal([]byte(data), &req) == nil && (req.Op == "quote.sync" || req.Op == "alarm.sync")
 }
 
 func isAudioCommand(data string) bool {
@@ -61,7 +66,7 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 		nav := newNavDispatcher()
 		stageHub := newStageStateHub(cx)
 
-		var audioCommands audioCommandQueue
+		var audioCommands, quoteCommands audioCommandQueue
 		var trayOK atomic.Bool
 		trayVisible := func() bool { return trayOK.Load() }
 
@@ -97,78 +102,21 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 		}, &trayOK)
 
 		cx.OnNotificationPress(func(id string) {
-			agentName := ""
-			if rt := ownedRT.Load(); rt != nil && rt.agentNameFn != nil {
-				agentName = rt.agentNameFn()
-			}
-			lookup := func(remID string) (string, string, bool) {
-				if rt := ownedRT.Load(); rt != nil {
-					if rt.reminderBubbleHost != nil {
-						if title, body, ok := rt.reminderBubbleHost.Lookup(remID); ok {
-							return title, body, true
-						}
-					}
-					if rt.reminderSvc != nil {
-						if rem, ok := rt.reminderSvc.Get(remID); ok {
-							voiceOn := true
-							if rt.sysHost != nil {
-								voiceOn = rt.sysHost.currentCaps().Fun.NotifyVoice.Enabled
-							}
-							remAgentName := agentName
-							if remAgentName == "" && rt.agentNameFn != nil {
-								remAgentName = rt.agentNameFn()
-							}
-							t, b := system.FormatReminderNotification(rem, voiceOn, remAgentName)
-							return t, b, true
-						}
-					}
-				}
-				return "", "", false
-			}
-			act := resolveNotificationPress(id, lookup)
-			if !act.Handled {
+			if !strings.HasPrefix(id, "amadeus:reminder:") && id != petCallNotificationID && !strings.HasPrefix(id, "amadeus:videowatch:") {
 				return
 			}
+			stageHub.mu.RLock()
+			snap, match := stageHub.snap, stageHub.quotes.notification == id
+			stageHub.mu.RUnlock()
 			showWindow()
-			if act.CallMe {
-				// 2-1 点「她主动来电」通知：唤起主窗 → 舞台（/）→ 舞台来电卡片。
-				title, body, ok := "", "", false
-				if rt := ownedRT.Load(); rt != nil && rt.reminderBubbleHost != nil {
-					title, body, ok = rt.reminderBubbleHost.Call()
+			if match && snap.validQuote(stageHub.now()) {
+				event := "reminder.stageNotice"
+				if snap.Quote.Kind == "call" {
+					event = petCallEvent
 				}
-				if !ok || (strings.TrimSpace(title) == "" && strings.TrimSpace(body) == "") {
-					title, body = defaultPetCallNotice(agentName)
-				}
-				text := stageHub.SetReminderBubble(title, body)
-				emitEvent(petCallEvent, map[string]any{
-					"title": title,
-					"body":  body,
-					"text":  text,
-				})
-			} else if act.VideoWatch {
-				alertText := ""
-				if rt := ownedRT.Load(); rt != nil && rt.scopeHost != nil {
-					alertText = strings.TrimSpace(rt.scopeHost.LastVideoWatchAlert())
-				}
-				if alertText != "" {
-					text := stageHub.SetReminderBubble("刷视频提醒", alertText)
-					emitEvent("reminder.stageNotice", map[string]any{
-						"id":    id,
-						"title": "刷视频提醒",
-						"body":  alertText,
-						"text":  text,
-					})
-				}
-			} else if act.Path == "/" {
-				text := stageHub.SetReminderBubble(act.ReminderTitle, act.ReminderBody)
-				emitEvent("reminder.stageNotice", map[string]any{
-					"id":    act.ReminderID,
-					"title": act.ReminderTitle,
-					"body":  act.ReminderBody,
-					"text":  text,
-				})
+				emitEvent(event, map[string]any{"projection": snap.Quote})
 			}
-			navigateTo(act.Path)
+			navigateTo("/")
 		})
 
 		// Push native lifecycle, network, and soft-keyboard changes to the page,
@@ -194,6 +142,11 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			appInFront.Store(front)
 			stageHub.presence(&front, nil, nil, nil)
 			if active != lastActive {
+				if !active && authorizations.GetUntracked() == 0 {
+					if rt := ownedRT.Load(); rt != nil && rt.scopeHost != nil {
+						rt.scopeHost.stopMedia()
+					}
+				}
 				lastActive = active
 				emitEvent("app.stateChange", map[string]any{"active": active})
 			}
@@ -201,6 +154,11 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 
 		cx.OnNetworkChange(func(n core.Network) {
 			netType := "offline"
+			if !n.Online {
+				if rt := ownedRT.Load(); rt != nil && rt.scopeHost != nil {
+					rt.scopeHost.stopMedia()
+				}
+			}
 			if n.Online {
 				if n.Expensive {
 					netType = "cellular"
@@ -259,12 +217,46 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			})
 		})
 		nativeBridge.OnAudioBgPCM(func(frame platform.PcmFramePayload) {
-			emitEvent("audioBg.pcmFrame", frame)
+			if rt := ownedRT.Load(); rt != nil && rt.scopeHost != nil {
+				if l, ok := rt.scopeHost.media.Current("mic"); ok && l.Owner == "native" && l.Epoch == frame.Epoch {
+					emitEvent("audioBg.pcmFrame", frame)
+				}
+			}
 		})
-		nativeBridge.OnAudioBgError(func(msg string) {
-			emitEvent("audioBg.captureError", map[string]any{"message": msg})
+		nativeBridge.OnAudioBgError(func(epoch uint64) {
+			if rt := ownedRT.Load(); rt != nil && rt.scopeHost != nil {
+				h := rt.scopeHost
+				if l, ok := h.media.Current("mic"); ok && l.Owner == "native" && l.Epoch == epoch {
+					h.media.Stop(l)
+					emitEvent("audioBg.captureError", map[string]any{"message": "后台录音已中断", "epoch": epoch})
+				}
+			}
+		})
+		cx.OnHostEvent("call.started", func(data any) {
+			var ev struct {
+				QuoteProjection
+				BindingRevision uint64 `json:"bindingRevision"`
+			}
+			raw, _ := json.Marshal(data)
+			if json.Unmarshal(raw, &ev) == nil {
+				stageHub.startAlarmInvitation(ev.QuoteProjection, ev.BindingRevision)
+			}
+		})
+		cx.OnHostEvent("call.ended", func(data any) {
+			var ev struct {
+				QuoteProjection
+				Answered bool `json:"answered"`
+			}
+			raw, _ := json.Marshal(data)
+			if json.Unmarshal(raw, &ev) != nil {
+				return
+			}
+			stageHub.finishInvitation(ev.QuoteProjection, ev.Answered)
 		})
 		nativeBridge.OnDeepLink(func(path string) {
+			if path == "/voice" {
+				path = "/voice?from=call"
+			}
 			cx.Post(func() {
 				showWindow()
 				navigateTo(path)
@@ -283,6 +275,7 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			}
 			if rt := ownedRT.Load(); rt != nil && rt.scopeHost != nil {
 				rt.scopeHost.WarmAndroidHostCaches()
+				quoteCommands.enqueue(rt.scopeHost.syncCurrentQuoteBinding)
 			}
 			emitEvent("host.ready", map[string]any{
 				"androidHost":   true,
@@ -301,6 +294,7 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			scopeHost.authorization = func(delta int) {
 				cx.Post(func() { authorizations.Set(authorizations.GetUntracked() + delta) })
 			}
+			scopeHost.mediaEvent = emitEvent
 			scopeHost.mu.Unlock()
 			scopeHost.SetNativeBridge(nativeBridge)
 			scopeHost.SetStageHub(stageHub)
@@ -368,11 +362,26 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 			}
 
 			surface := &webSurface{
-				journal: opts.journal, exit: exitRecovery,
+				processExited: scopeHost.releaseExitedWebProcess,
+				journal:       opts.journal, exit: exitRecovery,
 				paused: func() bool { return pip.Get() || authorizations.Get() > 0 },
 				retire: func(a *webAttempt) {
 					visiblePage.CompareAndSwap(a, nil)
 					b.ResetReady()
+					scopeHost.stopMedia()
+					resetQuotes := func() {
+						scopeHost.revokeQuotes()
+						stageHub.mu.Lock()
+						stageHub.quotes.input = 0
+						stageHub.mu.Unlock()
+					}
+					// With no page writers there is no pending bind to drain.
+					// Invalidate immediately, without delaying renderer recovery.
+					if a.writers == 0 {
+						resetQuotes()
+					} else {
+						quoteCommands.enqueue(a.writer(resetQuotes))
+					}
 					// The lost JS context cannot release its microphone. Drain
 					// preceding audio commands before letting a new page start.
 					if !cx.Disposed() && scopeHost.HasAndroidHost() {
@@ -390,7 +399,12 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 						if !a.live() || nav.handleMessage(msg.Data) {
 							return
 						}
-						handle := a.writer(func() { b.HandleMessage(msg.Origin, msg.Data) })
+						startCtx := scopeHost.media.StartContext()
+						handle := a.writer(func() { b.HandleMessageContext(startCtx, msg.Origin, msg.Data) })
+						if isQuoteCommand(msg.Data) {
+							quoteCommands.enqueue(handle)
+							return
+						}
 						if isAudioCommand(msg.Data) {
 							audioCommands.enqueue(handle)
 							return

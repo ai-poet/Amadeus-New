@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { answerQuote, quote, clearQuotes, subjectGeneration } from '@/app/platform/quoteProjection';
 import { useRoute, useRouter } from 'vue-router';
 import { AmLogo, AmStatusBar } from '@/app/components/am';
 import { confirmFeedback, startRingFeedback, stopRingFeedback } from '@/app/platform/feedback';
@@ -9,9 +10,7 @@ import { playAlarmRingtone, playCallTone, stopSfx } from '@/app/services/audio/s
 /**
  * 全屏来电。老版 Amadeus 的灵魂，但触发者从定时器换成了 LLM。
  *
- * 真机上由原生侧的 FullScreenIntent 拉起，参数经
- * IncomingCallActivity → MainActivity → AmadeusCall 插件 → 路由 query 传到这里。
- * 接听即进入实时通话；来电文案由服务端在闹钟触发时生成，不是固定台词。
+ * 路由只提供来源。原话和一次性接听动作都绑定到本机当前来电。
  */
 const router = useRouter();
 const route = useRoute();
@@ -20,11 +19,9 @@ type CallPhase = 'ringing' | 'connecting' | 'dismissed';
 
 const props = withDefaults(
   defineProps<{
-    /** 闹钟触发时服务端下发的那句话 */
-    message?: string;
     source?: string;
   }>(),
-  { message: '', source: '' },
+  { source: '' },
 );
 
 function fromQuery(key: string): string {
@@ -32,15 +29,10 @@ function fromQuery(key: string): string {
   return typeof v === 'string' ? v : '';
 }
 
-// 优先用真实来电参数；两边都空时才退到示例文案，
-// 免得 /dev/screens 走查页显示成一片空白
-const message = computed(
-  () =>
-    props.message ||
-    fromQuery('message') ||
-    '起来了。昨天你说今天要把那份报告交出去——现在离截止还有九小时。',
-);
-const source = computed(() => props.source || fromQuery('source') || '闹钟');
+const generation = subjectGeneration.value;
+const ringingQuote = quote.value?.kind === 'call' ? quote.value : null;
+const message = computed(() => ringingQuote && quote.value === ringingQuote ? ringingQuote.text : '有一通来电');
+const source = computed(() => (props.source || fromQuery('source')) === 'alarm' ? 'alarm' : 'amadeus');
 
 const sourceMeta = computed(() => {
   const raw = source.value.trim();
@@ -151,6 +143,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  if (ringingQuote && quote.value === ringingQuote) clearQuotes();
   clearTimers();
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', onKeydown);
@@ -161,6 +154,7 @@ onUnmounted(() => {
 
 function accept() {
   if (callPhase.value !== 'ringing') return;
+  if (!answerQuote(ringingQuote)) { dismiss(true); return; }
   callPhase.value = 'connecting';
   clearTimers();
   void stopRingFeedback();
@@ -168,12 +162,14 @@ function accept() {
   void confirmFeedback();
   // 接听 = 进通话屏并自动开麦——「接电话」的语义就该落在通话，不是舞台
   settleTimer = setTimeout(() => {
+    if (generation !== subjectGeneration.value) return;
     void router.replace({ name: 'voice', query: { from: 'call' } });
   }, 180);
 }
 
 function dismiss(immediate = false) {
   if (callPhase.value !== 'ringing') return;
+  if (ringingQuote && quote.value === ringingQuote) clearQuotes();
   callPhase.value = 'dismissed';
   clearTimers();
   void stopRingFeedback();

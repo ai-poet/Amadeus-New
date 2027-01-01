@@ -1,3 +1,4 @@
+import { clearQuotes } from '@/app/platform/quoteProjection';
 import {
   DEFAULT_AUDIO_PARAMS,
   wsManager,
@@ -695,10 +696,10 @@ export const useAmChatStore = defineStore('am-chat', {
             // 断线也等不到回复了，别让指示气泡一直闪
             this.setAwaitingReply(false);
             // No capture on a dead socket, even during automatic retries.
-            // Keep the call intent; ready will open a fresh mic after release.
+            // Reconnect text only. Resuming capture requires another user action.
             if (captureMode === 'manual') {
               void this.cancelRecording();
-            } else if (captureMode === 'realtime') {
+            } else if (captureMode === 'realtime' || (realtimeStarting && (s === 'failed' || s === 'reconnecting'))) {
               realtimeCallToken++;
               realtimeStarting = false;
               void this.stopActiveRecorder();
@@ -733,8 +734,6 @@ export const useAmChatStore = defineStore('am-chat', {
             if (this.recording) {
               lastRealtimeActivityAt = Date.now();
               wsManager.send(listenStartFrame('realtime'));
-            } else if (!realtimeStarting) {
-              void this.startRealtimeCall().catch(() => {});
             }
           }
         }),
@@ -1084,6 +1083,7 @@ export const useAmChatStore = defineStore('am-chat', {
      * sentence_start 时由 appendAssistant 自建新气泡接上。
      */
     clearMessages() {
+      clearQuotes();
       const id = this.resolveAgentId();
       const lastAt = this.messages.reduce((max, m) => Math.max(max, m.at || 0), 0);
       cloudSyncSeq += 1;
@@ -1474,6 +1474,7 @@ export const useAmChatStore = defineStore('am-chat', {
 
     /** 清掉历史镜像、待注入的会话上下文和刷新恢复点，不打断当前连接。 */
     clearLocalHistory() {
+      clearQuotes();
       clearHistory(useAmAuthStore().userId, this.chatAgentId);
       pendingSessionContext = '';
       // 语音占位延迟落库，清空后不能再写回旧日志。
@@ -1707,7 +1708,7 @@ export const useAmChatStore = defineStore('am-chat', {
           sampleRate: DEFAULT_AUDIO_PARAMS.sample_rate,
           frameDuration: DEFAULT_AUDIO_PARAMS.frame_duration,
           onFrame: (frame: Uint8Array) => {
-            if (recorder !== instance) return;
+            if (recorder !== instance || !this.isConnected) return;
             if (
               this.realtimeCall &&
               this.recording &&
@@ -1739,8 +1740,7 @@ export const useAmChatStore = defineStore('am-chat', {
         return instance;
       };
 
-      // 「后台保活」开着且在原生环境：走前台服务采集，锁屏后麦克风不断。
-      // 原生路径起不来（权限被拒、服务异常）就回落 getUserMedia，别让用户没得录
+      // 仅在原生服务不可用且已完成释放时回落。拒绝或释放未确认直接结束。
       const useNative = getPlatformCapabilities().hasAndroidHost && getPrefs().keepAlive;
       try {
         if (releasing) await releasing;
@@ -1757,7 +1757,8 @@ export const useAmChatStore = defineStore('am-chat', {
             await native.destroy();
             if (recorder !== native) return false;
             recorder = null;
-            console.warn('[chat] 原生采集不可用，回落 WebView 录音', error);
+            if ((error as { code?: string } | null)?.code === 'cancelled' ||
+                /拒绝|缺少麦克风权限|等待释放|代次|已取消|denied|NotAllowedError/i.test(String(error))) throw error;
           }
         }
         if (captureVersion !== version) return false;
@@ -1972,8 +1973,8 @@ export const useAmChatStore = defineStore('am-chat', {
       detach = [];
     },
 
-    async disconnect() {
-      const prevAgentId = this.resolveAgentId();
+    async disconnect(preserveCache = false) {
+      const prevAgentId = preserveCache ? '' : this.resolveAgentId();
       if (prevAgentId) {
         removeStorage(chatStorageKey(prevAgentId));
         removeStorage(chatClearedKey(prevAgentId));
@@ -2002,7 +2003,7 @@ export const useAmChatStore = defineStore('am-chat', {
       const released = this.stopActiveRecorder();
       this.realtimeCall = false;
       // 彻底释放而不是 stop：AudioContext/WASM 解码器不该在断开后继续挂着
-      await player?.destroy().catch(() => {});
+      const disposed = player?.destroy().catch(() => {});
       player = null;
       if (voiceLogTimer) clearTimeout(voiceLogTimer);
       voiceLogTimer = null;
@@ -2024,7 +2025,7 @@ export const useAmChatStore = defineStore('am-chat', {
       this.historySyncedAgentId = '';
       this.connection = 'closed';
       this.authBlocked = false;
-      await released;
+      await Promise.all([released, disposed]);
     },
 
     /**

@@ -1,3 +1,4 @@
+import { WebMediaLease } from '@/app/platform/mediaLease';
 import { getMediaDevices, MEDIA_UNAVAILABLE } from '@/app/platform/media';
 import type { ClientMessage } from '@/app/services/websocket/types';
 
@@ -39,6 +40,7 @@ function cameraError(cause: unknown): Error {
 export class VideoCall {
   private controller: AbortController | null = null;
   private switching: AbortController | null = null;
+  private lease?: WebMediaLease;
   private camera: CameraSource | null = null;
   private timer?: ReturnType<typeof setInterval>;
 
@@ -61,12 +63,14 @@ export class VideoCall {
     const { signal } = controller;
     const devices = getMediaDevices();
     if (!devices) throw new Error(MEDIA_UNAVAILABLE);
-    const stream = await devices.getUserMedia({
+    const lease = this.lease!;
+    const stream = await lease.openVideo(() => devices.getUserMedia({
       video: { width: { ideal: SIZE }, height: { ideal: SIZE }, facingMode: { ideal: mode } },
       audio: false,
-    });
+    }));
+    lease.track(stream);
     // 授权框不能主动撤回。挂断后才交付的流只能释放，不能覆盖新通话。
-    const stopTracks = () => stream.getTracks().forEach((track) => track.stop());
+    const stopTracks = () => lease.drop(stream);
     if (signal.aborted) {
       stopTracks();
       return null;
@@ -114,6 +118,7 @@ export class VideoCall {
   async start(): Promise<void> {
     if (this.controller) return;
     this.controller = new AbortController();
+    this.lease = new WebMediaLease('camera', () => this.stop());
     const { signal } = this.controller;
     const { send, now = Date.now, intervalMs = 3000 } = this.options;
     try {
@@ -188,6 +193,7 @@ export class VideoCall {
     this.controller.abort();
     this.controller = null;
     this.switching?.abort();
+    void this.lease?.close();
     this.switching = null;
     clearInterval(this.timer);
     this.timer = undefined;

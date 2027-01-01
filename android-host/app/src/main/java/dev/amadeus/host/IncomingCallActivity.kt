@@ -83,6 +83,17 @@ class IncomingCallActivity : AppCompatActivity() {
     private var currentTitle: String = "牧濑红莉栖"
     private var currentMessage: String = "喂？到点了，接一下电话。"
     private var currentNotificationId: Int = NOTIFICATION_ID
+    private var entry: CallQuotes.Entry? = null
+    private val invalidated: () -> Unit = {
+        val old = entry
+        if (old != null && CallQuotes.current(old.notificationId, old.occurrenceId) != old) {
+            stopTimers()
+            stopAlerting()
+            currentMessage = ""
+            setContentView(View(this))
+            finish()
+        }
+    }
     private var answered: Boolean = false
     private var visualState: IncomingCallVisualState = IncomingCallVisualState.RINGING
 
@@ -131,12 +142,17 @@ class IncomingCallActivity : AppCompatActivity() {
         currentSource = incoming?.getStringExtra(EXTRA_SOURCE).orEmpty().ifBlank { "alarm" }
         currentAlarmId = incoming?.getStringExtra(EXTRA_ALARM_ID).orEmpty()
         currentTitle = incoming?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "牧濑红莉栖" }
-        currentMessage = incoming?.getStringExtra(EXTRA_MESSAGE).orEmpty().ifBlank { "喂？到点了，接一下电话。" }
+
         currentNotificationId = incoming?.getIntExtra(
             EXTRA_NOTIFICATION_ID,
             AlarmScheduler.notificationIdFor(currentAlarmId),
         ) ?: NOTIFICATION_ID
 
+        val owned = CallQuotes.current(currentNotificationId, incoming?.getStringExtra("occurrenceId").orEmpty())
+        if (owned == null) { finish(); return }
+        entry = owned
+        CallQuotes.changed = invalidated
+        currentMessage = owned.text
         setContentView(buildCallLayout(currentTitle, currentSource, currentMessage))
         updateCallState(IncomingCallVisualState.RINGING, playFlicker = true)
         backdropView?.startAmbientAnimation()
@@ -146,6 +162,7 @@ class IncomingCallActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (CallQuotes.changed === invalidated) CallQuotes.changed = null
         stopTimers()
         stopVisualAnimations()
         stopAlerting()
@@ -738,21 +755,21 @@ class IncomingCallActivity : AppCompatActivity() {
 
         val source = currentSource
         val alarmId = currentAlarmId
-        val message = currentMessage
+        val owned = entry ?: return
         val dispatchId = "${System.currentTimeMillis()}-${alarmId.ifBlank { source }}"
         val launch = {
-            if (!answered) {
+            if (!answered && entry === owned && CallQuotes.finish(this, owned, true)) {
                 answered = true
                 stopTimers()
                 stopVisualAnimations()
                 stopAlerting()
-                cancelNotification()
+
                 val deepLink = Uri.Builder()
                     .scheme("amadeus")
                     .authority("call")
                     .appendQueryParameter("source", source)
                     .appendQueryParameter("alarmId", alarmId)
-                    .appendQueryParameter("message", message)
+
                     .appendQueryParameter("answered", "1")
                     .build()
                 val intent = Intent(Intent.ACTION_VIEW, deepLink, this, MainActivity::class.java).apply {
@@ -760,7 +777,7 @@ class IncomingCallActivity : AppCompatActivity() {
                     putExtra(EXTRA_FROM_CALL, true)
                     putExtra(EXTRA_SOURCE, source)
                     putExtra(EXTRA_ALARM_ID, alarmId)
-                    putExtra(EXTRA_MESSAGE, message)
+
                     putExtra(EXTRA_ANSWERED, true)
                     putExtra(EXTRA_CALL_DISPATCH_ID, dispatchId)
                 }
@@ -784,7 +801,7 @@ class IncomingCallActivity : AppCompatActivity() {
                     override fun onDismissCancelled() {
                         // M3: User explicitly cancelled unlocking — keep incoming call screen active
                         // instead of launching MainActivity in the background.
-                        if (!isFinishing && !isDestroyed) {
+                        if (entry === owned && !isFinishing && !isDestroyed) {
                             updateCallState(IncomingCallVisualState.RINGING)
                             startTimers()
                             startAlerting()
@@ -793,7 +810,7 @@ class IncomingCallActivity : AppCompatActivity() {
 
                     override fun onDismissError() {
                         // M3: Keyguard dismiss failed — dismiss cleanly instead of launching MainActivity.
-                        dismissCall()
+                        if (entry === owned) dismissCall()
                     }
                 },
             )
@@ -813,8 +830,8 @@ class IncomingCallActivity : AppCompatActivity() {
     }
 
     private fun cancelNotification() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.cancel(currentNotificationId)
+        entry?.let { CallQuotes.finish(this, it, false) }
+        entry = null
     }
 
     private fun triggerConfirmHaptic() {

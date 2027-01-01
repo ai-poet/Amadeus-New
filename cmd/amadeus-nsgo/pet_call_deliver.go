@@ -176,6 +176,17 @@ func deliverPetCallWithHostAndFront(
 		return nil
 	}
 
+	if hub == nil {
+		return nil
+	}
+	projection := hub.localNotice("call", petCallNotificationID, title, body, time.Minute)
+	if projection.Kind != "call" {
+		return nil
+	}
+	title, body = quoteText(title), projection.Text
+	if projection.Redacted {
+		title = "Amadeus"
+	}
 	isFront := false
 	if inFrontFn != nil {
 		isFront = inFrontFn()
@@ -187,21 +198,15 @@ func deliverPetCallWithHostAndFront(
 		petCallLastDeliver = time.Now()
 		petCallDeliverMu.Unlock()
 		text := body
-		if hub != nil {
-			text = hub.SetReminderBubble(title, body)
-		}
 		if emitEvent != nil {
 			emitEvent(petCallEvent, map[string]any{
-				"title": title,
-				"body":  body,
-				"text":  text,
+				"projection": projection,
+				"title":      title,
+				"body":       body,
+				"text":       text,
 			})
 		}
 		return nil
-	}
-
-	if hub != nil {
-		hub.SetReminderBubble(title, body)
 	}
 
 	// Android embedded host (android-host): prefer native lock-screen
@@ -209,7 +214,15 @@ func deliverPetCallWithHostAndFront(
 	// ShowNotification if the host bridge declines or times out.
 	if nativeHost != nil && nativeHost.HasEmbeddedHost() {
 		handledCh := make(chan bool, 1)
-		nativeHost.TriggerIncomingCall(title, body, proactiveCallSource, petCallNotificationID, func(ok bool) {
+		deliver := nativeHost.TriggerIncomingCall
+		if projected, ok := nativeHost.(interface {
+			TriggerProjectedCall(string, string, string, string, any, func(bool))
+		}); ok {
+			deliver = func(t, b, s, id string, done func(bool)) {
+				projected.TriggerProjectedCall(t, b, s, id, projection, done)
+			}
+		}
+		deliver(title, body, proactiveCallSource, petCallNotificationID, func(ok bool) {
 			select {
 			case handledCh <- ok:
 			default:
@@ -230,6 +243,10 @@ func deliverPetCallWithHostAndFront(
 	// ShowNotification is called on the scheduler goroutine (outside any
 	// owner); NSGo holds it to the app scope's access, so it is safe from any
 	// goroutine. The callback reports whether the OS actually took it.
+	snap := hub.Snapshot()
+	if snap.Quote != projection || !snap.validQuote(hub.now()) {
+		return nil
+	}
 	shownCh := make(chan bool, 1)
 	err := cx.ShowNotification(core.Notification{
 		ID:    petCallNotificationID,

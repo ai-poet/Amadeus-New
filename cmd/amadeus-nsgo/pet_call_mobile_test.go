@@ -90,6 +90,7 @@ func TestProactiveCallMobileDeliveryPrefersAndroidIncomingCallInBackground(t *te
 	nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		scope = cx
 		hub = newStageStateHub(cx)
+		authorizeTestQuotes(t, hub)
 		return core.View{Children: []core.Node{core.Text{Content: "root"}}}
 	}, nsgotest.Environment(core.Environment{OS: core.OSAndroid, Lifecycle: core.LifecycleBackground}), nsgotest.Size(390, 844))
 
@@ -122,6 +123,7 @@ func TestProactiveCallMobileDeliveryFallsBackToNotificationWhenHostDeclines(t *t
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		scope = cx
 		hub = newStageStateHub(cx)
+		authorizeTestQuotes(t, hub)
 		return core.View{Children: []core.Node{core.Text{Content: "root"}}}
 	}, nsgotest.Environment(core.Environment{OS: core.OSAndroid, Lifecycle: core.LifecycleBackground}), nsgotest.Size(390, 844))
 	app.NotificationPermission = core.NotificationsGranted
@@ -275,6 +277,7 @@ func TestAttachProactiveCallServiceWiresAndroidScheduleAndLiveReload(t *testing.
 	nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		scope = cx
 		hub = newStageStateHub(cx)
+		authorizeTestQuotes(t, hub)
 		return core.View{Children: []core.Node{core.Text{Content: "root"}}}
 	}, nsgotest.Environment(core.Environment{OS: core.OSAndroid}), nsgotest.Size(390, 844))
 
@@ -341,6 +344,7 @@ func TestAttachProactiveCallServiceReplaysColdStartExternalDeliveryBeforeStart(t
 	nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		scope = cx
 		hub = newStageStateHub(cx)
+		authorizeTestQuotes(t, hub)
 		return core.View{Children: []core.Node{core.Text{Content: "root"}}}
 	}, nsgotest.Environment(core.Environment{OS: core.OSAndroid}), nsgotest.Size(390, 844))
 

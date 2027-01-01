@@ -56,11 +56,18 @@ func (h *ScopeHost) callAndroidHost(method string, payload any, dst any) error {
 }
 
 func (h *ScopeHost) AlarmSync(alarms []host.AlarmRecord) (host.AlarmCapabilities, error) {
+	return h.AlarmSyncFor(h.quoteSubject(), alarms)
+}
+
+func (h *ScopeHost) AlarmSyncFor(subject string, alarms []host.AlarmRecord) (host.AlarmCapabilities, error) {
 	var out host.AlarmCapabilities
+	if subject != h.quoteSubject() {
+		return out, errors.New("闹钟所属会话已结束")
+	}
 	if !h.HasAndroidHost() {
 		return out, nil
 	}
-	err := h.callAndroidHost("alarm.sync", map[string]any{"alarms": alarms}, &out)
+	err := h.callAndroidHost("alarm.sync", map[string]any{"alarms": alarms, "subject": subject}, &out)
 	return out, err
 }
 
@@ -95,7 +102,7 @@ func (h *ScopeHost) ConsumePendingCall() (*host.IncomingCallPayload, error) {
 	if pending := nb.ConsumePendingCall(); pending != nil {
 		return &host.IncomingCallPayload{
 			Pending:  true,
-			Message:  pending.Message,
+			Message:  "",
 			Source:   pending.Source,
 			AlarmID:  pending.AlarmID,
 			Answered: pending.Answered,
@@ -110,33 +117,6 @@ func (h *ScopeHost) AudioBgStartBackground() (host.AudioBgStatus, error) {
 		return out, nil
 	}
 	err := h.callAndroidHost("audioBg.startBackground", nil, &out)
-	return out, err
-}
-
-func (h *ScopeHost) AudioBgStopBackground() (host.AudioBgStatus, error) {
-	var out host.AudioBgStatus
-	if !h.HasAndroidHost() {
-		return out, nil
-	}
-	err := h.callAndroidHost("audioBg.stopBackground", nil, &out)
-	return out, err
-}
-
-func (h *ScopeHost) AudioBgActivateCapture() (host.AudioBgStatus, error) {
-	var out host.AudioBgStatus
-	if !h.HasAndroidHost() {
-		return out, nil
-	}
-	err := h.callAndroidHost("audioBg.activateCapture", nil, &out)
-	return out, err
-}
-
-func (h *ScopeHost) AudioBgDeactivateCapture() (host.AudioBgStatus, error) {
-	var out host.AudioBgStatus
-	if !h.HasAndroidHost() {
-		return out, nil
-	}
-	err := h.callAndroidHost("audioBg.deactivateCapture", nil, &out)
 	return out, err
 }
 
@@ -673,9 +653,6 @@ func (h *ScopeHost) AckMobileScreenLook(ack host.MobileScreenLookAck) error {
 	h.mu.RLock()
 	ctrl := h.mobileScreenCtrl
 	h.mu.RUnlock()
-	if ctrl == nil {
-		return nil
-	}
 	return ctrl.AckLook(ack)
 }
 

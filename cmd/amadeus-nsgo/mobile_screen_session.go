@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -99,6 +100,9 @@ func (c *mobileScreenCommentaryController) beginStop(expected uint64) *projectio
 		dropped, busy = c.invalidateLocked()
 	}
 	epoch := c.epoch
+	if c.media != nil {
+		c.media.Stop(c.screenLease)
+	}
 	op := &projectionStop{started: c.nowFn(), done: make(chan struct{}), reason: "stopping"}
 	c.stop = op
 	c.stopPlaybackLocked()
@@ -168,6 +172,7 @@ func (c *mobileScreenCommentaryController) finishStopLocked(op *projectionStop, 
 		if op.reason == "" {
 			op.reason = "stopped"
 		}
+		c.releaseScreenLocked()
 		c.sessionActive = false
 		c.sessionExpiresAt = ""
 		if c.emitEvent != nil && !c.closed {
@@ -208,13 +213,25 @@ func (c *mobileScreenCommentaryController) handleProjectionEnded(r projectionRec
 		return
 	}
 	c.mu.Lock()
-	if c.closed || (r.Epoch != 0 && r.Epoch != c.epoch) || (c.stop != nil && c.stop.released) {
+	if c.media != nil && r.Epoch != 0 {
+		if l, _ := c.media.Current("screen"); l.Owner == "capture" && l.SessionID == fmt.Sprint(r.Epoch) {
+			if r.Released != nil && *r.Released && (r.SessionActive == nil || !*r.SessionActive) {
+				c.media.Released(l)
+			}
+			c.mu.Unlock()
+			return
+		}
+	}
+	if (c.media != nil && r.Epoch == 0) || c.closed || (r.Epoch != 0 && r.Epoch != c.epoch) || (c.stop != nil && c.stop.released) {
 		c.mu.Unlock()
 		return
 	}
 	// The default one-shot tears down immediately after handing off its
 	// authorized frame. This is not a revocation of the commentary itself.
 	if r.Reason == "single_shot_done" && c.stop == nil && (r.Released == nil || *r.Released) {
+		if r.Epoch == c.epoch && r.Released != nil && (r.SessionActive == nil || !*r.SessionActive) {
+			c.releaseScreenLocked()
+		}
 		c.mu.Unlock()
 		return
 	}
@@ -239,13 +256,19 @@ func (c *mobileScreenCommentaryController) handleProjectionEnded(r projectionRec
 		c.stopPlaybackLocked()
 		c.stop = &projectionStop{done: make(chan struct{})}
 	}
-	released := (r.Released == nil || *r.Released) && (r.SessionActive == nil || !*r.SessionActive)
+	released := (r.Released == nil || *r.Released) && (r.SessionActive == nil || !*r.SessionActive) && (c.media == nil || r.Released != nil || r.SessionActive != nil)
 	c.finishStopLocked(c.stop, r, released)
 	if busy && c.setOverlayBusy != nil {
 		c.setOverlayBusy(false)
 	}
 	c.mu.Unlock()
 	c.notifyConsumed(dropped)
+}
+
+func (c *mobileScreenCommentaryController) releaseScreenLocked() {
+	if c.media != nil {
+		c.media.Released(c.screenLease)
+	}
 }
 
 func (c *mobileScreenCommentaryController) setSessionState(active bool, expiresAt string) {
@@ -305,6 +328,9 @@ func (c *mobileScreenCommentaryController) refreshStatus(gen uint64) {
 			c.tagged = true
 		}
 		dropped := false
+		if !*r.SessionActive && (r.Released == nil || *r.Released) {
+			c.releaseScreenLocked()
+		}
 		if c.sessionActive && !*r.SessionActive {
 			dropped, _ = c.invalidateLocked()
 			c.stopPlaybackLocked()

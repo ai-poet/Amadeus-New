@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { Camera, CameraOff, Mic, MicOff, PhoneOff, PictureInPicture2, SwitchCamera, X } from 'lucide-vue-next';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
+import { clearQuotes, consumeAnswer, accountGeneration } from '@/app/platform/quoteProjection';
+import { useRoute, useRouter } from 'vue-router';
 import { pointInside } from '@/app/platform/inputFocus';
 import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
 import {
@@ -39,6 +40,8 @@ import { createStageVoicePresenceController } from './stageVoicePresence';
  * 控制区常驻，退出走挂断钮或系统返回。
  */
 const router = useRouter();
+const route = useRoute();
+const generation = accountGeneration.value;
 const chat = useAmChatStore();
 const device = useAmDeviceStore();
 const singing = computed(() => isSingingEmotion(chat.emotion));
@@ -186,7 +189,7 @@ watch(() => chat.isConnected, (connected) => {
     stopCamera();
     videoError.value = '连接已断开，重连后请重新开启摄像头。';
   }
-});
+}, { flush: 'sync' });
 
 /** 字幕条显示她最近一句话（与舞台屏 StageView 同一条字幕条：贴底通栏 + 顶部金线 + 金描边），
  *  设置页的 showSubtitles 开关同样生效 */
@@ -204,7 +207,7 @@ watch(
   { immediate: true },
 );
 
-const fullSubtitle = computed(() => (showSubtitles.value ? (chat.lastAssistant?.text ?? '') : ''));
+const fullSubtitle = computed(() => (generation === accountGeneration.value && showSubtitles.value ? (chat.lastAssistant?.text ?? '') : ''));
 /** 逐字上屏，理由同舞台屏字幕条：服务端按句下发，整句蹦出会一跳一跳；已完成历史直接全量显示 */
 const say = useTypewriter(() => fullSubtitle.value, {
   enabled: () => !reducedMotion,
@@ -308,8 +311,11 @@ onMounted(() => {
     }
   });
   // 接通即开麦：等待 WS hello 握手完成后启动 realtime 持续拾音与服务端 VAD 判轮
-  void chat.startRealtimeCall().catch(() => {});
+  if (route.query.from !== 'call' || consumeAnswer()) void chat.startRealtimeCall().catch(() => {});
+  else void chat.ensureSession().catch(() => {});
 });
+
+watch(accountGeneration, stopCamera);
 
 const offBack = onBackButton(() => {
   hangup();
@@ -317,6 +323,7 @@ const offBack = onBackButton(() => {
 });
 
 onBeforeUnmount(() => {
+  clearQuotes();
   setCallKeepAwake(false);
   offBack();
   stopCamera();
@@ -356,7 +363,7 @@ const statusText = computed(() => {
   if (chat.awaitingReply) return '她在想怎么回你';
   if (chat.muted) return '已静音';
   if (chat.recording) return '正在听你说';
-  return '点「开麦」开始说话';
+  return chat.realtimeCall ? '点按恢复语音' : '点「开麦」开始说话';
 });
 
 /**

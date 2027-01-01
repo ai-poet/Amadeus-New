@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -34,6 +35,22 @@ func buildCoreNotification(req host.NotifyRequest) core.Notification {
 	return n
 }
 
+// Check again on the engine thread. A notification queued before logout
+// may execute after a new account is already bound.
+func (h *ScopeHost) currentNotification(n core.Notification) core.Notification {
+	hub := h.quoteHub()
+	if hub == nil || !strings.HasPrefix(n.ID, "amadeus:reminder:") && !strings.HasPrefix(n.ID, "amadeus:videowatch:") && n.ID != petCallNotificationID {
+		return n
+	}
+	hub.mu.RLock()
+	defer hub.mu.RUnlock()
+	n.Title = "Amadeus"
+	if !hub.snap.validQuote(hub.now()) || hub.quotes.notification != n.ID || hub.snap.Quote.Text != n.Body {
+		n.Body = "有一条提醒"
+	}
+	return n
+}
+
 func (h *ScopeHost) Notify(req host.NotifyRequest) (bool, error) {
 	ops, err := h.getOps()
 	if err != nil {
@@ -46,7 +63,7 @@ func (h *ScopeHost) Notify(req host.NotifyRequest) (bool, error) {
 	}
 	ch := make(chan res, 1)
 	posted := ops.post(func() {
-		err := ops.showNotification(n, func(shown bool) {
+		err := ops.showNotification(h.currentNotification(n), func(shown bool) {
 			ch <- res{shown: shown}
 		})
 		if err != nil {
@@ -82,7 +99,7 @@ func (h *ScopeHost) NotifyAsync(req host.NotifyRequest, onErr func(error)) {
 	}
 	n := buildCoreNotification(req)
 	posted := ops.post(func() {
-		if showErr := ops.showNotification(n, func(shown bool) {
+		if showErr := ops.showNotification(h.currentNotification(n), func(shown bool) {
 			if !shown && onErr != nil {
 				onErr(errors.New("notification was not shown (system refused or notification service unavailable)"))
 			}
@@ -609,14 +626,31 @@ func (h *ScopeHost) TakePhoto(req host.TakePhotoRequest) (*host.PickedFileInfo, 
 		err   error
 	}
 	ch := make(chan res, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	lease, err := h.media.Acquire(ctx, "camera", "photo", fmt.Sprint(time.Now().UnixNano()), time.Now().Add(interactiveCallTimeout), nil)
+	if err != nil {
+		return nil, err
+	}
 	if !ops.post(func() {
+		if active, ok := h.media.Current("camera"); !ok || active != lease {
+			h.media.Released(lease)
+			ch <- res{err: appserver.ErrMediaBusy}
+			return
+		}
 		ops.takePhoto(core.PhotoOptions{
 			MaxDimension: req.MaxDimension,
 			Quality:      req.Quality,
 		}, func(photo *core.PickedFile, err error) {
+			if active, live := h.media.Current("camera"); !live || active != lease {
+				photo = nil
+				err = appserver.ErrMediaBusy
+			}
+			h.media.Released(lease)
 			ch <- res{photo: photo, err: err}
 		})
 	}) {
+		h.media.Released(lease)
 		return nil, errors.New("host scope disposed")
 	}
 	select {

@@ -111,11 +111,8 @@ func widgetEffectiveQuote(snap StageSnapshot, slot petBubbleSlot, now time.Time)
 	if snap.Focus || strings.EqualFold(snap.FocusPhase, "focus") {
 		return "我会安静在旁边陪你的，专心推进手头的实验吧。"
 	}
-	if rem := strings.TrimSpace(snap.ReminderText); rem != "" && !snap.ReminderAt.IsZero() && now.Sub(snap.ReminderAt) < 30*time.Minute {
-		return "⏰ " + truncateRunes(rem, 36)
-	}
-	if sub := strings.TrimSpace(snap.Subtitle); sub != "" && !snap.SubtitleAt.IsZero() && now.Sub(snap.SubtitleAt) < 20*time.Minute {
-		return truncateRunes(sub, 40)
+	if snap.validQuote(now) {
+		return truncateRunes(snap.Quote.Text, 40)
 	}
 	return widgetSlotDefaults(slot).Quote
 }
@@ -429,6 +426,9 @@ func buildCompanionWidgetTimeline(sprites *petSpriteLibrary, snap StageSnapshot,
 	y, m, d := now.Date()
 	boundaryHours := []int{0, 2, 7, 9, 12, 13, 23}
 	var upcoming []time.Time
+	if snap.validQuote(now) {
+		upcoming = append(upcoming, time.UnixMilli(snap.Quote.ExpiresAt).In(loc))
+	}
 	for dayOff := 0; dayOff <= 1; dayOff++ {
 		for _, h := range boundaryHours {
 			cand := time.Date(y, m, d+dayOff, h, 0, 0, 0, loc)
@@ -479,6 +479,7 @@ func buildCompanionWidgetTimeline(sprites *petSpriteLibrary, snap StageSnapshot,
 }
 
 type widgetDigest struct {
+	projection    QuoteProjection
 	skin          string
 	expr          string
 	scenePlace    string
@@ -493,6 +494,7 @@ type widgetDigest struct {
 
 func digestForWidget(snap StageSnapshot) widgetDigest {
 	return widgetDigest{
+		projection:    snap.Quote,
 		skin:          snap.Skin,
 		expr:          snap.Expression,
 		scenePlace:    snap.ScenePlace,
@@ -533,6 +535,7 @@ type mobileWidgetController struct {
 	availableFn         func() bool
 	updateFn            func(kind string, entries ...widget.Entry) error
 
+	publishMu     sync.Mutex
 	mu            sync.Mutex
 	closed        bool
 	lastDigest    widgetDigest
@@ -614,6 +617,7 @@ func (c *mobileWidgetController) onStageChanged(snap StageSnapshot) {
 	if c == nil || !c.availableFn() {
 		return
 	}
+	snap = widgetSnapshot(snap, c.nowFn())
 	d := digestForWidget(snap)
 	c.mu.Lock()
 	if c.closed {
@@ -624,16 +628,29 @@ func (c *mobileWidgetController) onStageChanged(snap StageSnapshot) {
 		c.mu.Unlock()
 		return
 	}
-	c.lastDigest = d
-	c.hasDigest = true
+	delay := widgetDebounceWindow
+	if (snap.Quote.Kind == "clear" && c.lastDigest.projection.Text != "") || c.lastDigest.projection.Subject != snap.Subject {
+		delay = 0
+	}
 	if c.debounceTimer != nil {
-		c.debounceTimer.Reset(widgetDebounceWindow)
+		c.debounceTimer.Reset(delay)
 	} else {
-		c.debounceTimer = time.AfterFunc(widgetDebounceWindow, func() {
+		c.debounceTimer = time.AfterFunc(delay, func() {
 			_ = c.RefreshNow()
 		})
 	}
 	c.mu.Unlock()
+}
+
+// Raw stage fields are for the in-app pet only. Never pass them to
+// a persistent OS timeline, even if an old page syncs after a switch.
+func widgetSnapshot(s StageSnapshot, now time.Time) StageSnapshot {
+	s.Subtitle, s.ReminderText = "", ""
+	s.SubtitleAt, s.ReminderAt = time.Time{}, time.Time{}
+	if !s.validQuote(now) {
+		s.Quote.Text = ""
+	}
+	return s
 }
 
 // RefreshNow immediately builds and publishes the widget timeline.
@@ -650,18 +667,25 @@ func (c *mobileWidgetController) RefreshNow() host.WidgetRefreshResult {
 		}
 	}
 
+	c.publishMu.Lock()
+	defer c.publishMu.Unlock()
 	var snap StageSnapshot
 	if c.hub != nil {
 		snap = c.hub.Snapshot()
 	}
 	now := c.nowFn()
+	snap = widgetSnapshot(snap, now)
 	entries := buildCompanionWidgetTimeline(c.sprites, snap, now)
 	err := c.updateFn(amadeusWidgetKind, entries...)
 
 	c.mu.Lock()
-	c.lastDigest = digestForWidget(snap)
-	c.hasDigest = true
 	if err != nil {
+		if !c.closed && snap.Quote.Kind == "clear" {
+			if c.debounceTimer != nil {
+				c.debounceTimer.Stop()
+			}
+			c.debounceTimer = time.AfterFunc(widgetDebounceWindow, func() { _ = c.RefreshNow() })
+		}
 		c.lastError = err.Error()
 		c.mu.Unlock()
 		diag.Warn("widget", "update_failed")
@@ -672,8 +696,19 @@ func (c *mobileWidgetController) RefreshNow() host.WidgetRefreshResult {
 			Reason:  err.Error(),
 		}
 	}
-	c.lastUpdatedAt = now
-	c.lastError = ""
+	if c.hub == nil || digestForWidget(widgetSnapshot(c.hub.Snapshot(), c.nowFn())) == digestForWidget(snap) {
+		c.lastDigest = digestForWidget(snap)
+		c.hasDigest = true
+		c.lastUpdatedAt = now
+		c.lastError = ""
+	} else {
+		c.hasDigest = false
+		if !c.closed {
+			go c.RefreshNow()
+		}
+		c.mu.Unlock()
+		return host.WidgetRefreshResult{OK: true, Updated: false, Kind: amadeusWidgetKind}
+	}
 	c.mu.Unlock()
 	return host.WidgetRefreshResult{
 		OK:      true,

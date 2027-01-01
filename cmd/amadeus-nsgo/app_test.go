@@ -334,6 +334,10 @@ func TestResolveNotificationPressNavigatesToStageWithRemindersFallback(t *testin
 
 	// reminderBubbleHost records delivered reminder copy and publishes to StageStateHub.
 	hub := newStageStateHub(nil)
+	authorizeTestQuotes(t, hub)
+	h := newScopeHost(nil)
+	h.SetStageHub(hub)
+	h.ownReminder("rem-2", hub.Snapshot().Subject)
 	var notified system.Notification
 	inner := &stubReminderNotifyHost{onNotify: func(n system.Notification) error { notified = n; return nil }}
 	bh := newReminderBubbleHost(inner, hub)
@@ -353,6 +357,10 @@ func TestResolveNotificationPressNavigatesToStageWithRemindersFallback(t *testin
 	}
 	if got := hub.Snapshot().ReminderText; got != "「约定的时间到了哦：做实验」" {
 		t.Fatalf("stageHub ReminderText = %q", got)
+	}
+	h.forgetReminder("rem-2")
+	if _, _, ok := bh.Lookup("rem-2"); ok || hub.Snapshot().ReminderText != "" {
+		t.Fatal("deleted reminder exposed")
 	}
 }
 

@@ -186,6 +186,8 @@ export function describeMobileLookOutcome(
 }
 
 export interface MobileLookChatRunnerDeps {
+  isCurrent?: () => boolean;
+  claimSend?: (requestId: string) => Promise<boolean>;
   isLoggedIn: () => boolean;
   isConnected: () => boolean;
   ensureSession: () => Promise<void>;
@@ -284,9 +286,15 @@ export async function runMobileLookFrameInChat(
     return { ok: false, error: msg };
   }
 
-  if (reqId) {
-    await ack({ requestId: reqId, status: 'accepted' }).catch(() => {});
+  const cancelled = { ok: false, error: '本次看屏已结束' };
+  const current = () => deps.isLoggedIn() && (deps.isCurrent?.() ?? true);
+  if (!reqId || !current()) return cancelled;
+  try {
+    await ack({ requestId: reqId, status: 'accepted' });
+  } catch {
+    return cancelled;
   }
+  if (!current()) return cancelled;
 
   // Ensure session is connected with one retry for mobile background reconnects.
   if (!deps.isConnected()) {
@@ -296,6 +304,7 @@ export async function runMobileLookFrameInChat(
       } catch {
         // retry once
       }
+      if (!current()) return cancelled;
     }
   }
   if (!deps.isConnected()) {
@@ -305,6 +314,8 @@ export async function runMobileLookFrameInChat(
     return { ok: false, error: msg };
   }
 
+  if (deps.claimSend && !await deps.claimSend(reqId).catch(() => false)) return cancelled;
+  if (!current() || !deps.isConnected()) return cancelled;
   const mime = (frame.mime || 'image/jpeg').trim() || 'image/jpeg';
   const dataUrl = b64.startsWith('data:') ? b64 : `data:${mime};base64,${b64}`;
   const rawPrompt = (frame.prompt || '').trim();
@@ -326,6 +337,7 @@ export async function runMobileLookFrameInChat(
 
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, pollMs));
+    if (!current() || !deps.isConnected()) return cancelled;
     const latest = deps.getLastAssistant();
     const isNewAssistant = Boolean(latest?.id && latest.id !== baselineId);
     const text = (latest?.text || '').trim();
@@ -338,6 +350,7 @@ export async function runMobileLookFrameInChat(
       if (reqId) {
         await ack({ requestId: reqId, status: 'reply', text, emotion }).catch(() => {});
       }
+      if (!current()) return cancelled;
       await bubble(text, { emotion, durationMs: 10_000 }).catch(() => {});
       return { ok: true, replyText: text };
     }
@@ -370,6 +383,7 @@ export async function runMobileLookFrameInChat(
     if (reqId) {
       await ack({ requestId: reqId, status: 'reply', text: partialText, emotion }).catch(() => {});
     }
+    if (!current()) return cancelled;
     await bubble(partialText, { emotion, durationMs: 10_000 }).catch(() => {});
     return { ok: true, replyText: partialText };
   }

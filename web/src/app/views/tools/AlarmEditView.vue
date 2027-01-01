@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { syncNativeAlarms } from '@/app/services/syncNativeAlarms';
 import { Minus, Plus } from 'lucide-vue-next';
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -83,6 +84,7 @@ async function save() {
     });
     if (isNew) await alarmApi.create(payload);
     else await alarmApi.update(id, payload);
+    void syncNativeAlarms();
     router.back();
   } catch (e) {
     error.value = e instanceof Error ? e.message : '保存失败';
@@ -105,6 +107,7 @@ async function remove() {
   deleting.value = true;
   try {
     await alarmApi.remove(id);
+    void syncNativeAlarms();
     confirmingDelete.value = false;
     router.back();
   } catch (e) {

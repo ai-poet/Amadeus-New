@@ -1,3 +1,4 @@
+import { WebMediaLease } from './mediaLease';
 import { browserMediaPermission, getMediaDevices, MEDIA_UNAVAILABLE } from './media';
 import { MicrophoneSession, microphoneInUse } from './microphone';
 import { nsgoCall } from './nsgo';
@@ -174,13 +175,15 @@ export async function probeMediaGrant(
 
 async function requestBrowser(key: RequiredMedia, devices: MediaDevices, signal: AbortSignal): Promise<MediaProbeReason> {
   if (key === 'camera') {
-    const stream = await devices.getUserMedia({ video: true, audio: false });
+    const lease = new WebMediaLease('camera', () => { void lease.close(); });
+    const close = () => { void lease.close(); };
+    signal.addEventListener('abort', close, { once: true });
     try {
+      const stream = await lease.open(() => devices.getUserMedia({ video: true, audio: false }));
       return stream.getVideoTracks().length ? 'granted' : 'request-failed';
     } finally {
-      for (const track of stream.getTracks()) {
-        try { track.stop(); } catch { /* keep releasing the remaining tracks */ }
-      }
+      signal.removeEventListener('abort', close);
+      await lease.close();
     }
   }
   const session = new MicrophoneSession();

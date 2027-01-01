@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue';
+import { quote, quoteRoute, clearQuotes } from '@/app/platform/quoteProjection';
 import { useRouter } from 'vue-router';
 import { AmCard, AmStatusDot } from '@/app/components/am';
 
@@ -13,8 +14,6 @@ import { AmCard, AmStatusDot } from '@/app/components/am';
  */
 const router = useRouter();
 
-/** 忽略后隐藏这条通知。真机上对应把系统通知划掉 */
-const dismissed = ref(false);
 
 const now = ref(new Date());
 const timer = setInterval(() => { now.value = new Date(); }, 10_000);
@@ -29,10 +28,10 @@ const dateText = computed(() => {
   return `${d.getMonth() + 1}月${d.getDate()}日 星期${week}`;
 });
 
-withDefaults(
-  defineProps<{ message?: string }>(),
-  { message: '中午了，你从早上到现在一次都没起来过。' },
-);
+function reply() {
+  const target = quoteRoute(quote.value);
+  if (target) void router.replace(target);
+}
 </script>
 
 <template>
@@ -44,16 +43,16 @@ withDefaults(
 
     <div class="lock__cards">
       <!-- 忽略之后这条通知就该消失，否则「忽略」两个字毫无意义 -->
-      <AmCard v-if="!dismissed" accent="gold">
+      <AmCard v-if="quote" accent="gold">
         <div class="note">
           <div class="note__head">
             <span class="note__app">Amadeus</span>
             <span class="note__when">现在</span>
           </div>
-          <p class="note__text">{{ message }}</p>
+          <p class="note__text">{{ quote.text }}</p>
           <div class="note__actions">
-            <button class="note__btn note__btn--gold" @click="router.replace({ name: 'chat' })">回她</button>
-            <button class="note__btn" @click="dismissed = true">忽略</button>
+            <button class="note__btn note__btn--gold" @click="reply">回她</button>
+            <button class="note__btn" @click="clearQuotes()">忽略</button>
           </div>
         </div>
       </AmCard>

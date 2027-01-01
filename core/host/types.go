@@ -1,5 +1,7 @@
 package host
 
+import "context"
+
 // Backend interfaces and JSON DTOs exchanged between the embedded WebView
 // bridge and platform host implementations (desktop/mobile).
 
@@ -273,6 +275,8 @@ type IncomingCallPayload struct {
 
 // AudioBgStatus mirrors the Android foreground audio service state.
 type AudioBgStatus struct {
+	Epoch                     uint64 `json:"epoch,omitempty"`
+	Released                  *bool  `json:"released,omitempty"`
 	Running                   bool   `json:"running"`
 	Capturing                 bool   `json:"capturing,omitempty"`
 	BatteryOptimizationExempt bool   `json:"batteryOptimizationExempt"`
@@ -552,7 +556,7 @@ type MobileScreenLookRequest struct {
 // MobileScreenLookAck carries WebView acknowledgement / completion for a screen.lookFrame event.
 type MobileScreenLookAck struct {
 	RequestID string `json:"requestId"`
-	Status    string `json:"status"` // "accepted" | "reply" | "error"
+	Status    string `json:"status"` // "accepted" | "sending" | "reply" | "error"
 	Text      string `json:"text,omitempty"`
 	Emotion   string `json:"emotion,omitempty"`
 	Message   string `json:"message,omitempty"`
@@ -627,4 +631,26 @@ type HotKeyUpdateRequest struct {
 // HotKeyBackend is an optional Backend extension managing global desktop hotkeys.
 type HotKeyBackend interface {
 	UpdateHotKey(req HotKeyUpdateRequest) ([]HotKeyCap, error)
+}
+
+type MediaRequest struct {
+	StartContext context.Context `json:"-"`
+	Resource     string          `json:"resource"`
+	SessionID    string          `json:"sessionId"`
+	Epoch        uint64          `json:"epoch"`
+	Released     bool            `json:"released"`
+}
+
+// QuoteProjection is local-only. Subject is an opaque per-account/role key.
+// Deadlines are Unix milliseconds. Clears retain the revision as a tombstone.
+type QuoteProjection struct {
+	Redacted     bool   `json:"redacted"`
+	Subject      string `json:"subject"`
+	OccurrenceID string `json:"occurrenceId"`
+	InvitationID string `json:"invitationId,omitempty"`
+	ActionID     string `json:"actionId,omitempty"`
+	Revision     uint64 `json:"revision"`
+	Text         string `json:"text"`
+	ExpiresAt    int64  `json:"expiresAt"`
+	Kind         string `json:"kind"`
 }

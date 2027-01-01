@@ -283,11 +283,11 @@ class AmadeusApp : Application() {
             liveForegroundPackageProvider = { watcher.currentForegroundPackage(allowCachedFallback = false) },
         )
         AudioBackgroundService.setListeners(
-            onPcm = { dataB64, samples ->
-                view.send("audioBg.pcmFrame", mapOf("data" to dataB64, "samples" to samples))
+            onPcm = { dataB64, samples, epoch ->
+                view.send("audioBg.pcmFrame", mapOf("data" to dataB64, "samples" to samples, "epoch" to epoch))
             },
             onError = { message ->
-                view.send("audioBg.captureError", mapOf("message" to message))
+                view.send("audioBg.captureError", mapOf("message" to message, "epoch" to AudioBackgroundService.currentEpoch()))
             },
         )
         view.attachToEngine(engine, 0)
@@ -567,7 +567,26 @@ class AmadeusApp : Application() {
         }
 
         // Exact alarms & proactive lock-screen incoming calls
+        CallQuotes.started = { entry ->
+            view.send("call.started", mapOf("subject" to entry.subject, "occurrenceId" to entry.occurrenceId,
+                "invitationId" to entry.invitationId, "actionId" to entry.actionId, "revision" to entry.revision,
+                "bindingRevision" to entry.bindingRevision, "expiresAt" to entry.expiresAt, "text" to entry.text))
+        }
+        CallQuotes.ended = { entry, answer ->
+            view.send("call.ended", mapOf("subject" to entry.subject, "occurrenceId" to entry.occurrenceId,
+                "invitationId" to entry.invitationId, "actionId" to entry.actionId, "revision" to entry.revision,
+                "expiresAt" to entry.expiresAt, "answered" to answer))
+        }
+        view.handle("quote.sync") { data, reply ->
+            CallQuotes.sync(applicationContext, data as? Map<*, *> ?: emptyMap<String, Any>())
+            reply.resolve(mapOf("ok" to true))
+        }
         view.handle("alarm.sync") { data, reply ->
+            val owner = (data as? Map<*, *>)?.get("subject") as? String ?: ""
+            if (owner.isNotEmpty() && !CallQuotes.owns(owner)) {
+                reply.reject("闹钟所属会话已结束")
+                return@handle
+            }
             val alarms = parseAlarmRecords(data)
             AlarmScheduler.sync(applicationContext, alarms)
             reply.resolve(AlarmScheduler.capabilitiesMap(applicationContext))
@@ -612,7 +631,9 @@ class AmadeusApp : Application() {
             val message = m?.get("message")?.toString().orEmpty()
             val source = m?.get("source")?.toString().orEmpty().ifBlank { "amadeus" }
             val alarmId = m?.get("alarmId")?.toString().orEmpty().ifBlank { AlarmScheduler.PROACTIVE_ALARM_ID }
-            AlarmScheduler.showIncomingCallNotification(applicationContext, alarmId, title, message, source)
+            val projection = m?.get("projection") as? Map<*, *>
+            AlarmScheduler.showIncomingCallNotification(applicationContext, alarmId, title, message, source,
+                projection?.get("subject") as? String ?: "", projection)
             reply.resolve(mapOf("ok" to true))
         }
 
@@ -621,15 +642,27 @@ class AmadeusApp : Application() {
             AudioBackgroundService.startStandby(applicationContext, reply)
         }
 
-        view.handle("audioBg.stopBackground") { _, reply ->
+        view.handle("audioBg.stopBackground") { data, reply ->
+            if (!AudioBackgroundService.matchesEpoch(data)) {
+                reply.reject("录音代次已失效")
+                return@handle
+            }
             AudioBackgroundService.deactivateCapture(applicationContext, reply, stop = true)
         }
 
-        view.handle("audioBg.activateCapture") { _, reply ->
+        view.handle("audioBg.activateCapture") { data, reply ->
+            if (!AudioBackgroundService.bindEpoch(data)) {
+                reply.reject("录音代次已失效")
+                return@handle
+            }
             AudioBackgroundService.activateCapture(reply)
         }
 
-        view.handle("audioBg.deactivateCapture") { _, reply ->
+        view.handle("audioBg.deactivateCapture") { data, reply ->
+            if (!AudioBackgroundService.matchesEpoch(data)) {
+                reply.reject("录音代次已失效")
+                return@handle
+            }
             AudioBackgroundService.deactivateCapture(applicationContext, reply)
         }
 
@@ -704,8 +737,9 @@ class AmadeusApp : Application() {
                 hour = hour.coerceIn(0, 23),
                 minute = minute.coerceIn(0, 59),
                 repeatDays = repeatDays,
-                message = message,
+                message = CallQuotes.alarmText(root["subject"] as? String ?: "", message),
                 enabled = enabled,
+                subject = root["subject"] as? String ?: "",
             )
         }
     }

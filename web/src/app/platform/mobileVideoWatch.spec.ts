@@ -253,6 +253,28 @@ describe('Android 一起刷视频 L0（UsageStats）+ L1（看看这条）前端
     );
   });
 
+  it.each(['stop', 'switch', 'missing'])('C8：连接就绪后必须取得同轮发送许可，%s 时不上行', async mode => {
+    const sendImage = vi.fn();
+    let active = true;
+    const result = await runMobileLookFrameInChat(
+      { pending: true, requestId: 'look-once', imageBase64: 'AA==' },
+      {
+        isLoggedIn: () => true, isConnected: () => true, isCurrent: () => active,
+        ensureSession: async () => {}, isSpeaking: () => false, isAwaitingReply: () => false,
+        abort: vi.fn(), sendImage, getLastAssistant: () => null, getEmotion: () => '',
+        ack: async () => {},
+        claimSend: async id => {
+          expect(id).toBe('look-once');
+          if (mode === 'missing') throw new Error('timeout');
+          if (mode === 'switch') active = false;
+          return mode !== 'stop';
+        },
+      },
+    );
+    expect(result.ok).toBe(false);
+    expect(sendImage).not.toHaveBeenCalled();
+  });
+
   it('runMobileLookFrameInChat：未登录或重试后仍断连时诚实回报 error ack', async () => {
     const acks: Array<{ requestId: string; status: string; message?: string }> = [];
     const notify = vi.fn();

@@ -1,3 +1,4 @@
+import { WebMediaLease } from './mediaLease';
 import { openMicrophone } from './media';
 
 // A single owner across chat, native service, voice cloning and permission
@@ -16,9 +17,15 @@ export class MicrophoneSession {
   private readonly controller = new AbortController();
   private opening?: Promise<void>;
   private closing?: Promise<void>;
-  private stream?: MediaStream;
+  private readonly lease = new WebMediaLease('mic', () => {
+    this.interrupted?.();
+    void this.close().catch(() => {});
+  });
 
-  constructor(private readonly cleanup: () => void | Promise<void> = () => {}) {}
+  constructor(
+    private readonly cleanup: () => void | Promise<void> = () => {},
+    private readonly interrupted?: () => void,
+  ) {}
 
   get cancelled(): boolean {
     return this.controller.signal.aborted;
@@ -62,21 +69,20 @@ export class MicrophoneSession {
   }
 
   async openStream(audio: MediaTrackConstraints | true = true): Promise<MediaStream> {
-    const stream = await openMicrophone(audio);
+    const stream = await this.lease.open(() => openMicrophone(audio));
     // The browser's permission prompt cannot be aborted.
     if (this.cancelled) {
-      stopTracks(stream);
+      this.lease.drop(stream);
       this.check();
     }
-    this.stream = stream;
+
     return stream;
   }
 
   close(): Promise<void> {
     if (this.closing) return this.closing;
     this.controller.abort();
-    if (this.stream) stopTracks(this.stream);
-    this.stream = undefined;
+    void this.lease.close();
     this.closing = this.release();
     return this.closing;
   }
@@ -84,7 +90,7 @@ export class MicrophoneSession {
   private async release(): Promise<void> {
     if (owner !== this) return;
     try {
-      await this.cleanup();
+      await Promise.all([this.cleanup(), this.lease.close()]);
     } catch (err) {
       let retrying: Promise<void> | undefined;
       retryCleanup = () => retrying ??= Promise.resolve().then(this.cleanup).catch((error) => {
@@ -95,11 +101,5 @@ export class MicrophoneSession {
     } finally {
       owner = null;
     }
-  }
-}
-
-function stopTracks(stream: MediaStream): void {
-  for (const track of stream.getTracks()) {
-    try { track.stop(); } catch { /* still release remaining tracks and context */ }
   }
 }

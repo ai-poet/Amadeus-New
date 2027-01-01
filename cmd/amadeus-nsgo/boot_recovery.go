@@ -27,13 +27,14 @@ func probeWebView(ctx context.Context, ref *core.Ref, done func(bool)) {
 }
 
 type webSurface struct {
-	journal *bootJournal // nil for secondary windows
-	paused  func() bool
-	exit    func()
-	pet     bool
-	probe   webProbe
-	mount   func(*webAttempt) core.Node
-	retire  func(*webAttempt)
+	journal       *bootJournal // nil for secondary windows
+	paused        func() bool
+	exit          func()
+	pet           bool
+	probe         webProbe
+	mount         func(*webAttempt) core.Node
+	retire        func(*webAttempt)
+	processExited func()
 
 	scope   *core.Scope
 	backoff *webProcessRecovery
@@ -55,6 +56,7 @@ type webAttempt struct {
 	misses                   int
 	writers                  int
 	detached, retryRequested bool
+	processGone              bool
 	message                  string
 	autoDelay                time.Duration
 }
@@ -201,7 +203,8 @@ func (a *webAttempt) schedule() {
 }
 
 func (a *webAttempt) loadError(err error) {
-	a.fail("页面加载失败，请重新打开。", errors.Is(err, core.ErrWebProcessGone))
+	a.processGone = errors.Is(err, core.ErrWebProcessGone)
+	a.fail("页面加载失败，请重新打开。", a.processGone)
 }
 
 func (a *webAttempt) stop() {
@@ -258,6 +261,9 @@ func (a *webAttempt) tryRebuild() {
 	w := a.surface
 	if !a.retryRequested || !a.detached || a.writers != 0 || w.current != a || w.scope.Disposed() {
 		return
+	}
+	if a.processGone && w.processExited != nil {
+		w.processExited()
 	}
 	w.current = nil
 	w.rebuilt = true

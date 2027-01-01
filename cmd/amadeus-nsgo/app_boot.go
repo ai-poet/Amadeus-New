@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/ai-poet/amadeus-system-new/core/appserver"
@@ -287,7 +286,7 @@ func bootEmbeddedRuntime(
 		}
 		return config.DefaultSystemCapabilities()
 	}
-	mcp.RegisterReminderTools(mcpReg, reminderMCPAdapter{svc: reminderSvc}, mcp.GateFunc(func() bool { return scopeHost.broker.Discoverable("reminder.local") }))
+	mcp.RegisterReminderTools(mcpReg, reminderMCPAdapter{svc: reminderSvc, host: scopeHost}, mcp.GateFunc(func() bool { return scopeHost.broker.Discoverable("reminder.local") }))
 	mcp.RegisterScreenTools(mcpReg, screenCaptureMCPAdapter{
 		scopeHost: scopeHost,
 		caps: func() config.SystemCapabilities {
@@ -461,70 +460,46 @@ func bootEmbeddedRuntime(
 type reminderBubbleHost struct {
 	system.Host
 	hub *StageStateHub
-
-	mu     sync.Mutex
-	recent map[string]system.Notification
-	call   *petCallNotice
-}
-
-// Call returns the latest "她主动来电" notice copy, if any.
-func (r *reminderBubbleHost) Call() (title, body string, ok bool) {
-	if r == nil {
-		return "", "", false
-	}
-	r.mu.Lock()
-	c := r.call
-	r.mu.Unlock()
-	if c == nil {
-		return "", "", false
-	}
-	return c.Title, c.Body, true
 }
 
 func newReminderBubbleHost(h system.Host, hub *StageStateHub) *reminderBubbleHost {
-	return &reminderBubbleHost{
-		Host:   h,
-		hub:    hub,
-		recent: make(map[string]system.Notification),
-	}
+	return &reminderBubbleHost{Host: h, hub: hub}
 }
 
 func (r *reminderBubbleHost) Notify(n system.Notification) error {
+	kind, ttl := "reminder", 30*time.Minute
 	if n.ID == petCallNotificationID {
-		// 2-1 她主动来电：记下这通来电的通知文案（点通知时舞台卡片要用），
-		// 并在下方统一推送到桌宠气泡。
-		r.mu.Lock()
-		r.call = &petCallNotice{Title: n.Title, Body: n.Body}
-		r.mu.Unlock()
+		kind, ttl = "call", time.Minute
 	}
-	if strings.HasPrefix(n.ID, "amadeus:reminder:") {
-		remID := strings.TrimSpace(strings.TrimPrefix(n.ID, "amadeus:reminder:"))
-		if remID != "" {
-			r.mu.Lock()
-			if len(r.recent) >= 64 {
-				clear(r.recent)
-			}
-			r.recent[remID] = n
-			r.mu.Unlock()
-		}
-	}
+	var q QuoteProjection
 	if r.hub != nil {
-		r.hub.SetReminderBubble(n.Title, n.Body)
+		q = r.hub.localNotice(kind, n.ID, n.Title, n.Body, ttl)
+	}
+	n.Title = "Amadeus"
+	n.Body = q.Text
+	if n.Body == "" {
+		n.Body = "有一条提醒"
 	}
 	return r.Host.Notify(n)
 }
 
-func (r *reminderBubbleHost) Lookup(remID string) (title, body string, ok bool) {
-	if r == nil || remID == "" {
+func (r *reminderBubbleHost) Call() (string, string, bool) {
+	return r.notice(petCallNotificationID)
+}
+func (r *reminderBubbleHost) Lookup(remID string) (string, string, bool) {
+	return r.notice("amadeus:reminder:" + remID)
+}
+func (r *reminderBubbleHost) notice(id string) (string, string, bool) {
+	if r == nil || r.hub == nil {
 		return "", "", false
 	}
-	r.mu.Lock()
-	n, found := r.recent[remID]
-	r.mu.Unlock()
-	if !found {
+	h := r.hub
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if !h.snap.validQuote(h.now()) || id != h.quotes.notification {
 		return "", "", false
 	}
-	return n.Title, n.Body, true
+	return h.quotes.title, h.snap.Quote.Text, true
 }
 
 type notificationPressAction struct {
@@ -588,9 +563,7 @@ func incomingCallNavigationTarget(call platform.IncomingCall) string {
 		return "/voice?from=call"
 	}
 	q := url.Values{}
-	if call.Message != "" {
-		q.Set("message", call.Message)
-	}
+
 	if call.Source != "" {
 		q.Set("source", call.Source)
 	}

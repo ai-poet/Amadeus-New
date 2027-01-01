@@ -1,3 +1,4 @@
+import { WebMediaLease } from '@/app/platform/mediaLease';
 import { readonly, ref, type Ref } from 'vue';
 import { getMediaDevices } from '@/app/platform/media';
 import {
@@ -145,22 +146,16 @@ function clearCursor(): void {
   trailRef.value = [];
 }
 
+let cameraLease: WebMediaLease | undefined;
 function stopCameraStream(nextStatus: HandTrackingStatus, nextReason = ''): void {
   runtimeStartSeq += 1;
   if (frameTimer !== null) {
     clearTimeout(frameTimer);
     frameTimer = null;
   }
-  if (mediaStream) {
-    for (const track of mediaStream.getTracks()) {
-      try {
-        track.stop();
-      } catch {
-        // ignore stop errors
-      }
-    }
-    mediaStream = null;
-  }
+  void cameraLease?.close();
+  cameraLease = undefined;
+  mediaStream = null;
   if (videoEl) {
     try {
       videoEl.pause();
@@ -318,10 +313,11 @@ async function ensureCameraStarted(forceRetry = false): Promise<void> {
 
   let stream: MediaStream;
   try {
-    stream = await md.getUserMedia({
+    cameraLease = new WebMediaLease('camera', () => stopCameraStream('idle'));
+    stream = await cameraLease.open(() => md.getUserMedia({
       video: { width: { ideal: 320 }, height: { ideal: 240 }, facingMode: 'user' },
       audio: false,
-    });
+    }));
   } catch (err) {
     if (seq !== runtimeStartSeq) return;
     const info = describeCameraError(err);
@@ -330,7 +326,6 @@ async function ensureCameraStarted(forceRetry = false): Promise<void> {
   }
 
   if (seq !== runtimeStartSeq) {
-    stream.getTracks().forEach((t) => t.stop());
     return;
   }
 
@@ -338,7 +333,6 @@ async function ensureCameraStarted(forceRetry = false): Promise<void> {
   try {
     detector = await loadHandLandmarker();
   } catch (err) {
-    stream.getTracks().forEach((t) => t.stop());
     if (seq !== runtimeStartSeq) return;
     const msg = err instanceof Error ? err.message : '';
     if (/404|not\s*found|failed\s*to\s*fetch|webassembly|wasm/i.test(msg)) {
@@ -351,12 +345,10 @@ async function ensureCameraStarted(forceRetry = false): Promise<void> {
   }
 
   if (seq !== runtimeStartSeq) {
-    stream.getTracks().forEach((t) => t.stop());
     return;
   }
 
   if (typeof document === 'undefined') {
-    stream.getTracks().forEach((t) => t.stop());
     stopCameraStream('unavailable', '当前运行环境无视频渲染容器');
     return;
   }
@@ -375,7 +367,6 @@ async function ensureCameraStarted(forceRetry = false): Promise<void> {
   }
 
   if (seq !== runtimeStartSeq) {
-    stream.getTracks().forEach((t) => t.stop());
     return;
   }
 

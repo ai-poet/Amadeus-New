@@ -578,7 +578,7 @@ func TestAndroidHostStaticReviewContractsAndBridgeOpCounts(t *testing.T) {
 	}
 
 	// M10 + N1: AmadeusApp deferred surface-0 detach grace window, liveForegroundPackageProvider,
-	// and exact Kotlin view.handle count = 38.
+	// and exact Kotlin view.handle count = 39.
 	appKt := stripKotlinComments(readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "AmadeusApp.kt")))
 	if !strings.Contains(appKt, "SURFACE_DETACH_GRACE_MS") || !strings.Contains(appKt, "scheduleDeferredDetachIfIdle()") {
 		t.Fatal("M10: AmadeusApp must defer surface-0 detach across async overlay.state races")
@@ -587,13 +587,13 @@ func TestAndroidHostStaticReviewContractsAndBridgeOpCounts(t *testing.T) {
 		t.Fatal("N1/N2: AmadeusApp must pass strict no-cache liveForegroundPackageProvider to ScreenCaptureManager")
 	}
 
-	// Bridge op count invariants (WebView SupportedBridgeOps = 75, Kotlin view.handle = 38).
-	if got := len(host.SupportedBridgeOps()); got != 75 {
-		t.Fatalf("WebView SupportedBridgeOps count = %d, want 75 (66 baseline + 9 ability ops)", got)
+	// Bridge op count invariants (WebView SupportedBridgeOps = 79, Kotlin view.handle = 39).
+	if got := len(host.SupportedBridgeOps()); got != 79 {
+		t.Fatalf("WebView SupportedBridgeOps count = %d, want 79 (75 baseline + 3 media + quote.sync)", got)
 	}
 	reHandle := regexp.MustCompile(`view\.handle\("([^"]+)"\)`)
-	if got := len(reHandle.FindAllStringSubmatch(appKt, -1)); got != 38 {
-		t.Fatalf("Kotlin AmadeusApp view.handle count = %d, want 38 (33 baseline + 5 permission and summary ops)", got)
+	if got := len(reHandle.FindAllStringSubmatch(appKt, -1)); got != 39 {
+		t.Fatalf("Kotlin AmadeusApp view.handle count = %d, want 39 (38 baseline + quote.sync)", got)
 	}
 }
 
@@ -1004,5 +1004,32 @@ func TestOverlayPinnedFenceAndPresentationContract(t *testing.T) {
 				t.Errorf("%s missing %q", name, part)
 			}
 		}
+	}
+}
+
+func TestMediaAndQuoteAndroidContracts(t *testing.T) {
+	const dir = "app/src/main/java/dev/amadeus/host/"
+	read := func(name string) string { return stripKotlinComments(readAndroidHostFile(t, dir+name+".kt")) }
+	for name, required := range map[string][]string{
+		"AmadeusApp":             {`view.handle("quote.sync")`, `view.send("call.started"`, `"bindingRevision" to entry.bindingRevision`, `view.send("call.ended"`, "CallQuotes.owns(owner)", "CallQuotes.alarmText(", "AudioBackgroundService.bindEpoch(data)", "AudioBackgroundService.matchesEpoch(data)", `"epoch" to epoch`},
+		"AudioBackgroundService": {"!released.get()", "next <= epoch", "released.set(false)", "released.set(runCatching { recorder?.release() }.isSuccess)", `"released" to released.get()`},
+		"AlarmReceiver":          {"CallQuotes.create(", "entry.occurrenceId", "entry.text", ".setTimeoutAfter(", `Uri.parse("amadeus://chat")`, "it.subject == subject"},
+		"CallQuotes":             {"subject == owner", "current && !redacted", "occurrenceId", "invitationId", "actionId", "revision", "expiresAt > System.currentTimeMillis()", "active.remove(entry.notificationId)", "nm.cancel(it.id)", "next <= revision", "bindingRevision = next", "remoteRevision ?: ++alarmSequence", "remoteRevision <= revision"},
+		"IncomingCallActivity":   {"CallQuotes.current(", "CallQuotes.finish(this, owned, true)", "entry === owned", "km.requestDismissKeyguard(", "currentMessage = owned.text"},
+		"IncomingCallViews":      {"plainCallText", "offsetByCodePoints"},
+	} {
+		s := read(name)
+		for _, part := range required {
+			if !strings.Contains(s, part) {
+				t.Errorf("%s missing %q", name, part)
+			}
+		}
+	}
+	svc := read("AudioBackgroundService")
+	if strings.Count(svc, "AudioRecord(") != 1 || !regexp.MustCompile(`(?s)audioWorker.execute.*?recorder.startRecording\(\).*?finally.*?recorder\?\.stop\(\).*?released.set\(runCatching \{ recorder\?\.release\(\) \}.isSuccess\)`).MatchString(svc) {
+		t.Fatal("worker must release before evidence")
+	}
+	if strings.Contains(read("IncomingCallActivity"), `appendQueryParameter("message"`) {
+		t.Fatal("private text in link")
 	}
 }

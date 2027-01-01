@@ -181,7 +181,7 @@ export function onNsgoEvent<T = unknown>(
     }
     if (!payload || typeof payload !== 'object') return;
     const rec = payload as { event?: string; data?: T; source?: string };
-    if (event === 'ability.request' && (rec.source !== 'bridge' ||
+    if (['ability.request', 'quote.changed', 'quote.revoked', 'quote.answered', 'media.stop', 'pet.callNotice', 'reminder.stageNotice'].includes(event) && (rec.source !== 'bridge' ||
       (e.origin && e.origin !== 'null' && e.origin !== globalThis.location?.origin))) return;
     if (rec.event === event) {
       handler(rec.data as T);

@@ -729,3 +729,9 @@ internal class AmadeusCountdownBarView(context: Context) : View(context) {
         }
     }
 }
+
+// TextView and NotificationCompat receive plain text, never markup.
+internal fun plainCallText(value: String): String {
+    val text = value.replace(Regex("[\\s\\p{Cc}\\p{Cf}]+"), " ").trim()
+    return text.substring(0, text.offsetByCodePoints(0, minOf(160, text.codePointCount(0, text.length))))
+}

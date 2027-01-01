@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { syncNativeAlarms } from '@/app/services/syncNativeAlarms';
 import { Plus } from 'lucide-vue-next';
 import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
@@ -64,6 +65,7 @@ async function toggle(a: Alarm) {
   try {
     // 64 位 Snowflake id 是字符串（http.ts / 代理层保护过精度），这里始终按字符串透传
     await alarmApi.update(String(a.id), buildAlarmPayload({ ...a, deviceId: device.activeMac, enabled: next }));
+    void syncNativeAlarms();
   } catch (e) {
     // 服务端没接受就回滚，并且说出来 —— 静默回滚等于让用户以为自己没点到
     a.enabled = !next;

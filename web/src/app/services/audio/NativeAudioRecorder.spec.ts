@@ -5,7 +5,7 @@ import { NativeAudioRecorder } from './NativeAudioRecorder';
 
 const { remove, listeners } = vi.hoisted(() => ({
   remove: vi.fn(async () => {}),
-  listeners: new Map<string, (e: { message: string }) => void>(),
+  listeners: new Map<string, (e: { message: string; epoch?: number }) => void>(),
 }));
 vi.mock('@/app/platform/audioBackground', () => ({
   AudioBackground: {
@@ -14,7 +14,7 @@ vi.mock('@/app/platform/audioBackground', () => ({
       return { remove };
     }),
     startBackground: vi.fn(async () => ({ running: true })),
-    activateCapture: vi.fn(async () => ({ running: true, capturing: true })),
+    activateCapture: vi.fn(async () => ({ running: true, capturing: true, epoch: 5 })),
     deactivateCapture: vi.fn(async () => ({ running: true })),
     stopBackground: vi.fn(async () => ({ running: false })),
   },
@@ -31,6 +31,32 @@ beforeEach(() => { vi.clearAllMocks(); listeners.clear(); });
 afterEach(() => { vi.useRealTimers(); expect(microphoneInUse()).toBe(false); });
 
 describe('NativeAudioRecorder', () => {
+  it('激活回包缺少代次，停止原生采集且不接受音频', async () => {
+    vi.mocked(AudioBackground.activateCapture).mockResolvedValueOnce({
+      running: true, capturing: true, manufacturer: 'test', batteryOptimizationExempt: false,
+    });
+    const onFrame = vi.fn();
+    const recorder = new NativeAudioRecorder({ onFrame });
+    await expect(recorder.start()).rejects.toThrow('录音代次未确认');
+    expect(recorder.isRecording).toBe(false);
+    expect(onFrame).not.toHaveBeenCalled();
+    expect(AudioBackground.deactivateCapture).toHaveBeenCalledOnce();
+  });
+
+  it('停麦携带申请时的会话和宿主实际授予的代次', async () => {
+    vi.mocked(AudioBackground.activateCapture).mockResolvedValueOnce({
+      running: true, capturing: true, epoch: 71, manufacturer: 'test', batteryOptimizationExempt: false,
+    });
+    const recorder = new NativeAudioRecorder({ onFrame: vi.fn() });
+    await recorder.start();
+    const session = vi.mocked(AudioBackground.activateCapture).mock.calls[0][0];
+    expect(session).toBeTruthy();
+    listeners.get('captureError')!({ message: 'old generation' });
+    expect(recorder.isRecording).toBe(true);
+    await recorder.destroy();
+    expect(AudioBackground.deactivateCapture).toHaveBeenCalledWith(session, 71);
+  });
+
   it('激活异常后等待 deactivate 完成，回落采集不能提前获得麦克风', async () => {
     let release!: () => void;
     vi.mocked(AudioBackground.activateCapture).mockRejectedValueOnce(new Error('activate failed'));
@@ -69,7 +95,7 @@ describe('NativeAudioRecorder', () => {
     await Promise.all([recorder.start(), recorder.start()]);
     expect(AudioBackground.activateCapture).toHaveBeenCalledOnce();
     expect(recorder.isRecording).toBe(true);
-    listeners.get('captureError')!({ message: 'read failed' });
+    listeners.get('captureError')!({ message: 'read failed', epoch: 5 });
     expect(recorder.isRecording).toBe(false);
     await Promise.all([recorder.destroy(), recorder.stop()]);
     expect(AudioBackground.deactivateCapture).toHaveBeenCalledOnce();

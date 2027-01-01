@@ -181,6 +181,61 @@ afterEach(async () => {
 });
 
 describe('实时通话链路（TogetherView / startRealtimeCall）', () => {
+  it('100 轮取消录音、通话、挂断与再接听，旧录音器没有新上行', async () => {
+    const chat = useAmChatStore();
+    await chat.ensureSession();
+    sockets[0].hello('switch');
+    for (let i = 0; i < 100; i++) {
+      await chat.startRecording();
+      expect(chat.recording).toBe(true);
+      await chat.cancelRecording();
+      for (let turn = 0; turn < 2; turn++) {
+        const before = sockets.length;
+        const opening = chat.startRealtimeCall();
+        for (let tick = 0; tick < 20 && sockets.length === before; tick++) await Promise.resolve();
+        const socket = sockets.at(-1)!;
+        socket.hello('switch');
+        await opening;
+        expect(chat.recording).toBe(true);
+        const mic = capture.instances.at(-1)!;
+        await chat.stopRealtimeCall();
+        const sent = socket.send.mock.calls.length;
+        mic.opts.onFrame(new Uint8Array([1]));
+        expect(socket.send).toHaveBeenCalledTimes(sent);
+        expect(mic.destroyed).toBe(true);
+        expect(chat.recording).toBe(false);
+      }
+    }
+    expect(capture.instances).toHaveLength(300);
+    expect(capture.instances.every(m => m.destroyed)).toBe(true);
+  });
+
+  it('初次握手中断后自动重连只恢复文字', async () => {
+    vi.useFakeTimers();
+    const chat = useAmChatStore();
+    const start = chat.startRealtimeCall();
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    sockets[0].onclose?.({ code: 1006 });
+    vi.advanceTimersByTime(800);
+    sockets[1].hello('reconnected');
+    await start;
+    expect(chat.recording).toBe(false);
+    expect(capture.instances).toHaveLength(0);
+    expect(sentJsonFrames(sockets[1])).toHaveLength(1);
+  });
+
+  it.each(['缺少麦克风权限', '采集已取消', '录音代次未确认'])('%s 后不能回落 Web 重新申请', async reason => {
+    vi.stubGlobal('__AMADEUS_NATIVE__', { host: 'nsgo', platform: 'android', capabilities: { androidHost: true } });
+    const chat = useAmChatStore();
+    await chat.ensureSession();
+    sockets[0].hello('permission');
+    capture.startImpl.mockRejectedValueOnce(new Error(reason));
+    await chat.startRecording();
+    expect(chat.recording).toBe(false);
+    expect(capture.instances).toHaveLength(1);
+    expect(capture.instances[0].destroyed).toBe(true);
+  });
+
   it('原生启动失败后等完整释放再回落 Web，忽略原生迟到音频和错误', async () => {
     vi.stubGlobal('__AMADEUS_NATIVE__', { host: 'nsgo', platform: 'android', capabilities: { androidHost: true } });
     const chat = useAmChatStore();
@@ -579,7 +634,7 @@ describe('实时通话链路（TogetherView / startRealtimeCall）', () => {
     expect(sockets[0].send.mock.calls[1][0]).toBe(frame);
   });
 
-  it('通话中断线自动重连与 4409 手动重连均保持 realtime 模式并自动恢复监听', async () => {
+  it('通话中断线自动重连与 4409 手动重连保留通话，点按后才恢复监听', async () => {
     vi.useFakeTimers();
     const chat = useAmChatStore();
     const start = chat.startRealtimeCall();
@@ -587,20 +642,25 @@ describe('实时通话链路（TogetherView / startRealtimeCall）', () => {
     sockets[0].hello('sess-rc');
     await start;
 
-    // 1. 普通网络闪断自动重连：hello 携带 listen_mode=realtime，握手完成自动补发 listen:start
+    // 1. 普通网络闪断自动重连：hello 携带 listen_mode=realtime，握手完成等待点按
     sockets[0].onclose?.({ code: 1006 });
     vi.advanceTimersByTime(800);
     expect(sockets).toHaveLength(2);
     expect(chat.recording).toBe(false);
     expect(capture.instances[0].destroyed).toBe(true);
     sockets[1].hello('sess-rc');
+    await Promise.resolve();
+    expect(chat.recording).toBe(false);
+    expect(capture.instances).toHaveLength(1);
+    expect(sentJsonFrames(sockets[1])).toHaveLength(1);
+    await chat.startRealtimeCall();
     await vi.waitFor(() => expect(chat.recording).toBe(true));
     expect(sentJsonFrames(sockets[1])).toEqual([
       expect.objectContaining({ type: 'hello', listen_mode: 'realtime', session_id: 'sess-rc' }),
       { type: 'listen', state: 'start', mode: 'realtime', user_persona: '' },
     ]);
 
-    // 2. 4409 被其他页面顶掉：进入 failed 并释放当前录音器；用户点「重新连接」后自动重开麦
+    // 2. 4409 被其他页面顶掉：进入 failed 并释放当前录音器；用户点「重新连接」后仍须主动开麦
     expect(capture.instances[1].destroyed).toBe(false);
     sockets[1].onclose?.({ code: 4409, reason: 'replaced' });
     expect(chat.connection).toBe('failed');
@@ -611,6 +671,11 @@ describe('实时通话链路（TogetherView / startRealtimeCall）', () => {
     chat.reconnect();
     expect(sockets).toHaveLength(3);
     sockets[2].hello('sess-rc');
+    await Promise.resolve();
+    expect(chat.recording).toBe(false);
+    expect(capture.instances).toHaveLength(2);
+    expect(sentJsonFrames(sockets[2])).toHaveLength(1);
+    await chat.startRealtimeCall();
     await vi.waitFor(() => expect(chat.recording).toBe(true));
     expect(capture.instances).toHaveLength(3);
     expect(sentJsonFrames(sockets[2])).toEqual([
@@ -966,11 +1031,16 @@ describe('实时通话链路（TogetherView / startRealtimeCall）', () => {
       user_persona: renderUserPersona('说话像科研搭档'),
     });
 
-    // 4. 断线重连 ready 补发：清空设定后显式发送 user_persona: ''
+    // 4. 断线重连后主动恢复：清空设定后显式发送 user_persona: ''
     getUserPersonaMock.mockReturnValue('  ');
     sockets[0].onclose?.({ code: 1006 });
     vi.advanceTimersByTime(800);
     sockets[1].hello('sess-persona');
+    await Promise.resolve();
+    expect(chat.recording).toBe(false);
+    expect(capture.instances).toHaveLength(1);
+    expect(sentJsonFrames(sockets[1])).toHaveLength(1);
+    await chat.startRealtimeCall();
     await vi.waitFor(() => expect(chat.recording).toBe(true));
     const reconnectListen = sentJsonFrames(sockets[1])[1];
     expect('user_persona' in reconnectListen).toBe(true);

@@ -7,6 +7,8 @@ import { getPlatformCapabilities } from './platformCapabilities';
  */
 
 export interface AudioBackgroundStatus {
+  epoch?: number;
+  released?: boolean;
   running: boolean;
   capturing?: boolean;
   batteryOptimizationExempt: boolean;
@@ -14,6 +16,7 @@ export interface AudioBackgroundStatus {
 }
 
 export interface PcmFrameEvent {
+  epoch?: number;
   /** base64 的小端 Int16 PCM */
   data: string;
   samples: number;
@@ -28,9 +31,9 @@ export interface OemProfile {
 
 interface AudioBackgroundPlugin {
   startBackground(): Promise<AudioBackgroundStatus>;
-  activateCapture(): Promise<AudioBackgroundStatus>;
-  deactivateCapture(): Promise<AudioBackgroundStatus>;
-  stopBackground(): Promise<AudioBackgroundStatus>;
+  activateCapture(sessionId?: string, epoch?: number): Promise<AudioBackgroundStatus>;
+  deactivateCapture(sessionId?: string, epoch?: number): Promise<AudioBackgroundStatus>;
+  stopBackground(sessionId?: string, epoch?: number): Promise<AudioBackgroundStatus>;
   getStatus(): Promise<AudioBackgroundStatus>;
   wasServiceKilled(): Promise<{ killed: boolean }>;
   isBatteryOptimizationExempt(): Promise<{ exempt: boolean }>;
@@ -44,7 +47,7 @@ interface AudioBackgroundPlugin {
   ): Promise<{ remove: () => Promise<void> }>;
   addListener(
     event: 'captureError',
-    fn: (e: { message: string }) => void,
+    fn: (e: { message: string; epoch?: number }) => void,
   ): Promise<{ remove: () => Promise<void> }>;
 }
 
@@ -61,17 +64,17 @@ export const AudioBackground: AudioBackgroundPlugin = {
     hasAndroidHost()
       ? nsgoCall<AudioBackgroundStatus>('audioBg.startBackground')
       : Promise.resolve(idleStatus()),
-  activateCapture: () =>
+  activateCapture: (sessionId, epoch) =>
     hasAndroidHost()
-      ? nsgoCall<AudioBackgroundStatus>('audioBg.activateCapture')
+      ? nsgoCall<AudioBackgroundStatus>('audioBg.activateCapture', sessionId ? { sessionId, epoch } : {})
       : Promise.resolve(idleStatus()),
-  deactivateCapture: () =>
+  deactivateCapture: (sessionId, epoch) =>
     hasAndroidHost()
-      ? nsgoCall<AudioBackgroundStatus>('audioBg.deactivateCapture')
+      ? nsgoCall<AudioBackgroundStatus>('audioBg.deactivateCapture', sessionId ? { sessionId, epoch } : {})
       : Promise.resolve(idleStatus()),
-  stopBackground: () =>
+  stopBackground: (sessionId, epoch) =>
     hasAndroidHost()
-      ? nsgoCall<AudioBackgroundStatus>('audioBg.stopBackground')
+      ? nsgoCall<AudioBackgroundStatus>('audioBg.stopBackground', sessionId ? { sessionId, epoch } : {})
       : Promise.resolve(idleStatus()),
   getStatus: () =>
     hasAndroidHost()

@@ -85,6 +85,11 @@ func TestWidgetFocusMappingAndQuotes(t *testing.T) {
 	if badge != "" || compact != "今日 50m" || !strings.Contains(footer, "50 分钟") || !strings.Contains(footer, "2 轮") {
 		t.Fatalf("done focus = (%q, %q, %q)", badge, compact, footer)
 	}
+	if q := widgetEffectiveQuote(doneSnap, petSlotDay, now); q == doneSnap.Subtitle {
+		t.Fatal("unbound subtitle reached the home screen")
+	}
+	doneSnap.Subject = "current"
+	doneSnap.Quote = QuoteProjection{Subject: "current", OccurrenceID: "line", Kind: "subtitle", Revision: 1, Text: doneSnap.Subtitle, ExpiresAt: now.Add(time.Minute).UnixMilli()}
 	if q := widgetEffectiveQuote(doneSnap, petSlotDay, now); q != doneSnap.Subtitle {
 		t.Fatalf("recent subtitle should win quote: got %q", q)
 	}

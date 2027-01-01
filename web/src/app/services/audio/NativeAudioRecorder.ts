@@ -1,3 +1,4 @@
+import { onNsgoEvent } from '@/app/platform/nsgoCore';
 import { MicrophoneSession } from '@/app/platform/microphone';
 import { AudioBackground, decodePcmFrame } from '@/app/platform/audioBackground';
 import { getPrefs } from '@/app/platform/prefs';
@@ -8,8 +9,7 @@ import { concatFloat32 } from './pcm';
  * 原生前台服务采集 → Opus 帧。
  *
  * 与 AudioRecorder（getUserMedia 路径）暴露完全相同的表面，chat store 按
- * 「后台保活」偏好二选一。原生路径的意义在于锁屏后麦克风还活着 ——
- * WebView 的 getUserMedia 在息屏后会被系统掐掉。
+ * 「后台保活」偏好二选一。切到后台时停麦，按常驻通知偏好保留待机服务。
  *
  * 原生侧固定 16k / 60ms（960 样本）送帧；服务端要 20ms 帧时靠 residual
  * 缓冲重新切分，逻辑与 web 路径一致。
@@ -25,10 +25,13 @@ export interface NativeRecorderOptions {
   onError?: (err: Error) => void;
 }
 
+let sequence = 0;
 export class NativeAudioRecorder {
+  private readonly sessionId = `${Date.now()}-${++sequence}`;
   private encoder: OpusEncoder | null = null;
   private readonly session = new MicrophoneSession(() => this.teardown());
   private recording = false;
+  private epoch?: number;
   private muted = false;
   private residual: Float32Array = new Float32Array(0);
   private removeListeners: Array<() => Promise<void>> = [];
@@ -71,7 +74,7 @@ export class NativeAudioRecorder {
     this.encoder = encoder;
 
     const pcm = await AudioBackground.addListener('pcmFrame', (e) => {
-      if (!this.recording) return;
+      if (!this.recording || e.epoch !== this.epoch) return;
       try {
         this.onPcm(decodePcmFrame(e.data));
       } catch (error) {
@@ -81,18 +84,27 @@ export class NativeAudioRecorder {
     if (this.session.cancelled) await pcm.remove();
     this.session.check();
     this.removeListeners.push(pcm.remove);
-    const err = await AudioBackground.addListener('captureError', (e) => this.fail(new Error(e.message)));
+    const err = await AudioBackground.addListener('captureError', (e) => { if (e.epoch === this.epoch) this.fail(new Error(e.message)); });
     if (this.session.cancelled) await err.remove();
     this.session.check();
     this.removeListeners.push(err.remove);
 
     // Standby/activation resolve only after the host reports the actual state.
+    const off = onNsgoEvent<{ owner: string; sessionId: string; epoch: number }>('media.stop', (lease) => {
+      if (lease.owner === 'native' && lease.sessionId === this.sessionId &&
+          (this.epoch === undefined || this.epoch === lease.epoch)) this.fail(new Error('后台录音已停止'));
+    });
+    this.removeListeners.push(async () => off());
     const status = await AudioBackground.startBackground();
     this.session.check();
     if (!status.running) throw new Error('后台采集服务未能启动');
-    const active = await AudioBackground.activateCapture();
+    const active = await AudioBackground.activateCapture(this.sessionId);
     this.session.check();
     if (!active.capturing) throw new Error('后台麦克风未能启动');
+    if (!Number.isSafeInteger(active.epoch) || (active.epoch ?? 0) <= 0 || active.released) {
+      throw new Error('录音代次未确认');
+    }
+    this.epoch = active.epoch;
     this.recording = true;
   }
 
@@ -182,12 +194,12 @@ export class NativeAudioRecorder {
 
   private async releaseService(): Promise<void> {
     try {
-      const status = await AudioBackground.deactivateCapture();
+      const status = await AudioBackground.deactivateCapture(this.sessionId, this.epoch);
       if (status.capturing) throw new Error('麦克风仍在录音');
     } catch {
-      await AudioBackground.stopBackground();
+      await AudioBackground.stopBackground(this.sessionId, this.epoch);
       return;
     }
-    if (!getPrefs().persistentNotification) await AudioBackground.stopBackground();
+    if (!getPrefs().persistentNotification) await AudioBackground.stopBackground(this.sessionId, this.epoch);
   }
 }

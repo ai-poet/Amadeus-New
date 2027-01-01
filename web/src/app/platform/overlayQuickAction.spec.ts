@@ -145,11 +145,15 @@ describe('Android overlay pet.quickAction (sendText & startRealtime)', () => {
     expect(deps.startRealtimeCall).not.toHaveBeenCalled();
   });
 
-  it('切页或隐藏只取消普通录音，销毁页面和登出才结束通话，保活变化交给 store 切换', () => {
+  it('切页取消普通录音，隐藏、换号、销毁页面和登出结束通话，保活变化交给 store 切换', () => {
     expect(appShell).toContain('if (previous) void chat.cancelRecording()');
-    expect(appShell).toContain("if (document.visibilityState === 'hidden') void chat.cancelRecording()");
+    expect(appShell).toContain("if (document.visibilityState === 'hidden') releasePage()");
     expect(appShell).toContain("window.addEventListener('pagehide', releasePage)");
-    expect(appShell.match(/if \(chat\.realtimeCall\) void chat\.stopRealtimeCall\(\)/g)).toHaveLength(2);
+    expect(appShell).toMatch(/old\?\.\[0\] && old\[0\] !== id[\s\S]*?stopWebMedia\(\)[\s\S]*?chat\.disconnect\(true\)[\s\S]*?chat\.messages = \[\]/);
+    expect(appShell).toMatch(/old\[0\] !== id[\s\S]*?stopMobileScreenSession\(\)/);
+    expect(appShell).toContain('owner !== subjectGeneration.value || generation !== lookGeneration');
+    expect(appShell).toMatch(/stageBus\.stopAutoTick\(\);\s*releasePage\(\)/);
+    expect(appShell).toMatch(/const releasePage = [\s\S]*?stopWebMedia\(\)[\s\S]*?stopRealtimeCall\(\)/);
     expect(appShell).toContain('void chat.onKeepAliveChanged()');
     expect(appShell).toContain('chat.realtimeCall || route.fullPath !== sourceRoute');
   });

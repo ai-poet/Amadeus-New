@@ -344,6 +344,7 @@ func TestPetCallDedupeRepeatDelivery(t *testing.T) {
 	var hub *StageStateHub
 	app := nsgotest.Start(t, func(cx0 *core.Scope) core.Node {
 		hub = newStageStateHub(cx0)
+		authorizeTestQuotes(t, hub)
 		cx = cx0
 		return core.View{Children: []core.Node{core.Text{Content: "root"}}}
 	}, nsgotest.Environment(core.Environment{OS: core.OSLinux}), nsgotest.Size(400, 300))
@@ -640,6 +641,7 @@ func TestResolveNotificationPressCallMeTargetsStage(t *testing.T) {
 
 	// reminderBubbleHost records the call notice copy (title/body) on Notify.
 	hub := newStageStateHub(nil)
+	authorizeTestQuotes(t, hub)
 	inner := &stubReminderNotifyHost{onNotify: func(system.Notification) error { return nil }}
 	bh := newReminderBubbleHost(inner, hub)
 	if err := bh.Notify(system.Notification{
@@ -670,6 +672,7 @@ func TestDeliverPetCallNotificationAndPressOpensStage(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		mu.Lock()
 		hub = newStageStateHub(cx)
+		authorizeTestQuotes(t, hub)
 		emit := func(ev string, data any) {
 			cp := map[string]any{"event": ev}
 			if m, ok := data.(map[string]any); ok {

@@ -31,7 +31,9 @@ export class AudioRecorder {
   private processor: ScriptProcessorNode | null = null;
   private sink: GainNode | null = null;
   private encoder: OpusEncoder | null = null;
-  private readonly session = new MicrophoneSession(() => this.teardown());
+  private readonly session = new MicrophoneSession(
+    () => this.teardown(), () => this.fail(new Error('麦克风已停止')),
+  );
   private recording = false;
   private muted = false;
 

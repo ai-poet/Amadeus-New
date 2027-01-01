@@ -6,6 +6,8 @@ import EasterEggGalleryModal from '@/app/components/am/EasterEggGalleryModal.vue
 import WindowTransitionOverlay from '@/app/components/WindowTransitionOverlay.vue';
 import { activeToolConfirm, settleToolConfirm } from '@/app/services/mcp/toolConfirm';
 import { downloadAndInstall, onNativeUpdateStatus } from '@/app/platform/appUpdate';
+import { revokeProjection, acceptProjection, answerQuote, bindQuotes, clearQuotes, publishSubtitle, quote, subjectGeneration, type QuoteProjection } from '@/app/platform/quoteProjection';
+import { stopWebMedia } from '@/app/platform/mediaLease';
 import { syncStandbyService } from '@/app/platform/audioBackground';
 import { consumePendingCall, onIncomingCall, type IncomingCall } from '@/app/platform/fullScreenCall';
 import { deviceProfile, onAppStateChange } from '@/app/platform/native';
@@ -24,6 +26,8 @@ import { stageBus } from '@/app/stage/bus';
 import { toast } from '@/app/platform/feedback';
 import { ackNativeNavigate, navigateToPath, onNativeNavigate } from '@/app/platform/nsgoNavigate';
 import {
+  ackMobileScreenLook,
+  stopMobileScreenSession,
   consumePendingLookFrame,
   onMobileLookFrame,
   onNsgoEvent,
@@ -43,6 +47,8 @@ import {
   requestDialogInputFocus,
   runPetSendText,
   runPetStartRealtime,
+  clearStageCallNotice,
+  clearStageReminderNotice,
   setStageCallNotice,
   stageCallNotice,
   setStageReminderNotice,
@@ -161,8 +167,7 @@ watch(() => auth.isLoggedIn, (loggedIn, prevLoggedIn) => {
     if (prevLoggedIn === false) markFreshLoginEntry();
     void skin.load();
   } else {
-    if (chat.realtimeCall) void chat.stopRealtimeCall();
-    else void chat.cancelRecording();
+    if (chat.isConnected || chat.sessionId) void chat.disconnect();
     skin.resetToDefault();
   }
 });
@@ -189,6 +194,38 @@ function onBootLogoDone() {
   markBootLogoActive(false);
 }
 
+const account = computed(() => auth.isLoggedIn && auth.userId && device.activeAgentId
+  ? JSON.stringify([activeBackendState.mode, activeBackendState.profileId, auth.userId, device.activeAgentId]) : '');
+let boundAt = Date.now();
+let lookGeneration = 0;
+watch([account, () => auth.expireAt], ([id, expires], old) => {
+  if (isPetChatBoot) return;
+  boundAt = Date.now();
+  if (old?.[0] && old[0] !== id) {
+    lookGeneration++;
+    if (caps.value.mobileScreenCaptureL1) void stopMobileScreenSession().catch(() => {});
+    stopWebMedia();
+    void chat.disconnect(true);
+    chat.messages = [];
+  }
+  bindQuotes(id, expires);
+}, { immediate: true, flush: 'sync' });
+
+watch(() => [chat.lastAssistant?.id, chat.lastAssistant?.text, chat.lastAssistant?.pending], () => {
+  if (isPetChatBoot) return;
+  const m = chat.lastAssistant;
+  if (!m || m.hydrated || m.at < boundAt || chat.chatAgentId !== device.activeAgentId) {
+    if (quote.value?.kind === 'subtitle') clearQuotes();
+    return;
+  }
+  if (!m.pending) publishSubtitle(m.id, m.text, m.at);
+});
+watch(quote, q => {
+  clearStageCallNotice();
+  clearStageReminderNotice();
+  if (q?.kind === 'call' && route.name !== 'call') setStageCallNotice({ text: q.text });
+}, { flush: 'sync' });
+watch(subjectGeneration, () => { clearStageReminderNotice(); clearStageCallNotice(); }, { flush: 'sync' });
 const pendingCalls = ref(0);
 watch(() => pendingCalls.value > 0 || !!stageCallNotice.value || chat.realtimeCall ||
   route.name === 'call' || route.name === 'voice', setEasterEggCallActive,
@@ -205,7 +242,7 @@ async function goToCall(call: IncomingCall) {
     }
     await router.push({
       name: 'call',
-      query: { message: call.message, source: call.source, alarmId: call.alarmId },
+      query: { source: call.source === 'alarm' ? 'alarm' : 'amadeus' },
     });
   } finally {
     pendingCalls.value--;
@@ -270,9 +307,17 @@ onMounted(() => {
     );
 
     cleanups.push(
-      onNsgoEvent<{ id?: string; title?: string; body?: string; text?: string }>('reminder.stageNotice', (ev) => {
+      onNsgoEvent<QuoteProjection>('quote.changed', acceptProjection),
+      onNsgoEvent<QuoteProjection>('quote.revoked', revokeProjection),
+      onNsgoEvent<QuoteProjection>('quote.answered', ev => {
+        const q = quote.value;
+        if (q && ev.subject === q.subject && ev.revision === q.revision && ev.occurrenceId === q.occurrenceId &&
+            ev.invitationId === q.invitationId && ev.actionId === q.actionId) answerQuote(q);
+      }),
+      onNsgoEvent<{ projection?: QuoteProjection }>('reminder.stageNotice', (ev) => {
         if (!ev || typeof ev !== 'object') return;
-        setStageReminderNotice(ev);
+        if (!ev.projection || ev.projection.kind !== 'reminder' || ev.projection.occurrenceId !== quote.value?.occurrenceId || ev.projection.revision !== quote.value.revision || ev.projection.subject !== quote.value.subject) return;
+        setStageReminderNotice({ text: quote.value.text });
         if (route.name !== 'chat') {
           void router.push({ name: 'chat' });
         }
@@ -282,9 +327,10 @@ onMounted(() => {
     // 2-1 她主动来电：舞台来电卡片（点通知已由 Go 侧 navigateTo('/') 到舞台；
     // 应用在前台时只推这张卡，不弹系统通知）。
     cleanups.push(
-      onNsgoEvent<{ title?: string; body?: string; text?: string }>('pet.callNotice', (ev) => {
+      onNsgoEvent<{ projection?: QuoteProjection }>('pet.callNotice', (ev) => {
         if (!ev || typeof ev !== 'object') return;
-        setStageCallNotice(ev);
+        if (!ev.projection || ev.projection.kind !== 'call' || ev.projection.occurrenceId !== quote.value?.occurrenceId || ev.projection.revision !== quote.value.revision || ev.projection.subject !== quote.value.subject) return;
+        setStageCallNotice({ text: quote.value.text });
         if (route.name !== 'chat') {
           void router.push({ name: 'chat' });
         }
@@ -467,7 +513,11 @@ onMounted(() => {
       if (opts?.navigateToChat && route.name !== 'chat') {
         void router.push({ name: 'chat' });
       }
+      const generation = ++lookGeneration;
+      const owner = subjectGeneration.value;
       void runMobileLookFrameInChat(frame, {
+        isCurrent: () => generation === lookGeneration && owner === subjectGeneration.value,
+        claimSend: async requestId => (await ackMobileScreenLook({ requestId, status: 'sending' })).ok,
         isLoggedIn: () => auth.isLoggedIn,
         isConnected: () => chat.isConnected,
         ensureSession: () => chat.ensureSession(),
@@ -484,6 +534,7 @@ onMounted(() => {
       });
     };
 
+    cleanups.push(onNsgoEvent('screen.sessionEnded', () => { lookGeneration++; }));
     cleanups.push(onMobileLookFrame((frame) => processMobileLookFrame(frame)));
 
     // 启动同步一次用户 callPip 偏好到 Android 宿主，保持 Kotlin pipEnabled 与本地偏好一致（C6）。
@@ -505,8 +556,11 @@ onMounted(() => {
     cleanups.push(
       onAppStateChange((active) => {
         if (!active || !caps.value.mobileScreenCaptureL1) return;
+        const owner = subjectGeneration.value;
+        const generation = lookGeneration;
         void consumePendingLookFrame()
           .then((pending) => {
+            if (owner !== subjectGeneration.value || generation !== lookGeneration) return;
             if (!pending?.pending || !pending.imageBase64) return;
             processMobileLookFrame(pending, { navigateToChat: true });
           })
@@ -533,19 +587,23 @@ onMounted(() => {
     keepAlive = prefs.keepAlive;
     void chat.onKeepAliveChanged();
   }));
-  // Page destruction (not PiP / temporary concealment) ends the call too.
+  // Seal the capture paths synchronously before a hidden page can suspend.
   const releasePage = () => {
+    lookGeneration++;
+    stopWebMedia();
     if (chat.realtimeCall) void chat.stopRealtimeCall();
     else void chat.cancelRecording();
   };
+  window.addEventListener('offline', releasePage);
   window.addEventListener('pagehide', releasePage);
   cleanups.push(() => {
+    window.removeEventListener('offline', releasePage);
     window.removeEventListener('pagehide', releasePage);
     releasePage();
   });
 
   const onVisibilityChange = () => {
-    if (document.visibilityState === 'hidden') void chat.cancelRecording();
+    if (document.visibilityState === 'hidden') releasePage();
     if (document.visibilityState === 'visible' && auth.isLoggedIn) {
       void skin.load();
     }
@@ -558,7 +616,7 @@ onMounted(() => {
       if (active) stageBus.startAutoTick();
       else {
         stageBus.stopAutoTick();
-        if (chat.recording) void chat.cancelRecording();
+        releasePage();
       }
       if (active && stageBus.scene.mode === 'auto') stageBus.useAutoTime();
       if (active && auth.isLoggedIn) void skin.load();
@@ -588,6 +646,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  if (!isPetChatBoot) bindQuotes('', 0);
   cleanups.forEach((fn) => fn());
 });
 </script>
