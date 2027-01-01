@@ -17,8 +17,9 @@ d21:
   stopped: "false"
 ```
 
-- 当前工作流没有生成此扩展。发布端需要在签名前写入字段，合并历史后重新核验，并用目标平台的 NSGo 实包验证解析。缺失字段时客户端拒绝直装。旧壳只能引导用户从上述入口核验清单签名、制品 SHA-256 和平台签名。无法确认时保留旧版。
-- 稳定流使用空 channel，测试流使用 beta。按流递增修订和 build，禁止用同修订更换候选。候选绑定实际验签密钥标识、流、版本、目标架构、制品及资料可读范围，当前资料 schema 为 2。Android 直装只用 APK。清单密钥标识不能代替系统签名证书，发布前仍须逐件核对应用 ID、平台签名身份、架构和来源。
+- 正式 direct 构建在 `nsgo sign updates` 和可选的 `nsgo sign feed` 之后运行 `amadeus-release-meta`。它先验原签名，再给本次和历史条目写入相同的 d21，用匹配项目 `updates.key` 的密钥对完整正文重新签名。普通发布的 `revision` 取本次 `BUILD_NUMBER`，`expires` 取签发时刻后 180 天的 UTC 时间，`stopped` 为字符串 `"false"`。冒烟构建不生成最终清单。
+- 发布前依次通过 NSGo 离线预检（签名、本次安装包大小和 SHA-256）、`amadeus-release-meta -verify`（逐条核对修订、过期时间和停发状态）、清单 SHA-256 和最终资产门禁，才签署总摘要并创建或更新草稿。坏签、缺字段、过期或不兼容的 schema 均阻断。旧壳只能引导用户从上述入口核验清单签名、制品 SHA-256 和平台签名。无法确认时保留旧版。
+- 稳定流使用空 channel，测试流使用 beta。[!] 当前项目未配置 `updates.feed`，NSGo 预检会拦截 `-release-channel beta`，禁止将预发布改投稳定流。按流递增修订和 build，禁止用同修订更换候选。候选绑定实际验签密钥标识、流、版本、目标架构、制品及资料可读范围，当前资料 schema 为 2。Android 直装只用 APK。清单密钥标识不能代替系统签名证书，发布前仍须逐件核对应用 ID、平台签名身份、架构和来源。
 - 默认由发布负责人维护人工名单，QA 复核范围。只有签名分组和客户端分组验证通过，才可按内部、5% 至少 24 小时、25% 至少 48 小时、全量依次扩大更新提示。各阶段重新审批。远端开关只能缩小范围或关闭能力。坏签、离线、过期、旧修订、跨流或分组不可核验时停止扩量。
 
 ## 停发与回退
@@ -38,7 +39,9 @@ d21:
 | 4 | 模拟一次错签和三台同故障，演练冻结、撤件、拟公告、重放停发前清单 | 记录触发至冻结用时。新检查不再授权故障件。逐台核对已暂存、已交接和离线设备 |
 | 5 | 装入合成兼容修复，重开核对两条资料路径，演练名单复核与分段恢复 | QA 与发布分别记录结论。缺失证据或观察时长不足时维持冻结 |
 
-自动化入口为 `go test -count=1 ./cmd/amadeus-nsgo ./core/host -run 'Updater|Update|Receipt'` 与 `pnpm --dir web exec vitest run appUpdate.spec.ts`。系统安装器、真实证书、断电重开、撤件传播和分阶段观察须另行实机验收。生产诊断只使用 core/internal/diag 白名单分桶，不附原话、本地路径、资料内容或下载令牌。
+发布门禁可用 `go test -count=1 ./cmd/amadeus-release-meta ./cmd/amadeus-release-sums` 和 `bash scripts/verify-release-artifacts.test.sh` 离线复核。客户端自动化入口为 `go test -count=1 ./cmd/amadeus-nsgo ./core/host -run 'Updater|Update|Receipt'` 与 `pnpm --dir web exec vitest run appUpdate.spec.ts`。
+
+[!] 线上停发、撤件传播、真实证书、系统安装器中断、断电重开和分阶段观察仍须由 QA 和发布负责人另行实机验收。生产诊断只使用 core/internal/diag 白名单分桶，不附原话、本地路径、资料内容或下载令牌。
 
 ## 记录模板
 

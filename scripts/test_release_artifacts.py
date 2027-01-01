@@ -9,8 +9,12 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from textwrap import indent
 import unittest
 from zipfile import ZipFile
+
+if __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from build_inputs import verify_aar, verify_fork
 from generate_oss_notices import BUILD, NOTICE, SBOM
@@ -26,6 +30,31 @@ DMG, EXE, IMAGE, DEB, PKG, APK, AAB = [
     )
 ]
 SMOKE = "63276b97b883383d788fa22e64099e00b459a4d65f621ff50beb4bcdcef1a7cb"
+
+HEADER = "format: 1\nname: Amadeus\n"
+RELEASE = '''version: "2.1.0"
+build: "210"
+published: "2026-12-31T00:00:00Z"
+notes: |-
+  d21:
+    revision: 77
+'''
+D21 = '''d21:
+  appId: io.cyberspirit.amadeus
+  androidAppId: com.amadeus.system
+  minReadableSchema: 1
+  maxReadableSchema: 2
+  revision: 210
+  expires: "2099-02-01T00:00:00Z"
+  stopped: "false"
+'''
+# Only structural checks run here. Go tests exercise real signatures.
+TAIL = '''signatures:
+  - algorithm: ed25519
+    key: "0123456789abcdef"
+    signature: "fixture"
+'''
+FEED = HEADER + RELEASE + D21 + TAIL
 
 
 def elf(cpu):
@@ -177,11 +206,43 @@ class ReleaseGate(unittest.TestCase):
         args = ("--channel", "direct", "--require-feed")
         self.gate(*args, error="nsgo-update.yaml")
         feed = self.root / "nsgo-update.yaml"
-        feed.write_text("preflight fixture")
+        feed.write_text(FEED)
         sidecar(feed)
         self.gate(*args, "--finalize")
         (self.root / "nsgo-update-linux_x64.yaml").write_text("internal")
         self.gate(*args, error="Unexpected release files")
+
+    def test_invalid_feed_metadata(self):
+        feed = self.root / "nsgo-update.yaml"
+        for before, after in [
+            (D21, ""), ("  stopped: \"false\"\n", ""), ("  androidAppId: com.amadeus.system\n", ""),
+            ("io.cyberspirit.amadeus", "wrong.id"), ("com.amadeus.system", ""),
+            ("minReadableSchema: 1", "minReadableSchema: 0"), ("minReadableSchema: 1", "minReadableSchema: 3"),
+            ("maxReadableSchema: 2", "maxReadableSchema: 1"), ("maxReadableSchema: 2", 'maxReadableSchema: "2"'),
+            ("revision: 210", "revision: 0"), ("revision: 210", "revision: true"),
+            ("revision: 210", "revision: 210\n  revision: 211"), ("revision: 210", "revision: 210\n  extra: 0"),
+            ("2099-02-01", "2000-02-01"), ("2099-02-01", "2099-02-30"), ("00:00:00Z", "00:00:00"),
+            ('"false"', '"unknown"'), ('"false"', "false"), (TAIL, TAIL + D21), (TAIL, TAIL + "---\n{}\n"),
+            (D21, 'd21: [\n'), (D21, "d21: &copy\n" + D21[5:]),
+            (D21 + TAIL, TAIL + indent(D21, "    ")), (TAIL, ""), (TAIL, "signatures: []\n"),
+        ]:
+            with self.subTest(before=before, after=after):
+                feed.write_text(FEED.replace(before, after))
+                sidecar(feed)
+                self.gate("--channel", "direct", "--require-feed", "--finalize", error="d21")
+                self.assertFalse((self.root / "SHA256SUMS.txt").exists())
+
+    def test_feed_checks_every_release(self):
+        feed = self.root / "nsgo-update.yaml"
+        args = ("--channel", "direct", "--require-feed", "--finalize")
+        previous = RELEASE.replace("210", "209").replace("2.1.0", "2.0.9")
+        for policy in ("", D21.replace("210", "211"), D21):
+            body = HEADER + "releases:\n"
+            for release in (RELEASE + D21, previous + policy):
+                body += "  - " + indent(release, "    ")[4:]
+            feed.write_text(body + TAIL)
+            sidecar(feed)
+            self.gate(*args, error=None if policy == D21 else "d21")
 
     def stage(self):
         (self.work / "release-meta").mkdir()
@@ -291,7 +352,7 @@ class ReleaseGate(unittest.TestCase):
         for path in self.root.glob("nsgo-update-*.yaml"):
             path.unlink()
         feed = self.root / "nsgo-update.yaml"
-        feed.write_text("merged")
+        feed.write_text(FEED)
         sidecar(feed)
         self.gate(*args, "--finalize")
 

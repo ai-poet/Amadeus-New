@@ -144,3 +144,57 @@ func TestCIYAML(t *testing.T) {
 	contains(t, read(t, "scripts/build-android-embed.sh"), "-embed -target android_arm64", "android-host/app/libs/Amadeus.aar", "build_inputs.py aar")
 	contains(t, read(t, "android-host/app/build.gradle.kts"), `implementation(files("libs/Amadeus.aar"))`)
 }
+
+func TestReleaseMetadataWorkflow(t *testing.T) {
+	jobs := workflow(t, "release")
+	p := jobs["publish"]
+	stage := p.index(t, "Verify required platform packages landed")
+	merge := p.index(t, "Merge & sign nsgo-update.yaml and run preflight verification")
+	final := p.index(t, "Verify final assets and write SHA256SUMS.txt")
+	upload := p.index(t, "Create or update draft GitHub Release")
+	if !(stage < merge && merge < final && final < upload) ||
+		p.Env["AMADEUS_REQUIRE_RELEASE_SIGNING"] != "1" ||
+		p.Env["ALLOW_UNSIGNED"] != "${{ needs.version.outputs.allow_unsigned }}" {
+		t.Fatal("metadata must stay inside the official release gates")
+	}
+	s := p.Steps[merge]
+	if s.Env["BUILD_NUMBER"] != "${{ needs.version.outputs.build_number }}" ||
+		s.Env["NSGO_UPDATES_KEY"] != "${{ secrets.NSGO_UPDATES_KEY }}" {
+		t.Fatal("missing build or signing key binding")
+	}
+	run := s.Run
+	for _, part := range []string{
+		"set -euo pipefail", `rel="cmd/amadeus-nsgo/dist/releases"`,
+		`if [ "$UPDATE_CHANNEL" != "direct" ] || [ -z "$NSGO_UPDATES_KEY" ]; then`,
+		`if [ "$UPDATE_CHANNEL" = "direct" ] && [ "$ALLOW_UNSIGNED" != "true" ]; then`,
+		"exit 1", "exit 0", "cd cmd/amadeus-nsgo",
+		`if [ "$ALLOW_UNSIGNED" = "true" ]; then`, `-manifest "dist/releases/nsgo-update-${target}.yaml"`,
+		`echo "FEED_FLAG=" >> "$GITHUB_ENV"`, "exit 0",
+		`go tool nsgo sign updates "${sign_args[@]}"`,
+		`go tool nsgo publish preflight updates "${preflight_args[@]}"`,
+		"go tool nsgo sign feed -keep 5 -o dist/releases/nsgo-update.yaml",
+		"fi\nfi\n", "expires=$(date -u -d '+180 days' +%Y-%m-%dT%H:%M:%SZ)",
+		`meta_args=(-file "$rel/nsgo-update.yaml" -revision "$BUILD_NUMBER" -expires "$expires" -stopped false)`,
+		`(cd "$GITHUB_WORKSPACE" && go run ./cmd/amadeus-release-meta "${meta_args[@]}")`,
+		`go tool nsgo publish preflight updates "${preflight_args[@]}" -manifest dist/releases/nsgo-update.yaml`,
+		`(cd "$GITHUB_WORKSPACE" && go run ./cmd/amadeus-release-meta -verify "${meta_args[@]}")`,
+		"sha256sum nsgo-update.yaml > nsgo-update.yaml.sha256",
+	} {
+		_, rest, ok := strings.Cut(run, part)
+		if !ok {
+			t.Fatalf("missing or out of order: %q", part)
+		}
+		run = rest
+	}
+	if strings.Count(s.Run, "go tool nsgo sign ") != 2 || strings.Count(s.Run, "go run ./cmd/amadeus-release-meta ") != 2 {
+		t.Fatal("unexpected manifest writer or metadata invocation")
+	}
+	contains(t, p.Steps[stage].Run, `"$UPDATE_CHANNEL" == direct && "$HAS_UPDATES_KEY" == true`, "feed=(--require-feed)", "--stage-from")
+	contains(t, p.Steps[final].Run, "scripts/verify-release-artifacts.py --finalize", "FEED_FLAG")
+	var versionGate string
+	for _, step := range jobs["version"].Steps {
+		versionGate += step.Run
+	}
+	contains(t, versionGate, `[ -n "$v_pre" ] && [ -z "$release_channel" ] && [ "$update_channel" = "direct" ]`,
+		"cannot be published to the default stable stream")
+}

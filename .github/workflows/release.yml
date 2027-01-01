@@ -1283,6 +1283,19 @@ jobs:
           fi
 
           cd cmd/amadeus-nsgo
+          # Keyed smoke builds still stage signed platform inputs. Check those
+          # inputs, but never create or upload a merged update feed for smoke.
+          if [ "$ALLOW_UNSIGNED" = "true" ]; then
+            for target in macos_arm64 windows_x64 linux_x64; do
+              go tool nsgo publish preflight updates -target "$target" -channel direct -installers \
+                -version "$VERSION" -build-number "$BUILD_NUMBER" -release-channel "$RELEASE_CHANNEL" \
+                -manifest "dist/releases/nsgo-update-${target}.yaml" -json
+            done
+            rm -f dist/releases/nsgo-update-*.yaml "dist/releases/nsgo-update-notes-${VERSION}.md"{,.sha256}
+            echo "FEED_FLAG=" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
           sign_args=(
             -o dist/releases/nsgo-update.yaml
             -name Amadeus
@@ -1332,10 +1345,15 @@ jobs:
             if gh release download "$prev_tag" --repo "$GITHUB_REPOSITORY" -p nsgo-update.yaml -D "${RUNNER_TEMP}/prev-feed" 2>/dev/null; then
               go tool nsgo sign feed -keep 5 -o dist/releases/nsgo-update.yaml \
                 "${RUNNER_TEMP}/prev-feed/nsgo-update.yaml=https://github.com/${GITHUB_REPOSITORY}/releases/download/${prev_tag}/nsgo-update.yaml"
-              go tool nsgo publish preflight updates "${preflight_args[@]}" -manifest dist/releases/nsgo-update.yaml
             fi
           fi
 
+          # Both NSGo writers discard extensions. Bind D21 only after the last merge.
+          expires=$(date -u -d '+180 days' +%Y-%m-%dT%H:%M:%SZ)
+          meta_args=(-file "$rel/nsgo-update.yaml" -revision "$BUILD_NUMBER" -expires "$expires" -stopped false)
+          (cd "$GITHUB_WORKSPACE" && go run ./cmd/amadeus-release-meta "${meta_args[@]}")
+          go tool nsgo publish preflight updates "${preflight_args[@]}" -manifest dist/releases/nsgo-update.yaml
+          (cd "$GITHUB_WORKSPACE" && go run ./cmd/amadeus-release-meta -verify "${meta_args[@]}")
           (cd dist/releases && sha256sum nsgo-update.yaml > nsgo-update.yaml.sha256)
 
       - name: Verify final assets and write SHA256SUMS.txt

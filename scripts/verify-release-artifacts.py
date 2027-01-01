@@ -9,6 +9,7 @@ ANDROID_CERT_SHA256 and AMADEUS_REQUIRE_RELEASE_SIGNING=1. The official
 workflow signs and verifies the detached signature after --finalize.
 """
 import argparse
+from datetime import datetime, timezone
 import gzip
 import hashlib
 import os
@@ -166,6 +167,67 @@ def stage(source, dest, prefix):
         path.rename(dest / name)
 
 
+def verify_feed(path):
+    # Cryptographic verification runs in amadeus-release-meta. Independently
+    # check the final asset, never interpreting notes or the tail as releases.
+    import yaml
+
+    class FeedLoader(yaml.SafeLoader):
+        def compose_node(self, parent, index):
+            require(self.peek_event().anchor is None, "Invalid d21 YAML anchor or alias")
+            return super().compose_node(parent, index)
+
+        def construct_mapping(self, node, deep=False):
+            keys = [key.value for key, _ in node.value]
+            require(all(key.tag == "tag:yaml.org,2002:str" for key, _ in node.value)
+                    and len(keys) == len(set(keys)), "Invalid or duplicate d21 YAML key")
+            return super().construct_mapping(node, deep)
+
+    require(path.stat().st_size <= 1 << 20, "Oversized d21 manifest")
+    try:
+        feed = yaml.load(path.read_bytes(), Loader=FeedLoader)
+    except (yaml.YAMLError, ValueError, OverflowError, RecursionError):
+        raise SystemExit("Invalid d21 YAML") from None
+    require(isinstance(feed, dict) and feed.get("name") == "Amadeus" and type(feed.get("format")) is int
+            and feed["format"] == 1 and next(reversed(feed)) == "signatures"
+            and isinstance(feed["signatures"], list) and len(feed["signatures"]) == 1,
+            "Invalid d21 manifest or signature block")
+    proof = feed["signatures"][0]
+    require(isinstance(proof, dict) and set(proof) == {"algorithm", "key", "signature"}
+            and all(isinstance(value, str) and value for value in proof.values()), "Invalid d21 signature block")
+    releases = feed.get("releases", [feed])
+    if "releases" in feed:
+        release_keys = {"version", "build", "channel", "published", "page", "targets", "phased_rollout",
+                        "notes", "notes_file", "localized_notes", "d21"}
+        require(release_keys.isdisjoint(feed), "Mixed d21 release formats")
+    require(isinstance(releases, list) and releases, "Invalid d21 releases")
+    fields = {"appId", "androidAppId", "minReadableSchema", "maxReadableSchema", "revision", "expires", "stopped"}
+    now = datetime.now(timezone.utc)
+    first = None
+    for release in releases:
+        require(isinstance(release, dict) and release.get("version") and "releases" not in release
+                and "d21" in release, "Missing d21")
+        meta = release["d21"]
+        require(isinstance(meta, dict) and set(meta) == fields, "Invalid d21 fields")
+        require(meta["appId"] == "io.cyberspirit.amadeus" and meta["androidAppId"] == "com.amadeus.system",
+                "Invalid d21 application ID")
+        low, high, revision = (meta[key] for key in ("minReadableSchema", "maxReadableSchema", "revision"))
+        require(type(low) is int and type(high) is int and 1 <= low <= 2 <= high < 10**18, "Invalid d21 schema")
+        require(type(revision) is int and 0 < revision < 10**18, "Invalid d21 revision")
+        require(meta["stopped"] in ("false", "true"), "Invalid d21 stopped")
+        expires = meta["expires"]
+        require(isinstance(expires, str) and re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])",
+            expires), "Invalid d21 expires")
+        try:
+            expiry = datetime.fromisoformat(expires.replace("Z", "+00:00"))
+        except ValueError:
+            raise SystemExit("Invalid d21 expires") from None
+        require(expiry > now, "Expired d21 metadata")
+        require(first is None or meta == first, "Inconsistent d21 metadata")
+        first = meta
+
+
 def verify(args):
     root = args.dir
     if args.record:
@@ -222,6 +284,8 @@ def verify(args):
     for name in payloads:
         check = root / (name + ".sha256")
         require(check.read_text().strip() == f"{hashes[name]}  {name}", f"Bad checksum for {name}")
+    if args.require_feed and not args.stage_from:
+        verify_feed(root / FEED)
     lines = [f"{hashes[name]}  {name}" for name in sorted(hashes)]
     if args.finalize and SUMS not in names:
         with (root / SUMS).open("x") as manifest:
