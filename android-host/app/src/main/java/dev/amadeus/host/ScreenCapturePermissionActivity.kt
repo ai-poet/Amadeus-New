@@ -17,28 +17,33 @@ class ScreenCapturePermissionActivity : Activity() {
     companion object {
         private const val REQ_MEDIA_PROJECTION = 41071
 
-        fun createIntent(context: Context): Intent =
+        fun createIntent(context: Context, generation: String): Intent =
             Intent(context, ScreenCapturePermissionActivity::class.java).apply {
+                putExtra(ScreenProjectionService.EXTRA_GENERATION, generation)
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
                         Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or
                         Intent.FLAG_ACTIVITY_NO_ANIMATION,
                 )
             }
     }
 
+    private val generation by lazy { intent.getStringExtra(ScreenProjectionService.EXTRA_GENERATION).orEmpty() }
     private var deliveredResult = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         suppressTransition()
-        ScreenCaptureManager.registerConsentActivity(this)
+        if (savedInstanceState != null || !ScreenCaptureManager.registerConsentActivity(this, generation)) {
+            deliveredResult = true
+            finishQuietly()
+            return
+        }
 
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
         if (mpm == null) {
             deliveredResult = true
-            ScreenCaptureManager.onConsentResult(RESULT_CANCELED, null, "当前设备不支持 MediaProjection")
+            ScreenCaptureManager.onConsentResult(this, generation, RESULT_CANCELED, null, "当前设备不支持 MediaProjection")
             finishQuietly()
             return
         }
@@ -50,7 +55,7 @@ class ScreenCapturePermissionActivity : Activity() {
         } catch (e: Exception) {
             deliveredResult = true
             ScreenCaptureManager.onConsentResult(
-                RESULT_CANCELED,
+                this, generation, RESULT_CANCELED,
                 null,
                 "无法弹出系统录屏授权窗口：${e.message}",
             )
@@ -61,18 +66,17 @@ class ScreenCapturePermissionActivity : Activity() {
     @Deprecated("Receives MediaProjection system consent result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_MEDIA_PROJECTION) {
+        if (!deliveredResult && requestCode == REQ_MEDIA_PROJECTION) {
             deliveredResult = true
-            ScreenCaptureManager.onConsentResult(resultCode, data, null)
+            ScreenCaptureManager.onConsentResult(this, generation, resultCode, data, null)
             finishQuietly()
         }
     }
 
     override fun onDestroy() {
-        ScreenCaptureManager.unregisterConsentActivity(this)
         if (!deliveredResult) {
             deliveredResult = true
-            ScreenCaptureManager.onConsentResult(RESULT_CANCELED, null, null)
+            ScreenCaptureManager.onConsentResult(this, generation, RESULT_CANCELED, null, null)
         }
         super.onDestroy()
     }

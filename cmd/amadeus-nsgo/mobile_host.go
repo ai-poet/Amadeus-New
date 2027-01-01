@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"runtime"
 	"strings"
@@ -65,11 +66,14 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 	if cx == nil || rt == nil {
 		return
 	}
+	var mobileScreenCtrl *mobileScreenCommentaryController
 	cx.OnHostEvent("permissions.revoked/v1", func(data any) {
+		if mobileScreenCtrl != nil {
+			mobileScreenCtrl.beginStop(0)
+		}
 		if h := rt.scopeHost; h != nil {
 			go func() {
 				_, _ = h.VideoWatchLease(0)
-				_, _ = h.StopMobileScreenSession()
 				_, _ = h.broker.ProbeMany(context.Background(), []string{"usage"})
 				h.broker.Invalidate("revoked")
 			}()
@@ -238,7 +242,7 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 		OnLog:     log.Printf,
 	})
 
-	mobileScreenCtrl := newMobileScreenCommentaryController(mobileScreenCommentaryOptions{
+	mobileScreenCtrl = newMobileScreenCommentaryController(mobileScreenCommentaryOptions{
 		Scope: cx,
 		Supported: func() bool {
 			return rt.scopeHost != nil && rt.scopeHost.ScreenCaptureSupported()
@@ -279,11 +283,9 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 		},
 		IsOverlayMuted:        overlayCtrl.IsMuted,
 		HideOverlayForCapture: overlayCtrl.prepareCapture,
-		ShowOverlayBubble: func(text, emotion, clipID string, dur time.Duration, force bool, tapRoute string) {
-			overlayCtrl.ShowAlertBubble(text, emotion, clipID, dur, force, tapRoute)
-		},
-		SetOverlayBusy: overlayCtrl.SetLookBusy,
-		SetOverlayProj: overlayCtrl.SetProjectionActive,
+		ShowOverlayBubble:     overlayCtrl.showAlertBubbleOnEngine,
+		SetOverlayBusy:        overlayCtrl.SetLookBusy,
+		SetOverlayProj:        overlayCtrl.SetProjectionActive,
 		SyncStageSubtitle: func(text, emotion string) {
 			if hub == nil {
 				return
@@ -294,7 +296,8 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 				Subtitle:   &sub,
 			})
 		},
-		EmitEvent: emitEvent,
+		EmitEvent:    emitEvent,
+		CanPushFrame: func() bool { return rt.sysHost != nil && rt.sysHost.bridge.Load().CanPushLook() },
 		OnFrameConsumed: func() {
 			if rt.scopeHost != nil {
 				rt.scopeHost.DropQueuedEvent("screen.lookFrame")
@@ -308,9 +311,7 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 			mobileScreenCtrl.TriggerLookOnceAsync(host.MobileScreenLookRequest{Source: "overlay"})
 		},
 		func() {
-			go func() {
-				_ = mobileScreenCtrl.StopSession()
-			}()
+			mobileScreenCtrl.beginStop(0)
 		},
 	)
 
@@ -334,7 +335,14 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 			// H6: Dispatch off the engine goroutine so threshold handling never stalls NSGo UI ticks.
 			go videoWatchCtrl.HandleUsageThreshold(ev)
 		})
-		nb.OnScreenSessionEnded(mobileScreenCtrl.HandleSessionEnded)
+		// NativeBridge's legacy string callback discards epoch/released.
+		cx.OnHostEvent("screen.sessionEnded", func(data any) {
+			raw, err := json.Marshal(data)
+			var receipt projectionReceipt
+			if err == nil && json.Unmarshal(raw, &receipt) == nil && receipt.Reason != "" {
+				mobileScreenCtrl.handleProjectionEnded(receipt)
+			}
+		})
 		// Sync initial VideoWatch config and warm Android host widget/PiP caches
 		// (re-running if android-host ping completes late).
 		videoWatchCtrl.SyncConfig()

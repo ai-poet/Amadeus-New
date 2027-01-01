@@ -18,6 +18,7 @@ import (
 var androidScreenCaptureTimeout = 45 * time.Second
 
 type androidHostScreenReply struct {
+	Epoch             uint64 `json:"epoch,omitempty"`
 	OK                bool   `json:"ok"`
 	Code              string `json:"code,omitempty"`
 	Message           string `json:"message,omitempty"`
@@ -110,6 +111,9 @@ func decodeAndVerifyMobileCaptureWithSession(raw []byte, req host.ScreenCaptureR
 			Cause:   err,
 		}
 	}
+	if resp.Epoch != 0 && req.Epoch != 0 && resp.Epoch != req.Epoch {
+		return host.ScreenCaptureResult{}, false, mapAndroidCaptureError(host.ScreenCaptureErrInterrupted, "截屏代次不匹配")
+	}
 	if !resp.OK {
 		return host.ScreenCaptureResult{}, resp.SessionActive, mapAndroidCaptureError(resp.Code, resp.Message)
 	}
@@ -188,6 +192,7 @@ func decodeAndVerifyMobileCaptureWithSession(raw []byte, req host.ScreenCaptureR
 
 	return host.ScreenCaptureResult{
 		OK:                true,
+		Epoch:             resp.Epoch,
 		ImageBase64:       base64.StdEncoding.EncodeToString(jpegBytes),
 		MIME:              "image/jpeg",
 		Width:             w,
@@ -247,8 +252,16 @@ func startAndroidScreenCaptureWithCaller(
 		"sessionTtlSec": ttl,
 	}
 
+	if req.Epoch != 0 {
+		payload["epoch"] = req.Epoch
+	}
 	var stopOnce sync.Once
 	stopHostSession := func() {
+		// The commentary controller owns cancellation and the release receipt for
+		// tagged requests. A second, unscoped stop here could kill its successor.
+		if req.Epoch != 0 {
+			return
+		}
 		stopOnce.Do(func() {
 			callHost("screen.stopSession", nil, 3*time.Second, func([]byte, error) {})
 		})

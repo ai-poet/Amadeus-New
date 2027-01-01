@@ -424,3 +424,58 @@ func TestBridgeQueuedEventsLookFrame60sTTLAndDrop(t *testing.T) {
 		t.Fatalf("fresh screen.lookFrame (<60s) should replay: n=%d sent=%v", n, sent)
 	}
 }
+
+type screenReceiptBackend struct{ stubVideoWatchAndScreenHost }
+
+func (s *screenReceiptBackend) StopMobileScreenSession() (MobileScreenStatusResult, error) {
+	released := false
+	return MobileScreenStatusResult{Supported: true, SessionActive: true, ReleaseUnconfirmed: true, StopReason: "timeout", Released: &released, Epoch: 17}, nil
+}
+
+func TestBridgeScreenReleaseAndOneTimeFrame(t *testing.T) {
+	var sends, claims int
+	b := NewBridge(BridgeOptions{Host: &screenReceiptBackend{}, EnableReplayBuffer: true, Send: func([]byte) { sends++ },
+		SendLookFrame: func(id string, msg []byte) {
+			claims++
+			if id != "req-1" || !strings.Contains(string(msg), `"imageBase64":"AAAA"`) {
+				t.Fatalf("invalid frame %s", msg)
+			}
+		},
+	})
+	call := func(op string) map[string]any {
+		t.Helper()
+		raw, ok := b.HandleMessage("http://127.0.0.1:39200", `{"id":"s","op":"`+op+`","args":{}}`)
+		var res struct {
+			OK     bool
+			Result map[string]any
+		}
+		if !ok || json.Unmarshal(raw, &res) != nil || !res.OK {
+			t.Fatalf("bad reply %s", raw)
+		}
+		return res.Result
+	}
+	old := call("screen.mobileStatus")
+	for _, field := range []string{"released", "stopping", "releaseUnconfirmed", "stopReason", "epoch"} {
+		if _, exists := old[field]; exists {
+			t.Fatalf("new zero value %s in legacy response", field)
+		}
+	}
+	st := call("screen.stopSession")
+	if st["sessionActive"] != true || st["releaseUnconfirmed"] != true || st["released"] != false || st["epoch"] != float64(17) || st["stopReason"] != "timeout" {
+		t.Fatalf("lost receipt: %v", st)
+	}
+	f := PendingLookFrame{Pending: true, RequestID: "req-1", ImageBase64: "AAAA"}
+	b.EmitEvent("screen.lookFrame", f)
+	b.EmitEvent("screen.lookResult", MobileLookLastResult{Status: "ok"})
+	b.EmitEvent("screen.sessionEnded", map[string]any{"epoch": 3})
+	if b.CanPushLook() || b.MarkReady() != 0 || claims != 0 || !b.CanPushLook() {
+		t.Fatal("screen frame entered replay buffer")
+	}
+	b.EmitEvent("screen.lookFrame", f)
+	if claims != 1 || sends != 2 {
+		t.Fatal("push bypassed frame gate")
+	}
+	if call("screen.consumePendingLook")["pending"] != true || claims != 2 || sends != 2 {
+		t.Fatal("pull bypassed frame gate")
+	}
+}

@@ -621,6 +621,7 @@ func (s *shellSystemHost) CaptureScreen(ctx context.Context, req host.ScreenCapt
 	if req.JPEGQuality <= 0 {
 		req.JPEGQuality = sc.ScreenCapture.JPEGQuality
 	}
+	req.Epoch = 0 // Only the local commentary controller can own a projection epoch.
 	// HTTP callers have a transport token, but still need consent for each frame.
 	if s.scopeHost.broker != nil {
 		req.KeepSession = false

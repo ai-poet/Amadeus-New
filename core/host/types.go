@@ -525,16 +525,21 @@ type MobileLookLastResult struct {
 
 // MobileScreenStatusResult reports Android L1 MediaProjection status, session state, and last result.
 type MobileScreenStatusResult struct {
-	Supported        bool                  `json:"supported"`
-	Enabled          bool                  `json:"enabled"`
-	Busy             bool                  `json:"busy"`
-	SessionActive    bool                  `json:"sessionActive"`
-	SessionExpiresAt string                `json:"sessionExpiresAt,omitempty"`
-	KeepSession      bool                  `json:"keepSession"`
-	SessionTTLSec    int                   `json:"sessionTtlSec"`
-	HasPendingFrame  bool                  `json:"hasPendingFrame"`
-	LastResult       *MobileLookLastResult `json:"lastResult,omitempty"`
-	Reason           string                `json:"reason,omitempty"`
+	Stopping           bool                  `json:"stopping,omitempty"`
+	ReleaseUnconfirmed bool                  `json:"releaseUnconfirmed,omitempty"`
+	StopReason         string                `json:"stopReason,omitempty"`
+	Released           *bool                 `json:"released,omitempty"`
+	Epoch              uint64                `json:"epoch,omitempty"`
+	Supported          bool                  `json:"supported"`
+	Enabled            bool                  `json:"enabled"`
+	Busy               bool                  `json:"busy"`
+	SessionActive      bool                  `json:"sessionActive"`
+	SessionExpiresAt   string                `json:"sessionExpiresAt,omitempty"`
+	KeepSession        bool                  `json:"keepSession"`
+	SessionTTLSec      int                   `json:"sessionTtlSec"`
+	HasPendingFrame    bool                  `json:"hasPendingFrame"`
+	LastResult         *MobileLookLastResult `json:"lastResult,omitempty"`
+	Reason             string                `json:"reason,omitempty"`
 }
 
 // MobileScreenLookRequest triggers one L1 single-frame look-and-commentary run.

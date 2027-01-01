@@ -5,9 +5,11 @@ import dev.amadeus.host.permissions.PermissionProbe
 import dev.amadeus.host.permissions.SystemRequestQueue
 import android.app.Application
 import android.appwidget.AppWidgetManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.MutableContextWrapper
 import android.content.pm.PackageManager
 import android.os.Build
@@ -17,6 +19,7 @@ import android.provider.Settings
 import android.view.ContextThemeWrapper
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.core.content.ContextCompat
 import dev.oneo.nsgo.NsgoEngine
 import dev.oneo.nsgo.NsgoView
 import java.io.File
@@ -80,9 +83,31 @@ class AmadeusApp : Application() {
         }
     }
 
+    override fun onCreate() {
+        super.onCreate()
+        ContextCompat.registerReceiver(this, object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == Intent.ACTION_SCREEN_OFF) stopScreenCapture("screen_off")
+            }
+        }, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
+    private fun stopScreenCapture(reason: String) {
+        // Consent or a RAM-only one-shot can still exist without a live service.
+        val active = ScreenProjectionService.isSessionActive()
+        val receipt = ScreenCaptureManager.stopSession(applicationContext)
+        if (!active || receipt["released"] != true) {
+            primaryView?.send("screen.sessionEnded", mapOf(
+                "reason" to reason,
+                "epoch" to receipt["epoch"],
+                "released" to receipt["released"],
+            ))
+        }
+    }
+
     fun usageRevoked() {
         usageWatcher?.stopAndDestroy()
-        if (ScreenProjectionService.isSessionActive()) ScreenCaptureManager.stopSession(applicationContext)
+        ScreenCaptureManager.stopSession(applicationContext)
         primaryView?.send("permissions.revoked/v1", mapOf("key" to "usage"))
     }
 
@@ -165,6 +190,9 @@ class AmadeusApp : Application() {
 
     fun onActivityForegroundChanged(foreground: Boolean) {
         activityForeground = foreground
+        if (!foreground && !overlayActive && ScreenProjectionService.isSessionActive()) {
+            stopScreenCapture("background")
+        }
         requests.foregroundChanged()
     }
 
@@ -247,9 +275,9 @@ class AmadeusApp : Application() {
             context = applicationContext,
             foregroundPackageProvider = { watcher.currentForegroundPackage(allowCachedFallback = true) },
             usagePermissionProvider = { UsageStatsWatcher.hasUsageStatsPermission(applicationContext) },
-            onSessionEnded = { reason ->
+            onSessionEnded = { receipt ->
                 permissions.dirty()
-                view.send("screen.sessionEnded", mapOf("reason" to reason))
+                view.send("screen.sessionEnded", receipt)
             },
             liveForegroundPackageProvider = { watcher.currentForegroundPackage(allowCachedFallback = false) },
         )
@@ -369,9 +397,7 @@ class AmadeusApp : Application() {
                 cancelPendingDetach()
             } else {
                 overlayControls.closed()
-                if (prevActive && ScreenProjectionService.isSessionActive()) {
-                    ScreenCaptureManager.stopSession(applicationContext)
-                }
+                if (prevActive) stopScreenCapture("overlay_closed")
                 // M10: If MainActivity was already destroyed while overlay ran, detach surface 0
                 // cleanly after the grace window once no keep-live service remains.
                 scheduleDeferredDetachIfIdle()
@@ -416,6 +442,7 @@ class AmadeusApp : Application() {
             val sessionTtlSec = (m?.get("sessionTtlSec") as? Number)?.toInt() ?: 0
             ScreenCaptureManager.captureOnce(
                 ScreenCaptureManager.CaptureRequest(
+                    epoch = (m?.get("epoch") as? Number)?.toLong() ?: 0L,
                     maxWidth = maxWidth.coerceIn(160, 7680),
                     jpegQuality = jpegQuality.coerceIn(1, 100),
                     keepSession = keepSession,
@@ -430,8 +457,9 @@ class AmadeusApp : Application() {
             reply.resolve(ScreenCaptureManager.statusMap())
         }
 
-        view.handle("screen.stopSession") { _, reply ->
-            reply.resolve(ScreenCaptureManager.stopSession(applicationContext))
+        view.handle("screen.stopSession") { data, reply ->
+            val epoch = ((data as? Map<*, *>)?.get("epoch") as? Number)?.toLong() ?: 0L
+            reply.resolve(ScreenCaptureManager.stopSession(applicationContext, epoch))
         }
 
         view.handle("overlay.permission") { _, reply ->

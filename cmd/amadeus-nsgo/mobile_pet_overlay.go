@@ -1017,35 +1017,39 @@ func (c *mobilePetOverlayController) ShowAlertBubble(text, emotion, clipID strin
 		return
 	}
 	c.cx.Post(func() {
-		if c.cx.Disposed() {
+		c.showAlertBubbleOnEngine(text, emotion, clipID, d, force, tapRoute)
+	})
+}
+
+func (c *mobilePetOverlayController) showAlertBubbleOnEngine(text, emotion, clipID string, d time.Duration, force bool, tapRoute string) {
+	if c.cx.Disposed() {
+		return
+	}
+	if !force {
+		c.mu.RLock()
+		open := c.win != nil && !c.win.Closed() && c.win.Visible()
+		muted := c.prefs.Muted
+		c.mu.RUnlock()
+		if !open || muted {
 			return
 		}
-		if !force {
-			c.mu.RLock()
-			open := c.win != nil && !c.win.Closed() && c.win.Visible()
-			muted := c.prefs.Muted
-			c.mu.RUnlock()
-			if !open || muted {
-				return
+	}
+	route := strings.TrimSpace(tapRoute)
+	if route == "" {
+		route = "/chat"
+	}
+	c.bubbleTapRouteSig.Set(route)
+	c.panelErrorSig.Set("")
+	c.showLocalBubbleOnEngine(text, emotion, d, force)
+	if clipID = strings.TrimSpace(clipID); !c.mutedSig.GetUntracked() && clipID != "" && c.hub != nil && c.sprites != nil {
+		snap := c.hub.Snapshot()
+		if !snap.Speaking && !snap.Recording && !snap.InCall {
+			skin := c.activeSkinOnEngine()
+			if skin == "default" && !c.sprites.ClipFrame(skin, clipID, 0).Done {
+				c.hub.ApplyPatch(host.StageStatePayload{Clip: clipID})
 			}
 		}
-		route := strings.TrimSpace(tapRoute)
-		if route == "" {
-			route = "/chat"
-		}
-		c.bubbleTapRouteSig.Set(route)
-		c.panelErrorSig.Set("")
-		c.showLocalBubbleOnEngine(text, emotion, d, force)
-		if clipID = strings.TrimSpace(clipID); !c.mutedSig.GetUntracked() && clipID != "" && c.hub != nil && c.sprites != nil {
-			snap := c.hub.Snapshot()
-			if !snap.Speaking && !snap.Recording && !snap.InCall {
-				skin := c.activeSkinOnEngine()
-				if skin == "default" && !c.sprites.ClipFrame(skin, clipID, 0).Done {
-					c.hub.ApplyPatch(host.StageStatePayload{Clip: clipID})
-				}
-			}
-		}
-	})
+	}
 }
 
 func (c *mobilePetOverlayController) showLocalBubbleOnEngine(text, emotion string, d time.Duration, force bool) {

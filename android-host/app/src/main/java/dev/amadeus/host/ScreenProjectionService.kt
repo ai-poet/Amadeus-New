@@ -21,6 +21,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Base64
 import android.util.DisplayMetrics
 import android.view.WindowManager
@@ -55,6 +56,10 @@ class ScreenProjectionService : Service() {
         const val ACTION_CAPTURE_REUSE = "dev.amadeus.host.ACTION_SCREEN_CAPTURE_REUSE"
         const val ACTION_STOP = "dev.amadeus.host.ACTION_SCREEN_STOP"
 
+        const val EXTRA_GENERATION = "capture_generation"
+        private const val EXTRA_EPOCH = "projection_epoch"
+        private const val MAX_TASK_MS = 90_000L
+        private const val MAX_CAPTURE_MS = 45_000L
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         const val EXTRA_MAX_WIDTH = "max_width"
@@ -73,25 +78,28 @@ class ScreenProjectionService : Service() {
 
         fun sessionExpiresAtMs(): Long = instance?.sessionExpiresAtMs ?: 0L
 
-        fun requestStop(context: Context) {
-            val inst = instance
-            if (inst != null) {
-                inst.teardownAndStop("stopped")
-                return
-            }
-            val intent = Intent(context, ScreenProjectionService::class.java).apply {
-                action = ACTION_STOP
-            }
-            runCatching { context.stopService(intent) }
+        fun requestStop(context: Context): Boolean {
+            instance?.let { return it.teardownAndStop("stopped") }
+            context.stopService(Intent(context, ScreenProjectionService::class.java))
+            return instance == null
         }
     }
+
+    @Volatile private var terminating = false
+    private var released = false
+    private var epoch = 0L
+    @Volatile private var generation = ""
+    private var taskDeadline = 0L
+    private var sessionDeadline = 0L
+    @Volatile private var captureDeadline = 0L
+    private var targetPackage = ""
 
     private var workerThread: HandlerThread? = null
     private var workerHandler: Handler? = null
 
-    private var mediaProjection: MediaProjection? = null
-    private var virtualDisplay: VirtualDisplay? = null
-    private var imageReader: ImageReader? = null
+    @Volatile private var mediaProjection: MediaProjection? = null
+    @Volatile private var virtualDisplay: VirtualDisplay? = null
+    @Volatile private var imageReader: ImageReader? = null
     private var captureWidth: Int = 0
     private var captureHeight: Int = 0
     private var captureDpi: Int = DisplayMetrics.DENSITY_DEFAULT
@@ -119,13 +127,38 @@ class ScreenProjectionService : Service() {
         workerHandler = Handler(ht.looper)
     }
 
+    @Synchronized
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            if (intent.getLongExtra(EXTRA_EPOCH, -1) == epoch) teardownAndStop("user_stopped")
+            else if (mediaProjection == null) stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        val token = intent?.getStringExtra(EXTRA_GENERATION).orEmpty()
+        val pending = ScreenCaptureManager.claimServiceIntent(token)
+        if (pending == null || intent == null) {
+            if (mediaProjection == null) stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        if (terminating || !captureInFlight.compareAndSet(false, true)) {
+            ScreenCaptureManager.deliverCaptureError(token, "interrupted", "上一次截屏尚未释放")
+            return START_NOT_STICKY
+        }
+        generation = token
+        targetPackage = pending.targetPackage
+        if (taskDeadline == 0L) {
+            epoch = pending.request.epoch
+            taskDeadline = pending.started + MAX_TASK_MS
+            sessionDeadline = taskDeadline
+        }
+        captureDeadline = minOf(sessionDeadline, pending.started + MAX_CAPTURE_MS)
+        if (pending.request.epoch != epoch || !canCapture()) {
+            ScreenCaptureManager.deliverCaptureError(generation, "timeout", "投屏会话已过期")
+            teardownAndStop("ttl_expired")
+            return START_NOT_STICKY
+        }
         ensureChannel()
-        when (intent?.action) {
-            ACTION_STOP -> {
-                teardownAndStop("user_stopped")
-                return START_NOT_STICKY
-            }
+        when (intent.action) {
             ACTION_CAPTURE_REUSE -> {
                 val maxWidth = intent.getIntExtra(EXTRA_MAX_WIDTH, 1280).coerceIn(160, 7680)
                 val quality = intent.getIntExtra(EXTRA_JPEG_QUALITY, 70).coerceIn(1, 100)
@@ -133,6 +166,7 @@ class ScreenProjectionService : Service() {
                 val ttlSec = intent.getIntExtra(EXTRA_SESSION_TTL_SEC, 0).coerceIn(0, 600)
                 if (!hasActiveProjection()) {
                     ScreenCaptureManager.deliverCaptureError(
+                        generation,
                         code = "interrupted",
                         message = "投屏会话已失效，请重新授权后再试",
                     )
@@ -157,7 +191,7 @@ class ScreenProjectionService : Service() {
                 val ttlSec = intent.getIntExtra(EXTRA_SESSION_TTL_SEC, 0).coerceIn(0, 600)
 
                 if (resultCode != Activity.RESULT_OK || resultData == null) {
-                    ScreenCaptureManager.deliverCaptureError("cancelled", "已取消屏幕共享授权")
+                    ScreenCaptureManager.deliverCaptureError(generation, "cancelled", "已取消屏幕共享授权")
                     teardownAndStop("cancelled")
                     return START_NOT_STICKY
                 }
@@ -167,6 +201,7 @@ class ScreenProjectionService : Service() {
                     promoteForeground(keepSession && ttlSec > 0)
                 } catch (e: Exception) {
                     ScreenCaptureManager.deliverCaptureError(
+                        generation,
                         code = "denied",
                         message = "无法启动屏幕查看前台服务：${e.message}",
                     )
@@ -180,16 +215,21 @@ class ScreenProjectionService : Service() {
                 if (!postConsentCheck.allowed &&
                     (postConsentCheck.code == "usage_permission_required" || postConsentCheck.packageName.isNotEmpty())
                 ) {
-                    ScreenCaptureManager.failFromLiveCheck(postConsentCheck)
+                    ScreenCaptureManager.failFromLiveCheck(generation, postConsentCheck)
                     teardownAndStop("privacy_blocked")
                     return START_NOT_STICKY
                 }
 
+                if (!canCapture()) {
+                    teardownAndStop("expired")
+                    return START_NOT_STICKY
+                }
                 // 2) Obtain MediaProjection and register callback BEFORE createVirtualDisplay().
                 val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
                 val mp = runCatching { mpm?.getMediaProjection(resultCode, resultData) }.getOrNull()
                 if (mp == null) {
                     ScreenCaptureManager.deliverCaptureError(
+                        generation,
                         code = "denied",
                         message = "获取屏幕捕获会话失败，请重新授权",
                     )
@@ -197,12 +237,14 @@ class ScreenProjectionService : Service() {
                     return START_NOT_STICKY
                 }
 
-                releaseProjectionOnly()
                 mediaProjection = mp
-                mp.registerCallback(projectionCallback, workerHandler)
-
-                if (!setupVirtualDisplay(maxWidth)) {
+                val ready = runCatching {
+                    mp.registerCallback(projectionCallback, workerHandler)
+                    setupVirtualDisplay(maxWidth)
+                }.getOrDefault(false)
+                if (!ready) {
                     ScreenCaptureManager.deliverCaptureError(
+                        generation,
                         code = "internal",
                         message = "创建虚拟显示画面失败",
                     )
@@ -222,11 +264,11 @@ class ScreenProjectionService : Service() {
     }
 
     override fun onDestroy() {
-        releaseProjectionOnly()
+        val complete = teardownAndStop("destroyed")
         workerThread?.quitSafely()
         workerThread = null
         workerHandler = null
-        if (instance === this) {
+        if (complete && instance === this) {
             instance = null
         }
         (application as? AmadeusApp)?.permissions?.dirty()
@@ -234,7 +276,10 @@ class ScreenProjectionService : Service() {
     }
 
     private fun hasActiveProjection(): Boolean =
-        mediaProjection != null && virtualDisplay != null && imageReader != null
+        mediaProjection != null
+
+    private fun canCapture(): Boolean =
+        !terminating && SystemClock.elapsedRealtime() < captureDeadline && ScreenCaptureManager.isCurrent(generation)
 
     private fun promoteForeground(isShortSession: Boolean) {
         val text = if (isShortSession) {
@@ -262,9 +307,10 @@ class ScreenProjectionService : Service() {
         )
         val stopPi = PendingIntent.getService(
             this,
-            2,
+            epoch.toInt(),
             Intent(this, ScreenProjectionService::class.java).apply {
                 action = ACTION_STOP
+                putExtra(EXTRA_EPOCH, epoch)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -324,6 +370,7 @@ class ScreenProjectionService : Service() {
      * ImageReader when screen rotation/configuration changes during a short session
      * or before a redraw retry.
      */
+    @Synchronized
     private fun ensureVirtualDisplaySize(
         maxWidth: Int,
         listener: ImageReader.OnImageAvailableListener? = null,
@@ -393,34 +440,36 @@ class ScreenProjectionService : Service() {
         forceRedraw: Boolean,
     ) {
         val h = workerHandler ?: run {
-            ScreenCaptureManager.deliverCaptureError("internal", "截屏工作线程未就绪")
+            ScreenCaptureManager.deliverCaptureError(generation, "internal", "截屏工作线程未就绪")
             teardownAndStop("no_handler")
             return
         }
-        if (!captureInFlight.compareAndSet(false, true)) {
-            ScreenCaptureManager.deliverCaptureError("internal", "上一次截屏尚未完成，请稍候")
-            return
-        }
 
+        val token = generation
         h.postDelayed({
+            if (!canCapture() || token != generation) return@postDelayed
             // N1: Re-verify live foreground package AFTER consent dialog settles and BEFORE
             // registering listener / nudging SurfaceFlinger / reading any pixels (unknown = reject).
             val preFrameCheck = ScreenCaptureManager.verifyLiveForegroundForCapture()
+            if (!canCapture()) return@postDelayed
             if (!preFrameCheck.allowed) {
-                captureInFlight.set(false)
-                ScreenCaptureManager.failFromLiveCheck(preFrameCheck)
+                ScreenCaptureManager.failFromLiveCheck(generation, preFrameCheck)
                 teardownAndStop("privacy_blocked")
                 return@postDelayed
             }
 
+            if (targetPackage != preFrameCheck.packageName) {
+                ScreenCaptureManager.deliverCaptureError(generation, "blocked_sensitive", "授权期间前台应用已切换，已取消截屏")
+                teardownAndStop("privacy_blocked")
+                return@postDelayed
+            }
             // N5: Refresh VirtualDisplay/ImageReader size right before capture if rotated.
             ensureVirtualDisplaySize(maxWidth)
 
             val reader = imageReader
             val vd = virtualDisplay
             if (reader == null || vd == null) {
-                captureInFlight.set(false)
-                ScreenCaptureManager.deliverCaptureError("interrupted", "投屏会话已结束")
+                ScreenCaptureManager.deliverCaptureError(generation, "interrupted", "投屏会话已结束")
                 teardownAndStop("missing_reader")
                 return@postDelayed
             }
@@ -434,7 +483,7 @@ class ScreenProjectionService : Service() {
             val settled = AtomicBoolean(false)
             var imageListener: ImageReader.OnImageAvailableListener? = null
             val redrawRetryTask = Runnable {
-                if (!settled.get()) {
+                if (!settled.get() && token == generation && canCapture()) {
                     // N5: Second-chance SurfaceFlinger nudge using latest display metrics
                     // (resizing & swapping ImageReader if the screen rotated mid-capture).
                     runCatching {
@@ -450,18 +499,16 @@ class ScreenProjectionService : Service() {
                 }
             }
             val timeoutTask = Runnable {
-                if (settled.compareAndSet(false, true)) {
+                if (token == generation && !terminating && settled.compareAndSet(false, true)) {
                     h.removeCallbacks(redrawRetryTask)
-                    imageReader?.setOnImageAvailableListener(null, null)
-                    captureInFlight.set(false)
-                    ScreenCaptureManager.deliverCaptureError("timeout", "等待屏幕画面超时，请重试")
-                    if (!keepSession || ttlSec <= 0) {
-                        teardownAndStop("timeout")
-                    }
+                    runCatching { imageReader?.setOnImageAvailableListener(null, null) }
+                    ScreenCaptureManager.deliverCaptureError(generation, "timeout", "等待屏幕画面超时，请重试")
+                    teardownAndStop("timeout")
                 }
             }
 
             imageListener = ImageReader.OnImageAvailableListener { r ->
+                if (token != generation || !canCapture()) return@OnImageAvailableListener
                 val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@OnImageAvailableListener
                 if (!settled.compareAndSet(false, true)) {
                     img.close()
@@ -469,24 +516,25 @@ class ScreenProjectionService : Service() {
                 }
                 h.removeCallbacks(redrawRetryTask)
                 h.removeCallbacks(timeoutTask)
-                r.setOnImageAvailableListener(null, null)
                 try {
+                    r.setOnImageAvailableListener(null, null)
                     processImageAndRespond(img, maxWidth, jpegQuality, keepSession, ttlSec)
                 } catch (t: Throwable) {
                     // L8: Prevent uncaught Bitmap/OOM exceptions from crashing the HandlerThread.
-                    ScreenCaptureManager.deliverCaptureError("internal", "屏幕帧处理异常：${t.message}")
-                    if (!keepSession || ttlSec <= 0) {
-                        runCatching { teardownAndStop("exception") }
-                    }
+                    ScreenCaptureManager.deliverCaptureError(generation, "internal", "屏幕帧处理异常：${t.message}")
+                    teardownAndStop("exception")
                 } finally {
-                    img.close()
+                    runCatching { img.close() }
                     captureInFlight.set(false)
                 }
             }
 
             // Register listener BEFORE nudging SurfaceFlinger so the immediately composited
             // static frame is never missed.
-            reader.setOnImageAvailableListener(imageListener, h)
+            synchronized(this) {
+                if (!canCapture()) return@postDelayed
+                reader.setOnImageAvailableListener(imageListener, h)
+            }
 
             h.postDelayed(redrawRetryTask, 1200L)
             h.postDelayed(timeoutTask, CAPTURE_FRAME_TIMEOUT_MS)
@@ -513,15 +561,23 @@ class ScreenProjectionService : Service() {
         // encoding JPEG, ensuring a mid-capture app switch to WeChat/banks never leaks pixels.
         val liveCheck = ScreenCaptureManager.verifyLiveForegroundForCapture()
         if (!liveCheck.allowed) {
-            ScreenCaptureManager.failFromLiveCheck(liveCheck)
+            ScreenCaptureManager.failFromLiveCheck(generation, liveCheck)
             teardownAndStop("privacy_blocked")
             return
         }
 
-        val bitmap = imageToBitmap(img)
+        if (liveCheck.packageName != targetPackage) {
+            ScreenCaptureManager.deliverCaptureError(generation, "blocked_sensitive", "前台应用已切换，已丢弃画面")
+            teardownAndStop("privacy_blocked")
+            return
+        }
+        val bitmap = synchronized(this) {
+            if (!canCapture()) return
+            imageToBitmap(img)
+        }
         if (bitmap == null) {
-            ScreenCaptureManager.deliverCaptureError("internal", "屏幕帧解码失败")
-            if (!keepSession || ttlSec <= 0) teardownAndStop("decode_failed")
+            ScreenCaptureManager.deliverCaptureError(generation, "internal", "屏幕帧解码失败")
+            teardownAndStop("decode_failed")
             return
         }
 
@@ -532,20 +588,22 @@ class ScreenProjectionService : Service() {
             bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
             if (ScreenCaptureBlacklist.isLikelyBlackScreen(pixels, w, h)) {
                 ScreenCaptureManager.deliverCaptureError(
+                    generation,
                     code = "black_screen",
                     message = "当前画面受版权或隐私保护（黑屏），我看不到内容哦",
                 )
-                if (!keepSession || ttlSec <= 0) teardownAndStop("black_screen")
+                teardownAndStop("black_screen")
                 return
             }
 
             val encoded = encodeBitmapUnderLimit(bitmap, maxWidth, jpegQuality, MAX_JPEG_BYTES)
             if (encoded == null) {
-                ScreenCaptureManager.deliverCaptureError("internal", "截屏压缩失败")
-                if (!keepSession || ttlSec <= 0) teardownAndStop("encode_failed")
+                ScreenCaptureManager.deliverCaptureError(generation, "internal", "截屏压缩失败")
+                teardownAndStop("encode_failed")
                 return
             }
 
+            if (!canCapture()) return
             val activeAfter = keepSession && ttlSec > 0
             if (activeAfter) {
                 armSessionTtl(ttlSec)
@@ -555,6 +613,8 @@ class ScreenProjectionService : Service() {
 
             val b64 = Base64.encodeToString(encoded.bytes, Base64.NO_WRAP)
             val delivered = ScreenCaptureManager.deliverCaptureSuccess(
+                generation = generation,
+                deadline = captureDeadline,
                 imageBase64 = b64,
                 width = encoded.width,
                 height = encoded.height,
@@ -643,42 +703,49 @@ class ScreenProjectionService : Service() {
         return null
     }
 
+    @Synchronized
     private fun armSessionTtl(ttlSec: Int) {
         val h = workerHandler ?: return
+        if (terminating) return
         ttlRunnable?.let { h.removeCallbacks(it) }
-        val expiresAt = System.currentTimeMillis() + ttlSec * 1000L
-        sessionExpiresAtMs = expiresAt
-        val r = Runnable {
-            teardownAndStop("ttl_expired")
-        }
+        val now = SystemClock.elapsedRealtime()
+        sessionDeadline = minOf(taskDeadline, now + ttlSec * 1000L)
+        val remaining = (sessionDeadline - now).coerceAtLeast(0L)
+        // Wall time is only for the existing ISO-8601 display field.
+        sessionExpiresAtMs = System.currentTimeMillis() + remaining
+        val r = Runnable { teardownAndStop("ttl_expired") }
         ttlRunnable = r
-        h.postDelayed(r, ttlSec * 1000L)
+        h.postDelayed(r, remaining)
     }
 
-    private fun releaseProjectionOnly() {
-        val h = workerHandler
-        ttlRunnable?.let { h?.removeCallbacks(it) }
+    // Keep failed handles for a retry. No release receipt until all required
+    // calls returned successfully, including removal of the foreground service.
+    @Synchronized
+    private fun teardownAndStop(reason: String): Boolean {
+        if (released) return true
+        if (!terminating) {
+            terminating = true
+            if (generation.isNotEmpty()) ScreenCaptureManager.onTeardown(epoch)
+        }
+        workerHandler?.removeCallbacksAndMessages(null)
         ttlRunnable = null
         sessionExpiresAtMs = 0L
-
         runCatching { imageReader?.setOnImageAvailableListener(null, null) }
-        runCatching { virtualDisplay?.release() }
-        virtualDisplay = null
-        runCatching { imageReader?.close() }
-        imageReader = null
+        runCatching { virtualDisplay?.release() }.onSuccess { virtualDisplay = null }
+        runCatching { imageReader?.close() }.onSuccess { imageReader = null }
         val mp = mediaProjection
-        mediaProjection = null
         if (mp != null) {
             runCatching { mp.unregisterCallback(projectionCallback) }
-            runCatching { mp.stop() }
+            runCatching { mp.stop() }.onSuccess { mediaProjection = null }
         }
-    }
-
-    private fun teardownAndStop(reason: String) {
-        releaseProjectionOnly()
         captureInFlight.set(false)
-        ScreenCaptureManager.onSessionEnded(reason)
-        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-        stopSelf()
+        val foregroundStopped = runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }.isSuccess
+        if (!foregroundStopped || mediaProjection != null || virtualDisplay != null || imageReader != null) {
+            return false
+        }
+        if (runCatching { stopSelf() }.isFailure) return false
+        released = true
+        if (generation.isNotEmpty()) ScreenCaptureManager.onSessionEnded(epoch, reason, released)
+        return true
     }
 }

@@ -5,9 +5,11 @@ import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import java.lang.ref.WeakReference
 import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.Executors
 
 /**
@@ -22,6 +24,7 @@ import java.util.concurrent.Executors
 object ScreenCaptureManager {
 
     data class CaptureRequest(
+        val epoch: Long = 0,
         val maxWidth: Int = 1280,
         val jpegQuality: Int = 70,
         val keepSession: Boolean = false,
@@ -41,15 +44,25 @@ object ScreenCaptureManager {
     private var foregroundPkgProvider: (() -> String)? = null
     private var liveForegroundPkgProvider: (() -> String)? = null
     private var usagePermProvider: (() -> Boolean)? = null
-    private var sessionEndedListener: ((String) -> Unit)? = null
+    private var sessionEndedListener: ((Map<String, Any>) -> Unit)? = null
 
-    private var pendingCallback: ((Map<String, Any>) -> Unit)? = null
-    private var pendingRequest: CaptureRequest? = null
-    // Diagnostics-only initial package before consent; NEVER used for success delivery (N1).
-    private var pendingDiagnosticPkg: String = ""
-    private var pendingDiagnosticApp: String = ""
+    // A short projection may be reused, but consent, worker callbacks and
+    // service intents are single-use and bound to one capture within it.
+    internal class Pending(val request: CaptureRequest, val callback: (Map<String, Any>) -> Unit) {
+        val generation = UUID.randomUUID().toString()
+        val started = SystemClock.elapsedRealtime()
+        var activity: WeakReference<ScreenCapturePermissionActivity>? = null
+        var targetPackage = ""
+        var consentUsed = false
+        var dispatched = false
+    }
+
+    private var pending: Pending? = null
+    private var epoch = 0L
+    private var stoppedThrough = 0L
+    private var stopping = false
+    private var unconfirmed = false
     private var pendingTimeoutRunnable: Runnable? = null
-    private var activeConsentActivity: WeakReference<ScreenCapturePermissionActivity>? = null
 
     // Last capture metadata (RAM only; no image data is ever stored here).
     @Volatile private var lastCapturedAt: String = ""
@@ -62,7 +75,7 @@ object ScreenCaptureManager {
         context: Context,
         foregroundPackageProvider: () -> String,
         usagePermissionProvider: (() -> Boolean)? = null,
-        onSessionEnded: ((String) -> Unit)? = null,
+        onSessionEnded: ((Map<String, Any>) -> Unit)? = null,
         liveForegroundPackageProvider: (() -> String)? = null,
     ) {
         synchronized(lock) {
@@ -103,80 +116,57 @@ object ScreenCaptureManager {
         return ScreenCapturePrivacyGuard.evaluateLiveForeground(hasUsagePerm, livePkg)
     }
 
-    internal fun failFromLiveCheck(check: ScreenCapturePrivacyGuard.LiveForegroundCheck) {
-        if (check.code == "blocked_sensitive") {
-            deliverBlockedSensitive(
-                message = check.message,
-                blockedPackage = check.packageName,
-                category = check.category,
-                label = check.label,
-            )
-        } else {
-            deliverCaptureError(
-                code = check.code.ifBlank { "blocked_sensitive" },
-                message = check.message.ifBlank { "为保护隐私已拦截本次看屏" },
-            )
+    internal fun registerConsentActivity(activity: ScreenCapturePermissionActivity, generation: String): Boolean =
+        synchronized(lock) {
+            val p = currentLocked(generation) ?: return false
+            if (p.consentUsed || p.activity != null) return false
+            p.activity = WeakReference(activity)
+            true
         }
+
+    private fun currentLocked(generation: String): Pending? = pending?.takeIf {
+        it.generation == generation && SystemClock.elapsedRealtime() < it.started + PENDING_CAPTURE_TIMEOUT_MS
     }
 
-    internal fun registerConsentActivity(activity: ScreenCapturePermissionActivity) {
-        synchronized(lock) {
-            activeConsentActivity = WeakReference(activity)
-        }
+    internal fun claimServiceIntent(generation: String): Pending? = synchronized(lock) {
+        val p = currentLocked(generation) ?: return null
+        if (p.dispatched) return null
+        p.dispatched = true
+        p
     }
 
-    internal fun unregisterConsentActivity(activity: ScreenCapturePermissionActivity) {
-        synchronized(lock) {
-            if (activeConsentActivity?.get() === activity) {
-                activeConsentActivity = null
-            }
-        }
+    internal fun isCurrent(generation: String): Boolean = synchronized(lock) { currentLocked(generation) != null }
+
+    private fun clearPendingLocked(): Pending? {
+        pendingTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingTimeoutRunnable = null
+        return pending.also { pending = null }
     }
 
     private fun armPendingTimeoutLocked() {
-        cancelPendingTimeoutLocked()
-        val r = Runnable {
-            val consentAct = synchronized(lock) {
-                val act = activeConsentActivity?.get()
-                activeConsentActivity = null
-                act
-            }
-            consentAct?.finishFromTimeout()
-            deliverCaptureError("timeout", "等待屏幕共享授权超时，请重试")
-        }
+        val p = pending ?: return
+        val r = Runnable { stopSession(appContext ?: return@Runnable, p.request.epoch, p.generation) }
         pendingTimeoutRunnable = r
         mainHandler.postDelayed(r, PENDING_CAPTURE_TIMEOUT_MS)
     }
 
-    private fun cancelPendingTimeoutLocked() {
-        pendingTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
-        pendingTimeoutRunnable = null
-    }
-
-    fun captureOnce(
-        request: CaptureRequest,
-        callback: (Map<String, Any>) -> Unit,
-    ) {
+    fun captureOnce(request: CaptureRequest, callback: (Map<String, Any>) -> Unit) {
         val ctx: Context
         val permProvider: (() -> Boolean)?
         val pkgProvider: (() -> String)?
-        // N6: Claim the pending slot under [lock] without doing UsageEvents/UsageStats IPC
-        // inside the lock or on the UI thread.
+        val p = Pending(request, callback)
         synchronized(lock) {
-            ctx = appContext ?: run {
-                callback(errorPayload("unsupported", "截屏管理器未初始化"))
-                return
+            ctx = appContext ?: return callback(errorPayload("unsupported", "截屏管理器未初始化"))
+            if (pending != null || stopping || unconfirmed ||
+                (request.epoch > 0 && request.epoch <= stoppedThrough) ||
+                (ScreenProjectionService.isSessionActive() && epoch != request.epoch)
+            ) {
+                return callback(errorPayload("interrupted", "上一次投屏尚未释放或请求已失效"))
             }
-            if (pendingCallback != null) {
-                callback(errorPayload("internal", "正在处理上一次看屏请求，请稍候"))
-                return
-            }
+            epoch = request.epoch
             permProvider = usagePermProvider
             pkgProvider = foregroundPkgProvider
-            pendingCallback = callback
-            pendingRequest = request
-            pendingDiagnosticPkg = ""
-            pendingDiagnosticApp = ""
+            pending = p
             armPendingTimeoutLocked()
         }
 
@@ -189,85 +179,69 @@ object ScreenCaptureManager {
             } else {
                 ""
             }
-
-            // Guard against stopSession/timeout having already cancelled this request while probing.
-            val stillOwner = synchronized(lock) { pendingCallback === callback }
-            if (!stillOwner) return@execute
-
-            // 1. Fail-closed pre-capture gate (UsageStats permission, non-empty foreground, blacklist).
             val preCheck = ScreenCapturePrivacyGuard.evaluateLiveForeground(hasUsagePerm, fgPkg)
             if (!preCheck.allowed) {
-                failFromLiveCheck(preCheck)
+                failFromLiveCheck(p.generation, preCheck)
                 return@execute
             }
-
-            val acquired = synchronized(lock) {
-                if (pendingCallback !== callback) {
-                    false
+            mainHandler.post {
+                synchronized(lock) {
+                    if (currentLocked(p.generation) !== p) return@post
+                    p.targetPackage = preCheck.packageName
+                }
+                if (ScreenProjectionService.isSessionActive()) {
+                    val reuse = serviceIntent(ctx, p).apply { action = ScreenProjectionService.ACTION_CAPTURE_REUSE }
+                    runCatching { ctx.startService(reuse) }.onFailure {
+                        deliverCaptureError(p.generation, "internal", "复用投屏会话失败：${it.message}")
+                    }
                 } else {
-                    pendingDiagnosticPkg = preCheck.packageName
-                    pendingDiagnosticApp = preCheck.appName
-                    true
+                    val consent = ScreenCapturePermissionActivity.createIntent(ctx, p.generation)
+                    runCatching { ctx.startActivity(consent) }.onFailure {
+                        deliverCaptureError(p.generation, "denied", "无法启动屏幕共享授权：${it.message}")
+                    }
                 }
-            }
-            if (!acquired) return@execute
-
-            // 2. If an active short session already holds a valid MediaProjection, reuse it directly.
-            if (ScreenProjectionService.isSessionActive()) {
-                val reuseIntent = Intent(ctx, ScreenProjectionService::class.java).apply {
-                    action = ScreenProjectionService.ACTION_CAPTURE_REUSE
-                    putExtra(ScreenProjectionService.EXTRA_MAX_WIDTH, request.maxWidth)
-                    putExtra(ScreenProjectionService.EXTRA_JPEG_QUALITY, request.jpegQuality)
-                    putExtra(ScreenProjectionService.EXTRA_KEEP_SESSION, request.keepSession)
-                    putExtra(ScreenProjectionService.EXTRA_SESSION_TTL_SEC, request.sessionTtlSec)
-                }
-                runCatching { ctx.startService(reuseIntent) }.onFailure { err ->
-                    deliverCaptureError("internal", "复用投屏会话失败：${err.message}")
-                }
-                return@execute
-            }
-
-            // 3. Otherwise request user consent via transparent trampoline Activity.
-            val consentActivity = ScreenCapturePermissionActivity.createIntent(ctx)
-            runCatching { ctx.startActivity(consentActivity) }.onFailure { err ->
-                deliverCaptureError("denied", "无法启动屏幕共享授权：${err.message}")
             }
         }
     }
 
-    internal fun onConsentResult(resultCode: Int, data: Intent?, errorOverride: String?) {
-        val ctx: Context?
-        val req: CaptureRequest?
+    private fun serviceIntent(ctx: Context, p: Pending) = Intent(ctx, ScreenProjectionService::class.java).apply {
+        putExtra(ScreenProjectionService.EXTRA_GENERATION, p.generation)
+        putExtra(ScreenProjectionService.EXTRA_MAX_WIDTH, p.request.maxWidth)
+        putExtra(ScreenProjectionService.EXTRA_JPEG_QUALITY, p.request.jpegQuality)
+        putExtra(ScreenProjectionService.EXTRA_KEEP_SESSION, p.request.keepSession)
+        putExtra(ScreenProjectionService.EXTRA_SESSION_TTL_SEC, p.request.sessionTtlSec)
+    }
+
+    internal fun onConsentResult(
+        activity: ScreenCapturePermissionActivity,
+        generation: String,
+        resultCode: Int,
+        data: Intent?,
+        errorOverride: String?,
+    ) {
         synchronized(lock) {
-            ctx = appContext
-            req = pendingRequest
-        }
-        if (ctx == null || req == null) return
-
-        if (errorOverride != null) {
-            deliverCaptureError("denied", errorOverride)
-            return
-        }
-        if (resultCode != Activity.RESULT_OK || data == null) {
-            deliverCaptureError("cancelled", "已取消屏幕共享授权")
-            return
-        }
-
-        val serviceIntent = Intent(ctx, ScreenProjectionService::class.java).apply {
-            action = ScreenProjectionService.ACTION_START_AND_CAPTURE
-            putExtra(ScreenProjectionService.EXTRA_RESULT_CODE, resultCode)
-            putExtra(ScreenProjectionService.EXTRA_RESULT_DATA, data)
-            putExtra(ScreenProjectionService.EXTRA_MAX_WIDTH, req.maxWidth)
-            putExtra(ScreenProjectionService.EXTRA_JPEG_QUALITY, req.jpegQuality)
-            putExtra(ScreenProjectionService.EXTRA_KEEP_SESSION, req.keepSession)
-            putExtra(ScreenProjectionService.EXTRA_SESSION_TTL_SEC, req.sessionTtlSec)
-        }
-        runCatching { ContextCompat.startForegroundService(ctx, serviceIntent) }.onFailure { err ->
-            deliverCaptureError("denied", "启动屏幕查看服务失败：${err.message}")
+            val ctx = appContext ?: return
+            val p = currentLocked(generation) ?: return
+            if (p.consentUsed || p.activity?.get() !== activity) return
+            p.consentUsed = true
+            p.activity = null
+            if (errorOverride != null) return deliverCaptureError(generation, "denied", errorOverride)
+            if (resultCode != Activity.RESULT_OK || data == null) {
+                return deliverCaptureError(generation, "cancelled", "已取消屏幕共享授权")
+            }
+            val intent = serviceIntent(ctx, p).apply {
+                action = ScreenProjectionService.ACTION_START_AND_CAPTURE
+                putExtra(ScreenProjectionService.EXTRA_RESULT_CODE, resultCode)
+                putExtra(ScreenProjectionService.EXTRA_RESULT_DATA, data)
+            }
+            runCatching { ContextCompat.startForegroundService(ctx, intent) }.onFailure {
+                deliverCaptureError(generation, "denied", "启动屏幕查看服务失败：${it.message}")
+            }
         }
     }
 
     internal fun deliverCaptureSuccess(
+        generation: String,
         imageBase64: String,
         width: Int,
         height: Int,
@@ -275,148 +249,155 @@ object ScreenCaptureManager {
         capturedAt: String,
         sessionActive: Boolean,
         sessionExpiresAtMs: Long,
-        verifiedLivePackage: String = "",
-        verifiedLiveAppName: String = "",
+        verifiedLivePackage: String,
+        verifiedLiveAppName: String,
+        deadline: Long,
     ): Boolean {
-        // N1: Verify the frame's live capture-time package AND re-verify post-capture live
-        // foreground so authorization-window or mid-capture TOCTOU switches to WeChat/banks
-        // are always rejected and never reported with stale pre-consent package names.
         val servicePkg = verifiedLivePackage.trim()
-        if (servicePkg.isNotEmpty()) {
-            val serviceMatch = ScreenCaptureBlacklist.isSensitivePackage(servicePkg)
-            if (serviceMatch.blocked) {
-                deliverBlockedSensitive(
-                    message = serviceMatch.userMessage,
-                    blockedPackage = serviceMatch.packageName,
-                    category = serviceMatch.category,
-                    label = serviceMatch.label,
-                )
-                return false
-            }
-        }
-
+        val serviceMatch = ScreenCaptureBlacklist.isSensitivePackage(servicePkg)
         val liveCheck = verifyLiveForegroundForCapture()
         if (!liveCheck.allowed) {
-            failFromLiveCheck(liveCheck)
+            failFromLiveCheck(generation, liveCheck)
+            return false
+        }
+        if (servicePkg.isEmpty() || serviceMatch.blocked || liveCheck.packageName != servicePkg) {
+            deliverCaptureError(generation, "blocked_sensitive", "前台应用已切换或无法确认，已丢弃画面")
             return false
         }
 
-        val livePkg = liveCheck.packageName
-        val liveApp = if (livePkg == servicePkg && verifiedLiveAppName.isNotBlank()) {
-            verifiedLiveAppName.trim()
-        } else {
-            liveCheck.appName
-        }
-
-        val cb: ((Map<String, Any>) -> Unit)?
         synchronized(lock) {
-            cancelPendingTimeoutLocked()
-            cb = pendingCallback
-            pendingCallback = null
-            pendingRequest = null
-            pendingDiagnosticPkg = ""
-            pendingDiagnosticApp = ""
+            val p = currentLocked(generation) ?: return false
+            if (p.targetPackage != servicePkg) {
+                deliverCaptureError(generation, "blocked_sensitive", "授权期间前台应用已切换，已丢弃画面")
+                return false
+            }
+            if (SystemClock.elapsedRealtime() >= deadline) {
+                deliverCaptureError(generation, "timeout", "画面已过期")
+                return false
+            }
+            clearPendingLocked()
+            lastCapturedAt = capturedAt
+            lastErrorCode = ""
+            lastErrorMessage = ""
+            lastPackage = liveCheck.packageName
+            lastAppName = verifiedLiveAppName.ifBlank { liveCheck.appName }
+            p.callback(
+                mapOf(
+                    "ok" to true,
+                    "epoch" to p.request.epoch,
+                    "imageBase64" to imageBase64,
+                    "mime" to "image/jpeg",
+                    "width" to width,
+                    "height" to height,
+                    "bytes" to bytes,
+                    "capturedAt" to capturedAt,
+                    "display" to "android-main",
+                    "foregroundPackage" to lastPackage,
+                    "foregroundAppName" to lastAppName,
+                    "sessionActive" to sessionActive,
+                    "sessionExpiresAt" to formatEpochMs(sessionExpiresAtMs),
+                ),
+            )
         }
-        lastCapturedAt = capturedAt
-        lastErrorCode = ""
-        lastErrorMessage = ""
-        lastPackage = livePkg
-        lastAppName = liveApp
-
-        cb?.invoke(
-            mapOf(
-                "ok" to true,
-                "imageBase64" to imageBase64,
-                "mime" to "image/jpeg",
-                "width" to width,
-                "height" to height,
-                "bytes" to bytes,
-                "capturedAt" to capturedAt,
-                "display" to "android-main",
-                "foregroundPackage" to livePkg,
-                "foregroundAppName" to liveApp,
-                "sessionActive" to sessionActive,
-                "sessionExpiresAt" to formatEpochMs(sessionExpiresAtMs),
-            ),
-        )
         return true
     }
 
-    private fun deliverBlockedSensitive(
+    internal fun failFromLiveCheck(generation: String, check: ScreenCapturePrivacyGuard.LiveForegroundCheck) {
+        deliverCaptureError(generation, check.code.ifBlank { "blocked_sensitive" },
+            check.message.ifBlank { "为保护隐私已拦截本次看屏" }, check)
+    }
+
+    internal fun deliverCaptureError(
+        generation: String,
+        code: String,
         message: String,
-        blockedPackage: String,
-        category: String,
-        label: String,
+        check: ScreenCapturePrivacyGuard.LiveForegroundCheck? = null,
     ) {
-        val cb: ((Map<String, Any>) -> Unit)?
-        synchronized(lock) {
-            cancelPendingTimeoutLocked()
-            cb = pendingCallback
-            pendingCallback = null
-            pendingRequest = null
-            pendingDiagnosticPkg = ""
-            pendingDiagnosticApp = ""
+        val p = synchronized(lock) {
+            if (pending?.generation != generation) return
+            lastErrorCode = code
+            lastErrorMessage = message
+            if (check != null) {
+                lastPackage = check.packageName
+                lastAppName = check.label
+            }
+            clearPendingLocked() ?: return
         }
-        recordFailure("blocked_sensitive", message, blockedPackage, label)
-        cb?.invoke(
-            mapOf(
-                "ok" to false,
-                "code" to "blocked_sensitive",
-                "message" to message,
-                "blockedPackage" to blockedPackage,
-                "category" to category,
-                "label" to label,
-                "sessionActive" to ScreenProjectionService.isSessionActive(),
-            ),
+        val extra = if (check == null) emptyMap() else mapOf(
+            "blockedPackage" to check.packageName, "category" to check.category, "label" to check.label,
         )
+        p.callback(errorPayload(code, message) + extra)
     }
 
-    internal fun deliverCaptureError(code: String, message: String) {
-        val cb: ((Map<String, Any>) -> Unit)?
-        val fgPkg: String
-        val fgApp: String
-        synchronized(lock) {
-            cancelPendingTimeoutLocked()
-            cb = pendingCallback
-            fgPkg = pendingDiagnosticPkg
-            fgApp = pendingDiagnosticApp
-            pendingCallback = null
-            pendingRequest = null
-            pendingDiagnosticPkg = ""
-            pendingDiagnosticApp = ""
+    // The notification stop, system callback and TTL bypass stopSession.
+    // Invalidate their pending callback before closing any native handles.
+    internal fun onTeardown(endedEpoch: Long) {
+        val stale = synchronized(lock) {
+            if (endedEpoch != epoch) return
+            unconfirmed = true
+            clearPendingLocked()
         }
-        recordFailure(code, message, fgPkg, fgApp)
-        cb?.invoke(errorPayload(code, message))
+        stale?.activity?.get()?.finishFromTimeout()
+        runCatching { stale?.callback?.invoke(errorPayload("interrupted", "投屏会话已结束")) }
     }
 
-    internal fun onSessionEnded(reason: String) {
-        val listener = synchronized(lock) { sessionEndedListener }
-        listener?.invoke(reason)
-    }
-
-    fun stopSession(context: Context): Map<String, Any> {
-        val staleCb: ((Map<String, Any>) -> Unit)?
-        val consentAct: ScreenCapturePermissionActivity?
-        synchronized(lock) {
-            cancelPendingTimeoutLocked()
-            staleCb = pendingCallback
-            consentAct = activeConsentActivity?.get()
-            activeConsentActivity = null
-            pendingCallback = null
-            pendingRequest = null
-            pendingDiagnosticPkg = ""
-            pendingDiagnosticApp = ""
+    internal fun onSessionEnded(endedEpoch: Long, reason: String, released: Boolean) {
+        val listener = synchronized(lock) {
+            if (endedEpoch != epoch) return
+            unconfirmed = !released
+            if (released) stoppedThrough = maxOf(stoppedThrough, endedEpoch)
+            sessionEndedListener
         }
-        consentAct?.finishFromTimeout()
-        ScreenProjectionService.requestStop(context)
-        staleCb?.invoke(errorPayload("cancelled", "投屏会话已手动停止"))
-        return statusMap()
+        runCatching {
+            listener?.invoke(mapOf("reason" to reason, "epoch" to endedEpoch, "released" to released))
+        }
     }
 
-    fun statusMap(): Map<String, Any> {
-        return mapOf(
+    @Synchronized
+    fun stopSession(context: Context, expectedEpoch: Long = 0, timeoutGeneration: String? = null): Map<String, Any> {
+        val stale: Pending?
+        val target: Long
+        synchronized(lock) {
+            if ((timeoutGeneration != null && pending?.generation != timeoutGeneration) ||
+                (expectedEpoch > 0 && expectedEpoch < epoch)
+            ) {
+                return statusMap() + mapOf("released" to false, "reason" to "stale_request")
+            }
+            target = maxOf(epoch, expectedEpoch)
+            if (!stopping && !unconfirmed && pending == null && !ScreenProjectionService.isSessionActive() &&
+                target > 0 && target <= stoppedThrough
+            ) {
+                return statusMap() + mapOf("epoch" to target, "released" to true, "reason" to "stopped")
+            }
+            stoppedThrough = maxOf(stoppedThrough, target)
+            stopping = true
+            stale = clearPendingLocked()
+        }
+        stale?.activity?.get()?.finishFromTimeout()
+        // Never hold the manager lock while waiting for the service resource lock.
+        val completed = runCatching { ScreenProjectionService.requestStop(context) }.getOrDefault(false)
+        val released = completed && !ScreenProjectionService.isSessionActive()
+        val result = synchronized(lock) {
+            stopping = false
+            unconfirmed = !released
+            statusMap() + mapOf(
+                "epoch" to target,
+                "released" to released,
+                "reason" to if (released) "stopped" else "release_unconfirmed",
+            )
+        }
+        stale?.callback?.invoke(
+            if (timeoutGeneration != null) errorPayload("timeout", "等待屏幕共享授权超时，请重试")
+            else errorPayload("cancelled", "投屏会话已手动停止"),
+        )
+        return result
+    }
+
+    fun statusMap(): Map<String, Any> = synchronized(lock) {
+        mapOf(
             "supported" to true,
-            "sessionActive" to ScreenProjectionService.isSessionActive(),
+            "epoch" to epoch,
+            "sessionActive" to (stopping || unconfirmed || ScreenProjectionService.isSessionActive()),
             "sessionExpiresAt" to formatEpochMs(ScreenProjectionService.sessionExpiresAtMs()),
             "lastCapturedAt" to lastCapturedAt,
             "lastErrorCode" to lastErrorCode,
@@ -424,13 +405,6 @@ object ScreenCaptureManager {
             "lastPackage" to lastPackage,
             "lastAppName" to lastAppName,
         )
-    }
-
-    private fun recordFailure(code: String, message: String, pkg: String, appName: String) {
-        lastErrorCode = code
-        lastErrorMessage = message
-        if (pkg.isNotEmpty()) lastPackage = pkg
-        if (appName.isNotEmpty()) lastAppName = appName
     }
 
     private fun errorPayload(code: String, message: String): Map<String, Any> = mapOf(
@@ -441,8 +415,6 @@ object ScreenCaptureManager {
         "sessionExpiresAt" to formatEpochMs(ScreenProjectionService.sessionExpiresAtMs()),
     )
 
-    private fun formatEpochMs(ms: Long): String {
-        if (ms <= 0L) return ""
-        return runCatching { Instant.ofEpochMilli(ms).toString() }.getOrDefault("")
-    }
+    private fun formatEpochMs(ms: Long): String =
+        if (ms <= 0L) "" else Instant.ofEpochMilli(ms).toString()
 }

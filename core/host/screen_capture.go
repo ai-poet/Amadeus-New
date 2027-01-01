@@ -20,6 +20,7 @@ const (
 
 // ScreenCaptureRequest configures a one-shot screen capture.
 type ScreenCaptureRequest struct {
+	Epoch         uint64 `json:"epoch,omitempty"`
 	Display       string `json:"display,omitempty"`
 	MaxWidth      int    `json:"maxWidth,omitempty"`
 	JPEGQuality   int    `json:"jpegQuality,omitempty"`
@@ -30,6 +31,7 @@ type ScreenCaptureRequest struct {
 
 // ScreenCaptureResult is the JPEG payload returned by one-shot screen capture.
 type ScreenCaptureResult struct {
+	Epoch             uint64 `json:"epoch,omitempty"`
 	OK                bool   `json:"ok"`
 	ImageBase64       string `json:"imageBase64"`
 	MIME              string `json:"mime"`

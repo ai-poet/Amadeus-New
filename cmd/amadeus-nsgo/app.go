@@ -317,6 +317,16 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 				Capabilities:       capsFn,
 				AllowedOrigins:     allowedOrigins,
 				EnableReplayBuffer: true,
+				SendLookFrame: func(id string, msg []byte) {
+					cx.Post(func() {
+						scopeHost.mu.RLock()
+						ctrl := scopeHost.mobileScreenCtrl
+						scopeHost.mu.RUnlock()
+						if ctrl != nil {
+							ctrl.sendClaimedFrame(id, func() { ref.PostMessage(string(msg)) })
+						}
+					})
+				},
 				Send: func(msg []byte) {
 					payload := string(msg)
 					cx.Post(func() {

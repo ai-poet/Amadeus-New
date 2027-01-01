@@ -839,3 +839,106 @@ func TestPermissionProbeAndLeaseIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestAndroidHostScreenEpochAndReleaseContract(t *testing.T) {
+	read := func(name string) string {
+		return stripKotlinComments(readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", name+".kt")))
+	}
+	ordered := func(name, source string, parts ...string) {
+		t.Helper()
+		for _, part := range parts {
+			i := strings.Index(source, part)
+			if i < 0 {
+				t.Fatalf("%s: missing/out of order %q", name, part)
+			}
+			source = source[i+len(part):]
+		}
+	}
+	mgr, activity, svc, app := read("ScreenCaptureManager"), read("ScreenCapturePermissionActivity"), read("ScreenProjectionService"), read("AmadeusApp")
+	ordered("consent owner", activity,
+		"EXTRA_GENERATION, generation",
+		"savedInstanceState != null",
+		"registerConsentActivity(this, generation)",
+		"!deliveredResult && requestCode",
+		"onConsentResult(this, generation, resultCode")
+	ordered("pending generation", mgr,
+		"UUID.randomUUID()",
+		"it.generation == generation",
+		"SystemClock.elapsedRealtime() < it.started + PENDING_CAPTURE_TIMEOUT_MS",
+		"claimServiceIntent",
+		"if (p.dispatched) return null",
+		"p.dispatched = true",
+		"armPendingTimeoutLocked()",
+		"p.request.epoch, p.generation",
+		"request.epoch <= stoppedThrough",
+		"currentLocked(p.generation) !== p",
+		"p.targetPackage = preCheck.packageName")
+	ordered("once", mgr,
+		"fun onConsentResult(",
+		"currentLocked(generation) ?: return",
+		"p.consentUsed || p.activity?.get() !== activity",
+		"p.consentUsed = true",
+		"ContextCompat.startForegroundService")
+	ordered("delivery", mgr,
+		"fun deliverCaptureSuccess(",
+		"verifyLiveForegroundForCapture()",
+		"liveCheck.packageName != servicePkg",
+		"currentLocked(generation) ?: return false",
+		"p.targetPackage != servicePkg",
+		"SystemClock.elapsedRealtime() >= deadline",
+		"clearPendingLocked()",
+		`"epoch" to p.request.epoch`,
+		`"imageBase64" to imageBase64`)
+	ordered("release", mgr,
+		"@Synchronized",
+		"fun stopSession(",
+		"pending?.generation != timeoutGeneration",
+		"expectedEpoch < epoch",
+		"stale = clearPendingLocked()",
+		"finishFromTimeout()",
+		"ScreenProjectionService.requestStop(context)",
+		"completed && !ScreenProjectionService.isSessionActive()",
+		`"released" to released`,
+		`"reason" to`)
+	ordered("revocation", app, "Intent.ACTION_SCREEN_OFF", "fun stopScreenCapture(", "ScreenCaptureManager.stopSession(applicationContext)",
+		"fun usageRevoked()",
+		"ScreenCaptureManager.stopSession(applicationContext)",
+		`stopScreenCapture("background")`,
+		`stopScreenCapture("overlay_closed")`)
+	ordered("bridge", app,
+		`view.send("screen.sessionEnded", receipt)`,
+		`view.handle("screen.capture")`,
+		`m?.get("epoch")`,
+		`view.handle("screen.stopSession")`,
+		`get("epoch")`,
+		"ScreenCaptureManager.stopSession(applicationContext, epoch)")
+	ordered("deadline", svc,
+		"MAX_TASK_MS = 90_000L",
+		"MAX_CAPTURE_MS = 45_000L",
+		"claimServiceIntent(token)",
+		"captureInFlight.compareAndSet(false, true)",
+		"taskDeadline = pending.started + MAX_TASK_MS",
+		"captureDeadline = minOf(sessionDeadline, pending.started + MAX_CAPTURE_MS)",
+		"SystemClock.elapsedRealtime() < captureDeadline",
+		"armSessionTtl(ttlSec: Int)",
+		"SystemClock.elapsedRealtime()",
+		"minOf(taskDeadline, now + ttlSec * 1000L)",
+		"postDelayed(r, remaining)")
+	if len(regexp.MustCompile(`taskDeadline\s*=([^=])`).FindAllString(svc, -1)) != 2 || strings.Contains(svc, "System.currentTimeMillis() + ttlSec") {
+		t.Fatal("hard deadline may be renewed or based on wall time")
+	}
+	ordered("teardown", svc,
+		"@Synchronized\n    private fun teardownAndStop",
+		"if (released) return true",
+		"terminating = true",
+		"ScreenCaptureManager.onTeardown(epoch)",
+		"removeCallbacksAndMessages(null)",
+		"virtualDisplay?.release()",
+		"imageReader?.close()",
+		"mp.stop()",
+		"stopForeground(STOP_FOREGROUND_REMOVE)",
+		"return false",
+		"stopSelf()",
+		"released = true",
+		"ScreenCaptureManager.onSessionEnded(epoch, reason, released)")
+}

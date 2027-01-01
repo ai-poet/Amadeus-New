@@ -887,12 +887,26 @@ func TestL0UnifiedMuteSemanticsAndLateReplyIdempotencyAndN1ToctouGoGuard(t *test
 			}
 		},
 	})
+	// Late replies are valid only after a real, one-time foreground claim.
+	ctrl.mu.Lock()
+	ctrl.setPendingFrameLocked(host.PendingLookFrame{Pending: true, RequestID: "mlook-late-1"})
+	ctrl.mu.Unlock()
+	if f := ctrl.ConsumePendingLook(); !f.Pending || f.RequestID != "mlook-late-1" {
+		t.Fatal("missing late reply fixture")
+	}
 	_ = ctrl.AckLook(host.MobileScreenLookAck{RequestID: "mlook-late-1", Status: "reply", Text: "迟到点评一次", Emotion: "happy"})
 	_ = ctrl.AckLook(host.MobileScreenLookAck{RequestID: "mlook-late-1", Status: "reply", Text: "迟到点评重复", Emotion: "happy"})
 	if bubbleCalls != 1 || resultEvents != 1 {
 		t.Fatalf("late reply must be idempotent per requestId: bubbleCalls=%d resultEvents=%d, want 1/1", bubbleCalls, resultEvents)
 	}
 	// A distinct requestId still delivers normally.
+	// Late replies are valid only after a real, one-time foreground claim.
+	ctrl.mu.Lock()
+	ctrl.setPendingFrameLocked(host.PendingLookFrame{Pending: true, RequestID: "mlook-late-2"})
+	ctrl.mu.Unlock()
+	if f := ctrl.ConsumePendingLook(); !f.Pending || f.RequestID != "mlook-late-2" {
+		t.Fatal("missing late reply fixture")
+	}
 	_ = ctrl.AckLook(host.MobileScreenLookAck{RequestID: "mlook-late-2", Status: "reply", Text: "另一条点评", Emotion: "happy"})
 	if bubbleCalls != 2 || resultEvents != 2 {
 		t.Fatalf("distinct requestId late reply should still deliver: bubbleCalls=%d resultEvents=%d", bubbleCalls, resultEvents)

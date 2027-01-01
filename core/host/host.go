@@ -10,11 +10,13 @@ import (
 
 // BridgeOptions configures a WebView message Bridge.
 type BridgeOptions struct {
-	Broker             *PermissionBroker
-	UIProof            string
-	Host               Backend
-	Capabilities       func() CapabilitiesSnapshot
-	Send               func(msg []byte)
+	Broker       *PermissionBroker
+	UIProof      string
+	Host         Backend
+	Capabilities func() CapabilitiesSnapshot
+	Send         func(msg []byte)
+	// SendLookFrame validates the one-time claim on the UI thread at delivery.
+	SendLookFrame      func(requestID string, msg []byte)
 	AllowedOrigins     []string
 	OnLog              func(format string, args ...any)
 	EnableReplayBuffer bool
@@ -37,6 +39,7 @@ type Bridge struct {
 	host               Backend
 	capabilities       func() CapabilitiesSnapshot
 	send               func(msg []byte)
+	sendLookFrame      func(requestID string, msg []byte)
 	allowedOrigins     []string
 	onLog              func(format string, args ...any)
 	enableReplayBuffer bool
@@ -62,6 +65,7 @@ func NewBridge(opts BridgeOptions) *Bridge {
 		host:               opts.Host,
 		capabilities:       opts.Capabilities,
 		send:               opts.Send,
+		sendLookFrame:      opts.SendLookFrame,
 		allowedOrigins:     origins,
 		onLog:              opts.OnLog,
 		enableReplayBuffer: opts.EnableReplayBuffer,
@@ -170,7 +174,9 @@ func (b *Bridge) HandleMessage(origin, data string) ([]byte, bool) {
 	if err != nil {
 		return nil, false
 	}
-	if b.send != nil {
+	if f, ok := resp.Result.(PendingLookFrame); ok && f.Pending && b.sendLookFrame != nil {
+		b.sendLookFrame(f.RequestID, reply)
+	} else if b.send != nil {
 		b.send(reply)
 	}
 	return reply, true
@@ -278,6 +284,17 @@ func (b *Bridge) MarkReady() int {
 	return len(toSend)
 }
 
+// CanPushLook lets the controller retain the sole RAM copy while the page
+// is unavailable. A delivered frame must never enter the replay buffer.
+func (b *Bridge) CanPushLook() bool {
+	if b == nil || b.send == nil {
+		return false
+	}
+	b.replayMu.Lock()
+	defer b.replayMu.Unlock()
+	return !b.enableReplayBuffer || b.pageReady
+}
+
 // EmitEvent pushes an unsolicited event (no id) to the WebView page. When
 // EnableReplayBuffer is active, events arriving before bridge.ready are
 // buffered (with 60s TTL enforcement for screen.lookFrame) and replayed once
@@ -294,6 +311,12 @@ func (b *Bridge) EmitEvent(event string, data any) {
 	if err != nil {
 		return
 	}
+	if f, ok := data.(PendingLookFrame); event == "screen.lookFrame" && ok && b.sendLookFrame != nil {
+		if b.CanPushLook() {
+			b.sendLookFrame(f.RequestID, msg)
+		}
+		return
+	}
 	if !b.enableReplayBuffer {
 		b.send(msg)
 		return
@@ -304,6 +327,12 @@ func (b *Bridge) EmitEvent(event string, data any) {
 		b.stickyEvents[event] = msg
 	}
 	if !b.pageReady {
+		// The mobile screen controller holds the authoritative status. Replaying
+		// a previous session's result or end event can overwrite a newer look.
+		if b.sendLookFrame != nil && (event == "screen.lookResult" || event == "screen.sessionEnded") {
+			b.replayMu.Unlock()
+			return
+		}
 		if isQueueableEvent(event) {
 			b.pruneExpiredQueuedLocked(now)
 			// Keep at most one queued screen.lookFrame so stale frames never pile up.

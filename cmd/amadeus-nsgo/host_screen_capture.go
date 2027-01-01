@@ -32,6 +32,19 @@ func (h *ScopeHost) ScreenCaptureCapability(platformName, screenPerm string) scr
 // engine goroutine without blocking it, encoding the first BGRA frame to a
 // <=190 KiB JPEG, and awaiting the result with context/timeout cancellation.
 func (h *ScopeHost) CaptureScreen(ctx context.Context, req host.ScreenCaptureRequest) (host.ScreenCaptureResult, error) {
+	h.mu.RLock()
+	ctrl := h.mobileScreenCtrl
+	h.mu.RUnlock()
+	if ctrl != nil {
+		ctrl.mu.Lock()
+		blocked := ctrl.closed || (ctrl.stop != nil && !ctrl.stop.released) ||
+			(req.Epoch == 0 && (ctrl.busy || ctrl.sessionActive)) ||
+			(req.Epoch != 0 && (req.Epoch != ctrl.epoch || !ctrl.busy))
+		ctrl.mu.Unlock()
+		if blocked {
+			return host.ScreenCaptureResult{}, mapAndroidCaptureError(host.ScreenCaptureErrInterrupted, "投屏正在使用或清理未确认")
+		}
+	}
 	if h.broker != nil {
 		if !h.broker.Discoverable("screen.look") {
 			return host.ScreenCaptureResult{}, &host.ScreenCaptureError{Code: host.ScreenCaptureErrDenied, Message: "看屏已暂停"}
@@ -90,7 +103,7 @@ func (h *ScopeHost) CaptureScreen(ctx context.Context, req host.ScreenCaptureReq
 
 	if !ops.post(func() {
 		cancelMu.Lock()
-		if cancelled {
+		if cancelled || ctx.Err() != nil {
 			cancelMu.Unlock()
 			return
 		}
@@ -122,6 +135,10 @@ func (h *ScopeHost) CaptureScreen(ctx context.Context, req host.ScreenCaptureReq
 
 	select {
 	case out := <-resCh:
+		if ctx.Err() != nil {
+			abortCapture()
+			return host.ScreenCaptureResult{}, mapScreenCaptureError(ctx.Err())
+		}
 		return out.res, out.err
 	case <-ctx.Done():
 		abortCapture()
