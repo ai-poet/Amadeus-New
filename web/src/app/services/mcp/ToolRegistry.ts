@@ -94,7 +94,7 @@ function assertValidSchema(tool: ToolDefinition): void {
 }
 
 type PermissionResolver = (permission: string) => boolean;
-type ConfirmResolver = (tool: ToolDefinition, args: Record<string, unknown>) => Promise<boolean>;
+type ConfirmResolver = (tool: ToolDefinition, args: Record<string, unknown>, choice?: {remember:boolean}) => Promise<boolean>;
 
 export class ToolRegistry {
   private readonly tools = new Map<string, ToolDefinition>();

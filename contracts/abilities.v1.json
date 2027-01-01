@@ -64,13 +64,20 @@
       "systemStatus": "SystemStatus",
       "scene": "string",
       "operations": "string[]",
-      "reason": "Reason?"
+      "reason": "Reason?",
+      "available": "boolean",
+      "needs": "Need[]",
+      "policy": "AgentPolicy",
+      "effectiveOps": "string[]",
+      "risk": "read|low|high",
+      "version": "uint"
     },
     "Invocation": {
       "requestId": "string",
       "ability": "string",
       "operation": "string",
-      "args": "object"
+      "args": "object",
+      "version": "uint?"
     },
     "Outcome": {
       "requestId": "string",
@@ -129,8 +136,26 @@
       "unregistered_operation",
       "stale",
       "manual",
-      "invalid_fields"
-    ]
+      "invalid_fields",
+      "missing_operation",
+      "provider_unavailable",
+      "role_denied",
+      "not_implemented",
+      "consumed",
+      "feature_disabled"
+    ],
+    "Resolution": {
+      "requestId": "string",
+      "key": "string",
+      "action": "request|settings|confirm|confirm_session|decline|decline_session"
+    },
+    "Resume": {
+      "continuationId": "string",
+      "consume": "Invocation?"
+    },
+    "Cancel": {
+      "continuationId": "string"
+    }
   },
   "examples": [
     {
@@ -273,7 +298,7 @@
   "items": [
     {
       "id": "chat",
-      "scene": "聊天与通话",
+      "scene": "聊天",
       "title": "文字聊天",
       "example": "聊一会儿",
       "purpose": "收发消息",
@@ -296,11 +321,12 @@
       "operations": [
         "try",
         "chat"
-      ]
+      ],
+      "risk": "low"
     },
     {
       "id": "realtime.voice",
-      "scene": "聊天与通话",
+      "scene": "实时电话",
       "title": "实时通话",
       "example": "开始通话",
       "purpose": "识别语音并对话",
@@ -327,11 +353,12 @@
       "operations": [
         "try",
         "realtime.voice"
-      ]
+      ],
+      "risk": "high"
     },
     {
       "id": "vision.camera",
-      "scene": "聊天与通话",
+      "scene": "视频",
       "title": "拍照识别",
       "example": "看看这本书",
       "purpose": "拍摄并分析一张照片",
@@ -357,11 +384,15 @@
         "try",
         "vision.camera",
         "self.camera.take_photo"
+      ],
+      "risk": "high",
+      "bridgeOps": [
+        "camera.takePhoto"
       ]
     },
     {
       "id": "vision.video",
-      "scene": "聊天与通话",
+      "scene": "视频",
       "title": "视频通话",
       "example": "一起看风景",
       "purpose": "边看边聊",
@@ -387,11 +418,12 @@
       "operations": [
         "try",
         "vision.video"
-      ]
+      ],
+      "risk": "high"
     },
     {
       "id": "pet.overlay",
-      "scene": "桌宠与陪伴",
+      "scene": "悬浮窗",
       "title": "悬浮桌宠",
       "example": "让她浮在其他应用上",
       "purpose": "跨应用显示桌宠",
@@ -401,7 +433,8 @@
       "alternatives": [
         [
           "overlay"
-        ]
+        ],
+        []
       ],
       "optional": [
         "battery.exempt",
@@ -417,11 +450,25 @@
       "operations": [
         "try",
         "pet.overlay"
+      ],
+      "branchPlatforms": [
+        [
+          "android"
+        ],
+        [
+          "macos",
+          "windows",
+          "linux"
+        ]
+      ],
+      "risk": "low",
+      "bridgeOps": [
+        "pet.control"
       ]
     },
     {
       "id": "pet.touch",
-      "scene": "桌宠与陪伴",
+      "scene": "悬浮窗",
       "title": "桌宠互动",
       "example": "摸摸头",
       "purpose": "响应触摸手势",
@@ -442,11 +489,15 @@
       "operations": [
         "try",
         "pet.touch"
+      ],
+      "risk": "low",
+      "bridgeOps": [
+        "pet.control"
       ]
     },
     {
       "id": "widget.home",
-      "scene": "桌宠与陪伴",
+      "scene": "悬浮窗",
       "title": "桌面组件",
       "example": "放到桌面",
       "purpose": "显示陪伴状态",
@@ -460,18 +511,21 @@
       ],
       "optional": [],
       "platforms": [
-        "android",
-        "ios"
+        "android"
       ],
       "agentPolicy": "on",
       "operations": [
         "try",
         "widget.home"
+      ],
+      "risk": "low",
+      "bridgeOps": [
+        "widget.status"
       ]
     },
     {
       "id": "pip.video",
-      "scene": "桌宠与陪伴",
+      "scene": "视频",
       "title": "画中画",
       "example": "缩成小窗",
       "purpose": "保留通话画面",
@@ -491,11 +545,16 @@
       "operations": [
         "try",
         "pip.video"
+      ],
+      "risk": "low",
+      "bridgeOps": [
+        "pip.status",
+        "pip.setState"
       ]
     },
     {
       "id": "screen.look",
-      "scene": "桌宠与陪伴",
+      "scene": "看屏",
       "title": "看一眼屏幕",
       "example": "看看这条视频",
       "purpose": "按次分享一帧",
@@ -505,6 +564,9 @@
       "alternatives": [
         [
           "usage",
+          "screenRecording"
+        ],
+        [
           "screenRecording"
         ]
       ],
@@ -519,12 +581,25 @@
       "operations": [
         "try",
         "screen.look",
-        "capture"
-      ]
+        "capture",
+        "screen.lookOnce",
+        "screen.lookAck"
+      ],
+      "branchPlatforms": [
+        [
+          "android"
+        ],
+        [
+          "macos",
+          "windows",
+          "linux"
+        ]
+      ],
+      "risk": "high"
     },
     {
       "id": "screen.session",
-      "scene": "桌宠与陪伴",
+      "scene": "看屏",
       "title": "限时看屏",
       "example": "陪我看这段视频",
       "purpose": "短时分享屏幕，可停止",
@@ -544,12 +619,19 @@
       "agentPolicy": "ask",
       "operations": [
         "try",
-        "screen.session"
+        "screen.session",
+        "screen.setSessionPrefs",
+        "screen.stopSession"
+      ],
+      "risk": "high",
+      "bridgeOps": [
+        "screen.setSessionPrefs",
+        "screen.stopSession"
       ]
     },
     {
       "id": "video.watch",
-      "scene": "桌宠与陪伴",
+      "scene": "视频",
       "title": "刷视频提醒",
       "example": "刷到 15 分钟提醒我",
       "purpose": "限时统计指定视频应用的使用时长，不采集画面",
@@ -572,12 +654,19 @@
       "agentPolicy": "ask",
       "operations": [
         "try",
-        "video.watch"
+        "video.watch",
+        "videoWatch.status",
+        "videoWatch.lease"
+      ],
+      "risk": "read",
+      "bridgeOps": [
+        "videoWatch.status",
+        "videoWatch.lease"
       ]
     },
     {
       "id": "notify.send",
-      "scene": "提醒与通知",
+      "scene": "闹钟与来电",
       "title": "系统通知",
       "example": "下班时提醒我",
       "purpose": "显示一条通知",
@@ -588,6 +677,9 @@
         [
           "notification.post",
           "notification.channel"
+        ],
+        [
+          "notification.post"
         ]
       ],
       "optional": [],
@@ -599,16 +691,32 @@
         "linux",
         "web"
       ],
-      "agentPolicy": "on",
+      "agentPolicy": "ask",
       "operations": [
         "try",
         "notify.send",
         "self.phone.notify"
+      ],
+      "branchPlatforms": [
+        [
+          "android"
+        ],
+        [
+          "ios",
+          "macos",
+          "windows",
+          "linux",
+          "web"
+        ]
+      ],
+      "risk": "low",
+      "bridgeOps": [
+        "notify"
       ]
     },
     {
       "id": "notify.voice",
-      "scene": "提醒与通知",
+      "scene": "闹钟与来电",
       "title": "语音提醒",
       "example": "把提醒读给我听",
       "purpose": "朗读提醒",
@@ -619,6 +727,9 @@
         [
           "notification.post",
           "notification.channel"
+        ],
+        [
+          "notification.post"
         ]
       ],
       "optional": [],
@@ -629,15 +740,30 @@
         "windows",
         "linux"
       ],
-      "agentPolicy": "on",
+      "agentPolicy": "ask",
       "operations": [
         "try",
         "notify.voice"
+      ],
+      "branchPlatforms": [
+        [
+          "android"
+        ],
+        [
+          "ios",
+          "macos",
+          "windows",
+          "linux"
+        ]
+      ],
+      "risk": "low",
+      "bridgeOps": [
+        "notify"
       ]
     },
     {
       "id": "alarm.schedule",
-      "scene": "提醒与通知",
+      "scene": "闹钟与来电",
       "title": "闹钟",
       "example": "七点叫醒我",
       "purpose": "管理闹钟",
@@ -669,15 +795,18 @@
         "self.alarm.add_alarm",
         "self.alarm.update_alarm",
         "self.alarm.delete_alarm",
-        "self.alarm.clear_all_alarms"
-      ]
+        "self.alarm.clear_all_alarms",
+        "alarm.capabilities",
+        "alarm.sync"
+      ],
+      "risk": "low"
     },
     {
       "id": "call.incoming",
-      "scene": "提醒与通知",
+      "scene": "闹钟与来电",
       "title": "陪伴来电",
       "example": "下午叫我休息",
-      "purpose": "按约定发起来电提醒",
+      "purpose": "按约定发起来电提醒，主动邀约需你另行开启",
       "destination": "本机与通话服务",
       "fallback": "普通通知或页内提示",
       "route": "/system",
@@ -699,12 +828,14 @@
       "agentPolicy": "ask",
       "operations": [
         "try",
-        "call.incoming"
-      ]
+        "call.incoming",
+        "call.consumePending"
+      ],
+      "risk": "low"
     },
     {
       "id": "reminder.local",
-      "scene": "提醒与通知",
+      "scene": "闹钟与来电",
       "title": "本地提醒",
       "example": "半小时后喝水",
       "purpose": "保存提醒，后台送达需通知",
@@ -726,18 +857,20 @@
         "windows",
         "linux"
       ],
-      "agentPolicy": "on",
+      "agentPolicy": "ask",
       "operations": [
         "try",
         "reminder.local",
         "create",
         "list",
-        "delete"
-      ]
+        "delete",
+        "reminder.createLocal"
+      ],
+      "risk": "low"
     },
     {
       "id": "memory.local",
-      "scene": "记忆与日常",
+      "scene": "记忆",
       "title": "本地记忆",
       "example": "记住我不喝咖啡",
       "purpose": "记录个人偏好",
@@ -769,11 +902,12 @@
         "append",
         "delete",
         "replace"
-      ]
+      ],
+      "risk": "low"
     },
     {
       "id": "session.search",
-      "scene": "记忆与日常",
+      "scene": "记忆",
       "title": "会话检索",
       "example": "上次聊到哪儿",
       "purpose": "搜索历史会话",
@@ -797,11 +931,12 @@
         "try",
         "session.search",
         "self.memory.search_sessions"
-      ]
+      ],
+      "risk": "high"
     },
     {
       "id": "music.play",
-      "scene": "记忆与日常",
+      "scene": "聊天",
       "title": "播放音乐",
       "example": "播放我的歌单",
       "purpose": "播放已选曲目",
@@ -824,11 +959,12 @@
       "operations": [
         "try",
         "music.play"
-      ]
+      ],
+      "risk": "low"
     },
     {
       "id": "stage.scene",
-      "scene": "记忆与日常",
+      "scene": "聊天",
       "title": "舞台场景",
       "example": "换成夜晚",
       "purpose": "切换背景、表情和动作",
@@ -853,12 +989,14 @@
         "stage.scene",
         "self.stage.play_motion",
         "self.screen.set_theme",
-        "self.stage.set_scene"
-      ]
+        "self.stage.set_scene",
+        "stage.syncState"
+      ],
+      "risk": "low"
     },
     {
       "id": "focus",
-      "scene": "记忆与日常",
+      "scene": "聊天",
       "title": "专注计时",
       "example": "陪我专注",
       "purpose": "开始专注时段",
@@ -883,11 +1021,12 @@
       "operations": [
         "try",
         "focus"
-      ]
+      ],
+      "risk": "low"
     },
     {
       "id": "device.summary",
-      "scene": "设备与应用",
+      "scene": "设备帮忙",
       "title": "电量与空间",
       "example": "还剩多少电？空间够下载高清包吗？",
       "purpose": "按需检查电量、充电状态、系统大版本和可用空间",
@@ -912,11 +1051,15 @@
         "device.summary",
         "read",
         "self.device.summary"
+      ],
+      "risk": "read",
+      "bridgeOps": [
+        "device.summary"
       ]
     },
     {
       "id": "device.status",
-      "scene": "设备与应用",
+      "scene": "设备帮忙",
       "title": "设备状态",
       "example": "现在音量多大",
       "purpose": "查看连接和播放状态",
@@ -940,11 +1083,15 @@
         "try",
         "device.status",
         "self.get_device_status"
+      ],
+      "risk": "read",
+      "bridgeOps": [
+        "device.status"
       ]
     },
     {
       "id": "volume",
-      "scene": "设备与应用",
+      "scene": "设备帮忙",
       "title": "播放音量",
       "example": "音量调低一点",
       "purpose": "调整应用音量",
@@ -968,11 +1115,12 @@
         "try",
         "volume",
         "self.audio_speaker.set_volume"
-      ]
+      ],
+      "risk": "low"
     },
     {
       "id": "vibrate",
-      "scene": "设备与应用",
+      "scene": "设备帮忙",
       "title": "轻触反馈",
       "example": "震动一下",
       "purpose": "提供触觉提示",
@@ -993,11 +1141,15 @@
         "try",
         "vibrate",
         "self.phone.vibrate"
+      ],
+      "risk": "low",
+      "bridgeOps": [
+        "haptics"
       ]
     },
     {
       "id": "location",
-      "scene": "设备与应用",
+      "scene": "设备帮忙",
       "title": "粗略位置",
       "example": "附近天气如何",
       "purpose": "仅本次查询位置",
@@ -1023,11 +1175,15 @@
         "try",
         "location",
         "self.phone.location"
+      ],
+      "risk": "high",
+      "bridgeOps": [
+        "location.current"
       ]
     },
     {
       "id": "clipboard",
-      "scene": "设备与应用",
+      "scene": "设备帮忙",
       "title": "剪贴板",
       "example": "读一下我复制的内容",
       "purpose": "单次读写剪贴板",
@@ -1052,11 +1208,12 @@
         "clipboard",
         "self.phone.read_clipboard",
         "self.phone.write_clipboard"
-      ]
+      ],
+      "risk": "high"
     },
     {
       "id": "dial",
-      "scene": "设备与应用",
+      "scene": "设备帮忙",
       "title": "打开拨号盘",
       "example": "帮我填入号码",
       "purpose": "预填号码，由你拨出",
@@ -1075,15 +1232,20 @@
       "operations": [
         "try",
         "dial",
-        "self.phone.dial"
+        "self.phone.dial",
+        "dialer.open"
+      ],
+      "risk": "low",
+      "bridgeOps": [
+        "openUrl"
       ]
     },
     {
       "id": "email",
-      "scene": "设备与应用",
-      "title": "邮件",
+      "scene": "设备帮忙",
+      "title": "邮件准备与管理",
       "example": "帮我发一封邮件",
-      "purpose": "核对收件人和正文后发送",
+      "purpose": "逐次核对收件人和正文，发送前由你确认",
       "destination": "账户邮件服务和收件人",
       "fallback": "保留草稿",
       "route": "/chat",
@@ -1106,11 +1268,12 @@
         "self.email.send",
         "self.email.list_tasks",
         "self.email.cancel_task"
-      ]
+      ],
+      "risk": "high"
     },
     {
       "id": "app.open",
-      "scene": "设备与应用",
+      "scene": "设备帮忙",
       "title": "打开应用",
       "example": "打开地图",
       "purpose": "仅打开地图首页，不读取位置或填写目的地",
@@ -1129,15 +1292,20 @@
       "operations": [
         "try",
         "app.open",
-        "self.app.open"
+        "self.app.open",
+        "apps.launch"
+      ],
+      "risk": "low",
+      "bridgeOps": [
+        "openUrl"
       ]
     },
     {
       "id": "device.control",
-      "scene": "设备与应用",
+      "scene": "设备帮忙",
       "title": "跨应用代操作",
       "example": "帮我找到收藏页",
-      "purpose": "本版本仅提供操作指导",
+      "purpose": "无障碍控制和 Shizuku 均未启用，本版本仅提供操作指导",
       "destination": "不采集界面",
       "fallback": "请她分步讲解",
       "route": "/chat",
@@ -1150,19 +1318,23 @@
         ]
       ],
       "optional": [],
-      "platforms": [],
-      "agentPolicy": "on",
+      "platforms": [
+        "android"
+      ],
+      "agentPolicy": "off",
       "operations": [
         "try",
         "device.control"
-      ]
+      ],
+      "manualOnly": true,
+      "risk": "high"
     },
     {
       "id": "notification.read",
-      "scene": "设备与应用",
+      "scene": "设备帮忙",
       "title": "读取其他应用通知",
       "example": "查看其他消息",
-      "purpose": "本版本没有通知读取服务",
+      "purpose": "第三方通知监听未启用",
       "destination": "不读取通知",
       "fallback": "手动粘贴内容",
       "route": "/chat",
@@ -1172,12 +1344,218 @@
         ]
       ],
       "optional": [],
-      "platforms": [],
-      "agentPolicy": "on",
+      "platforms": [
+        "android"
+      ],
+      "agentPolicy": "off",
       "operations": [
         "try",
         "notification.read"
+      ],
+      "manualOnly": true,
+      "risk": "read"
+    },
+    {
+      "id": "draft.compose",
+      "scene": "设备帮忙",
+      "title": "写一份便签",
+      "example": "写一份便签",
+      "purpose": "在本机编辑草稿，由你决定是否复制或发送",
+      "destination": "仅本机",
+      "fallback": "先在对话里起草",
+      "route": "/chat",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "off",
+      "operations": [
+        "try",
+        "draft.compose"
+      ],
+      "manualOnly": true,
+      "risk": "low"
+    },
+    {
+      "id": "context.busy",
+      "scene": "设备帮忙",
+      "title": "专注时减少打扰",
+      "example": "专注时减少打扰",
+      "purpose": "本轮只判断忙闲，不读取窗口标题",
+      "destination": "仅本机",
+      "fallback": "手动开始专注计时",
+      "route": "/chat",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "agentPolicy": "off",
+      "operations": [
+        "try",
+        "context.busy"
+      ],
+      "manualOnly": true,
+      "risk": "read"
+    },
+    {
+      "id": "window.focus",
+      "scene": "设备帮忙",
+      "title": "回到选中的窗口",
+      "example": "回到选中的窗口",
+      "purpose": "确认后切回你选定的窗口",
+      "destination": "仅本机",
+      "fallback": "手动切换窗口",
+      "route": "/chat",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "windows"
+      ],
+      "agentPolicy": "off",
+      "operations": [
+        "try",
+        "window.focus"
+      ],
+      "manualOnly": true,
+      "risk": "low"
+    },
+    {
+      "id": "research.open",
+      "scene": "设备帮忙",
+      "title": "查找资料",
+      "example": "查找资料",
+      "purpose": "核对检索词和目标网站后再打开",
+      "destination": "你确认的搜索网站",
+      "fallback": "复制关键词后自行搜索",
+      "route": "/chat",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "off",
+      "operations": [
+        "try",
+        "research.open"
+      ],
+      "manualOnly": true,
+      "risk": "high"
+    },
+    {
+      "id": "file.pickFiles",
+      "scene": "设备帮忙",
+      "title": "选择本机文件",
+      "example": "选择本机文件",
+      "purpose": "由你在文件选择器中选取音频",
+      "destination": "当前应用",
+      "fallback": "在歌单中选择已有曲目",
+      "route": "/music",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "ask",
+      "operations": [
+        "try",
+        "file.pickFiles"
+      ],
+      "risk": "low",
+      "bridgeOps": [
+        "file.pickFiles"
       ]
+    },
+    {
+      "id": "files.plan",
+      "scene": "设备帮忙",
+      "title": "整理选中的文件",
+      "example": "整理选中的文件",
+      "purpose": "只建议分类和文件名，由你执行整理",
+      "destination": "本人选中的文件",
+      "fallback": "手动分类，不会自动移动或删除",
+      "route": "/chat",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "agentPolicy": "off",
+      "operations": [
+        "try",
+        "files.plan"
+      ],
+      "manualOnly": true,
+      "risk": "low"
+    },
+    {
+      "id": "profile.transfer",
+      "scene": "记忆",
+      "title": "迁移陪伴档案",
+      "example": "迁移陪伴档案",
+      "purpose": "选择导出范围，核对身份后导入",
+      "destination": "你选择的设备",
+      "fallback": "在原设备查看档案",
+      "route": "/memory",
+      "alternatives": [
+        []
+      ],
+      "optional": [],
+      "platforms": [
+        "android",
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "agentPolicy": "off",
+      "operations": [
+        "try",
+        "profile.transfer"
+      ],
+      "manualOnly": true,
+      "risk": "high"
     }
-  ]
+  ],
+  "semantics": {
+    "available": "本端有可用执行器、策略未暂停且所选完整分支的系统条件均已就绪。业务确认单独按意图核对。",
+    "needs": "本平台所选单一分支仍缺的必选条件，不包含可选项。",
+    "policy": "当前 agentPolicy 的兼容字段。",
+    "effectiveOps": "经过实装、Provider、宿主广告、角色及策略筛选的操作。缺权限仍可 prepare，ready 本身不是执行回执。",
+    "branchPlatforms": "与 alternatives 逐项对应。省略时每个完整分支必须适用于所有声明平台。",
+    "manualOnly": "仅展示状态和替代方式，不能申请或执行。"
+  }
 }

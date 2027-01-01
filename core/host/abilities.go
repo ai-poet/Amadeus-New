@@ -25,6 +25,7 @@ type Need struct {
 	Action string `json:"action"`
 }
 type Description struct {
+	Risk        string   `json:"risk"`
 	ID          string   `json:"id"`
 	Title       string   `json:"title"`
 	Scene       string   `json:"scene"`
@@ -37,8 +38,17 @@ type Description struct {
 	Operations  []string `json:"operations"`
 	AgentPolicy string   `json:"agentPolicy"`
 }
+
+// Available describes device readiness. It never confers business consent.
+// Needs is one complete branch's missing prerequisites. EffectiveOps are
+// eligible for preflight, including tasks still awaiting an OS grant.
 type Ability struct {
 	Description
+	Version        int      `json:"version"`
+	Available      bool     `json:"available"`
+	Needs          []Need   `json:"needs"`
+	Policy         string   `json:"policy"`
+	EffectiveOps   []string `json:"effectiveOps"`
 	Supported      bool     `json:"supported"`
 	SystemStatus   string   `json:"systemStatus"`
 	PolicyRevision uint64   `json:"policyRevision"`
@@ -51,12 +61,19 @@ type Ability struct {
 }
 type definition struct {
 	Description
-	Alternatives [][]string
-	Optional     []string
+	Version         *int
+	BranchPlatforms [][]string
+	BridgeOps       []string
+	ManualOnly      bool
+	Alternatives    [][]string
+	Optional        []string
 }
 
-var catalog struct {
-	Keys map[string]struct {
+var catalog abilityCatalog
+
+type abilityCatalog struct {
+	Version int
+	Keys    map[string]struct {
 		Kind      string
 		Platforms []string
 	}
@@ -68,14 +85,10 @@ func init() {
 	if err := json.Unmarshal(contracts.Abilities, &catalog); err != nil {
 		panic(err)
 	}
-	for _, d := range catalog.Items {
-		for _, keys := range append(slices.Clone(d.Alternatives), d.Optional) {
-			for _, k := range keys {
-				if catalog.Keys[k].Kind == "" {
-					panic("invalid ability key: " + k)
-				}
-			}
-		}
+	var err error
+	registered, err = compileCatalog(catalog)
+	if err != nil {
+		panic(err)
 	}
 }
 
@@ -139,29 +152,38 @@ func best(branches [][]Need) (string, []string) {
 }
 
 func bestBranch(branches [][]Need) (string, []string, []string) {
-	keys := []string{}
-	status := "unavailable"
-	var missing []string
-	for _, branch := range branches {
-		s := "ready"
-		m := []string{}
-		for _, n := range branch {
-			if severity[n.SystemStatus] > severity[s] {
-				s = n.SystemStatus
-			}
-			if n.SystemStatus != "ready" {
-				m = append(m, n.Key)
-			}
-		}
-		if missing == nil || severity[s] < severity[status] || (s == status && len(m) < len(missing)) {
-			status, missing = s, m
-			keys = keys[:0]
-			for _, n := range branch {
-				keys = append(keys, n.Key)
-			}
+	status, branch := chosenBranch(branches)
+	missing, keys := []string{}, []string{}
+	for _, n := range branch {
+		keys = append(keys, n.Key)
+		if n.SystemStatus != "ready" {
+			missing = append(missing, n.Key)
 		}
 	}
 	return status, missing, keys
+}
+func chosenBranch(branches [][]Need) (string, []Need) {
+	var selected []Need
+	cost := -1
+	status := "unavailable"
+	for _, branch := range branches {
+		s := "ready"
+		m := 0
+		for _, n := range branch {
+			if _, ok := severity[n.SystemStatus]; !ok {
+				s = "unavailable"
+			} else if severity[n.SystemStatus] > severity[s] {
+				s = n.SystemStatus
+			}
+			if n.SystemStatus != "ready" {
+				m++
+			}
+		}
+		if cost < 0 || severity[s] < severity[status] || (s == status && m < cost) {
+			status, selected, cost = s, branch, m
+		}
+	}
+	return status, selected
 }
 
 func (b *PermissionBroker) ProbeMany(ctx context.Context, keys []string) (ProbeList, error) {
@@ -187,6 +209,11 @@ func (b *PermissionBroker) ProbeMany(ctx context.Context, keys []string) (ProbeL
 				if v.SystemStatus == "ready" && v.State != "granted" && v.State != "not-gated" {
 					continue
 				}
+				// Conflicting evidence from a single probe must never turn a
+				// denial into a grant, regardless of adapter result order.
+				if prev, exists := results[v.Key]; exists && prev.SystemStatus != "ready" && v.SystemStatus == "ready" {
+					continue
+				}
 				results[v.Key] = v
 			}
 		}
@@ -200,7 +227,7 @@ func (b *PermissionBroker) ProbeMany(ctx context.Context, keys []string) (ProbeL
 			v = GrantFor(k, "unknown")
 			v.Reason = "probe_failed"
 		}
-		if k == "notification.listen" || k == "shizuku" || k == "accessibility" {
+		if !b.applicable(k) || k == "notification.listen" || k == "shizuku" || k == "accessibility" {
 			v = GrantFor(k, "unavailable")
 		}
 		prev := b.grants[k]
@@ -224,18 +251,30 @@ func (b *PermissionBroker) applicable(k string) bool {
 	p := catalog.Keys[k].Platforms
 	return len(p) == 0 || slices.Contains(p, b.platform)
 }
+func (d definition) branches(platform string) [][]string {
+	var branches [][]string
+	for i, branch := range d.Alternatives {
+		if len(d.BranchPlatforms) == 0 || slices.Contains(d.BranchPlatforms[i], platform) {
+			branches = append(branches, branch)
+		}
+	}
+	return branches
+}
 func (b *PermissionBroker) List(ctx context.Context, since uint64, only string) AbilityList {
 	keys := []string{}
 	var defs []definition
+	supported := map[string][]string{}
+	reasons := map[string]string{}
 	for _, d := range catalog.Items {
 		if only != "" && only != d.ID {
 			continue
 		}
 		defs = append(defs, d)
-		if !slices.Contains(d.Platforms, b.platform) {
+		supported[d.ID], reasons[d.ID] = b.supportedOps(ctx, d)
+		if len(supported[d.ID]) == 0 {
 			continue
 		}
-		for _, branch := range append(slices.Clone(d.Alternatives), d.Optional) {
+		for _, branch := range append(d.branches(b.platform), d.Optional) {
 			for _, k := range branch {
 				if b.applicable(k) && !slices.Contains(keys, k) {
 					keys = append(keys, k)
@@ -246,34 +285,47 @@ func (b *PermissionBroker) List(ctx context.Context, since uint64, only string) 
 	if len(keys) > 0 {
 		_, _ = b.ProbeMany(ctx, keys)
 	}
-	// Never call a platform callback under the broker lock.
-	supported := map[string]bool{}
-	for _, d := range defs {
-		supported[d.ID] = slices.Contains(d.Platforms, b.platform) && (b.supports == nil || b.supports(d.ID))
-	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// A disappearing provider or a reduced advertisement also changes deltas.
+	access, bridge := ctx.Value(accessKey{}).(access)
+	for _, d := range defs {
+		k := d.ID
+		if bridge {
+			k = "bridge/" + k
+		}
+		if access.remote {
+			k = "remote/" + k
+		}
+		signature := append([]string{reasons[d.ID]}, supported[d.ID]...)
+		if prev, ok := b.observed[k]; !ok || !slices.Equal(prev, signature) {
+			b.observed[k] = signature
+			b.rev++
+		}
+	}
 	out := AbilityList{Revision: b.rev, Items: []Ability{}, Removed: []string{}}
 	if since == b.rev {
 		return out
 	}
 	for _, d := range defs {
-		a := Ability{Description: d.Description, Revision: b.rev, Supported: supported[d.ID], Intent: "available", Optional: []Need{}}
+		a := Ability{
+			Description: d.Description, Version: catalog.Version, Revision: b.rev,
+			Supported: len(supported[d.ID]) > 0, Reason: reasons[d.ID], Intent: "available",
+			Optional: []Need{}, Needs: []Need{}, EffectiveOps: []string{},
+		}
 		if p, ok := b.policies[d.ID]; ok {
 			a.AgentPolicy = p.Value
 			a.PolicyRevision = p.Revision
 		}
+		a.Policy = a.AgentPolicy
 		project := func(keys []string) []Need {
 			needs := []Need{}
 			for _, k := range keys {
-				if !b.applicable(k) {
-					continue
-				}
 				g, ok := b.grants[k]
 				if !ok {
 					g = GrantFor(k, "unknown")
 				}
-				if !a.Supported {
+				if !a.Supported || !b.applicable(k) {
 					g = GrantFor(k, "unavailable")
 				}
 				g.Revision = b.rev
@@ -281,22 +333,50 @@ func (b *PermissionBroker) List(ctx context.Context, since uint64, only string) 
 			}
 			return needs
 		}
-		for _, branch := range d.Alternatives {
+		for _, branch := range d.branches(b.platform) {
 			a.Alternatives = append(a.Alternatives, project(branch))
 		}
-		a.Optional = project(d.Optional)
-		a.SystemStatus, _ = best(a.Alternatives)
-		if !a.Supported || a.SystemStatus == "unavailable" {
+		if len(a.Alternatives) == 0 {
+			a.Alternatives = [][]Need{{}}
+			a.Supported = false
+		}
+		for _, k := range d.Optional {
+			if b.applicable(k) {
+				a.Optional = append(a.Optional, project([]string{k})...)
+			}
+		}
+		status, branch := chosenBranch(a.Alternatives)
+		a.SystemStatus = status
+		for _, n := range branch {
+			if n.SystemStatus != "ready" {
+				a.Needs = append(a.Needs, n)
+			}
+		}
+		switch {
+		case !a.Supported || status == "unavailable":
 			a.Supported = false
 			a.SystemStatus = "unavailable"
 			a.State = "unsupported"
-		} else if a.AgentPolicy == "off" {
+			if a.Reason == "" {
+				a.Reason = "unavailable"
+			}
+		case a.Policy == "off":
 			a.Intent = "paused"
 			a.State = "paused"
-		} else if a.SystemStatus != "ready" {
-			a.State = "needs_action"
-		} else {
+			a.Reason = "level_not_allowed"
+		default:
+			a.EffectiveOps = supported[d.ID]
+			a.Available = status == "ready" && a.Reason != "feature_disabled"
 			a.State = "ready"
+			if !a.Available {
+				a.State = "needs_action"
+				if len(a.Needs) > 0 && a.Reason != "feature_disabled" {
+					a.Reason = a.Needs[0].Reason
+					if a.Reason == "" {
+						a.Reason = "manual_check"
+					}
+				}
+			}
 		}
 		out.Items = append(out.Items, a)
 	}

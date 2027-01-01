@@ -552,3 +552,25 @@ export function supportsToolInView(
   if (toolName === 'self.phone.dial') return caps.mobileDialer;
   return true;
 }
+
+/** A provider veto narrows ability.list. Older shells omit these optional flags. */
+export function allowsAbilityProvider(id: string, platform: string, caps?: NsgoCaps): boolean {
+  if (!caps) return true;
+  switch (id) {
+    case 'vision.camera': return caps.camera !== false;
+    case 'clipboard': return caps.clipboard !== false;
+    case 'notify.send':
+    case 'notify.voice': return caps.notify !== false;
+    case 'reminder.local': return caps.reminders !== false;
+    case 'location': return caps.location !== false;
+    case 'vibrate': return caps.haptics !== false;
+    case 'widget.home': return caps.appWidgets !== false;
+    case 'pet.overlay':
+    case 'pet.touch': return (platform === 'android' ? caps.mobileOverlay : caps.desktopPet) !== false;
+    case 'pip.video': return caps.androidHost !== false && caps.callPip !== false;
+    case 'video.watch': return caps.androidHost !== false && caps.videoWatch !== false;
+    case 'screen.session':
+    case 'screen.look': return caps.screenCapture !== false && (platform !== 'android' || caps.androidHost !== false);
+    default: return true;
+  }
+}

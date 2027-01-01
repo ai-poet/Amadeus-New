@@ -75,8 +75,9 @@ func (b *PermissionBroker) Summary(ctx context.Context, q DeviceQuery, reader Su
 		return result
 	}
 	args, _ := json.Marshal(map[string]any{"fields": q.Fields})
-	o, err := b.Prepare(ctx, Invocation{q.RequestID, "device.summary", "read", args})
-	if err != nil || o.State != "ready" {
+	in := Invocation{q.RequestID, "device.summary", "read", args}
+	o, err := b.Prepare(ctx, in)
+	if err != nil || o.State != "ready" || b.ConsumeApproved(ctx, o.ContinuationID, in) != nil {
 		result.Error = &ControlError{"PERMISSION_DENIED", "本次设备查询未获允许", o.Reason, false}
 		return result
 	}

@@ -42,11 +42,11 @@ func TestAbilityContractMatrix(t *testing.T) {
 			f := &fakePermissionAdapter{state: state}
 			b := NewPermissionBroker(platform, f, nil, nil)
 			l := b.List(ctx, 0, "")
-			if len(l.Items) != 32 || len(b.List(ctx, l.Revision, "").Items) != 0 {
+			if len(l.Items) != 39 || len(b.List(ctx, l.Revision, "").Items) != 0 {
 				t.Fatalf("bad snapshot on %s", platform)
 			}
 			for _, a := range l.Items {
-				supported := slices.Contains(a.Platforms, platform)
+				supported := slices.Contains(a.Platforms, platform) && !manualAbility(a.ID)
 				if a.ID == "" || a.Example == "" || a.Purpose == "" || a.Destination == "" || a.Fallback == "" || len(a.Alternatives) == 0 {
 					t.Fatal(a)
 				}
@@ -68,6 +68,10 @@ func TestAbilityContractMatrix(t *testing.T) {
 					switch {
 					case !a.Supported:
 						if o.State != "unsupported" {
+							t.Fatal(o)
+						}
+					case !slices.Contains(a.EffectiveOps, op):
+						if o.State != "unsupported" || o.Reason != "missing_operation" {
 							t.Fatal(o)
 						}
 					case want != "ready":
@@ -245,7 +249,7 @@ func TestAbilityBridgeProofAndProbeLimits(t *testing.T) {
 			t.Fatal("invalid probe")
 		}
 	}
-	bridge := NewBridge(BridgeOptions{Host: &fakeBackend{}, Broker: b, UIProof: "ui", AllowedOrigins: []string{"https://remote.test", "http://127.0.0.1:8000"}})
+	bridge := NewBridge(BridgeOptions{Host: &fakeBackend{caps: CapabilitiesSnapshot{Capabilities: CapabilitiesMap{Bridge: BridgeCap{Version: 1, Ops: SupportedBridgeOps()}}}}, Broker: b, UIProof: "ui", AllowedOrigins: []string{"https://remote.test", "http://127.0.0.1:8000"}})
 	for _, tc := range []struct {
 		origin, proof string
 		want          bool

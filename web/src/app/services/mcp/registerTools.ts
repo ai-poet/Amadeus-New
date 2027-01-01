@@ -1,4 +1,5 @@
 import { abilityForTool, capabilityBroker as broker, needsConfirmation, nextNeed, requestId, type DeviceField, type Outcome } from '@/app/platform/capabilityBroker';
+import { sanitizePhoneNumber } from './tools/phone';
 import { toolRegistry } from './ToolRegistry';
 import { mcpEndpoint } from './McpEndpoint';
 import { requestToolConfirm } from './toolConfirm';
@@ -37,8 +38,8 @@ async function reviewNativeTask(task: {operation:string;target:string;outcome:Ou
   const allowed = !document.hidden && await requestToolConfirm({
     name:task.operation, description:taskPrompts[task.operation], inputSchema:{type:'object',properties:{}}, handler:()=>'',
   }, task.target ? {目标:task.target} : {});
-  if (!allowed || document.hidden || user !== useAmAuthStore().userId || session !== wsManager.currentSessionId) return broker.cancel(o);
-  await nsgoCall('ability.resolve',{requestId:o.requestId,action:'confirm',key:''});
+  if (document.hidden || user !== useAmAuthStore().userId || session !== wsManager.currentSessionId) return broker.cancel(o);
+  await nsgoCall('ability.resolve',{requestId:o.requestId,action:allowed?'confirm':'decline',key:''});
 }
 
 /**
@@ -57,39 +58,46 @@ export function registerAllTools(): void {
   });
   toolRegistry.setBroker(tool => {
     const a = broker.get(abilityForTool(tool.name) ?? '');
-    return !!a?.supported && a.agentPolicy !== 'off';
+    return !!a && broker.canRun(a,tool.name);
   }, async (tool, args, confirm) => {
     const id = abilityForTool(tool.name)!;
     const summary = id === 'device.summary';
     if (tool.name === 'self.email.send' && (args.to == null || (typeof args.to === 'string' && !args.to.trim()))) {
       args.to = useAmAuthStore().user?.email ?? '';
     }
+    if (id==='dial') {
+      args.number=sanitizePhoneNumber(String(args.number ?? ''));
+      if (!args.number) throw Error('号码不合法，已拒绝');
+    }
     const input = { requestId: requestId(), ability:id, operation:summary ? 'read' : tool.name,
       args:summary ? {fields:args.fields} : args };
     const user = useAmAuthStore().userId;
     const deviceId = device()?.activeMac;
     const session = wsManager.currentSessionId;
+    const agent = device()?.activeAgentId;
+    broker.bindIdentity(JSON.stringify([activeBackendState.mode,activeBackendState.profileId,user,agent,deviceId,session]));
     let outcome = await broker.prepare(input);
     const a = broker.get(id)!;
-    const visible = () => !globalThis.document?.hidden && useAmAuthStore().userId === user && device()?.activeMac === deviceId && session === wsManager.currentSessionId;
+    const visible = () => !globalThis.document?.hidden && useAmAuthStore().userId === user && device()?.activeMac === deviceId && device()?.activeAgentId === agent && session === wsManager.currentSessionId;
     if (outcome.state === 'pending_user' && outcome.missing.length && visible()) {
       const need = nextNeed(a);
       if (need && (need.action === 'request' || need.action === 'settings') && outcome.missing.includes(need.key)) {
         const allowed = await confirm({...tool,description:`${a.title}需要系统权限，${a.destination}`},args);
-        if (!allowed || !visible()) { await broker.cancel(outcome); throw Error(`已取消。可${a.fallback}`); }
+        if (!allowed || !visible()) { await (visible() ? broker.refuse(outcome) : broker.cancel(outcome)); throw Error(`已取消。可${a.fallback}`); }
         outcome = await broker.resolve({requestId:input.requestId,key:need.key,action:need.action});
       }
     }
     if (outcome.state === 'pending_settings') outcome = await broker.resume(outcome);
-    const ask = outcome.reason === 'confirm' || tool.confirm || needsConfirmation(id,tool.name) || a.agentPolicy === 'ask';
+    const ask = outcome.reason === 'confirm' || tool.confirm || (needsConfirmation(id,tool.name) && !broker.rememberedFor(input)) || a.agentPolicy === 'ask';
     if (ask && !outcome.missing.length && ['ready','pending_user'].includes(outcome.state)) {
-      if (!visible() || !(await confirm({...tool, description:`${a.title}（${a.destination}）`},args)) || !visible()) {
-        await broker.cancel(outcome);
+      const choice = broker.canRemember(input) && outcome.reason==='confirm' ? {remember:false} : undefined;
+      if (!visible() || !(await confirm({...tool, description:`${a.title}（${a.destination}）`},args,choice)) || !visible()) {
+        await (visible() ? broker.refuse(outcome) : broker.cancel(outcome));
         throw Error('本次操作未获同意，已取消');
       }
-      if (outcome.state === 'pending_user') outcome = await broker.resolve({requestId:input.requestId,key:'',action:'confirm'});
+      if (outcome.state === 'pending_user') outcome = await broker.resolve({requestId:input.requestId,key:'',action:choice?.remember?'confirm_session':'confirm'});
     }
-    if (outcome.state !== 'ready' || (ask && !visible()) || device()?.activeMac !== deviceId || session !== wsManager.currentSessionId || user !== useAmAuthStore().userId || a.policyRevision !== broker.get(id)?.policyRevision) {
+    if (outcome.state !== 'ready' || !(await broker.consume(input,outcome)) || (ask && !visible()) || agent !== device()?.activeAgentId || device()?.activeMac !== deviceId || session !== wsManager.currentSessionId || user !== useAmAuthStore().userId || a.policyRevision !== broker.get(id)?.policyRevision) {
       throw Error(`${a.title}尚未执行，请在「她能做什么」核对。可${a.fallback}`);
     }
     return input.requestId;
@@ -159,6 +167,7 @@ export function registerAllTools(): void {
     return JSON.stringify([activeBackendState.mode, activeBackendState.profileId, auth.userId, agent]);
   }, () => toolRegistry.notifyChanged());
   registerSessionReset(resetMemoryPolicy);
+  registerSessionReset(resetCapabilities);
   toolRegistry.registerAll(createMemoryTools());
 }
 
@@ -172,4 +181,9 @@ async function syncNativeAlarms(): Promise<void> {
   } catch {
     // 本地排程失败不该影响服务端已经落库的结果
   }
+}
+
+function resetCapabilities() {
+  broker.reset();
+  void broker.refresh(true).catch(()=>{});
 }

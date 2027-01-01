@@ -11,9 +11,13 @@ const scenes = computed(() => [...new Set(broker.items.value.map(a => a.scene))]
 const groups = computed(() => scenes.value.filter(s => !selected.value || selected.value === s)
   .map(scene => ({scene,items:broker.items.value.filter(a => a.scene === scene)})));
 const failed = ref(false);
+const refreshing = ref(false);
 async function refresh() {
+  if (refreshing.value) return;
+  refreshing.value=true;
   try { await broker.refresh(true); failed.value = false; }
   catch { failed.value = true; }
+  finally { refreshing.value=false; }
 }
 onMounted(refresh);
 </script>
@@ -30,7 +34,10 @@ onMounted(refresh);
         <AmButton v-for="s in ['', ...scenes]" :key="s" size="sm" :variant="selected === s ? 'primary' : 'chip'"
           :aria-pressed="selected === s" @click="selected = s">{{ s || '全部' }}</AmButton>
       </nav>
-      <p v-if="failed" role="status">设备状态待核对 <AmButton size="sm" @click="refresh">重试</AmButton></p>
+      <div class="refresh">
+        <span role="status">{{ failed ? '设备状态待核对' : refreshing ? '正在核对设备状态' : '' }}</span>
+        <AmButton size="sm" variant="ghost" :disabled="refreshing" @click="refresh">{{ failed ? '重试' : '重新检查设备' }}</AmButton>
+      </div>
       <section v-for="group in groups" :key="group.scene">
         <AmSectionTitle>{{ group.scene }}</AmSectionTitle>
         <div class="am-grid-2">
@@ -45,6 +52,7 @@ onMounted(refresh);
 .intro { color: var(--text-2); font-size: 13px; line-height: 1.8; margin: -8px 0 16px; }
 section { margin: 22px 0; }
 nav { display: flex; gap: 8px; flex-wrap: wrap; }
-nav :deep(button) { min-height: 44px; }
+.refresh { display: flex; align-items: center; justify-content: space-between; }
+.page__body :deep(button) { min-height: 44px; min-width: 44px; }
 .page__body > * { flex: 0 0 auto; }
 </style>

@@ -1,6 +1,7 @@
 package host
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -62,16 +63,23 @@ type scopeKey struct {
 	Scope                                [32]byte
 	PolicyRevision                       uint64
 }
+
+const approvalLifetime = 120 * time.Second
+
 type pending struct {
-	scope     scopeKey
-	outcome   Outcome
-	asked     map[string]bool
-	confirmed bool
-	decision  chan struct{}
-	abort     context.CancelFunc
-	until     time.Time
+	recorded     bool
+	scope        scopeKey
+	outcome      Outcome
+	asked        map[string]bool
+	confirmed    bool
+	consumed     bool
+	rememberable bool
+	decision     chan struct{}
+	abort        context.CancelFunc
+	until        time.Time
 }
 type PermissionBroker struct {
+	audit                            abilityAudit
 	mu, probing                      sync.Mutex
 	adapter                          PermissionAdapter
 	platform, profile, session, path string
@@ -82,6 +90,8 @@ type PermissionBroker struct {
 	policies                         map[string]policy
 	policyUnavailable                bool
 	requests                         map[string]*pending
+	observed                         map[string][]string
+	remembered                       map[scopeKey]bool
 	denied                           map[scopeKey]bool
 	now                              func() time.Time
 }
@@ -90,7 +100,11 @@ var _ Broker = (*PermissionBroker)(nil)
 
 func NewPermissionBroker(platform string, adapter PermissionAdapter, supports func(string) bool, changed func(string, string)) *PermissionBroker {
 	session, _ := NewToken()
-	return &PermissionBroker{platform: platform, adapter: adapter, supports: supports, changed: changed, now: time.Now, session: session, rev: 1, grants: map[string]GrantState{}, policies: map[string]policy{}, requests: map[string]*pending{}, denied: map[scopeKey]bool{}}
+	return &PermissionBroker{
+		platform: platform, adapter: adapter, supports: supports, changed: changed, now: time.Now, session: session, rev: 1,
+		grants: map[string]GrantState{}, policies: map[string]policy{}, requests: map[string]*pending{},
+		observed: map[string][]string{}, remembered: map[scopeKey]bool{}, denied: map[scopeKey]bool{},
+	}
 }
 
 // Only the host can change identity. Never deserialize a principal from args.
@@ -117,7 +131,10 @@ func (b *PermissionBroker) BeginSession(profile, dir string) (err error) {
 	}
 	clear(b.requests)
 	clear(b.denied)
+	clear(b.remembered)
 	clear(b.policies)
+	b.audit = abilityAudit{dir: dir}
+	b.audit.rotate(b.now())
 	b.path = ""
 	if dir == "" {
 		return nil
@@ -157,19 +174,13 @@ func (b *PermissionBroker) Invalidate(reason string) {
 }
 func (b *PermissionBroker) revokeLocked(key string) {
 	for _, p := range b.requests {
-		for _, d := range catalog.Items {
-			if d.ID != p.scope.Ability {
-				continue
-			}
-			for _, branch := range d.Alternatives {
-				if slices.Contains(branch, key) {
-					b.finishLocked(p, "cancelled", "revoked")
-				}
-			}
+		if slices.Contains(p.outcome.Branch, key) {
+			b.finishLocked(p, "cancelled", "revoked")
 		}
 	}
 }
 func (b *PermissionBroker) finishLocked(p *pending, state, reason string) Outcome {
+	b.recordLocked(p, state)
 	if terminal(state) && p.abort != nil {
 		p.abort()
 		p.abort = nil
@@ -223,6 +234,11 @@ func (b *PermissionBroker) SetPolicy(ctx context.Context, u PolicyUpdate, truste
 		}
 	}
 	b.rev++
+	for k := range b.remembered {
+		if k.Ability == u.ID {
+			delete(b.remembered, k)
+		}
+	}
 	for _, p := range b.requests {
 		if p.scope.Ability == u.ID {
 			b.finishLocked(p, "cancelled", "revoked")
@@ -236,7 +252,16 @@ func (b *PermissionBroker) SetPolicy(ctx context.Context, u PolicyUpdate, truste
 	return b.List(ctx, 0, u.ID).Items[0], nil
 }
 func (b *PermissionBroker) Prepare(ctx context.Context, in Invocation) (Outcome, error) {
-	if in.RequestID == "" || len(in.RequestID) > 128 || in.Ability == "" || in.Operation == "" {
+	// Summary validates fields and obtains the same pending task for its
+	// consent card and its subsequent read. No other action reuses a request.
+	return b.prepare(ctx, in, in.Ability == "device.summary" && in.Operation == "read")
+}
+func (b *PermissionBroker) prepare(ctx context.Context, in Invocation, reuse bool) (Outcome, error) {
+	in.Args = bytes.Clone(bytes.TrimSpace(in.Args))
+	if len(in.Args) == 0 {
+		in.Args = json.RawMessage("{}")
+	}
+	if len(in.Args) > 65536 || in.Args[0] != '{' || !json.Valid(in.Args) || in.RequestID == "" || len(in.RequestID) > 128 || in.Ability == "" || in.Operation == "" {
 		return Outcome{}, errors.New("invalid invocation")
 	}
 	b.mu.Lock()
@@ -248,17 +273,30 @@ func (b *PermissionBroker) Prepare(ctx context.Context, in Invocation) (Outcome,
 	reject := func(state, why string) (Outcome, error) {
 		return Outcome{RequestID: in.RequestID, State: state, Reason: why, Revision: b.rev, Branch: []string{}, Missing: []string{}}, nil
 	}
-	if len(items) != 1 || !items[0].Supported {
+	if len(items) != 1 {
 		return reject("unsupported", "unavailable")
+	}
+	if !items[0].Supported {
+		return reject("unsupported", items[0].Reason)
 	}
 	a := items[0]
 	if !slices.Contains(a.Operations, in.Operation) {
 		return reject("denied", "unregistered_operation")
 	}
+	if a.Policy == "off" {
+		return reject("denied", "level_not_allowed")
+	}
+	if a.Reason == "feature_disabled" && in.Operation != "try" {
+		return reject("denied", a.Reason)
+	}
+	if !slices.Contains(a.EffectiveOps, in.Operation) {
+		return reject("unsupported", "missing_operation")
+	}
 	if session != b.session || b.policies[a.ID].Revision != a.PolicyRevision {
 		return reject("cancelled", "revoked")
 	}
-	scope := scopeKey{b.profile, b.session, a.ID, in.Operation, sha256.Sum256(in.Args), a.PolicyRevision}
+	canonical, _ := json.Marshal(in.Args)
+	scope := scopeKey{b.profile, b.session, a.ID, in.Operation, sha256.Sum256(canonical), a.PolicyRevision}
 	if b.denied[scope] {
 		return reject("denied", "denied_by_session_cache")
 	}
@@ -269,7 +307,10 @@ func (b *PermissionBroker) Prepare(ctx context.Context, in Invocation) (Outcome,
 		}
 	}
 	if p := b.requests[in.RequestID]; p != nil {
-		if p.scope != scope {
+		if p.consumed {
+			return Outcome{}, ErrConsumed
+		}
+		if !reuse || p.scope != scope {
 			return Outcome{}, errors.New("request id reused")
 		}
 		return b.evaluateLocked(p, a), nil
@@ -281,23 +322,79 @@ func (b *PermissionBroker) Prepare(ctx context.Context, in Invocation) (Outcome,
 	if err != nil {
 		return Outcome{}, err
 	}
-	p := &pending{decision: make(chan struct{}), scope: scope, asked: map[string]bool{}, until: now.Add(120 * time.Second)}
+	p := &pending{rememberable: canRemember(in, a), decision: make(chan struct{}), scope: scope, asked: map[string]bool{}, until: now.Add(approvalLifetime)}
 	p.outcome = Outcome{RequestID: in.RequestID, ContinuationID: token, ExpiresAt: p.until.UnixMilli(), Branch: []string{}, Missing: []string{}, State: "pending_user"}
 	b.requests[in.RequestID] = p
 	return b.evaluateLocked(p, a), nil
 }
+
+// The only reusable scope is this app's own player at the exact volume.
+// Neither a URL nor a caller-supplied package name proves app identity.
+func canRemember(in Invocation, a Ability) bool {
+	if a.Policy != "on" || in.Ability != "volume" || in.Operation != "self.audio_speaker.set_volume" {
+		return false
+	}
+	var values map[string]int
+	if json.Unmarshal(in.Args, &values) != nil || len(values) != 1 {
+		return false
+	}
+	v, ok := values["volume"]
+	return ok && v >= 0 && v <= 100 && bytes.Equal(in.Args, []byte(fmt.Sprintf(`{"volume":%d}`, v)))
+}
+
+var ErrConsumed = errors.New("approval already consumed")
+
+// ConsumeApproved is the last check before handing the frozen target to a
+// provider. Reading a ready Outcome alone does not consume or execute it.
+func (b *PermissionBroker) ConsumeApproved(ctx context.Context, token string, in Invocation) error {
+	_, err := b.consumeApproved(ctx, token, in)
+	return err
+}
+func (b *PermissionBroker) consumeApproved(ctx context.Context, token string, in Invocation) (Outcome, error) {
+	args := bytes.TrimSpace(in.Args)
+	if len(args) == 0 {
+		args = []byte("{}")
+	}
+	canonical, err := json.Marshal(json.RawMessage(args))
+	if err != nil {
+		return Outcome{}, err
+	}
+	hash := sha256.Sum256(canonical)
+	out, err := b.Resume(ctx, token)
+	if err != nil {
+		return Outcome{}, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	p := b.requests[in.RequestID]
+	if p == nil || token == "" || p.outcome.ContinuationID != token || p.scope.Ability != in.Ability || p.scope.Operation != in.Operation || p.scope.Scope != hash {
+		return Outcome{}, errors.New("approval mismatch")
+	}
+	if p.consumed {
+		return Outcome{}, ErrConsumed
+	}
+	if ctx.Err() != nil || out.State != "ready" || p.outcome.State != "ready" || p.scope.Session != b.session || b.denied[p.scope] || p.scope.PolicyRevision != b.policies[in.Ability].Revision || !b.now().Before(p.until) {
+		return Outcome{}, errors.New("approval revoked")
+	}
+	p.consumed = true
+	b.recordLocked(p, "handed_off")
+	return out, nil
+}
 func terminal(s string) bool { return s != "pending_user" && s != "pending_settings" }
 func mustConfirm(a Ability, op string) bool {
-	if a.AgentPolicy == "ask" {
+	if a.AgentPolicy == "ask" || a.Risk == "high" {
 		return true
 	}
 	switch a.ID {
 	case "vision.camera", "vision.video", "screen.look", "screen.session", "video.watch", "realtime.voice", "location", "clipboard", "dial", "email", "app.open", "session.search", "call.incoming":
 		return true
 	}
-	return slices.Contains([]string{"memory_search", "delete", "replace", "memory_delete", "self.memory.replace", "self.memory.remove", "self.alarm.add_alarm", "self.alarm.update_alarm", "self.alarm.delete_alarm", "self.alarm.clear_all_alarms"}, op)
+	return slices.Contains([]string{"self.audio_speaker.set_volume", "create", "reminder.createLocal", "file.pickFiles", "alarm.sync", "memory_search", "delete", "replace", "memory_delete", "self.memory.replace", "self.memory.remove", "self.alarm.add_alarm", "self.alarm.update_alarm", "self.alarm.delete_alarm", "self.alarm.clear_all_alarms"}, op)
 }
 func (b *PermissionBroker) evaluateLocked(p *pending, a Ability) Outcome {
+	if p.consumed {
+		return b.finishLocked(p, "failed", "consumed")
+	}
 	if !b.now().Before(p.until) {
 		return b.finishLocked(p, "failed", "timeout")
 	}
@@ -314,7 +411,13 @@ func (b *PermissionBroker) evaluateLocked(p *pending, a Ability) Outcome {
 		return b.finishLocked(p, "denied", "level_not_allowed")
 	}
 	if !a.Supported {
-		return b.finishLocked(p, "unsupported", "unavailable")
+		return b.finishLocked(p, "unsupported", a.Reason)
+	}
+	if a.Reason == "feature_disabled" && p.scope.Operation != "try" {
+		return b.finishLocked(p, "denied", a.Reason)
+	}
+	if !slices.Contains(a.EffectiveOps, p.scope.Operation) {
+		return b.finishLocked(p, "unsupported", "missing_operation")
 	}
 	_, p.outcome.Missing, p.outcome.Branch = bestBranch(a.Alternatives)
 	// The existing one-shot capture executor owns the OS picker. A prompt
@@ -333,7 +436,7 @@ func (b *PermissionBroker) evaluateLocked(p *pending, a Ability) Outcome {
 		}
 		return b.finishLocked(p, "pending_user", "os_denied")
 	}
-	if mustConfirm(a, p.scope.Operation) && !p.confirmed {
+	if mustConfirm(a, p.scope.Operation) && !p.confirmed && !(p.rememberable && b.remembered[p.scope]) {
 		return b.finishLocked(p, "pending_user", "confirm")
 	}
 	return b.finishLocked(p, "ready", "")
@@ -406,6 +509,25 @@ func (b *PermissionBroker) Resolve(ctx context.Context, r Resolution, trustedUI 
 		b.mu.Unlock()
 		return Outcome{}, errors.New("unknown request")
 	}
+	if p.consumed {
+		b.mu.Unlock()
+		return Outcome{}, ErrConsumed
+	}
+	decline := r.Action == "decline" || r.Action == "decline_session"
+	if terminal(p.outcome.State) && !(p.outcome.State == "ready" && decline) {
+		b.mu.Unlock()
+		return Outcome{}, errors.New("request already resolved")
+	}
+	// Refusal wins even if a parallel OS callback has just granted access.
+	if decline {
+		delete(b.remembered, p.scope)
+		if r.Action == "decline_session" {
+			b.denied[p.scope] = true
+		}
+		out := b.finishLocked(p, "denied", "dialog_denied")
+		b.mu.Unlock()
+		return out, nil
+	}
 	token := p.outcome.ContinuationID
 	b.mu.Unlock()
 	out, err := b.Resume(ctx, token)
@@ -413,25 +535,29 @@ func (b *PermissionBroker) Resolve(ctx context.Context, r Resolution, trustedUI 
 		return out, err
 	}
 	b.mu.Lock()
-	if terminal(p.outcome.State) || (p.abort != nil && r.Action != "decline" && r.Action != "decline_session") || (p.asked[r.Key] && (r.Action == "request" || r.Action == "settings")) {
+	if terminal(p.outcome.State) || p.abort != nil || (p.asked[r.Key] && (r.Action == "request" || r.Action == "settings")) {
 		out = p.outcome
 		b.mu.Unlock()
 		return out, nil
 	}
 	switch r.Action {
-	case "decline", "decline_session":
-		if r.Action == "decline_session" {
-			b.denied[p.scope] = true
+	case "confirm", "confirm_session":
+		if r.Action == "confirm_session" && !p.rememberable {
+			b.mu.Unlock()
+			return Outcome{}, errors.New("session approval not allowed")
 		}
-		out = b.finishLocked(p, "denied", "dialog_denied")
-		b.mu.Unlock()
-		return out, nil
-	case "confirm":
 		if p.outcome.Reason != "confirm" || r.Key != "" {
 			b.mu.Unlock()
 			return Outcome{}, errors.New("unexpected confirmation")
 		}
+		if p.confirmed {
+			b.mu.Unlock()
+			return Outcome{}, errors.New("request already resolved")
+		}
 		p.confirmed = true
+		if r.Action == "confirm_session" {
+			b.remembered[p.scope] = true
+		}
 		b.mu.Unlock()
 		return b.Resume(ctx, token)
 	case "request", "settings":
@@ -484,5 +610,10 @@ func (b *PermissionBroker) Resolve(ctx context.Context, r Resolution, trustedUI 
 func (b *PermissionBroker) Discoverable(id string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.policies[id].Value != "off"
+	for _, d := range catalog.Items {
+		if d.ID == id {
+			return !d.ManualOnly && slices.Contains(d.Platforms, b.platform) && b.policies[id].Value != "off" && (b.policies[id].Value != "" || d.AgentPolicy != "off")
+		}
+	}
+	return false
 }

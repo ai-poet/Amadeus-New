@@ -639,10 +639,16 @@ onUnmounted(() => {
     danger
     @confirm="settleToolConfirm(true)"
     @cancel="settleToolConfirm(false)"
-  />
+  >
+    <label v-if="activeToolConfirm?.choice" class="remember-volume">
+      <input v-model="activeToolConfirm.choice.remember" type="checkbox">
+      本次会话内，记住这个应用的相同音量设置
+    </label>
+  </AmDialog>
 </template>
 
 <style scoped>
+.remember-volume { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .am-shell {
   width: 100%;
   height: 100%;

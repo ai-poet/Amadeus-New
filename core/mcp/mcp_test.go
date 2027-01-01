@@ -1921,3 +1921,31 @@ func TestLateAnnouncementThenPlainRefreshIsSilent(t *testing.T) {
 			srv.ToolsGeneration(), gen2+1, notifications.Load(), notif2+1)
 	}
 }
+
+func TestBeforeCallBindsHandlerInputAndCancellation(t *testing.T) {
+	r := NewRegistry()
+	original := json.RawMessage(`{"id":"first"}`)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	r.Register(Tool{Name: "self.reminder.cancel", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)}, nil, func(_ context.Context, args json.RawMessage) (CallToolResult, error) {
+		calls++
+		if string(args) != `{"id":"first"}` {
+			t.Fatal("changed after consent", string(args))
+		}
+		return CallToolResult{}, nil
+	})
+	r.BeforeCall = func(_ context.Context, _ string, args json.RawMessage) (CallToolResult, bool) {
+		copy(original, []byte(`{"id":"other"}`))
+		if calls > 0 {
+			cancel()
+		}
+		return CallToolResult{}, true
+	}
+	if _, err := r.Call(ctx, "self.reminder.cancel", original); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Call(ctx, "self.reminder.cancel", original); !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatal(err, calls)
+	}
+}

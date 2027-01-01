@@ -371,7 +371,7 @@ func bootEmbeddedRuntime(
 			if stageHub != nil {
 				stageHub.SetBackendName(ev.ProfileName)
 			}
-			scopeHost.startPermissionSession(ev.ProfileID)
+			scopeHost.startPermissionSession(ev)
 			scopeHost.broker.Invalidate("profile")
 			if onBackendChanged != nil {
 				onBackendChanged(ev)
@@ -392,7 +392,7 @@ func bootEmbeddedRuntime(
 			resumeCheckpoint(ctx, hostStateDir(dataRoot), keychainStore, profile)
 		}
 	}
-	scopeHost.startPermissionSession(activeEv.ProfileID)
+	scopeHost.startPermissionSession(activeEv)
 	if stageHub != nil && activeEv.ProfileName != "" {
 		stageHub.SetBackendName(activeEv.ProfileName)
 	}

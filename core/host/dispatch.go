@@ -154,6 +154,12 @@ func (b *Bridge) dispatchCore(req Request) Response {
 		return Response{OK: true, Result: map[string]any{"opened": opened}}
 
 	case "clipboard.read":
+		var q struct {
+			RequestID string `json:"requestId"`
+		}
+		if b.broker != nil && (unmarshalArgs(req.Args, &q) != nil || !b.consumeTarget(req, q.RequestID, "clipboard", "self.phone.read_clipboard", map[string]string{})) {
+			return errResp("denied", "clipboard approval required")
+		}
 		text, err := b.host.ClipboardRead()
 		if err != nil {
 			return errResp("failed", err.Error())
@@ -162,10 +168,14 @@ func (b *Bridge) dispatchCore(req Request) Response {
 
 	case "clipboard.write":
 		var args struct {
-			Text string `json:"text"`
+			RequestID string `json:"requestId"`
+			Text      string `json:"text"`
 		}
 		if err := unmarshalArgs(req.Args, &args); err != nil {
 			return errResp("invalid_args", err.Error())
+		}
+		if !b.consumeTarget(req, args.RequestID, "clipboard", "self.phone.write_clipboard", map[string]string{"text": args.Text}) {
+			return errResp("denied", "clipboard approval required")
 		}
 		if err := b.host.ClipboardWrite(args.Text); err != nil {
 			return errResp("failed", err.Error())
@@ -174,13 +184,17 @@ func (b *Bridge) dispatchCore(req Request) Response {
 
 	case "openUrl":
 		var args struct {
-			URL string `json:"url"`
+			RequestID string `json:"requestId"`
+			URL       string `json:"url"`
 		}
 		if err := unmarshalArgs(req.Args, &args); err != nil {
 			return errResp("invalid_args", err.Error())
 		}
 		if !AllowedURL(args.URL) {
 			return errResp("denied", "URL scheme is not allowed")
+		}
+		if !b.approvedURL(req, args.RequestID, args.URL) {
+			return errResp("denied", "target approval required")
 		}
 		opened, err := b.host.OpenURL(args.URL)
 		if err != nil {

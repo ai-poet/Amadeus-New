@@ -209,9 +209,9 @@ export function createPhoneTools(ctx: PhoneToolContext): ToolDefinition[] {
       inputSchema: { type: 'object', properties: {} },
       permission: PERMISSION.clipboard,
       confirm: true,
-      handler: async () => {
+      handler: async (_,requestId) => {
         if (isNsgoHost()) {
-          const r = await nsgoCall<{ text: string }>('clipboard.read');
+          const r = await nsgoCall<{ text: string }>('clipboard.read',requestId ? {requestId} : undefined);
           return shareClipboard(r?.text ?? '');
         }
         if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
@@ -234,11 +234,11 @@ export function createPhoneTools(ctx: PhoneToolContext): ToolDefinition[] {
         required: ['text'],
       },
       permission: PERMISSION.clipboard,
-      handler: async (args) => {
+      handler: async (args,requestId) => {
         const text = String(args.text ?? '');
         if (!text) return '内容不能为空';
         if (isNsgoHost()) {
-          await nsgoCall('clipboard.write', { text });
+          await nsgoCall('clipboard.write', { text, ...(requestId ? {requestId} : {}) });
           return '已复制到剪贴板';
         }
         try {
@@ -259,12 +259,12 @@ export function createPhoneTools(ctx: PhoneToolContext): ToolDefinition[] {
         properties: { target: { type: 'string', enum: ['maps'] } },
         required: ['target'],
       },
-      handler: async (args) => {
+      handler: async (args,requestId) => {
         if (args.target !== 'maps' || Object.keys(args).length !== 1) throw Error('仅支持地图首页');
         const platform = nsgoPlatform();
         if (platform !== 'android' && platform !== 'ios') throw Error('请手动打开地图');
         const url = platform === 'ios' ? 'https://maps.apple.com/' : 'https://www.google.com/maps/';
-        const result = await nsgoCall<{opened: boolean}>('openUrl', {url});
+        const result = await nsgoCall<{opened: boolean}>('openUrl', {url,...(requestId ? {requestId} : {})});
         if (!result?.opened) throw Error('未能打开地图，请手动打开');
         return '已打开地图首页';
       },
@@ -279,11 +279,11 @@ export function createPhoneTools(ctx: PhoneToolContext): ToolDefinition[] {
       },
       permission: PERMISSION.dial,
       confirm: true,
-      handler: async (args) => {
+      handler: async (args,requestId) => {
         const number = sanitizePhoneNumber(String(args.number ?? ''));
         if (!number) return '号码不合法，已拒绝';
         if (isNsgoHost()) {
-          const res = await nsgoCall<{ opened: boolean }>('openUrl', { url: `tel:${number}` }).catch(() => null);
+          const res = await nsgoCall<{ opened: boolean }>('openUrl', { url: `tel:${number}`, ...(requestId ? {requestId} : {}) }).catch(() => null);
           return res?.opened ? `已打开拨号盘，号码 ${number}，需要用户自己按拨出` : '无法打开拨号盘';
         }
         if (typeof window !== 'undefined') {

@@ -34,3 +34,18 @@ it('隐藏清空工具不能直接调用，破坏性操作在没有确认 UI 时
   }
   expect(handler).not.toHaveBeenCalled();
 });
+
+it('低风险会话记忆默认不勾选，拒绝不会变成授权', async()=>{
+  const {requestToolConfirm,activeToolConfirm,settleToolConfirm}=await import('./toolConfirm');
+  const choice={remember:false};
+  const decision=requestToolConfirm({...tool,name:'self.audio_speaker.set_volume'},{volume:30},choice);
+  expect(activeToolConfirm.value?.choice?.remember).toBe(false);
+  activeToolConfirm.value!.choice!.remember=true;
+  settleToolConfirm(true);
+  expect(await decision).toBe(true);
+  expect(choice.remember).toBe(true);
+  const sensitive=requestToolConfirm(tool,{});
+  expect(activeToolConfirm.value?.choice).toBeUndefined();
+  settleToolConfirm(false);
+  expect(await sensitive).toBe(false);
+});

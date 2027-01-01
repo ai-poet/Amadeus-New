@@ -144,3 +144,19 @@ it('读取剪贴板逐次同意，明显敏感信息不能返回给模型', asyn
   }
   expect(approve).toHaveBeenCalledTimes(3);
 });
+
+it('宿主收到本次确认的业务号，设备调用不能复用上一次的授权',async()=>{
+  const {call,registry}=setup();
+  let n=0;
+  registry.setBroker(()=>true,async()=>String(++n));
+  await registry.call('self.app.open',{target:'maps'});
+  await registry.call('self.phone.dial',{number:'1234'});
+  await registry.call('self.phone.write_clipboard',{text:'note'});
+  await registry.call('self.phone.read_clipboard',{});
+  expect(call.mock.calls).toEqual([
+    ['openUrl',{url:'https://www.google.com/maps/',requestId:'1'}],
+    ['openUrl',{url:'tel:1234',requestId:'2'}],
+    ['clipboard.write',{text:'note',requestId:'3'}],
+    ['clipboard.read',{requestId:'4'}],
+  ]);
+});

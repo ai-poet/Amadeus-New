@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/ai-poet/amadeus-system-new/core/appserver"
 	"github.com/ai-poet/amadeus-system-new/core/diag"
 	"github.com/ai-poet/amadeus-system-new/core/host"
 	"github.com/ai-poet/amadeus-system-new/core/mcp"
@@ -175,6 +177,13 @@ func (h *ScopeHost) setupBroker(ctx context.Context, reg *mcp.Registry, emit fun
 	h.requestDecision = func(data any) { emit("ability.request", data) }
 	h.broker = host.NewPermissionBroker(host.CurrentPlatform(), adapter, func(id string) bool {
 		switch id {
+		case "realtime.voice", "vision.video", "notify.voice":
+			h.mu.RLock()
+			defer h.mu.RUnlock()
+			if id == "notify.voice" {
+				return !h.ttsUnavailable
+			}
+			return !h.voiceUnavailable
 		case "screen.look", "screen.session":
 			return h.ScreenCaptureSupported()
 		case "pet.touch", "pet.overlay":
@@ -212,8 +221,12 @@ func (h *ScopeHost) setupBroker(ctx context.Context, reg *mcp.Registry, emit fun
 		}
 	}()
 }
-func (h *ScopeHost) startPermissionSession(profile string) {
-	if err := h.broker.BeginSession(profile, h.policyDir); err != nil {
+func (h *ScopeHost) startPermissionSession(ev appserver.BackendChangedEvent) {
+	h.mu.Lock()
+	h.voiceUnavailable = ev.Kind != "" && !ev.SupportsVoiceInput
+	h.ttsUnavailable = ev.Kind != "" && !ev.SupportsTTS
+	h.mu.Unlock()
+	if err := h.broker.BeginSession(ev.ProfileID, h.policyDir); err != nil {
 		diag.Warn("permission", "settings_read_failed")
 	}
 }
@@ -261,7 +274,8 @@ func (h *ScopeHost) prepareTool(ctx context.Context, name string, args json.RawM
 		return mcp.CallToolResult{}, true
 	}
 	requestID, _ := host.NewToken()
-	out, err := h.broker.Prepare(ctx, host.Invocation{RequestID: requestID, Ability: id, Operation: op, Args: args})
+	in := host.Invocation{RequestID: requestID, Ability: id, Operation: op, Args: args}
+	out, err := h.broker.Prepare(ctx, in)
 	if err != nil {
 		return mcp.NewTextResult("无法核对权限", true), false
 	}
@@ -271,11 +285,49 @@ func (h *ScopeHost) prepareTool(ctx context.Context, name string, args json.RawM
 		var preview struct {
 			ID      string `json:"id"`
 			Display string `json:"display"`
+			At      string `json:"at"`
+			Time    string `json:"time"`
+			Minutes int    `json:"in_minutes"`
+			Repeat  string `json:"repeat"`
+			Weekday int    `json:"weekday"`
 		}
 		if len(args) != 0 && json.Unmarshal(args, &preview) != nil {
 			return mcp.NewTextResult("操作参数无效", true), false
 		}
 		target := ""
+		if op == "create" {
+			// Match system.resolveReminderTime precedence when more than
+			// one time field is present.
+			preview.At = strings.TrimSpace(preview.At)
+			preview.Time = strings.TrimSpace(preview.Time)
+			switch {
+			case preview.At != "":
+				instant, e := time.Parse(time.RFC3339, preview.At)
+				if e != nil {
+					return mcp.NewTextResult("提醒时间无效", true), false
+				}
+				target = instant.Format(time.RFC3339)
+			case preview.Time != "":
+				instant, e := time.Parse("15:04", preview.Time)
+				if e != nil {
+					return mcp.NewTextResult("提醒时间无效", true), false
+				}
+				target = instant.Format("15:04")
+			case preview.Minutes > 0:
+				target = strconv.Itoa(preview.Minutes) + " 分钟后"
+			default:
+				return mcp.NewTextResult("提醒时间无效", true), false
+			}
+			switch strings.ToLower(strings.TrimSpace(preview.Repeat)) {
+			case "daily":
+				target += " · 每天"
+			case "weekly":
+				target += " · 每周"
+				if preview.Weekday != 0 {
+					target += " " + strconv.Itoa(preview.Weekday)
+				}
+			}
+		}
 		if op == "delete" {
 			target = preview.ID
 		}
@@ -292,8 +344,11 @@ func (h *ScopeHost) prepareTool(ctx context.Context, name string, args json.RawM
 			return mcp.NewTextResult("操作已取消", true), false
 		}
 	}
-	if out.State == "ready" && ctx.Err() == nil {
-		return mcp.CallToolResult{}, true
+	if out.State == "ready" {
+		if h.broker.ConsumeApproved(ctx, out.ContinuationID, in) == nil {
+			return mcp.CallToolResult{}, true
+		}
+		out.State, out.Reason = "cancelled", "revoked"
 	}
 	out.ContinuationID = ""
 	data, _ := json.Marshal(map[string]any{"ability": id, "outcome": out, "message": "请用户在本机完成操作，尚未执行"})
@@ -312,4 +367,46 @@ func (h *ScopeHost) VideoWatchLease(minutes int) (host.VideoWatchStatusResult, e
 	}
 	c.setLease(time.Duration(minutes) * time.Minute)
 	return c.Status(), nil
+}
+
+// Check actual hooks, including late attachment and loss of the Android host.
+// This does not request permissions or start any services.
+func (p *permissionAdapter) SupportsOperation(op string) bool {
+	h := p.h
+	h.mu.RLock()
+	ops, stage, watch, screen, widget, pet := h.ops, h.stageHub, h.videoWatchCtrl, h.mobileScreenCtrl, h.widgetCtrl, h.petControlFn
+	h.mu.RUnlock()
+	switch op {
+	case "openUrl":
+		return ops != nil && ops.openURL != nil
+	case "clipboard.read":
+		return ops != nil && ops.readClipboard != nil
+	case "clipboard.write":
+		return ops != nil && ops.setClipboard != nil
+	case "device.status":
+		return ops != nil && ops.deviceStatus != nil
+	case "camera.takePhoto":
+		return ops != nil && ops.takePhoto != nil
+	case "location.current":
+		return ops != nil && ops.locate != nil
+	case "haptics":
+		return ops != nil && ops.playHaptic != nil
+	case "notify":
+		return ops != nil && ops.showNotification != nil
+	case "file.pickFiles":
+		return ops != nil && ops.pickFiles != nil && (ops.pickImagesSilent == nil || !ops.pickImagesSilent())
+	case "stage.syncState":
+		return stage != nil
+	case "pet.control":
+		return pet != nil
+	case "widget.status":
+		return widget != nil
+	case "videoWatch.status", "videoWatch.lease":
+		return watch != nil && watch.isSupported()
+	case "screen.lookOnce", "screen.lookAck", "screen.setSessionPrefs", "screen.stopSession":
+		return screen != nil && h.HasAndroidHost()
+	case "alarm.capabilities", "alarm.sync", "call.consumePending", "pip.status", "pip.setState":
+		return h.HasAndroidHost()
+	}
+	return true
 }

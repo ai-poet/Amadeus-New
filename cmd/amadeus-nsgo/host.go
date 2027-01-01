@@ -122,6 +122,8 @@ var allPermissionNames = []string{
 type ScopeHost struct {
 	authorization    func(int)
 	broker           *host.PermissionBroker
+	voiceUnavailable bool
+	ttsUnavailable   bool
 	uiProof          string
 	policyDir        string
 	permissionEvents chan host.GrantState

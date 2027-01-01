@@ -165,6 +165,7 @@ func (b *Bridge) HandleMessage(origin, data string) ([]byte, bool) {
 		return nil, false
 	}
 
+	req.remote = !localOrigin(origin)
 	req.localUI = localOrigin(origin) && b.uiProof != "" && req.UIProof == b.uiProof
 	resp := b.dispatch(req)
 	resp.ID = req.ID

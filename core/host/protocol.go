@@ -19,6 +19,7 @@ const FormatVersion = 1
 type Request struct {
 	UIProof string `json:"uiProof,omitempty"`
 	localUI bool
+	remote  bool
 	ID      string          `json:"id"`
 	Op      string          `json:"op"`
 	Args    json.RawMessage `json:"args,omitempty"`

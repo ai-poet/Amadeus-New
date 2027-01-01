@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -354,9 +355,14 @@ func (r *Registry) Call(ctx context.Context, name string, args json.RawMessage) 
 		}
 	}
 	if r.BeforeCall != nil {
+		// The caller cannot retarget a tool while its confirmation is open.
+		args = bytes.Clone(args)
 		if result, ok := r.BeforeCall(ctx, name, args); !ok {
 			return result, nil
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return CallToolResult{}, err
 	}
 	return entry.handler(ctx, args)
 }

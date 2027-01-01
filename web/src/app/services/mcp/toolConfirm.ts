@@ -14,6 +14,7 @@ import type { ToolDefinition } from './ToolRegistry';
 export interface ToolConfirmRequest {
   title: string;
   message: string;
+  choice?: {remember:boolean};
 }
 
 interface Pending {
@@ -33,6 +34,7 @@ let pending: Pending | null = null;
 export function requestToolConfirm(
   tool: ToolDefinition,
   args: Record<string, unknown>,
+  choice?: {remember:boolean},
 ): Promise<boolean> {
   // 同一时刻只受理一个确认：并发的第二个直接按拒绝处理，
   // 比把弹窗排队更符合「敏感操作逐个过目」的预期
@@ -44,7 +46,7 @@ export function requestToolConfirm(
     };
     activeToolConfirm.value = {
       title: '她想执行一个敏感操作',
-      message: describe(tool, args),
+      message: describe(tool, args), choice,
     };
   });
 }

@@ -1,0 +1,1 @@
+import{_ as s,e as t,f as a,g as e}from"./index-24d48f71.js";const o={class:"sect"};const c=s({},[["render",function(s,c){return t(),a("p",o,[e(s.$slots,"default",{},void 0,!0)])}],["__scopeId","data-v-45fffc12"]]);export{c as A};

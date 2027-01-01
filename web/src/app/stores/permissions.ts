@@ -21,7 +21,7 @@ export const useAmPermissionStore = defineStore('am-permissions', () => {
   }
   const osState = (key: string): Grant => grants.value[key]?.state ?? 'unknown';
   const stateLabel = (id: string) => statusLabel(broker.get(id));
-  const availableCount = computed(() => abilities.value.filter(a => a.supported && a.agentPolicy !== 'off').length);
+  const availableCount = computed(() => abilities.value.filter(a => a.available === true).length);
   let bound = false;
   function bind() {
     if (bound) return;
@@ -30,7 +30,7 @@ export const useAmPermissionStore = defineStore('am-permissions', () => {
       const ability = broker.get(policyKeys[key]);
       return !!ability?.supported && ability.agentPolicy !== 'off';
     });
-    watch(() => abilities.value.map(a => [a.id,a.supported,a.agentPolicy,a.systemStatus].join(':')).join('|'),
+    watch(() => abilities.value.map(a => [a.id,a.supported,a.agentPolicy,a.systemStatus,a.available,a.effectiveOps?.join(),a.reason].join(':')).join('|'),
       () => toolRegistry.notifyChanged());
     watch(() => broker.get('memory.local')?.agentPolicy,
       (policy) => { if (policy === 'off') resetMemoryPolicy(); });
