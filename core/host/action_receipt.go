@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/ai-poet/amadeus-system-new/core/internal/actionreceipt"
@@ -46,65 +44,13 @@ func (r actionReceipt) replay() Response {
 	return Response{OK: true, Result: r.Result}
 }
 
-func (b *PermissionBroker) restoreReceipts(rows map[string]actionReceipt) error {
+func (b *PermissionBroker) restoreReceipts(rows map[string]actionReceipt) {
 	for key, row := range rows {
-		if len(key) != 64 || len(row.Fingerprint) != 64 || row.Until <= 0 {
-			return errors.New("invalid receipt")
-		}
-		switch row.State {
-		case "reserved", "executing":
+		if row.State == "reserved" || row.State == "executing" {
 			row.State = "unknown"
-		case "committed", "cancelled", "handedOff", "unknown":
-		default:
-			return errors.New("invalid receipt state")
 		}
-		if !actionreceipt.Expired(row.State, row.Until, b.now().UnixMilli()) {
-			b.receipts[key] = row
-		}
+		b.receipts[key] = row
 	}
-	return nil
-}
-
-// Preserve the v1 policy map format. The reserved, disabled entry is never
-// an ability. A torn temporary file cannot replace the last fsynced image.
-func (b *PermissionBroker) saveLocked() error {
-	if b.path == "" || b.policyUnavailable {
-		return errors.New("storage unavailable")
-	}
-	if len(b.receipts) > 0 {
-		b.policies[receiptSlot] = policy{Value: "off", Receipts: b.receipts}
-		defer delete(b.policies, receiptSlot)
-	}
-	raw, err := json.Marshal(b.policies)
-	if err != nil {
-		return err
-	}
-	dir := filepath.Dir(b.path)
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".receipt-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err = tmp.Write(raw); err == nil {
-		err = tmp.Sync()
-	}
-	if e := tmp.Close(); err == nil {
-		err = e
-	}
-	if err != nil {
-		return err
-	}
-	if err = os.Rename(tmp.Name(), b.path); err != nil {
-		return err
-	}
-	if d, e := os.Open(dir); e == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return nil
 }
 
 func fingerprint(raw json.RawMessage) string {
@@ -148,23 +94,32 @@ func (b *PermissionBroker) reserve(ctx context.Context, session, role string, f 
 	}
 	key := digest(b.profile, b.backend, b.account, role, f.Op, f.RequestID)
 	if old, ok := b.receipts[key]; ok {
-		switch actionreceipt.Check(old.State, old.Fingerprint, hash) {
-		case "RESULT_UNKNOWN":
-			return empty, uncertain()
-		case "CONFLICT":
-			return empty, errResp("CONFLICT", "业务编号已绑定其他参数")
-		}
-		return empty, old.replay()
+		return empty, previousAction(old, hash)
 	}
 	row := actionReceipt{Fingerprint: hash, State: "reserved", Until: now.Add(retention(f.Op)).UnixMilli()}
 	for _, state := range []string{"reserved", "executing"} {
 		row.State = state
-		b.receipts[key] = row
-		if b.saveLocked() != nil {
+		change := policyChange{key: key, before: b.receipts[key], after: row}
+		if err := b.saveLocked(ctx, change); err != nil {
+			var existing *receiptConflict
+			if errors.As(err, &existing) {
+				return empty, previousAction(existing.row, hash)
+			}
 			return empty, uncertain()
 		}
+		b.receipts[key] = row
 	}
 	return actionContext{key, session}, Response{}
+}
+
+func previousAction(old actionReceipt, hash string) Response {
+	switch actionreceipt.Check(old.State, old.Fingerprint, hash) {
+	case "RESULT_UNKNOWN":
+		return uncertain()
+	case "CONFLICT":
+		return errResp("CONFLICT", "业务编号已绑定其他参数")
+	}
+	return old.replay()
 }
 
 func (b *PermissionBroker) finishAction(a actionContext, op string, res Response) Response {
@@ -224,11 +179,12 @@ func (b *PermissionBroker) finishAction(a actionContext, op string, res Response
 	default:
 		row.State = "unknown"
 	}
-	b.receipts[a.key] = row
-	if b.saveLocked() != nil {
+	// The provider may have completed even if the caller has gone away.
+	if b.saveLocked(context.Background(), policyChange{key: a.key, before: b.receipts[a.key], after: row}) != nil {
 		row.State = "unknown"
 		b.receipts[a.key] = row
 		return uncertain()
 	}
+	b.receipts[a.key] = row
 	return row.replay()
 }

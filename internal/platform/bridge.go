@@ -6,7 +6,9 @@ package platform
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -60,6 +62,12 @@ type UsageStatsThresholdEvent struct {
 
 const answeredCallIdempotencyWindow = 5 * time.Minute
 
+type HostHandler struct {
+	Name        string `json:"name"`
+	Version     int    `json:"version"`
+	Cancellable bool   `json:"cancellable"`
+}
+
 // NativeBridge unifies standalone NSGo services and Android embedded Gradle host
 // (NsgoView CallHost / OnHostEvent / openLink) capabilities.
 type NativeBridge struct {
@@ -83,6 +91,10 @@ type NativeBridge struct {
 	hostPermissionsV1     bool
 	hostPublicEntry       bool
 	hostBridgeV2          bool
+	hostEpoch             string
+	hostProtocol          []int
+	hostInstance          string
+	hostHandlers          map[string]HostHandler
 	hostPipSupported      bool
 	hostPipSupportedKnown bool
 	hostCheckedCh         chan struct{}
@@ -272,7 +284,20 @@ func NewNativeBridge(cx *core.Scope) *NativeBridge {
 					pipSupported = v
 				}
 			}
+			var ad struct {
+				Protocol []int         `json:"hostProtocol"`
+				Instance string        `json:"hostInstance"`
+				Handlers []HostHandler `json:"handlers"`
+			}
+			raw, marshalErr := json.Marshal(res)
 			b.mu.Lock()
+			if marshalErr == nil && json.Unmarshal(raw, &ad) == nil {
+				b.hostProtocol, b.hostInstance = ad.Protocol, ad.Instance
+				b.hostHandlers = make(map[string]HostHandler, len(ad.Handlers))
+				for _, handler := range ad.Handlers {
+					b.hostHandlers[handler.Name] = handler
+				}
+			}
 			b.hostPresent = true
 			b.hostPublicEntry = publicEntry
 			b.hostPermissionsV1 = permissionsV1
@@ -284,9 +309,11 @@ func NewNativeBridge(cx *core.Scope) *NativeBridge {
 			b.hostReadyHandlers = nil
 			b.mu.Unlock()
 		}
+		epoch := uuid.NewString()
 		finish := func(enabled bool) {
 			b.mu.Lock()
 			b.hostBridgeV2 = enabled
+			b.hostEpoch = epoch
 			b.mu.Unlock()
 			close(b.hostCheckedCh)
 			for _, fn := range readyCallbacks {
@@ -297,7 +324,7 @@ func NewNativeBridge(cx *core.Scope) *NativeBridge {
 			finish(false)
 			return
 		}
-		negotiateEmbedded(cx, finish)
+		negotiateEmbedded(cx, epoch, finish)
 	})
 
 	return b
@@ -305,8 +332,7 @@ func NewNativeBridge(cx *core.Scope) *NativeBridge {
 
 // The Android engine channel has an independent transport version. Never
 // probe an interactive method or send business data to detect support.
-func negotiateEmbedded(cx *core.Scope, finish func(bool)) {
-	epoch := uuid.NewString()
+func negotiateEmbedded(cx *core.Scope, epoch string, finish func(bool)) {
 	deadline := time.Now().Add(3 * time.Second)
 	steps := []string{"bridge.negotiate", "bridge.ready", "bridge.ack"}
 	var step func(int)
@@ -371,6 +397,33 @@ func (b *NativeBridge) HostBridgeV2() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.hostPresent && b.hostBridgeV2
+}
+
+func (b *NativeBridge) HostProtocolV2() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Contains(b.hostProtocol, 2)
+}
+
+func (b *NativeBridge) HostInstance() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.hostInstance
+}
+
+func (b *NativeBridge) HostHandlers() map[string]HostHandler {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return maps.Clone(b.hostHandlers)
+}
+
+func (b *NativeBridge) hostMethodEpoch(method string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.hostPresent && b.hostBridgeV2 && slices.Contains(b.hostProtocol, 2) && b.hostHandlers[method].Version == 1 {
+		return b.hostEpoch
+	}
+	return ""
 }
 
 // HostPermissionsV1 is advertised explicitly to avoid retrying unknown
@@ -645,12 +698,10 @@ func (b *NativeBridge) TriggerProjectedCall(title, message, source, alarmID stri
 		"alarmId":    strings.TrimSpace(alarmID),
 		"projection": projection,
 	}
-	b.cx.Post(func() {
-		b.cx.CallHost("call.triggerIncoming", payload, func(_ any, err error) {
-			if done != nil {
-				done(err == nil)
-			}
-		})
+	b.CallHostJSON("call.triggerIncoming", payload, func(raw []byte, err error) {
+		if done != nil {
+			done(err == nil && len(raw) != 0)
+		}
 	})
 }
 
@@ -672,38 +723,40 @@ func (b *NativeBridge) CallHostContext(ctx context.Context, method string, paylo
 		}
 		return
 	}
+	if done == nil {
+		done = func([]byte, error) {}
+	}
+	if timeout <= 0 {
+		timeout = core.HostCallTimeout
+	}
+	deadline := time.Now().Add(timeout)
+	if parent, ok := ctx.Deadline(); ok && parent.Before(deadline) {
+		deadline = parent
+	}
 	b.cx.Post(func() {
-		if ctx.Err() != nil {
-			if done != nil {
-				done(nil, ctx.Err())
-			}
+		if err := ctx.Err(); err != nil {
+			done(nil, err)
 			return
 		}
-		handleReply := func(res any, err error) {
-			if err != nil {
-				if done != nil {
-					done(nil, err)
-				}
-				return
-			}
-			raw, mErr := json.Marshal(res)
-			if done != nil {
-				done(raw, mErr)
-			}
+		if epoch := b.hostMethodEpoch(method); epoch != "" {
+			b.callHostV2(ctx, deadline, epoch, method, payload, done)
+			return
 		}
-		if timeout > 0 {
-			b.cx.CallHostTimeout(method, payload, timeout, handleReply)
-		} else {
-			b.cx.CallHost(method, payload, handleReply)
+		b.callHostV1(method, payload, timeout, done)
+	})
+}
+
+func (b *NativeBridge) callHostV1(method string, payload any, timeout time.Duration, done func([]byte, error)) {
+	b.cx.CallHostTimeout(method, payload, timeout, func(res any, err error) {
+		if err != nil {
+			done(nil, err)
+			return
 		}
+		raw, err := json.Marshal(res)
+		done(raw, err)
 	})
 }
 
 func (b *NativeBridge) callHostVoid(method string, payload any) {
-	if b.cx == nil || b.cx.Disposed() {
-		return
-	}
-	b.cx.Post(func() {
-		b.cx.CallHost(method, payload, func(any, error) {})
-	})
+	b.CallHostJSON(method, payload, nil)
 }

@@ -3,15 +3,14 @@ package dev.amadeus.host
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
-import dev.oneo.nsgo.NsgoView
 
 internal enum class PublicEntry(val action: String, val target: String) {
     MAPS(Intent.ACTION_VIEW, "geo:0,0?q="),
     DIALER(Intent.ACTION_DIAL, "tel:");
 
     companion object {
-        fun bind(view: NsgoView, foreground: () -> Activity?) {
-            view.handle("public.open/v1") { data, reply ->
+        fun bind(routes: HostBridge, foreground: () -> Activity?) {
+            routes.handle("public.open/v1", "entryId") { data, reply ->
                 val activity = foreground()
                 val opened = activity != null && decode(data)?.open(activity) == true
                 reply.resolve(mapOf("opened" to opened))

@@ -151,32 +151,21 @@ func (b *PermissionBroker) BeginBackendSession(profile, dir, mode, endpoint stri
 		return nil
 	}
 	b.path = filepath.Join(dir, fmt.Sprintf("agent-policy-%x.json", sha256.Sum256([]byte(profile))))
-	raw, err := os.ReadFile(b.path)
+	root, err := os.OpenRoot(dir)
 	if os.IsNotExist(err) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	var policies map[string]policy
-	if err = json.Unmarshal(raw, &policies); err != nil {
+	defer root.Close()
+	policies, err := readPolicies(root, filepath.Base(b.path), b.now().UnixMilli())
+	if err != nil {
 		return err
 	}
-	if policies == nil {
-		return errors.New("missing policy object")
-	}
-	for id, p := range policies {
-		if !validPolicy(p.Value) {
-			return errors.New("invalid persisted policy")
-		}
-		if id == receiptSlot {
-			if err := b.restoreReceipts(p.Receipts); err != nil {
-				return err
-			}
-		} else {
-			b.policies[id] = p
-		}
-	}
+	b.restoreReceipts(policies[receiptSlot].Receipts)
+	delete(policies, receiptSlot)
+	b.policies = policies
 	return nil
 }
 func validPolicy(p string) bool              { return p == "on" || p == "ask" || p == "off" }
@@ -229,7 +218,7 @@ func (b *PermissionBroker) SetPolicy(ctx context.Context, u PolicyUpdate, truste
 	prev := b.policies[u.ID]
 	if b.policyUnavailable || session != b.session || prev.Revision != u.IfPolicyRevision || a.PolicyRevision != prev.Revision {
 		b.mu.Unlock()
-		return Ability{}, errors.New("stale policy")
+		return Ability{}, errStalePolicy
 	}
 	next := policy{Value: u.AgentPolicy, Revision: prev.Revision + 1}
 	action, writing := ctx.Value(actionKey{}).(actionContext)
@@ -238,26 +227,34 @@ func (b *PermissionBroker) SetPolicy(ctx context.Context, u PolicyUpdate, truste
 		return Ability{}, errors.New("expired policy request")
 	}
 	b.policies[u.ID] = next
-	old := b.receipts[action.key]
+	change := policyChange{ability: u.ID, revision: prev.Revision}
 	if writing {
 		// Commit the exact public result and the policy revision together.
 		a = b.projectLocked(d, supported, reason, b.rev+1)
-		row := old
+		row := b.receipts[action.key]
+		change.key, change.before = action.key, row
 		row.State = "committed"
 		row.Result, _ = json.Marshal(a)
-		b.receipts[action.key] = row
+		change.after = row
 	}
-	if b.path != "" && b.saveLocked() != nil {
-		if writing {
-			b.receipts[action.key] = old
-		}
+	var saveErr error
+	if b.path != "" {
+		saveErr = b.saveLocked(ctx, change)
+	}
+	if saveErr != nil {
 		if prev.Value == "" {
 			delete(b.policies, u.ID)
 		} else {
 			b.policies[u.ID] = prev
 		}
 		b.mu.Unlock()
+		if errors.Is(saveErr, errStalePolicy) {
+			return Ability{}, errStalePolicy
+		}
 		return Ability{}, errors.New("policy save failed")
+	}
+	if writing {
+		b.receipts[action.key] = change.after
 	}
 	b.rev++
 	for k := range b.remembered {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -46,6 +45,8 @@ func (h *ScopeHost) callAndroidContext(ctx context.Context, method string, paylo
 		defer h.authorizing()()
 		timeout = 125 * time.Second
 	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	hostWait := time.Duration(0)
 	if timeout != h.timeout {
 		hostWait = timeout
@@ -55,6 +56,9 @@ func (h *ScopeHost) callAndroidContext(ctx context.Context, method string, paylo
 	})
 	select {
 	case r := <-ch:
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if r.err != nil {
 			return r.err
 		}
@@ -62,8 +66,8 @@ func (h *ScopeHost) callAndroidContext(ctx context.Context, method string, paylo
 			return json.Unmarshal(r.raw, dst)
 		}
 		return nil
-	case <-time.After(timeout):
-		return fmt.Errorf("%s timed out", method)
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -296,7 +300,10 @@ func (h *ScopeHost) RequestOverlayPermission() (host.OverlayPermissionResult, er
 		// L3: Prefer system ACTION_MANAGE_OVERLAY_PERMISSION by default so
 		// Settings.canDrawOverlays matches the toggled page directly.
 		opened, err := h.OpenOverlaySettings(true)
-		if err == nil && opened {
+		if err != nil {
+			return host.OverlayPermissionResult{}, err
+		}
+		if opened {
 			after, _ := h.OverlayPermission()
 			return host.OverlayPermissionResult{
 				Status:    after.Status,
@@ -338,9 +345,8 @@ func (h *ScopeHost) OpenOverlaySettings(preferSystem bool) (bool, error) {
 		var out struct {
 			Opened bool `json:"opened"`
 		}
-		if err := h.callAndroidHost("overlay.openSettings", map[string]any{"preferSystem": preferSystem}, &out); err == nil {
-			return out.Opened, nil
-		}
+		err := h.callAndroidHost("overlay.openSettings", map[string]any{"preferSystem": preferSystem}, &out)
+		return out.Opened, err
 	}
 	res, err := h.RequestOverlayPermission()
 	if err != nil {

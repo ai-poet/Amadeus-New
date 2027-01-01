@@ -261,9 +261,9 @@ func TestBridgeRecoveryUnfinishedAndRetention(t *testing.T) {
 		op := "memory.delete"
 		key := digest(b.profile, b.backend, b.account, "main", op, state)
 		b.receipts[key] = actionReceipt{State: state, Fingerprint: digest("x"), Until: p.now.Add(retention(op)).UnixMilli(), Result: json.RawMessage(`{}`)}
-	}
-	if err := b.saveLocked(); err != nil {
-		t.Fatal(err)
+		if err := b.saveLocked(t.Context(), policyChange{key: key, after: b.receipts[key]}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	q := testPage(t, dir)
 	q.now = p.now.Add(7*24*time.Hour - time.Millisecond)

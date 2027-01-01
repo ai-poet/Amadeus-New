@@ -19,6 +19,30 @@ internal class BridgeEnvelope(read: (String) -> ByteArray) {
     private var step = 0
     private var start = 0L
 
+    private fun validString(text: String): String {
+        if (text.any { it.isSurrogate() }) require(Charsets.UTF_8.newEncoder().canEncode(text))
+        return text
+    }
+
+    // Gson 2.10 also accepts mixed-case literals, raw controls in strings
+    // and non-JSON escapes in its default reader mode.
+    private fun checkSyntax(text: String) {
+        var quoted = false
+        var escaped = false
+        for ((i, c) in text.withIndex()) {
+            when {
+                escaped -> {
+                    require(c in "\"\\/bfnrtu")
+                    escaped = false
+                }
+                c == '"' -> quoted = !quoted
+                quoted && c == '\\' -> escaped = true
+                quoted -> require(c >= ' ')
+                c in 'A'..'Z' -> require(c == 'E' && i > 0 && text[i - 1] in '0'..'9')
+            }
+        }
+    }
+
     private fun value(reader: JsonReader, depth: Int): Any? {
         require(depth <= 64)
         return when (reader.peek()) {
@@ -26,7 +50,7 @@ internal class BridgeEnvelope(read: (String) -> ByteArray) {
                 reader.beginObject()
                 val obj = mutableMapOf<String, Any?>()
                 while (reader.hasNext()) {
-                    val key = reader.nextName()
+                    val key = validString(reader.nextName())
                     require(key !in obj)
                     obj[key] = value(reader, depth + 1)
                 }
@@ -40,7 +64,7 @@ internal class BridgeEnvelope(read: (String) -> ByteArray) {
                 reader.endArray()
                 array
             }
-            JsonToken.STRING -> reader.nextString()
+            JsonToken.STRING -> validString(reader.nextString())
             JsonToken.BOOLEAN -> reader.nextBoolean()
             JsonToken.NULL -> { reader.nextNull(); null }
             JsonToken.NUMBER -> {
@@ -66,13 +90,32 @@ internal class BridgeEnvelope(read: (String) -> ByteArray) {
     private fun integer(n: Any?) = (n as java.math.BigDecimal).longValueExact()
     private fun id(v: Any?) = v is String && identifier.matches(v)
 
-    fun parse(raw: ByteArray): Map<*, *> {
+    private fun frame(raw: ByteArray): Map<*, *> {
         val f = document(raw)
         require(keys.containsAll(f.keys) && f.keys.containsAll(required))
         require(integer(f["v"]) == 2L && integer(f["seq"]) > 0 && integer(f["ts"]) > 0)
         require(integer(f["ttl"]) in 1L..300000L)
         for (k in listOf("id", "traceId", "epoch", "ticket", "uiProof", "replyTo", "requestId"))
             if (k in f) require(id(f[k]))
+        return f
+    }
+
+    // Host methods live only on the private engine channel, never in the
+    // WebView operation registry.
+    fun hostRequest(raw: String): Map<*, *> {
+        require(raw.length <= 65536)
+        checkSyntax(raw)
+        val f = frame(validString(raw).toByteArray())
+        require(f.size == required.size + 1 && f["payload"] is Map<*, *>)
+        require(f["capability"] == "host" && f["kind"] == "request" && id(f["op"]))
+        return f
+    }
+
+    @Synchronized
+    fun readyFor(requestEpoch: Any?) = step == steps.size && requestEpoch == epoch
+
+    fun parse(raw: ByteArray): Map<*, *> {
+        val f = frame(raw)
         val op = requireNotNull(ops[f["op"]])
         require(op["capability"] == f["capability"])
         if (f["kind"] != "request") require(listOf("ticket", "uiProof", "requestId").none { it in f })

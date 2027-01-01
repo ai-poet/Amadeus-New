@@ -134,7 +134,7 @@ func (p *permissionAdapter) Request(ctx context.Context, k, id string) (host.Gra
 	if p.h.HasAndroidHost() {
 		var out host.GrantState
 		defer p.cancelOnRevoke(ctx, k, id)()
-		err := p.h.callAndroidHost("permissions.request/v1", map[string]any{"key": k, "requestId": id}, &out)
+		err := p.h.callAndroidContext(ctx, "permissions.request/v1", map[string]any{"key": k, "requestId": id}, &out)
 		if out.Key != k && err == nil {
 			err = errors.New("missing permission response")
 		}
@@ -151,7 +151,7 @@ func (p *permissionAdapter) OpenSettings(ctx context.Context, k string) (bool, e
 		}
 		id, _ := host.NewToken()
 		defer p.cancelOnRevoke(ctx, k, id)()
-		err := p.h.callAndroidHost("permissions.openSettings/v1", map[string]string{"key": k, "requestId": id}, &out)
+		err := p.h.callAndroidContext(ctx, "permissions.openSettings/v1", map[string]string{"key": k, "requestId": id}, &out)
 		switch out.Reason {
 		case "timeout":
 			return false, context.DeadlineExceeded

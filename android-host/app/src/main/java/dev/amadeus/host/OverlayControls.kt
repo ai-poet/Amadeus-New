@@ -234,7 +234,7 @@ internal class OverlayControls(private val app: AmadeusApp) {
 
     private fun epochOf(data: Any?) = ((data as? Map<*, *>)?.get("epoch") as? Number)?.toLong() ?: 0L
 
-    fun bind(view: NsgoView) {
+    fun bind(view: NsgoView, routes: HostBridge) {
         engineView = view
         OverlayService.customize = java.util.function.Consumer { builder ->
             restoreIntent = intent("restore", 701)
@@ -242,17 +242,17 @@ internal class OverlayControls(private val app: AmadeusApp) {
                 .addAction(Notification.Action.Builder(null, "立即恢复交互", restoreIntent).build())
                 .addAction(Notification.Action.Builder(null, "关闭", intent("close", 702)).build())
         }
-        view.handle("overlay.closed") { data, reply ->
+        routes.handle("overlay.closed", "epoch", "reason") { data, reply ->
             if (recovery.update(epochOf(data))) clearWindow()
             reply.resolve(true)
         }
-        view.handle("overlay.opening") { data, reply ->
+        routes.handle("overlay.opening", "epoch", "reason") { data, reply ->
             if (recovery.opening(epochOf(data))) {
                 clearWindow()
             }
             reply.resolve(true)
         }
-        view.handle("overlay.mode") { data, reply ->
+        routes.handle("overlay.mode", "mode", "epoch", "surfaceId") { data, reply ->
             val epoch = epochOf(data)
             val passive = (data as? Map<*, *>)?.get("mode") == "passive"
             if (!recovery.present(epoch, passive, SystemClock.elapsedRealtime())) {
@@ -272,7 +272,7 @@ internal class OverlayControls(private val app: AmadeusApp) {
             renderCard()
             reply.resolve(mapOf("bound" to true, "recovery" to reachable, "recording" to AudioBackgroundService.isCapturing()))
         }
-        view.handle("overlay.failure") { data, reply ->
+        routes.handle("overlay.failure", "epoch", "reason") { data, reply ->
             val reason = OverlayRecovery.reason((data as? Map<*, *>)?.get("reason") as? String)
             if (recovery.update(epochOf(data), failure = reason)) {
                 clearWindow()
@@ -280,10 +280,10 @@ internal class OverlayControls(private val app: AmadeusApp) {
             }
             reply.resolve(true)
         }
-        view.handle("overlay.voice") { data, reply ->
+        routes.handle("overlay.voice", "requestId") { data, reply ->
             voice((data as? Map<*, *>)?.get("requestId") as? String ?: "", reply)
         }
-        view.handle("overlay.captureCheck") { _, reply ->
+        routes.handle("overlay.captureCheck") { _, reply ->
             worker.execute {
                 val check = runCatching { ScreenCaptureManager.verifyLiveForegroundForCapture() }.getOrNull()
                 main.post {

@@ -578,7 +578,7 @@ func TestAndroidHostStaticReviewContractsAndBridgeOpCounts(t *testing.T) {
 	}
 
 	// M10 + N1: AmadeusApp deferred surface-0 detach grace window, liveForegroundPackageProvider,
-	// and exact Kotlin view.handle count = 39.
+	// and the exact set of Kotlin host methods.
 	appKt := stripKotlinComments(readAndroidHostFile(t, filepath.Join("app", "src", "main", "java", "dev", "amadeus", "host", "AmadeusApp.kt")))
 	if !strings.Contains(appKt, "SURFACE_DETACH_GRACE_MS") || !strings.Contains(appKt, "scheduleDeferredDetachIfIdle()") {
 		t.Fatal("M10: AmadeusApp must defer surface-0 detach across async overlay.state races")
@@ -587,16 +587,51 @@ func TestAndroidHostStaticReviewContractsAndBridgeOpCounts(t *testing.T) {
 		t.Fatal("N1/N2: AmadeusApp must pass strict no-cache liveForegroundPackageProvider to ScreenCaptureManager")
 	}
 
-	// Bridge op count invariants (WebView SupportedBridgeOps = 79, Kotlin view.handle = 40).
+	// Keep the public WebView registry separate from private host operations.
 	if got := len(host.SupportedBridgeOps()); got != 79 {
 		t.Fatalf("WebView SupportedBridgeOps count = %d, want 79 (75 baseline + 3 media + quote.sync)", got)
 	}
 	if !strings.Contains(appKt, `view.handle("bridge.control/v2")`) || !strings.Contains(appKt, `"bridgeV2" to true`) {
 		t.Fatal("missing envelope advertisement or control handler")
 	}
-	reHandle := regexp.MustCompile(`view\.handle\("([^"]+)"\)`)
-	if got := len(reHandle.FindAllStringSubmatch(appKt, -1)); got != 40 {
-		t.Fatalf("Kotlin AmadeusApp view.handle count = %d, want 40 (38 baseline + quote.sync + v2 control)", got)
+	for _, part := range []string{
+		`view.handle("amadeus.ping")`, `view.handle("amadeus.bridge/v2")`, "routes.dispatch(data, reply)",
+		`"hostProtocol" to listOf(1, 2)`, `"hostInstance" to HostBridge.instance`, `"handlers" to routes.handlers()`,
+		"HostBridge(envelope) { name, handler -> view.handle(name, handler) }",
+		"overlayControls.bind(view, routes)", "PublicEntry.bind(routes)",
+	} {
+		if !strings.Contains(appKt, part) {
+			t.Fatalf("missing embedded bridge binding %q", part)
+		}
+	}
+	const dir = "app/src/main/java/dev/amadeus/host/"
+	source := func(name string) string { return stripKotlinComments(readAndroidHostFile(t, dir+name+".kt")) }
+	bridge := source("HostBridge")
+	for _, part := range []string{`"version" to 1`, `"cancellable" to false`, "registerV1(name, handler)",
+		"routes[name] = Route(", "route.handler.call(payload, callback)", "sent.compareAndSet(false, true)"} {
+		if !strings.Contains(bridge, part) {
+			t.Fatalf("missing dual host registration or dispatch %q", part)
+		}
+	}
+	all := appKt + source("OverlayControls") + source("PublicEntry")
+	expected := strings.Fields(`
+		permissions.probe/v1 permissions.request/v1 permissions.cancel/v1 permissions.openSettings/v1
+		device.summary/v1 host.bringToFront public.open/v1
+		overlay.state overlay.permission overlay.openSettings overlay.closed overlay.opening overlay.mode
+		overlay.failure overlay.voice overlay.captureCheck usageStats.status usageStats.configure usageStats.openSettings
+		screen.capture screen.status screen.stopSession widget.canPin widget.pin pip.status pip.setState quote.sync
+		alarm.sync alarm.capabilities alarm.openExactSettings alarm.openFullScreenSettings
+		call.scheduleProactive call.cancelProactive call.triggerIncoming
+		audioBg.startBackground audioBg.stopBackground audioBg.activateCapture audioBg.deactivateCapture
+		audioBg.getStatus audioBg.wasServiceKilled audioBg.isBatteryOptimizationExempt audioBg.getOemProfile
+		audioBg.requestBatteryExemption audioBg.openManufacturerBattery audioBg.openPopupSettings`)
+	if strings.Count(all, `view.handle("`) != 3 || strings.Count(all, `routes.handle("`) != len(expected) {
+		t.Fatal("unexpected bootstrap or business handler count")
+	}
+	for _, method := range expected {
+		if strings.Count(all, `routes.handle("`+method+`"`) != 1 {
+			t.Errorf("expected one shared Android handler for %s", method)
+		}
 	}
 }
 
@@ -803,7 +838,7 @@ func TestAndroidOverlayRecoveryAndCaptureContract(t *testing.T) {
 		"OverlayService.customize", "PendingIntent.FLAG_IMMUTABLE", "UUID.randomUUID()", "if (id != actions[action]) return false",
 		"actions.remove(action)", "恢复交互", "关闭", "areNotificationsEnabled()", "NotificationManager.IMPORTANCE_NONE",
 		"if (!voiceClicked || !visible()) return", "!visible() -> \"blocked\"", "app.checkSelfPermission(Manifest.permission.RECORD_AUDIO)",
-		"ScreenCaptureManager.verifyLiveForegroundForCapture()", "worker.execute", "view.handle(\"overlay.captureCheck\")",
+		"ScreenCaptureManager.verifyLiveForegroundForCapture()", "worker.execute", "routes.handle(\"overlay.captureCheck\")",
 	} {
 		if !strings.Contains(controls, part) {
 			t.Errorf("overlay controls missing %q", part)
@@ -910,9 +945,9 @@ func TestAndroidHostScreenEpochAndReleaseContract(t *testing.T) {
 		`stopScreenCapture("overlay_closed")`)
 	ordered("bridge", app,
 		`view.send("screen.sessionEnded", receipt)`,
-		`view.handle("screen.capture")`,
+		`routes.handle("screen.capture",`,
 		`m?.get("epoch")`,
-		`view.handle("screen.stopSession")`,
+		`routes.handle("screen.stopSession",`,
 		`get("epoch")`,
 		"ScreenCaptureManager.stopSession(applicationContext, epoch)")
 	ordered("deadline", svc,
@@ -1014,7 +1049,7 @@ func TestMediaAndQuoteAndroidContracts(t *testing.T) {
 	const dir = "app/src/main/java/dev/amadeus/host/"
 	read := func(name string) string { return stripKotlinComments(readAndroidHostFile(t, dir+name+".kt")) }
 	for name, required := range map[string][]string{
-		"AmadeusApp":             {`view.handle("quote.sync")`, `view.send("call.started"`, `"bindingRevision" to entry.bindingRevision`, `view.send("call.ended"`, "CallQuotes.owns(owner)", "CallQuotes.alarmText(", "AudioBackgroundService.bindEpoch(data)", "AudioBackgroundService.matchesEpoch(data)", `"epoch" to epoch`},
+		"AmadeusApp":             {`routes.handle("quote.sync",`, `view.send("call.started"`, `"bindingRevision" to entry.bindingRevision`, `view.send("call.ended"`, "CallQuotes.owns(owner)", "CallQuotes.alarmText(", "AudioBackgroundService.bindEpoch(data)", "AudioBackgroundService.matchesEpoch(data)", `"epoch" to epoch`},
 		"AudioBackgroundService": {"!released.get()", "next <= epoch", "released.set(false)", "released.set(runCatching { recorder?.release() }.isSuccess)", `"released" to released.get()`},
 		"AlarmReceiver":          {"CallQuotes.create(", "entry.occurrenceId", "entry.text", ".setTimeoutAfter(", `Uri.parse("amadeus://chat")`, "it.subject == subject"},
 		"CallQuotes":             {"subject == owner", "current && !redacted", "occurrenceId", "invitationId", "actionId", "revision", "expiresAt > System.currentTimeMillis()", "active.remove(entry.notificationId)", "nm.cancel(it.id)", "next <= revision", "bindingRevision = next", "remoteRevision ?: ++alarmSequence", "remoteRevision <= revision"},

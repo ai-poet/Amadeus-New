@@ -337,39 +337,41 @@ class AmadeusApp : Application() {
     }
 
     private fun registerBridgeHandlers(view: NsgoView) {
-        overlayControls.bind(view)
-        view.handle("permissions.probe/v1") { data, reply ->
+        val envelope = BridgeEnvelope { name -> assets.open(name).use { it.readBytes() } }
+        val routes = HostBridge(envelope) { name, handler -> view.handle(name, handler) }
+        overlayControls.bind(view, routes)
+        routes.handle("permissions.probe/v1", "keys") { data, reply ->
             val keys = ((data as? Map<*, *>)?.get("keys") as? List<*>)?.filterIsInstance<String>().orEmpty()
             val items = if (keys.size in 1..32) permissions.snapshot(keys.toSet()) else emptyList()
             reply.resolve(mapOf("items" to items.map { it.wire() }))
         }
-        view.handle("permissions.request/v1") { data, reply ->
+        routes.handle("permissions.request/v1", "key", "requestId") { data, reply ->
             val m = data as? Map<*, *>
             requests.submit(m?.get("key") as? String ?: "", m?.get("requestId") as? String ?: "", false) { state, _ ->
                 reply.resolve(state.wire())
             }
         }
-        view.handle("permissions.cancel/v1") { data, reply ->
+        routes.handle("permissions.cancel/v1", "key", "requestId") { data, reply ->
             val m = data as? Map<*, *>
             requests.cancel(m?.get("key") as? String ?: "", m?.get("requestId") as? String ?: "")
             reply.resolve(mapOf("ok" to true))
         }
-        view.handle("permissions.openSettings/v1") { data, reply ->
+        routes.handle("permissions.openSettings/v1", "key", "requestId") { data, reply ->
             val m = data as? Map<*, *>
             requests.submit(m?.get("key") as? String ?: "", m?.get("requestId") as? String ?: "", true) { state, opened ->
                 reply.resolve(state.wire() + ("opened" to opened))
             }
         }
-        view.handle("device.summary/v1") { data, reply ->
+        routes.handle("device.summary/v1", "fields") { data, reply ->
             val fields = (data as? Map<*, *>)?.get("fields") as? List<*> ?: emptyList<String>()
             reply.resolve(DeviceSummary.read(this, fields))
         }
-        val envelope = BridgeEnvelope { name -> assets.open(name).use { it.readBytes() } }
         view.handle("bridge.control/v2") { data, reply ->
             val result = runCatching { envelope.handshake((data as String).toByteArray()) }
             reply.resolve(result.getOrElse { mapOf("ok" to false) })
         }
-        PublicEntry.bind(view) { if (activityForeground) currentActivity() else null }
+        PublicEntry.bind(routes) { if (activityForeground) currentActivity() else null }
+        view.handle("amadeus.bridge/v2") { data, reply -> routes.dispatch(data, reply) }
         view.handle("amadeus.ping") { _, reply ->
             reply.resolve(
                 mapOf(
@@ -378,13 +380,16 @@ class AmadeusApp : Application() {
                     "permissionsV1" to true,
                     "bridgeV2" to true,
                     "publicEntryV1" to true,
+                    "hostProtocol" to listOf(1, 2),
+                    "hostInstance" to HostBridge.instance,
+                    "handlers" to routes.handlers(),
                     "sdk" to Build.VERSION.SDK_INT,
                     "pipSupported" to isPipSupported(),
                 ),
             )
         }
 
-        view.handle("host.bringToFront") { _, reply ->
+        routes.handle("host.bringToFront") { _, reply ->
             val launch = Intent(applicationContext, MainActivity::class.java).apply {
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -400,7 +405,7 @@ class AmadeusApp : Application() {
         }
 
         // Floating overlay keep-alive & permission helpers
-        view.handle("overlay.state") { data, reply ->
+        routes.handle("overlay.state", "active") { data, reply ->
             val m = data as? Map<*, *>
             val prevActive = overlayActive
             overlayActive = (m?.get("active") as? Boolean) ?: false
@@ -417,12 +422,12 @@ class AmadeusApp : Application() {
         }
 
         // L0 UsageStats short-video duration awareness (no screenshots, no content reading)
-        view.handle("usageStats.status") { _, reply ->
+        routes.handle("usageStats.status") { _, reply ->
             val watcher = ensureUsageWatcher()
             reply.resolve(watcher.statusMap())
         }
 
-        view.handle("usageStats.configure") { data, reply ->
+        routes.handle("usageStats.configure", "enabled", "leaseMs", "thresholds", "packages") { data, reply ->
             val m = data as? Map<*, *>
             val leaseMs = (m?.get("leaseMs") as? Number)?.toLong() ?: 0L
             val enabled = m?.get("enabled") == true && leaseMs in 1L..7_200_000L
@@ -434,7 +439,7 @@ class AmadeusApp : Application() {
             reply.resolve(watcher.configure(enabled = enabled, leaseMs = leaseMs, thresholds = thresholds, packages = packages))
         }
 
-        view.handle("usageStats.openSettings") { _, reply ->
+        routes.handle("usageStats.openSettings") { _, reply ->
             val opened = currentActivity()?.let { SettingsRouter.open(it, "usage") } == true
             reply.resolve(
                 mapOf(
@@ -445,7 +450,7 @@ class AmadeusApp : Application() {
         }
 
         // L1 On-demand single-frame screen capture (MediaProjection, no AccessibilityService)
-        view.handle("screen.capture") { data, reply ->
+        routes.handle("screen.capture", "epoch", "maxWidth", "jpegQuality", "keepSession", "sessionTtlSec") { data, reply ->
             val m = data as? Map<*, *>
             val maxWidth = (m?.get("maxWidth") as? Number)?.toInt() ?: 1280
             val jpegQuality = (m?.get("jpegQuality") as? Number)?.toInt() ?: 70
@@ -464,16 +469,16 @@ class AmadeusApp : Application() {
             }
         }
 
-        view.handle("screen.status") { _, reply ->
+        routes.handle("screen.status") { _, reply ->
             reply.resolve(ScreenCaptureManager.statusMap())
         }
 
-        view.handle("screen.stopSession") { data, reply ->
+        routes.handle("screen.stopSession", "epoch") { data, reply ->
             val epoch = ((data as? Map<*, *>)?.get("epoch") as? Number)?.toLong() ?: 0L
             reply.resolve(ScreenCaptureManager.stopSession(applicationContext, epoch))
         }
 
-        view.handle("overlay.permission") { _, reply ->
+        routes.handle("overlay.permission") { _, reply ->
             val granted = Settings.canDrawOverlays(applicationContext)
             reply.resolve(
                 mapOf(
@@ -484,7 +489,7 @@ class AmadeusApp : Application() {
             )
         }
 
-        view.handle("overlay.openSettings") { data, reply ->
+        routes.handle("overlay.openSettings", "preferSystem") { data, reply ->
             val m = data as? Map<*, *>
             // Permission requests use Android's grant page. OEM assistance is a
             // separate action on the current failure card.
@@ -499,7 +504,7 @@ class AmadeusApp : Application() {
         }
 
         // Home-screen App Widget pin helpers (providers are merged from Amadeus.aar)
-        view.handle("widget.canPin") { data, reply ->
+        routes.handle("widget.canPin", "kind") { data, reply ->
             val m = data as? Map<*, *>
             val kind = m?.get("kind")?.toString().orEmpty().ifBlank { "companion" }
             val comp = findWidgetComponent(applicationContext, kind)
@@ -514,7 +519,7 @@ class AmadeusApp : Application() {
             )
         }
 
-        view.handle("widget.pin") { data, reply ->
+        routes.handle("widget.pin", "kind") { data, reply ->
             val m = data as? Map<*, *>
             val kind = m?.get("kind")?.toString().orEmpty().ifBlank { "companion" }
             val comp = findWidgetComponent(applicationContext, kind)
@@ -544,7 +549,7 @@ class AmadeusApp : Application() {
         }
 
         // Realtime call Picture-in-Picture coordination
-        view.handle("pip.status") { _, reply ->
+        routes.handle("pip.status") { _, reply ->
             val act = currentActivity()
             reply.resolve(
                 mapOf(
@@ -556,7 +561,7 @@ class AmadeusApp : Application() {
             )
         }
 
-        view.handle("pip.setState") { data, reply ->
+        routes.handle("pip.setState", "inCall", "enabled", "enter") { data, reply ->
             val m = data as? Map<*, *>
             (m?.get("inCall") as? Boolean)?.let { pipInCall = it }
             (m?.get("enabled") as? Boolean)?.let { pipEnabled = it }
@@ -591,7 +596,7 @@ class AmadeusApp : Application() {
                 "invitationId" to entry.invitationId, "actionId" to entry.actionId, "revision" to entry.revision,
                 "expiresAt" to entry.expiresAt, "answered" to answer, "missed" to (System.currentTimeMillis() >= entry.expiresAt)))
         }
-        view.handle("quote.sync") { data, reply ->
+        routes.handle("quote.sync", "subject", "profile", "redacted", "occurrenceId", "invitationId", "actionId", "revision", "text", "expiresAt", "kind", "contactBusy") { data, reply ->
             val m = data as? Map<*, *> ?: emptyMap<String, Any>()
             val busy = m["contactBusy"] as? Boolean
             if (busy != null) {
@@ -605,7 +610,7 @@ class AmadeusApp : Application() {
             "localAppointments" to true,
             "appointments" to if (CallQuotes.owns(owner)) Appointments.list(applicationContext) else emptyList(),
         )
-        view.handle("alarm.sync") { data, reply ->
+        routes.handle("alarm.sync", "subject", "consumePending", "appointment", "alarms") { data, reply ->
             val owner = (data as? Map<*, *>)?.get("subject") as? String ?: ""
             if (owner.isNotEmpty() && !CallQuotes.owns(owner)) {
                 reply.reject("闹钟所属会话已结束")
@@ -632,21 +637,21 @@ class AmadeusApp : Application() {
             reply.resolve(AlarmScheduler.capabilitiesMap(applicationContext))
         }
 
-        view.handle("alarm.capabilities") { data, reply ->
+        routes.handle("alarm.capabilities", "subject") { data, reply ->
             reply.resolve(capabilities((data as? Map<*, *>)?.get("subject") as? String ?: ""))
         }
 
-        view.handle("alarm.openExactSettings") { _, reply ->
+        routes.handle("alarm.openExactSettings") { _, reply ->
             AlarmScheduler.openExactAlarmSettings(currentActivityOrApp())
             reply.resolve(mapOf("ok" to true))
         }
 
-        view.handle("alarm.openFullScreenSettings") { _, reply ->
+        routes.handle("alarm.openFullScreenSettings") { _, reply ->
             AlarmScheduler.openFullScreenIntentSettings(currentActivityOrApp())
             reply.resolve(mapOf("ok" to true))
         }
 
-        view.handle("call.scheduleProactive") { data, reply ->
+        routes.handle("call.scheduleProactive", "triggerAtMs", "title", "message", "source") { data, reply ->
             val m = data as? Map<*, *>
             val triggerAtMs = (m?.get("triggerAtMs") as? Number)?.toLong() ?: 0L
             val title = m?.get("title")?.toString().orEmpty()
@@ -660,13 +665,13 @@ class AmadeusApp : Application() {
             reply.resolve(mapOf("ok" to true))
         }
 
-        view.handle("call.cancelProactive") { _, reply ->
+        routes.handle("call.cancelProactive") { _, reply ->
             CallQuotes.cancel(applicationContext, IncomingCallActivity.NOTIFICATION_ID)
             AlarmScheduler.cancelProactiveCall(applicationContext)
             reply.resolve(mapOf("ok" to true))
         }
 
-        view.handle("call.triggerIncoming") { data, reply ->
+        routes.handle("call.triggerIncoming", "title", "message", "source", "alarmId", "projection") { data, reply ->
             val m = data as? Map<*, *>
             val title = m?.get("title")?.toString().orEmpty()
             val message = m?.get("message")?.toString().orEmpty()
@@ -679,11 +684,11 @@ class AmadeusApp : Application() {
         }
 
         // Background audio capture & OEM keep-alive
-        view.handle("audioBg.startBackground") { _, reply ->
+        routes.handle("audioBg.startBackground") { _, reply ->
             AudioBackgroundService.startStandby(applicationContext, reply)
         }
 
-        view.handle("audioBg.stopBackground") { data, reply ->
+        routes.handle("audioBg.stopBackground", "owner", "sessionId", "epoch", "resources", "deadline") { data, reply ->
             if (!AudioBackgroundService.matchesEpoch(data)) {
                 reply.reject("录音代次已失效")
                 return@handle
@@ -691,7 +696,7 @@ class AmadeusApp : Application() {
             AudioBackgroundService.deactivateCapture(applicationContext, reply, stop = true)
         }
 
-        view.handle("audioBg.activateCapture") { data, reply ->
+        routes.handle("audioBg.activateCapture", "owner", "sessionId", "epoch", "resources", "deadline") { data, reply ->
             if (!AudioBackgroundService.bindEpoch(data)) {
                 reply.reject("录音代次已失效")
                 return@handle
@@ -699,7 +704,7 @@ class AmadeusApp : Application() {
             AudioBackgroundService.activateCapture(reply)
         }
 
-        view.handle("audioBg.deactivateCapture") { data, reply ->
+        routes.handle("audioBg.deactivateCapture", "owner", "sessionId", "epoch", "resources", "deadline", "requestId") { data, reply ->
             if (!AudioBackgroundService.matchesEpoch(data)) {
                 reply.reject("录音代次已失效")
                 return@handle
@@ -707,32 +712,32 @@ class AmadeusApp : Application() {
             AudioBackgroundService.deactivateCapture(applicationContext, reply)
         }
 
-        view.handle("audioBg.getStatus") { _, reply ->
+        routes.handle("audioBg.getStatus") { _, reply ->
             reply.resolve(AudioBackgroundService.statusMap(applicationContext))
         }
 
-        view.handle("audioBg.wasServiceKilled") { _, reply ->
+        routes.handle("audioBg.wasServiceKilled") { _, reply ->
             reply.resolve(mapOf("killed" to AudioBackgroundService.wasServiceKilled(applicationContext)))
         }
 
-        view.handle("audioBg.isBatteryOptimizationExempt") { _, reply ->
+        routes.handle("audioBg.isBatteryOptimizationExempt") { _, reply ->
             reply.resolve(mapOf("exempt" to AudioBackgroundService.isBatteryOptimizationExempt(applicationContext)))
         }
 
-        view.handle("audioBg.getOemProfile") { _, reply ->
+        routes.handle("audioBg.getOemProfile") { _, reply ->
             reply.resolve(OemSettingsHelper.profileMap(applicationContext))
         }
 
-        view.handle("audioBg.requestBatteryExemption") { _, reply ->
+        routes.handle("audioBg.requestBatteryExemption") { _, reply ->
             currentActivity()?.let { SettingsRouter.open(it, "battery.request") }
             reply.resolve(AudioBackgroundService.statusMap(applicationContext))
         }
 
-        view.handle("audioBg.openManufacturerBattery") { _, reply ->
+        routes.handle("audioBg.openManufacturerBattery") { _, reply ->
             reply.resolve(mapOf("ok" to overlayControls.showHelp()))
         }
 
-        view.handle("audioBg.openPopupSettings") { _, reply ->
+        routes.handle("audioBg.openPopupSettings") { _, reply ->
             reply.resolve(mapOf("ok" to overlayControls.showHelp()))
         }
     }
