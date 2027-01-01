@@ -271,6 +271,7 @@ func videoWatchReactionFor(tier videoWatchTier, late bool) (emotion, clipID stri
 }
 
 type mobileVideoWatchOptions struct {
+	Ledger           *contactLedger
 	Profiles         *profileRuntime
 	Supported        bool
 	SupportedFn      func() bool
@@ -291,6 +292,7 @@ type mobileVideoWatchOptions struct {
 // duration perception, threshold alerts (overlay bubble or notification + return
 // summary), and live status/config sync.
 type mobileVideoWatchController struct {
+	ledger           *contactLedger
 	profiles         *profileRuntime
 	videoOwner       *profileSession
 	videoElapsed     int64
@@ -335,6 +337,7 @@ func newMobileVideoWatchController(opts mobileVideoWatchOptions) *mobileVideoWat
 		intN = rand.IntN
 	}
 	c := &mobileVideoWatchController{
+		ledger:            opts.Ledger,
 		profiles:          opts.Profiles,
 		supported:         opts.Supported,
 		supportedFn:       opts.SupportedFn,
@@ -494,7 +497,7 @@ func (c *mobileVideoWatchController) HandleUsageThreshold(ev platform.UsageStats
 		return videoWatchLineChoice{}, false
 	}
 	cfg := c.currentConfig()
-	if !cfg.Enabled || !c.leased() {
+	if !cfg.Enabled || !c.leased() || ev.Permission != "" && ev.Permission != "granted" || c.ledger != nil && (!ev.PermissionGranted || !ev.Enabled || ev.Permission != "granted") {
 		return videoWatchLineChoice{}, false
 	}
 
@@ -538,6 +541,24 @@ func (c *mobileVideoWatchController) HandleUsageThreshold(ev platform.UsageStats
 	}
 	c.firedInStreak[thMin] = true
 	choice := pickVideoWatchLine(pkg, contMin, now, c.lastQuoteByBucket, c.intN)
+	lease := c.leaseUntil
+	c.mu.Unlock()
+	overlayVis := c.isOverlayVisible != nil && c.isOverlayVisible()
+	surface := "notification"
+	if overlayVis {
+		surface = "overlay"
+	}
+	if c.ledger != nil {
+		r, ok := c.ledger.reserve("bubble", fmt.Sprintf("watch/%d/%d", lease.UnixMilli(), thMin), surface)
+		if !ok || !c.leased() || !c.ledger.mark(r.ContactIDs, "posted") {
+			return videoWatchLineChoice{}, false
+		}
+	}
+	c.mu.Lock()
+	if !lease.Equal(c.leaseUntil) || !c.nowFn().Before(lease) {
+		c.mu.Unlock()
+		return videoWatchLineChoice{}, false
+	}
 	c.lastAlertText = choice.Text
 	c.lastAlertApp = appName
 	c.lastAlertMin = contMin
@@ -545,7 +566,6 @@ func (c *mobileVideoWatchController) HandleUsageThreshold(ev platform.UsageStats
 	c.mu.Unlock()
 
 	deliveredOverlay := false
-	overlayVis := c.isOverlayVisible != nil && c.isOverlayVisible()
 	overlayMuted := c.isOverlayMuted != nil && c.isOverlayMuted()
 	if overlayVis {
 		// Unified mute semantics: mute silences voice/notification sound without

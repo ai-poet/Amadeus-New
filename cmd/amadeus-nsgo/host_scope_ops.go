@@ -15,6 +15,7 @@ import (
 )
 
 type scopeOps struct {
+	online                        func() bool
 	post                          func(fn func()) bool
 	showNotification              func(n core.Notification, done func(bool)) error
 	notificationPermission        func(done func(core.NotificationPermission))
@@ -118,6 +119,7 @@ func opsFromScopeFor(cx *core.Scope, scopeHost *ScopeHost, trayVisible func() bo
 		requestOverlayPermission: func(done func(core.OverlayPermission)) {
 			mobile.RequestOverlayPermission(cx, done)
 		},
+		online: func() bool { return cx.Env().Network().Online },
 		openURL: func(u string, done func(bool)) {
 			cx.OpenURL(u, done)
 		},

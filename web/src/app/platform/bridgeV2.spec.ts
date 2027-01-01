@@ -261,3 +261,27 @@ it('restricts the old transport to advertised operations and never downgrades af
   });
   expect(legacy.mock.calls.map((c) => c[0])).toEqual(['system.capabilities', 'system.capabilities']);
 });
+
+it('只在完整 v2 广告上开放公开入口，旧壳不能降级发起',async()=>{
+  const { CapabilityBroker }=await import('./capabilityBroker');
+  const { handlers,reply,legacy,sent }=shell();
+  const broker=new CapabilityBroker();
+  const item={...broker.get('draft.compose')!,revision:1,policy:'ask',agentPolicy:'ask',
+    alternatives:[[]],supported:true,available:true,state:'ready',intent:'available',
+    systemStatus:'ready',effectiveOps:['try','draft.compose']};
+  const ops=['ability.list','ability.prepare','ability.resolve','ability.resume','ability.cancel'];
+  legacy.mockResolvedValue({platform:'linux',capabilities:{bridge:{
+    version:1,epoch:'e',ops,v2Ops:manifest.ops.map(o=>o.op),
+  }}});
+  handlers['ability.list']=raw=>reply(raw,{revision:1,items:[item],removed:[]});
+  await broker.refresh(true);
+  expect(broker.get('draft.compose')?.effectiveOps).toContain('draft.compose');
+  await nsgoCall('ability.execute',{operation:'draft.compose',args:{}},'id');
+  await nsgoCall('ability.stopTask',{taskId:'id'});
+  expect(sent.slice(-2)).toEqual(['ability.execute','ability.stopTask']);
+  broker.reset();
+  const call=vi.fn();
+  vi.stubGlobal('__AMADEUS_NATIVE__',{host:'nsgo',platform:'linux',call});
+  await expect(nsgoCall('ability.execute',{operation:'draft.compose',args:{}})).rejects.toThrow('unsupported');
+  expect(call).not.toHaveBeenCalled();
+});

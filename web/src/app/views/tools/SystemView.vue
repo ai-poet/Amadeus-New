@@ -1803,6 +1803,7 @@ onUnmounted(() => {
               @click="videoTask">
               {{ videoWatchStatus?.running ? '停止本次监听' : '按下方阈值提醒我 · 监听 1 小时' }}
             </AmButton>
+            <p class="meta-sub">本轮只统计时长。提醒沿用主动邀约的气泡开关、免扰时段和次数上限。通知关闭时请回前台查看。</p>
             <p class="meta-sub" style="margin-top: 2px" data-testid="mobile-video-watch-privacy">
               隐私说明：{{ VIDEO_WATCH_PRIVACY_NOTE }}。
             </p>

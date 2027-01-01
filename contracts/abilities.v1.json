@@ -1381,8 +1381,11 @@
         "try",
         "draft.compose"
       ],
-      "manualOnly": true,
-      "risk": "low"
+      "risk": "low",
+      "bridgeOps": [
+        "ability.execute",
+        "ability.stopTask"
+      ]
     },
     {
       "id": "context.busy",
@@ -1407,8 +1410,11 @@
         "try",
         "context.busy"
       ],
-      "manualOnly": true,
-      "risk": "read"
+      "risk": "read",
+      "bridgeOps": [
+        "ability.execute",
+        "ability.stopTask"
+      ]
     },
     {
       "id": "window.focus",
@@ -1431,8 +1437,11 @@
         "try",
         "window.focus"
       ],
-      "manualOnly": true,
-      "risk": "low"
+      "risk": "low",
+      "bridgeOps": [
+        "ability.execute",
+        "ability.stopTask"
+      ]
     },
     {
       "id": "research.open",
@@ -1460,15 +1469,18 @@
         "try",
         "research.open"
       ],
-      "manualOnly": true,
-      "risk": "high"
+      "risk": "high",
+      "bridgeOps": [
+        "ability.execute",
+        "ability.stopTask"
+      ]
     },
     {
       "id": "file.pickFiles",
       "scene": "设备帮忙",
       "title": "选择本机文件",
       "example": "选择本机文件",
-      "purpose": "由你在文件选择器中选取音频",
+      "purpose": "由你选取音频或只读选择待整理文件",
       "destination": "当前应用",
       "fallback": "在歌单中选择已有曲目",
       "route": "/music",
@@ -1517,8 +1529,11 @@
         "try",
         "files.plan"
       ],
-      "manualOnly": true,
-      "risk": "low"
+      "risk": "low",
+      "bridgeOps": [
+        "ability.execute",
+        "ability.stopTask"
+      ]
     },
     {
       "id": "profile.transfer",
@@ -1546,8 +1561,11 @@
         "try",
         "profile.transfer"
       ],
-      "manualOnly": true,
-      "risk": "high"
+      "risk": "high",
+      "bridgeOps": [
+        "ability.execute",
+        "ability.stopTask"
+      ]
     }
   ],
   "semantics": {

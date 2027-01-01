@@ -465,6 +465,40 @@
         "sessionId": "string",
         "revision": "int"
       }
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "ability",
+      "op": "ability.execute",
+      "requestResponse": true,
+      "permissions": [
+        "local",
+        "gesture"
+      ],
+      "timeout": 15000,
+      "queueClass": "normal",
+      "mode": "write",
+      "fields": {
+        "operation": "string",
+        "args": "object"
+      }
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "ability",
+      "op": "ability.stopTask",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 5000,
+      "queueClass": "stop",
+      "mode": "stop",
+      "fields": {
+        "taskId": "string"
+      }
     }
   ]
 }

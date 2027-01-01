@@ -66,6 +66,7 @@ var executorsV1 = map[string]string{
 	"profile.transfer":  "try profile.transfer",
 }
 
+// Without a trusted v2 provider these abilities only offer manual guidance.
 func manualAbility(id string) bool {
 	switch id {
 	case "device.control", "notification.read", "draft.compose", "context.busy", "window.focus", "research.open", "files.plan", "profile.transfer":
@@ -95,7 +96,7 @@ func compileCatalog(c abilityCatalog) (map[operationKey]executor, error) {
 		}
 	}
 	for _, d := range c.Items {
-		if (d.Version != nil && *d.Version != c.Version) || d.ID == "" || seen[d.ID] || len(d.Platforms) == 0 || !validPlatforms(d.Platforms) || len(d.Alternatives) == 0 || !validPolicy(d.AgentPolicy) || d.ManualOnly != manualAbility(d.ID) || !slices.Contains([]string{"read", "low", "high"}, d.Risk) {
+		if (d.Version != nil && *d.Version != c.Version) || d.ID == "" || seen[d.ID] || len(d.Platforms) == 0 || !validPlatforms(d.Platforms) || len(d.Alternatives) == 0 || !validPolicy(d.AgentPolicy) || d.ManualOnly != (manualAbility(d.ID) && publicEntries[d.ID].ID == "") || !slices.Contains([]string{"read", "low", "high"}, d.Risk) {
 			return nil, fmt.Errorf("invalid or duplicate ability %q", d.ID)
 		}
 		seen[d.ID] = true
@@ -144,7 +145,8 @@ func compileCatalog(c abilityCatalog) (map[operationKey]executor, error) {
 			e := executor{bridge: slices.Clone(d.BridgeOps), manual: d.ManualOnly}
 			switch op {
 			case "apps.launch", "dialer.open":
-				e.manual = true // legacy openUrl is not these providers
+				e.androidOnly = true
+				e.bridge = []string{"ability.execute", "ability.stopTask"}
 			case "alarm.capabilities", "alarm.sync", "call.consumePending", "screen.lookOnce", "screen.lookAck":
 				e.androidOnly = true
 				e.bridge = append(e.bridge, op)
@@ -156,7 +158,7 @@ func compileCatalog(c abilityCatalog) (map[operationKey]executor, error) {
 				e.bridge = []string{"clipboard.write"}
 			}
 			for _, name := range e.bridge {
-				if !slices.Contains(SupportedBridgeOps(), name) {
+				if !slices.Contains(SupportedBridgeOps(), name) && !slices.Contains(publicOps, name) {
 					return nil, fmt.Errorf("unknown bridge executor %s", name)
 				}
 			}
@@ -169,11 +171,20 @@ func compileCatalog(c abilityCatalog) (map[operationKey]executor, error) {
 type operationProvider interface{ SupportsOperation(string) bool }
 type accessKey struct{}
 type access struct {
-	remote                        bool
+	remote, public                bool
 	screenDisabled, watchDisabled bool
 	ops                           []string
 }
 
+// V2-only. Do not expose these via the legacy generic dispatch table.
+var publicOps = []string{"ability.execute", "ability.stopTask"}
+
+func (b *Bridge) withPublicOps(ops []string) []string {
+	if _, ok := b.host.(PublicBackend); ok && b.v2.role == "main" && b.v2.ticket != "" && slices.Contains(ops, "ability.prepare") {
+		return slices.Concat(ops, publicOps)
+	}
+	return ops
+}
 func (b *Bridge) abilityContext(req Request) context.Context {
 	var snap CapabilitiesSnapshot
 	if b.capabilities != nil {
@@ -181,7 +192,7 @@ func (b *Bridge) abilityContext(req Request) context.Context {
 	} else {
 		snap = b.host.Capabilities()
 	}
-	ops := snap.Capabilities.Bridge.Ops
+	ops := b.withPublicOps(snap.Capabilities.Bridge.Ops)
 	if (snap.Platform != "" && snap.Platform != b.broker.platform) || snap.Capabilities.Bridge.Version != 1 {
 		ops = nil
 	}
@@ -191,7 +202,7 @@ func (b *Bridge) abilityContext(req Request) context.Context {
 		ctx = context.Background()
 	}
 	return context.WithValue(ctx, accessKey{}, access{
-		remote: req.remote, ops: ops, screenDisabled: screen.Supported && !screen.Enabled,
+		remote: req.remote, public: b.v2.ticket != "" && b.v2.role == "main", ops: ops, screenDisabled: screen.Supported && !screen.Enabled,
 		watchDisabled: fun != nil && fun.VideoWatch != nil && !fun.VideoWatch.Enabled,
 	})
 }
@@ -235,6 +246,15 @@ func (b *PermissionBroker) supportedOps(ctx context.Context, d definition) ([]st
 		e, ok := registered[operationKey{d.ID, catalog.Version, op}]
 		if !ok || e.manual || (e.androidOnly && b.platform != "android") {
 			continue
+		}
+		if entry, public := publicEntries[op]; public && op != "file.pickFiles" || slices.Contains(d.BridgeOps, "ability.execute") {
+			if !public {
+				entry = publicEntries[d.ID]
+			}
+			if !a.public || provider == nil || !has("ability.execute") || !has("ability.stopTask") || !provider.SupportsOperation(entry.Operation) {
+				reason = "missing_operation"
+				continue
+			}
 		}
 		if slices.ContainsFunc(e.bridge, func(name string) bool { return !has(name) }) {
 			reason = "missing_operation"

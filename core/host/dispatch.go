@@ -793,6 +793,21 @@ func (b *Bridge) dispatchMobileCompanion(req Request) Response {
 		if err := unmarshalArgs(req.Args, &args); err != nil {
 			return errResp("invalid_args", err.Error())
 		}
+		if b.broker != nil {
+			if !req.localUI || req.remote {
+				return errResp("denied", "请亲自点按本次看屏")
+			}
+			ctx := b.abilityContext(req)
+			in := Invocation{"look/" + req.ID, "screen.look", "screen.lookOnce", req.Args}
+			out, e := b.broker.Prepare(ctx, in)
+			if e == nil && out.State == "pending_user" && out.Reason == "confirm" {
+				out, e = b.broker.Resolve(ctx, Resolution{RequestID: in.RequestID, Action: "confirm"}, true)
+			}
+			if e != nil || out.State != "ready" || b.broker.ConsumeApproved(ctx, out.ContinuationID, in) != nil {
+				_, _ = ms.StopMobileScreenSession()
+				return errResp("denied", "未获本次许可，已请求停止看屏。可以口述给我听。")
+			}
+		}
 		res, err := ms.TriggerMobileLookOnce(args)
 		if err != nil {
 			return errResp("failed", err.Error())

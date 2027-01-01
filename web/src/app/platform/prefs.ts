@@ -97,6 +97,13 @@ export function getPrefs(): AppPrefs {
   return { ...DEFAULTS, ...prefs, invitations: !!invitationOwner && invitationOwner === contactProfile() };
 }
 
+export async function stopTransferDelivery() {
+  const next = { ...getPrefs(), invitations: false, invitationOwner: '' };
+  await setStorageJson(KEY, next, true);
+  for (const fn of listeners) fn(next);
+  return !getPrefs().invitations;
+}
+
 export function setPrefs(patch: Partial<AppPrefs>): AppPrefs {
   const stored = getStorageJson<{ invitationOwner?: string }>(KEY, {});
   const invitationOwner = patch.invitations === undefined ? stored.invitationOwner :

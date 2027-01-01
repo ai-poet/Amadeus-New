@@ -193,6 +193,14 @@ async function authorized(target: TransferTarget, signal?: AbortSignal) {
     );
   return subject;
 }
+// Opening a previously published transfer is also a protected read.
+export async function readTransferred(target: TransferTarget, signal: AbortSignal) {
+  const owner = await authorized(target, signal);
+  const { revision, values } = await target.snapshot();
+  check(await authorized(target, signal) === owner);
+  return { revision, values };
+}
+
 export async function previewTransfer(raw: string, key: Uint8Array, target: TransferTarget, signal?: AbortSignal) {
   const subject = await authorized(target, signal);
   const incoming = await openTransfer(raw, key, subject);

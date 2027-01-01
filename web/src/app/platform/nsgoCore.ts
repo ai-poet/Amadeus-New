@@ -91,7 +91,7 @@ export function nsgoCall<T = unknown>(
     if (v2) return v2.call<T>(op, args ?? {}, requestId);
     const advertised = legacyDirectory.get(native);
     if (advertised && !advertised.has(op)) return Promise.reject(new Error('unsupported'));
-    if (op.startsWith('bridge.')) return Promise.reject(new Error('unsupported'));
+    if (op.startsWith('bridge.') || op === 'ability.execute' || op === 'ability.stopTask') return Promise.reject(new Error('unsupported'));
   }
   if (typeof native.call === 'function') {
     const result = native.call<T>(op, args ?? {});

@@ -1044,7 +1044,7 @@ func (c *mobileScreenCommentaryController) handleCaptureError(gen uint64, err er
 	switch code {
 	case host.ScreenCaptureErrBlockedSensitive:
 		status = "blocked_sensitive"
-		bubble = "这个页面不方便看哦，隐私要保护好。"
+		bubble = "已停止看屏。请口述需要讲解的部分。"
 		emo = "shy"
 	case host.ScreenCaptureErrUsagePermissionRequired:
 		status = "usage_permission_required"
@@ -1052,7 +1052,7 @@ func (c *mobileScreenCommentaryController) handleCaptureError(gen uint64, err er
 		emo = "shy"
 	case host.ScreenCaptureErrBlackScreen:
 		status = "black_screen"
-		bubble = "当前画面受保护（黑屏），我看不到内容哦。"
+		bubble = "画面受保护，已停止看屏。可以口述给我听。"
 		emo = "sad"
 	case host.ScreenCaptureErrCancelled:
 		status = "cancelled"
@@ -1060,8 +1060,11 @@ func (c *mobileScreenCommentaryController) handleCaptureError(gen uint64, err er
 		emo = "shy"
 	case host.ScreenCaptureErrDenied:
 		status = "denied"
-		bubble = "没有屏幕共享权限我看不到呢，允许后再叫我吧。"
+		bubble = "未获共享许可，已停止看屏。可以口述给我听。"
 		emo = "sad"
+	case host.ScreenCaptureErrInterrupted:
+		status = "interrupted"
+		bubble = "共享中断，已停止看屏。可以口述给我听。"
 	case host.ScreenCaptureErrTimeout:
 		status = "timeout"
 		bubble = "等画面超时了，划动一下屏幕再点我试试？"

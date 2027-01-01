@@ -527,6 +527,16 @@ func (s *ReminderService) stopRetryLocked() {
 // Create validates and persists a new reminder, returning an existing entry
 // when ClientRequestID matches within the 2-minute idempotency window.
 func (s *ReminderService) Create(in CreateInput) (Reminder, error) {
+	return s.create(in, true)
+}
+
+// CreateLocal saves a visible disabled item in the same transaction when
+// delivery is unavailable. Never arm and then race to cancel a timer.
+func (s *ReminderService) CreateLocal(in CreateInput, granted bool) (Reminder, error) {
+	return s.create(in, granted && s.isEnabled())
+}
+
+func (s *ReminderService) create(in CreateInput, enabled bool) (Reminder, error) {
 	body := strings.TrimSpace(in.Body)
 	if body == "" {
 		return Reminder{}, ValidationError{Msg: "body is required"}
@@ -581,7 +591,7 @@ func (s *ReminderService) Create(in CreateInput) (Reminder, error) {
 		At:              atTime.Format(time.RFC3339),
 		Repeat:          repeat,
 		Weekday:         weekday,
-		Enabled:         true,
+		Enabled:         enabled,
 		CreatedAt:       now.Format(time.RFC3339),
 		LastClientReqID: reqID,
 	}
@@ -597,7 +607,7 @@ func (s *ReminderService) Create(in CreateInput) (Reminder, error) {
 	// created before Start is reconciled by Start (future -> timer, just missed
 	// -> catch-up/skip). A timer armed before Start would consume the item
 	// while Notify cannot reach the desktop host.
-	if !s.closed && s.started {
+	if r.Enabled && !s.closed && s.started {
 		s.scheduleLocked(r, atTime.Sub(now))
 	}
 	onChange := s.onChange

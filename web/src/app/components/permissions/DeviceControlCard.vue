@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue';
+import PublicTask from './PublicTask.vue';
+import TransferPanel from './TransferPanel.vue';
 import { useRouter } from 'vue-router';
 import { AmBadge, AmButton, AmCard } from '@/app/components/am';
 import {
@@ -10,6 +12,10 @@ import { isNsgoHost, nsgoCall, nsgoPlatform } from '@/app/platform/nsgoCore';
 
 const props = defineProps<{ ability: Ability; compact?: boolean }>();
 const router = useRouter();
+const taskOp = computed(() => {
+  if (props.compact || !props.ability.available || !broker.supports('ability.execute') || !broker.supports('ability.stopTask')) return;
+  return props.ability.effectiveOps?.find(op => ['apps.launch','dialer.open','draft.compose','context.busy','window.focus','files.plan','research.open','reminder.createLocal','profile.transfer'].includes(op));
+});
 const busy = ref(false);
 let disposed = false;
 const risk = {read:'只读',low:'低风险',high:'逐次确认'} as Record<string,string>;
@@ -186,11 +192,13 @@ function summary(kind:'battery'|'storage') {
           <AmButton size="sm" :disabled="busy" @click="summary('battery')">查电量</AmButton>
           <AmButton size="sm" :disabled="busy" @click="summary('storage')">查空间</AmButton>
         </template>
-        <AmButton v-else size="sm" :loading="busy" @click="act">{{ actionLabel }}</AmButton>
+        <AmButton v-else-if="!taskOp || ability.id==='reminder.local'" size="sm" :loading="busy" @click="act">{{ actionLabel }}</AmButton>
         <AmButton v-if="waiting" size="sm" variant="ghost" @click="cancelRequest">取消</AmButton>
         <AmButton v-if="waiting && !busy" size="sm" variant="ghost" @click="decline">拒绝</AmButton>
       </div>
     </div>
+    <TransferPanel v-if="taskOp==='profile.transfer'" />
+    <PublicTask v-else-if="taskOp" :key="taskOp" :op="taskOp" />
     <p v-if="ability.supported && !policyEditable">当前宿主无法更改策略，请更新后重试。</p>
     <p v-if="ability.optional.length">可选 · {{ ability.optional.map(n => permissionKeys[n.key]?.title ?? n.key).join('、') }}</p>
     <p class="result" role="status">{{ message }}</p>

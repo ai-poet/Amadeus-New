@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,9 @@ func (h *ScopeHost) HasAndroidHost() bool {
 }
 
 func (h *ScopeHost) callAndroidHost(method string, payload any, dst any) error {
+	return h.callAndroidContext(context.Background(), method, payload, dst)
+}
+func (h *ScopeHost) callAndroidContext(ctx context.Context, method string, payload, dst any) error {
 	nb := h.getNativeBridge()
 	if nb == nil {
 		return errors.New("android host bridge unavailable")
@@ -46,7 +50,7 @@ func (h *ScopeHost) callAndroidHost(method string, payload any, dst any) error {
 	if timeout != h.timeout {
 		hostWait = timeout
 	}
-	nb.CallHostJSONTimeout(method, payload, hostWait, func(raw []byte, err error) {
+	nb.CallHostContext(ctx, method, payload, hostWait, func(raw []byte, err error) {
 		ch <- res{raw: raw, err: err}
 	})
 	select {

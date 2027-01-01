@@ -9,6 +9,8 @@ import (
 )
 
 type bridgePage struct {
+	task                        *publicTask
+	ref                         publicRef
 	epoch, session, client      string
 	phase                       int
 	deadline                    time.Time
@@ -134,8 +136,9 @@ func (b *Bridge) directory(s CapabilitiesSnapshot, req Request) CapabilitiesSnap
 	cap.ReceiptScope = scope
 	cap.WindowID = b.v2.window
 	cap.RuntimeID = b.v2.runtime
+	allOps := b.withPublicOps(cap.Ops)
 	for name, o := range operations {
-		if o.RequestResponse && (o.Capability == "bridge" || slices.Contains(cap.Ops, name)) {
+		if o.RequestResponse && (o.Capability == "bridge" || slices.Contains(allOps, name)) {
 			cap.V2Ops = append(cap.V2Ops, name)
 		}
 	}
@@ -226,15 +229,37 @@ func (b *Bridge) PrepareMessage(parent context.Context, origin, data string, mai
 	if !p.admit(len(data), stop) {
 		return fail("QUEUE_FULL")
 	}
+	base := p.ctx
+	if f.Op == "ability.execute" {
+		if f.UIProof == "" || f.UIProof != b.uiProof || p.phase != 3 {
+			p.release(len(data), stop)
+			return fail("DENIED")
+		}
+		if p.task != nil {
+			p.release(len(data), stop)
+			return fail("BUSY")
+		}
+		var cancel context.CancelFunc
+		base, cancel = context.WithCancel(p.ctx)
+		p.task = &publicTask{f.RequestID, cancel}
+	}
 	parentDeadline, _ := parent.Deadline()
 	end := f.deadline(arrival, parentDeadline)
 	return func() ([]byte, bool) {
-		defer func() { b.v2.Lock(); p.release(len(data), stop); b.v2.Unlock() }()
-		ctx, cancel := context.WithCancel(p.ctx)
+		defer func() {
+			b.v2.Lock()
+			if f.Op == "ability.execute" {
+				p.task.cancel()
+				p.task = nil
+			}
+			p.release(len(data), stop)
+			b.v2.Unlock()
+		}()
+		ctx, cancel := context.WithCancel(base)
 		defer cancel()
 		detach := context.AfterFunc(parent, cancel)
 		defer detach()
-		if parent.Err() != nil || ctx.Err() != nil {
+		if parent.Err() != nil || p.ctx.Err() != nil {
 			return nil, false
 		}
 		var auth struct{ RequestID, ContinuationID string }
@@ -256,6 +281,19 @@ func (b *Bridge) PrepareMessage(parent context.Context, origin, data string, mai
 		ctx, expire := context.WithTimeout(ctx, end.Sub(b.nowFn()))
 		defer expire()
 		res := b.execute(ctx, p, f, end)
+		// A stop may overtake this worker before the first reservation. Preserve
+		// a terminal receipt even in that case, never re-admit the business id.
+		if f.Op == "ability.execute" && base.Err() != nil && p.ctx.Err() == nil && res.Error != nil && res.Error.Code == "DENIED" {
+			b.v2.Lock()
+			session := p.session
+			b.v2.Unlock()
+			a, prior := b.broker.reserve(p.ctx, session, b.v2.role, f)
+			if a.key != "" {
+				res = b.broker.finishAction(a, f.Op, errResp("denied", "任务已停止"))
+			} else {
+				res = prior
+			}
+		}
 		left := end.Sub(b.nowFn()).Milliseconds()
 		if left <= 0 {
 			res = errResp("EXPIRED", "请求已过期")
@@ -275,6 +313,14 @@ func (b *Bridge) respond(p *bridgePage, f EnvelopeV2, res Response, ttl int64) (
 	b.v2.Unlock()
 	if res.OK {
 		out.Result, _ = json.Marshal(res.Result)
+		if f.Op == "ability.execute" {
+			// Echo only to the requester. Receipts and audits never contain caller ids.
+			var value map[string]string
+			if json.Unmarshal(out.Result, &value) == nil && value != nil {
+				value["taskId"] = f.RequestID
+				out.Result, _ = json.Marshal(value)
+			}
+		}
 	}
 	raw, err := json.Marshal(out)
 	if err != nil || len(raw) > MaxBridgeFrame || res.OK && out.Result == nil {
@@ -338,6 +384,8 @@ func (b *Bridge) execute(ctx context.Context, p *bridgePage, f EnvelopeV2, end t
 		return denied
 	}
 	switch f.Op {
+	case "ability.stopTask":
+		return b.stopTask(p, f.Payload)
 	case "bridge.receipt":
 		var q struct {
 			Op, RequestID string
@@ -379,7 +427,11 @@ func (b *Bridge) execute(ctx context.Context, p *bridgePage, f EnvelopeV2, end t
 	req.ID = f.RequestID
 	res := errResp("EXPIRED", "请求已过期")
 	if ctx.Err() == nil && b.nowFn().Before(end) {
-		res = b.dispatch(req)
+		if f.Op == "ability.execute" {
+			res = b.executePublic(req)
+		} else {
+			res = b.dispatch(req)
+		}
 	}
 	return b.broker.finishAction(action, f.Op, res)
 }
@@ -394,7 +446,7 @@ func (b *Bridge) bridgeOps() []string {
 	if s.Capabilities.Bridge.Version != 1 || s.Platform != "" && s.Platform != b.broker.platform {
 		return nil
 	}
-	return s.Capabilities.Bridge.Ops
+	return b.withPublicOps(s.Capabilities.Bridge.Ops)
 }
 
 // The ability stream carries invalidations, never grants. Increment its own

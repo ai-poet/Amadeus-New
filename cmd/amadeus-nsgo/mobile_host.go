@@ -230,11 +230,14 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 		cx.OnHostEvent("overlay.control", overlayCtrl.handleHostControl)
 	}
 
+	var ledger *contactLedger
 	var profiles *profileRuntime
 	if rt.scopeHost != nil {
+		ledger = rt.scopeHost.contacts
 		profiles = &rt.scopeHost.profiles
 	}
 	videoWatchCtrl := newMobileVideoWatchController(mobileVideoWatchOptions{
+		Ledger:    ledger,
 		Profiles:  profiles,
 		Supported: hasAndroidHost,
 		SupportedFn: func() bool {
@@ -258,6 +261,9 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 		},
 		Notify: func(req host.NotifyRequest) (bool, error) {
 			if rt.scopeHost == nil {
+				return false, nil
+			}
+			if status, err := rt.scopeHost.NotificationPermission(); err != nil || (status != "granted" && status != "not-gated") {
 				return false, nil
 			}
 			// H6: Post notification asynchronously so engine-goroutine host event
@@ -352,6 +358,9 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 	)
 
 	if rt.scopeHost != nil {
+		rt.scopeHost.mu.Lock()
+		rt.scopeHost.transferOverlay = overlayCtrl
+		rt.scopeHost.mu.Unlock()
 		rt.scopeHost.SetVideoWatchController(videoWatchCtrl)
 		rt.scopeHost.SetMobileScreenController(mobileScreenCtrl)
 		rt.scopeHost.SetOnHostCacheUpdated(func() {

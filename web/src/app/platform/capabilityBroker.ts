@@ -83,7 +83,8 @@ function unknown(key: string, revision: number): Need {
 }
 const authorizationOps = ['ability.prepare','ability.resolve','ability.resume','ability.cancel'];
 const androidOps = ['screen.lookOnce','screen.lookAck','alarm.capabilities','alarm.sync','call.consumePending'];
-const manualOps = ['dialer.open','apps.launch'];
+const publicOps = ['dialer.open','apps.launch','reminder.createLocal','draft.compose','context.busy','window.focus','research.open','files.plan','profile.transfer'];
+const requiresPublic = (d: Definition) => d.bridgeOps?.includes('ability.execute');
 
 function branchesFor(d: Definition, platform: string) {
   return d.alternatives.filter((_,i) => !d.branchPlatforms || d.branchPlatforms[i].includes(platform));
@@ -94,7 +95,7 @@ function localList(revision: number, grants: Record<string, GrantState> = {}): A
   const policies = getStorageJson<Policies>(policyKey(), {});
   const needs = (keys: string[]) => keys.map(k => ({ ...unknown(k, revision), ...grants[k] }));
   return contract.items.map(d => {
-    let supported = !d.manualOnly && d.platforms.includes(platform);
+    let supported = !d.manualOnly && !requiresPublic(d) && d.platforms.includes(platform);
     if (!native && typeof navigator !== 'undefined') {
       if (d.id === 'vibrate') supported = !!navigator.vibrate;
       if (d.id === 'clipboard') supported = !!navigator.clipboard;
@@ -109,7 +110,7 @@ function localList(revision: number, grants: Record<string, GrantState> = {}): A
     const systemStatus = !supported ? 'unavailable' : native || missing.some(n=>n.systemStatus==='degraded') ? 'degraded' : missing.length ? 'action' : 'ready';
     const available = supported && agentPolicy !== 'off' && systemStatus === 'ready';
     const effectiveOps = !supported || native || agentPolicy === 'off' ? [] : d.operations.filter(op =>
-      !manualOps.includes(op) && !androidOps.includes(op) && op !== 'stage.syncState');
+      !publicOps.includes(op) && !androidOps.includes(op) && op !== 'stage.syncState');
     const reason = d.manualOnly ? 'not_implemented' : !supported ? 'unavailable' : native ? 'missing_operation'
       : agentPolicy === 'off' ? 'level_not_allowed' : missing[0]?.reason;
     return { ...d, supported:supported && !native, revision, alternatives, optional, agentPolicy, policy:agentPolicy, needs:missing,
@@ -134,7 +135,9 @@ function normalize(raw: Ability, ops: Set<string>): Ability | undefined {
   const advertised = !isNsgoHost() || [...authorizationOps,...(d.bridgeOps ?? []),
     ...(d.id==='screen.look' && platform==='android' ? ['screen.lookOnce','screen.lookAck','screen.stopSession'] : [])].every(op=>ops.has(op));
   const declared = raw.effectiveOps ?? raw.operations ?? [];
-  const filtered = d.operations.filter(op=>declared.includes(op) && !manualOps.includes(op)
+  const filtered = d.operations.filter(op=>declared.includes(op)
+    && (!publicOps.includes(op) || (ops.has('ability.execute') && ops.has('ability.stopTask') && raw.effectiveOps?.includes(op)))
+    && (!['dialer.open','apps.launch'].includes(op) || platform==='android')
     && (!androidOps.includes(op) || platform==='android')
     && (!isNsgoHost() || ((!androidOps.includes(op) && op!=='stage.syncState') || ops.has(op)))
     && (op!=='self.phone.read_clipboard'||!isNsgoHost()||ops.has('clipboard.read'))
@@ -160,7 +163,7 @@ const permissionNames: Record<string, string> = { mic:'microphone',camera:'camer
 const confirmedByDesign = new Set(['vision.camera','vision.video','realtime.voice','session.search','screen.look',
   'screen.session','video.watch','app.open','clipboard','location','dial','email','call.incoming','file.pickFiles']);
 export function needsConfirmation(id: string, operation: string) {
-  return confirmedByDesign.has(id) || ['alarm.sync','create','reminder.createLocal','self.audio_speaker.set_volume'].includes(operation) || /(?:delete|remove|replace|clear_all|update_alarm|add_alarm|cancel_task|memory_search)/.test(operation);
+  return publicOps.includes(operation) || confirmedByDesign.has(id) || ['alarm.sync','create','reminder.createLocal','self.audio_speaker.set_volume'].includes(operation) || /(?:delete|remove|replace|clear_all|update_alarm|add_alarm|cancel_task|memory_search)/.test(operation);
 }
 
 export class CapabilityBroker {
@@ -285,6 +288,11 @@ export class CapabilityBroker {
           const incompatible = (bridge?.version!==undefined && bridge.version!==1) ||
             (snap?.platform && snap.platform!==nsgoPlatform());
           const advertised = new Set(incompatible ? [] : bridge?.ops ?? []);
+          const v2 = bridge as { v2Ops?: string[] } | undefined;
+          for (const op of ['ability.execute','ability.stopTask']) {
+            advertised.delete(op);
+            if (!incompatible && bridgeFor(nsgoNative()) && v2?.v2Ops?.includes(op)) advertised.add(op);
+          }
           if (advertised.has('ability.list') !== this.supports('ability.list')) {
             this.revision = 0;
             this.items.value = localList(0);

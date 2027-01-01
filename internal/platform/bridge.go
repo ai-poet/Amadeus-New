@@ -4,6 +4,7 @@
 package platform
 
 import (
+	"context"
 	"encoding/json"
 	"net/url"
 	"strings"
@@ -80,6 +81,7 @@ type NativeBridge struct {
 	hostReadyHandlers     []func()
 	hostPresent           bool
 	hostPermissionsV1     bool
+	hostPublicEntry       bool
 	hostBridgeV2          bool
 	hostPipSupported      bool
 	hostPipSupportedKnown bool
@@ -257,10 +259,12 @@ func NewNativeBridge(cx *core.Scope) *NativeBridge {
 		var readyCallbacks []func()
 		bridgeV2 := false
 		if err == nil {
+			publicEntry := false
 			permissionsV1 := false
 			pipKnown := false
 			pipSupported := false
 			if m, ok := res.(map[string]any); ok {
+				publicEntry, _ = m["publicEntryV1"].(bool)
 				permissionsV1, _ = m["permissionsV1"].(bool)
 				bridgeV2, _ = m["bridgeV2"].(bool)
 				if v, ok := m["pipSupported"].(bool); ok {
@@ -270,6 +274,7 @@ func NewNativeBridge(cx *core.Scope) *NativeBridge {
 			}
 			b.mu.Lock()
 			b.hostPresent = true
+			b.hostPublicEntry = publicEntry
 			b.hostPermissionsV1 = permissionsV1
 			if pipKnown {
 				b.hostPipSupported = pipSupported
@@ -357,6 +362,11 @@ func (b *NativeBridge) HasEmbeddedHost() bool {
 	return b.hostPresent
 }
 
+func (b *NativeBridge) HostPublicEntry() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.hostPublicEntry && b.hostPresent && b.hostBridgeV2
+}
 func (b *NativeBridge) HostBridgeV2() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -652,6 +662,10 @@ func (b *NativeBridge) CallHostJSON(method string, payload any, done func(raw []
 // CallHostJSONTimeout invokes a named embedded-host handler with an explicit timeout
 // (when timeout <= 0, uses NSGo's default HostCallTimeout).
 func (b *NativeBridge) CallHostJSONTimeout(method string, payload any, timeout time.Duration, done func(raw []byte, err error)) {
+	b.CallHostContext(context.Background(), method, payload, timeout, done)
+}
+
+func (b *NativeBridge) CallHostContext(ctx context.Context, method string, payload any, timeout time.Duration, done func([]byte, error)) {
 	if b.cx == nil || b.cx.Disposed() {
 		if done != nil {
 			done(nil, nil)
@@ -659,6 +673,12 @@ func (b *NativeBridge) CallHostJSONTimeout(method string, payload any, timeout t
 		return
 	}
 	b.cx.Post(func() {
+		if ctx.Err() != nil {
+			if done != nil {
+				done(nil, ctx.Err())
+			}
+			return
+		}
 		handleReply := func(res any, err error) {
 			if err != nil {
 				if done != nil {

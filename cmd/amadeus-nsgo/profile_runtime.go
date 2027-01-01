@@ -33,16 +33,17 @@ type grant struct {
 	append     bool
 }
 type profileSession struct {
-	alias     string
-	principal memory.Principal
-	store     *memory.Store
-	progress  *companion.Store
-	ctx       context.Context
-	cancel    context.CancelFunc
-	primary   atomic.Bool
-	grant     atomic.Pointer[grant]
-	claim     atomic.Pointer[grant]
-	pending   atomic.Pointer[companion.Event]
+	transferID string
+	alias      string
+	principal  memory.Principal
+	store      *memory.Store
+	progress   *companion.Store
+	ctx        context.Context
+	cancel     context.CancelFunc
+	primary    atomic.Bool
+	grant      atomic.Pointer[grant]
+	claim      atomic.Pointer[grant]
+	pending    atomic.Pointer[companion.Event]
 }
 
 func (r *profileRuntime) bind(ctx context.Context, root, profile string, secure config.SecretStore) {
@@ -74,6 +75,8 @@ func (r *profileRuntime) bind(ctx context.Context, root, profile string, secure 
 	}
 	alias := sha256.Sum256(append([]byte("origin-claim/"), receipt...))
 	s.alias = hex.EncodeToString(alias[:])
+	dest := sha256.Sum256(append([]byte("transfer-destination/v1/"), receipt...))
+	s.transferID = hex.EncodeToString(dest[:])
 	r.current.Store(s)
 }
 func (r *profileRuntime) Enabled() bool {
@@ -168,6 +171,23 @@ func (h *ScopeHost) ProfileData(page context.Context, q host.ProfileRequest) any
 	}
 	ctx := memory.WithAuthorization(page, func() bool { return s == r.current.Load() && s.ctx.Err() == nil })
 	switch q.Action {
+	case "transferSettings":
+		h.mu.RLock()
+		overlay := h.transferOverlay
+		h.mu.RUnlock()
+		if overlay == nil {
+			return memory.Error("UNSUPPORTED")
+		}
+		overlay.mu.Lock()
+		pos, ok := overlay.prefs.Positions[overlay.prefs.LastDisplay]
+		skin := overlay.prefs.Skin
+		overlay.mu.Unlock()
+		if !ok || (pos.Dock != "left" && pos.Dock != "right") {
+			return memory.Error("UNSUPPORTED")
+		}
+		return memory.Object{"ok": true, "settings": memory.Object{"xRatio": pos.X, "yRatio": pos.Y, "dock": pos.Dock, "skin": skin}}
+	case "transferIdentity":
+		return memory.Object{"ok": true, "subject": s.transferID}
 	case "status":
 		result := s.store.Status(ctx, p)
 		result["alias"] = s.alias

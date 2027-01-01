@@ -133,6 +133,8 @@ type ScopeHost struct {
 	broker           *host.PermissionBroker
 	voiceUnavailable bool
 	ttsUnavailable   bool
+	publicSystem     *shellSystemHost
+	transferOverlay  *mobilePetOverlayController
 	uiProof          string
 	bridgeTicket     string
 	server           *appserver.Server
@@ -152,6 +154,8 @@ type ScopeHost struct {
 	petHandFn        func(host.PetHandRequest) (host.PetHandResult, error)
 	hotKeyFn         func(host.HotKeyUpdateRequest) ([]host.HotKeyCap, error)
 	widgetCtrl       *mobileWidgetController
+	watchMu          sync.Mutex
+	watchRevision    uint64
 	videoWatchCtrl   *mobileVideoWatchController
 	mobileScreenCtrl *mobileScreenCommentaryController
 	dropQueuedEvent  func(event string)

@@ -202,6 +202,10 @@ func (b *PermissionBroker) finishAction(a actionContext, op string, res Response
 			row.State = "cancelled"
 			row.Code = "NOT_ACCEPTED"
 		}
+	case op == "ability.execute":
+		flags := res.Result.(map[string]string)
+		row.State = flags["state"]
+		row.Result, _ = json.Marshal(flags)
 	case op == "clipboard.write":
 		row.State = "committed"
 		row.Result = json.RawMessage(`{"ok":true}`)

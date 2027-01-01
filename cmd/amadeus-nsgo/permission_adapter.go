@@ -383,10 +383,20 @@ func (h *ScopeHost) VideoWatchLease(minutes int) (host.VideoWatchStatusResult, e
 	if c == nil || !c.isSupported() || minutes < 0 || minutes > 120 {
 		return host.VideoWatchStatusResult{}, errors.New("unsupported watch task")
 	}
-	if minutes > 0 && !c.currentConfig().Enabled {
+	h.watchMu.Lock()
+	h.watchRevision++
+	revision := h.watchRevision
+	h.watchMu.Unlock()
+	if minutes > 0 && (!c.currentConfig().Enabled || c.Status().Permission != "granted") {
 		return c.buildStatusFromCache(), errors.New("watch paused")
 	}
+	h.watchMu.Lock()
+	if revision != h.watchRevision {
+		h.watchMu.Unlock()
+		return c.buildStatusFromCache(), errors.New("superseded")
+	}
 	c.setLease(time.Duration(minutes) * time.Minute)
+	h.watchMu.Unlock()
 	return c.Status(), nil
 }
 
@@ -398,7 +408,22 @@ func (p *permissionAdapter) SupportsOperation(op string) bool {
 	ops, stage, watch, screen, widget, pet := h.ops, h.stageHub, h.videoWatchCtrl, h.mobileScreenCtrl, h.widgetCtrl, h.petControlFn
 	h.mu.RUnlock()
 	switch op {
-	case "openUrl":
+	case "apps.launch", "dialer.open":
+		nb := h.getNativeBridge()
+		return nb != nil && nb.HostPublicEntry()
+	case "profile.transfer":
+		s := h.profiles.current.Load()
+		return s != nil && s.ctx.Err() == nil && stage != nil && h.contacts != nil
+	case "reminder.createLocal":
+		return h.publicSystem != nil && h.publicSystem.reminders != nil
+	case "window.focus":
+		_, ok := any(h).(host.WindowBackend)
+		return ok
+	case "files.plan":
+		return p.SupportsOperation("file.pickFiles")
+	case "context.busy":
+		return ops != nil && ops.deviceStatus != nil && stage != nil
+	case "research.open", "openUrl":
 		return ops != nil && ops.openURL != nil
 	case "clipboard.read":
 		return ops != nil && ops.readClipboard != nil

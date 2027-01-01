@@ -68,6 +68,7 @@ type scopeKey struct {
 const approvalLifetime = 120 * time.Second
 
 type pending struct {
+	public       bool
 	recorded     bool
 	scope        scopeKey
 	outcome      Outcome
@@ -405,12 +406,14 @@ func (b *PermissionBroker) consumeApproved(ctx context.Context, token string, in
 		return Outcome{}, errors.New("approval revoked")
 	}
 	p.consumed = true
-	b.recordLocked(p, "handed_off")
+	if !p.public {
+		b.recordLocked(p, "handed_off")
+	}
 	return out, nil
 }
 func terminal(s string) bool { return s != "pending_user" && s != "pending_settings" }
 func mustConfirm(a Ability, op string) bool {
-	if a.AgentPolicy == "ask" || a.Risk == "high" {
+	if _, public := publicEntries[op]; public || a.AgentPolicy == "ask" || a.Risk == "high" {
 		return true
 	}
 	switch a.ID {
@@ -450,7 +453,7 @@ func (b *PermissionBroker) evaluateLocked(p *pending, a Ability) Outcome {
 	_, p.outcome.Missing, p.outcome.Branch = bestBranch(a.Alternatives)
 	// The existing one-shot capture executor owns the OS picker. A prompt
 	// is not a grant. It can only be attempted after this exact task is approved.
-	if a.ID == "screen.look" && p.scope.Operation == "capture" && slices.Equal(p.outcome.Missing, []string{"screenRecording"}) && b.grants["screenRecording"].State == "prompt" {
+	if a.ID == "screen.look" && (p.scope.Operation == "capture" || p.scope.Operation == "screen.lookOnce") && slices.Equal(p.outcome.Missing, []string{"screenRecording"}) && b.grants["screenRecording"].State == "prompt" {
 		if !p.confirmed {
 			return b.finishLocked(p, "pending_user", "confirm")
 		}

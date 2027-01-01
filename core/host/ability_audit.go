@@ -49,7 +49,7 @@ func (b *PermissionBroker) recordLocked(p *pending, result string) {
 		return
 	}
 	switch result {
-	case "denied", "cancelled", "failed", "unsupported", "handed_off":
+	case "denied", "cancelled", "failed", "unsupported", "handed_off", "idle", "busy", "draft", "manual", "todo", "scheduled", "verified", "selected", "plan_one", "plan_few", "plan_many":
 	default:
 		return
 	}

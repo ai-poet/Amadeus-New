@@ -390,6 +390,7 @@ func bootEmbeddedRuntime(
 		}
 	}
 	sysHost.setMCPState(mcpInitOK, mcpLastErr)
+	scopeHost.publicSystem = sysHost
 	onRemChanged = sysHost.emitRemindersChanged
 	onRemFailed = sysHost.emitDeliveryFailed
 
