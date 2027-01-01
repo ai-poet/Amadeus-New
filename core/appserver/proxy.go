@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -209,6 +210,9 @@ func (h *Handler) handleBackend(w http.ResponseWriter, r *http.Request) {
 
 		if changed {
 			h.closeActiveWSConns()
+			if h.onBackendChanged != nil {
+				h.onBackendChanged(h.ActiveBackendEvent())
+			}
 		}
 		writeSystem(w, http.StatusOK, info)
 		return
@@ -238,6 +242,23 @@ func parseCloudWSURL(raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("cloudWSURL must use ws or wss")
 	}
 	return u, nil
+}
+
+func cloudQuery(r *http.Request) string {
+	q := r.URL.Query()
+	changed := false
+	for k := range q {
+		name := strings.ToLower(k)
+		if strings.HasPrefix(name, "x-amadeus-") || name == "uiproof" || name == "ticket" ||
+			name == "bridge_ticket" || name == "writer_ticket" || name == "bridge_ttl" {
+			delete(q, k)
+			changed = true
+		}
+	}
+	if changed {
+		return q.Encode()
+	}
+	return r.URL.RawQuery
 }
 
 func (h *Handler) handleCloudHTTP(w http.ResponseWriter, r *http.Request, sub string) {
@@ -270,13 +291,16 @@ func (h *Handler) handleCloudHTTP(w http.ResponseWriter, r *http.Request, sub st
 			pr.Out.URL.Host = target.Host
 			pr.Out.URL.Path = target.Path
 			pr.Out.URL.RawPath = ""
-			pr.Out.URL.RawQuery = r.URL.RawQuery
+			pr.Out.URL.RawQuery = cloudQuery(r)
 			pr.Out.Host = target.Host
 			// Avoid leaking loopback Origin/Referer headers to upstream cloud APIs.
 			pr.Out.Header.Del("Origin")
 			pr.Out.Header.Del("Referer")
-			// Buffer small POST/PUT bodies so a reset idle connection can be replayed once.
-			replayableCloudBody(pr.Out)
+			for name := range pr.Out.Header {
+				if strings.HasPrefix(strings.ToLower(name), "x-amadeus-") || strings.EqualFold(name, "uiProof") || strings.EqualFold(name, "ticket") {
+					delete(pr.Out.Header, name)
+				}
+			}
 		},
 		// Cloud JSON carries 64-bit Snowflake ids; stringify oversized integer
 		// literals before the WebView's JSON.parse can truncate them (DEF-01).
@@ -305,6 +329,16 @@ func (h *Handler) handleCloudHTTP(w http.ResponseWriter, r *http.Request, sub st
 		rt = h.cloudHTTPTransport()
 	}
 	proxy.Transport = newCloudProxyRetryTransport(rt)
+	if raw := r.Header.Get("X-Amadeus-TTL"); raw != "" {
+		ms, err := strconv.ParseInt(raw, 10, 32)
+		if err != nil || ms <= 0 {
+			http.Error(w, "expired", http.StatusRequestTimeout)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), time.Duration(ms)*time.Millisecond)
+		defer cancel()
+		r = r.WithContext(ctx)
+	}
 	proxy.ServeHTTP(w, r)
 }
 
@@ -356,11 +390,11 @@ func (h *Handler) handleCloudWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cloud WS URL misconfigured", http.StatusBadGateway)
 		return
 	}
-	if r.URL.RawQuery != "" {
+	if query := cloudQuery(r); query != "" {
 		if upstreamURL.RawQuery != "" {
-			upstreamURL.RawQuery += "&" + r.URL.RawQuery
+			upstreamURL.RawQuery += "&" + query
 		} else {
-			upstreamURL.RawQuery = r.URL.RawQuery
+			upstreamURL.RawQuery = query
 		}
 	}
 
@@ -375,7 +409,16 @@ func (h *Handler) handleCloudWS(w http.ResponseWriter, r *http.Request) {
 	if h.opts.CloudWSDialer != nil {
 		dialer = h.opts.CloudWSDialer
 	}
-	dialCtx, dialCancel := context.WithTimeout(r.Context(), 15*time.Second)
+	budget := 15 * time.Second
+	if raw := r.URL.Query().Get("bridge_ttl"); raw != "" {
+		ms, err := strconv.ParseInt(raw, 10, 32)
+		if err != nil || ms <= 0 {
+			http.Error(w, "expired", http.StatusRequestTimeout)
+			return
+		}
+		budget = min(budget, time.Duration(ms)*time.Millisecond)
+	}
+	dialCtx, dialCancel := context.WithTimeout(r.Context(), budget)
 	upstreamConn, resp, err := dialer.DialContext(dialCtx, upstreamURL.String(), reqHeaders)
 	dialCancel()
 	if err != nil {
@@ -419,6 +462,40 @@ func (h *Handler) handleCloudWS(w http.ResponseWriter, r *http.Request) {
 		pc.close()
 	}()
 
+	// The requested session wins. For a new conversation the upstream
+	// supplies the ID in its first hello. It may repeat that hello.
+	var helloMu sync.Mutex
+	var release func()
+	var clientHello bool
+	ticket := r.URL.Query().Get("writer_ticket")
+	principal := writerPrincipal(r)
+	defer func() {
+		cancel()
+		helloMu.Lock()
+		defer helloMu.Unlock()
+		if release != nil {
+			release()
+		}
+	}()
+	claim := func(fromClient bool, id string) bool {
+		helloMu.Lock()
+		defer helloMu.Unlock()
+		if ctx.Err() != nil {
+			return false
+		}
+		if fromClient {
+			if clientHello || ticket != "" && id == "" {
+				return false
+			}
+			clientHello = true
+		}
+		if release != nil || id == "" {
+			return true
+		}
+		var ok bool
+		release, ok = h.writers.claim(id, ticket, principal, clientConn, cancel)
+		return ok
+	}
 	errCh := make(chan error, 2)
 	pump := func(dst, src *websocket.Conn) {
 		for {
@@ -434,6 +511,21 @@ func (h *Handler) handleCloudWS(w http.ResponseWriter, r *http.Request) {
 				}
 				errCh <- rErr
 				return
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if msgType == websocket.TextMessage {
+				var hello struct {
+					Type      string
+					SessionID string `json:"session_id"`
+				}
+				if json.Unmarshal(payload, &hello) == nil && hello.Type == "hello" {
+					if !claim(src == clientConn, strings.TrimSpace(hello.SessionID)) {
+						cancel()
+						return
+					}
+				}
 			}
 			_ = dst.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 			if wErr := dst.WriteMessage(msgType, payload); wErr != nil {

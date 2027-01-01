@@ -36,6 +36,13 @@ export function requestToolConfirm(
   args: Record<string, unknown>,
   choice?: {remember:boolean},
 ): Promise<boolean> {
+  return requestLocalConfirmation({
+    title: '她想执行一个敏感操作',
+    message: describe(tool, args), choice,
+  });
+}
+
+export function requestLocalConfirmation(request: ToolConfirmRequest): Promise<boolean> {
   // 同一时刻只受理一个确认：并发的第二个直接按拒绝处理，
   // 比把弹窗排队更符合「敏感操作逐个过目」的预期
   if (pending) return Promise.resolve(false);
@@ -44,10 +51,7 @@ export function requestToolConfirm(
       resolve,
       timer: setTimeout(() => settleToolConfirm(false), CONFIRM_TIMEOUT_MS),
     };
-    activeToolConfirm.value = {
-      title: '她想执行一个敏感操作',
-      message: describe(tool, args), choice,
-    };
+    activeToolConfirm.value = request;
   });
 }
 

@@ -1,3 +1,4 @@
+import { invalidateBridge } from './bridgeV2';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -157,4 +158,14 @@ describe('Android overlay pet.quickAction (sendText & startRealtime)', () => {
     expect(appShell).toContain('void chat.onKeepAliveChanged()');
     expect(appShell).toContain('chat.realtimeCall || route.fullPath !== sourceRoute');
   });
+});
+
+it('drops a desktop quick action if the account changed while connecting', async () => {
+  let connected = false;
+  const deps = makeSendDeps({
+    isConnected: () => connected,
+    ensureSession: async () => { invalidateBridge(); connected = true; },
+  });
+  expect(await runPetSendText('older session', 'overlay', deps)).toBe(false);
+  expect(deps.sendText).not.toHaveBeenCalled();
 });

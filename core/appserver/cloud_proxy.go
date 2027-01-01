@@ -2,6 +2,7 @@ package appserver
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -64,13 +65,8 @@ func NewCloudHTTPTransport() *http.Transport {
 	}
 }
 
-// cloudProxyRetryTransport retries a proxied request once when the upstream
-// drops the connection (EOF / reset / broken pipe) before a response arrives.
-// Idempotent methods (GET/HEAD/OPTIONS) are always retried; a non-idempotent
-// POST/PUT/DELETE with a small buffered body (GetBody set by
-// replayableCloudBody) is also retried once — a reset on a reused idle
-// connection happens before the upstream ever reads the request, so replaying
-// it does not duplicate a side effect in practice.
+// Only this layer spends the retry budget. A replayable byte stream says
+// nothing about whether an upstream write has already taken effect.
 type cloudProxyRetryTransport struct {
 	base http.RoundTripper
 }
@@ -82,73 +78,69 @@ func newCloudProxyRetryTransport(base http.RoundTripper) *cloudProxyRetryTranspo
 	return &cloudProxyRetryTransport{base: base}
 }
 
-func (t *cloudProxyRetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := t.base.RoundTrip(req)
-	if err == nil || !isTransientProxyError(err) || req.Context().Err() != nil {
-		return resp, err
-	}
-	if !proxyRequestReplayable(req) {
-		return resp, err
-	}
-	// Drain/close the failed attempt's body (if any) before replaying.
-	if resp != nil && resp.Body != nil {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-	}
-	retryReq := req.Clone(req.Context())
-	if req.Body != nil && req.GetBody != nil {
-		body, gErr := req.GetBody()
-		if gErr != nil {
-			return resp, err
-		}
-		retryReq.Body = body
-	}
-	diag.Warn("proxy", "connect_retry")
-	return t.base.RoundTrip(retryReq)
+type cloudBudgetKey struct{}
+type cloudBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
 }
 
-// cloudProxyMaxReplayBody caps how much of a request body the proxy buffers so
-// a non-idempotent POST whose connection was reset before reaching the
-// upstream can be replayed once. Larger bodies (uploads) are never buffered
-// and never retried.
+func (b cloudBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
+}
+
+func (t *cloudProxyRetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := req.Context().Err(); err != nil {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(req.Context(), cloudResponseHeaderTimeout)
+	canRetry := proxyRequestReplayable(req) && ctx.Value(cloudBudgetKey{}) == nil
+	outgoing := req.Clone(context.WithValue(ctx, cloudBudgetKey{}, true))
+	replayableCloudBody(outgoing)
+	resp, err := t.base.RoundTrip(outgoing)
+	// A partial header/body, cancellation or timeout consumes the entire budget.
+	var timeout net.Error
+	if canRetry && resp == nil && err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) &&
+		!errors.Is(err, context.DeadlineExceeded) && !(errors.As(err, &timeout) && timeout.Timeout()) &&
+		!errors.Is(err, io.ErrUnexpectedEOF) && !strings.Contains(strings.ToLower(err.Error()), "unexpected eof") && isTransientProxyError(err) {
+		diag.Warn("proxy", "connect_retry")
+		resp, err = t.base.RoundTrip(outgoing.Clone(outgoing.Context()))
+	}
+	if err == nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if resp != nil && err != nil {
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		resp = nil
+	}
+	if resp != nil && resp.Body != nil {
+		resp.Body = cloudBody{resp.Body, cancel}
+	} else {
+		cancel()
+	}
+	return resp, err
+}
+
+// This was the buffering cutoff. Neither side of it grants replay permission.
 const cloudProxyMaxReplayBody = 1 << 20
 
-// proxyRequestReplayable reports whether a failed request can be sent again
-// without duplicating a side effect. GET/HEAD/OPTIONS are always replayable;
-// POST/PUT/DELETE are replayable when their body was buffered (outgoing.GetBody
-// is set in handleCloudHTTP, and again here for non-nil buffered bodies),
-// because the reset happened on a connection the upstream had not processed.
 func proxyRequestReplayable(req *http.Request) bool {
-	switch req.Method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions:
-		return true
-	}
-	return req.GetBody != nil
+	return (req.Method == http.MethodGet || req.Method == http.MethodHead || req.Method == http.MethodOptions) &&
+		(req.Body == nil || req.Body == http.NoBody) && req.ContentLength == 0
 }
 
-// replayableCloudBody wraps an outgoing request body so it can be replayed
-// once: bodies up to cloudProxyMaxReplayBody are buffered and replayed via
-// GetBody; larger bodies keep GetBody nil and are never retried.
+// Do not pre-read uploads, including unknown-length streams. net/http itself
+// treats Idempotency-Key as an invitation to replay on a reused connection.
 func replayableCloudBody(req *http.Request) {
-	if req.Body == nil || req.GetBody != nil {
-		return
-	}
-	raw, err := io.ReadAll(io.LimitReader(req.Body, cloudProxyMaxReplayBody+1))
-	if err != nil || len(raw) > cloudProxyMaxReplayBody {
-		// Oversized or unreadable body: carry the buffered prefix plus the
-		// unread remainder forward and keep GetBody nil (never retried).
-		rest := struct {
-			io.Reader
-			io.Closer
-		}{io.MultiReader(bytes.NewReader(raw), req.Body), req.Body}
-		req.Body = rest
-		return
-	}
-	_ = req.Body.Close()
-	req.ContentLength = int64(len(raw))
-	req.Body = io.NopCloser(bytes.NewReader(raw))
-	req.GetBody = func() (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(raw)), nil
+	if !proxyRequestReplayable(req) {
+		req.GetBody = nil
+		req.Header.Del("Idempotency-Key")
+		req.Header.Del("X-Idempotency-Key")
 	}
 }
 

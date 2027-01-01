@@ -106,6 +106,14 @@ type Options struct {
 	OnBackendChanged func(BackendChangedEvent)
 }
 
+// BackendNamespace is a host-only receipt partition, never sent to WebView.
+func (s *Server) BackendNamespace() string {
+	h := s.handler
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.cloudManagerURL + "\x00" + h.cloudWSURL
+}
+
 // Server is a running local HTTP/WS instance.
 type Server struct {
 	URL     string
@@ -120,6 +128,7 @@ type Server struct {
 
 // Handler implements http.Handler for both API/WS endpoints and SPA assets.
 type Handler struct {
+	writers          writerRegistry
 	opts             Options
 	starter          SessionStarter
 	skinSaver        func(string) error

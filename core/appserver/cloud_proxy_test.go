@@ -185,17 +185,17 @@ func TestCloudProxyRetriesOnceOnConnectionReset(t *testing.T) {
 		t.Fatalf("GET attempts=%d, want 2 (retry once)", got)
 	}
 
-	// 非幂等 POST 带可重放 body 也应重试一次（请求体由缓冲提供，可安全重放）。
+	// 写入即使能重读也不能重发。
 	attempts.Store(0)
 	rec = httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/xiaozhi/alarm", strings.NewReader(`{"hour":7}`))
 	req.Header.Set("Content-Type", "application/json")
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("POST after reset: status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if got := attempts.Load(); got != 2 {
-		t.Fatalf("POST attempts=%d, want 2 (retry once)", got)
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("POST attempts=%d, want 1", got)
 	}
 }
 
@@ -231,7 +231,7 @@ func TestCloudProxyRetriesAtMostOnce(t *testing.T) {
 	var attempts atomic.Int32
 	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		attempts.Add(1)
-		return nil, io.ErrUnexpectedEOF
+		return nil, io.EOF
 	})
 	h, err := NewHandler(Options{
 		BackendMode:        BackendModeCloud,
@@ -252,11 +252,36 @@ func TestCloudProxyRetriesAtMostOnce(t *testing.T) {
 	}
 }
 
+func TestCloudProxyPartialReadNotRetried(t *testing.T) {
+	var attempts atomic.Int32
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		attempts.Add(1)
+		return nil, io.ErrUnexpectedEOF
+	})
+	h, err := NewHandler(Options{
+		BackendMode:        BackendModeCloud,
+		CloudManagerURL:    "https://cloud.example/xiaozhi",
+		CloudHTTPTransport: rt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.CloseAll()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/xiaozhi/user/info", nil))
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status=%d, want 502", rec.Code)
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("attempts=%d, want 1 (部分读取)", got)
+	}
+}
+
 func TestCloudProxyReplayableRules(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodPost, "https://cloud.example/x", strings.NewReader("{}"))
 	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("{}")), nil }
-	if !proxyRequestReplayable(req) {
-		t.Fatal("带 GetBody 的 POST 应可重放")
+	if proxyRequestReplayable(req) {
+		t.Fatal("带 GetBody 的 POST 不应重放")
 	}
 	req2, _ := http.NewRequest(http.MethodPost, "https://cloud.example/x", nil)
 	if proxyRequestReplayable(req2) {

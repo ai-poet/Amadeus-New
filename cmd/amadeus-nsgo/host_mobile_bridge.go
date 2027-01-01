@@ -14,6 +14,14 @@ import (
 
 // --- AndroidHostBackend (delegates to internal/platform.NativeBridge) ---
 
+func (h *ScopeHost) supportsEnvelopeV2() bool {
+	if host.CurrentPlatform() != "android" {
+		return true
+	}
+	nb := h.getNativeBridge()
+	return nb != nil && nb.HostBridgeV2()
+}
+
 func (h *ScopeHost) HasAndroidHost() bool {
 	nb := h.getNativeBridge()
 	return nb != nil && nb.HasEmbeddedHost()

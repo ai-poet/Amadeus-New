@@ -55,6 +55,7 @@ type Resolution struct {
 	Action    string `json:"action"`
 }
 type policy struct {
+	Receipts map[string]actionReceipt `json:"receipts,omitempty"`
 	Value    string
 	Revision uint64
 }
@@ -79,6 +80,8 @@ type pending struct {
 	until        time.Time
 }
 type PermissionBroker struct {
+	account, backend                 string
+	receipts                         map[string]actionReceipt
 	audit                            abilityAudit
 	mu, probing                      sync.Mutex
 	adapter                          PermissionAdapter
@@ -101,14 +104,18 @@ var _ Broker = (*PermissionBroker)(nil)
 func NewPermissionBroker(platform string, adapter PermissionAdapter, supports func(string) bool, changed func(string, string)) *PermissionBroker {
 	session, _ := NewToken()
 	return &PermissionBroker{
-		platform: platform, adapter: adapter, supports: supports, changed: changed, now: time.Now, session: session, rev: 1,
+		receipts: map[string]actionReceipt{}, platform: platform, adapter: adapter, supports: supports, changed: changed, now: time.Now, session: session, rev: 1,
 		grants: map[string]GrantState{}, policies: map[string]policy{}, requests: map[string]*pending{},
 		observed: map[string][]string{}, remembered: map[scopeKey]bool{}, denied: map[scopeKey]bool{},
 	}
 }
 
-// Only the host can change identity. Never deserialize a principal from args.
-func (b *PermissionBroker) BeginSession(profile, dir string) (err error) {
+func (b *PermissionBroker) BeginSession(profile, dir string) error {
+	return b.BeginBackendSession(profile, dir, "", "")
+}
+
+// Switch the trusted profile, backend and its journal under one lock.
+func (b *PermissionBroker) BeginBackendSession(profile, dir, mode, endpoint string) (err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	defer func() {
@@ -125,6 +132,9 @@ func (b *PermissionBroker) BeginSession(profile, dir string) (err error) {
 		return err
 	}
 	b.profile = profile
+	b.account = ""
+	b.backend = digest(mode, endpoint)
+	clear(b.receipts)
 	b.rev++
 	for _, p := range b.requests {
 		b.finishLocked(p, "cancelled", "revoked")
@@ -158,7 +168,13 @@ func (b *PermissionBroker) BeginSession(profile, dir string) (err error) {
 		if !validPolicy(p.Value) {
 			return errors.New("invalid persisted policy")
 		}
-		b.policies[id] = p
+		if id == receiptSlot {
+			if err := b.restoreReceipts(p.Receipts); err != nil {
+				return err
+			}
+		} else {
+			b.policies[id] = p
+		}
 	}
 	return nil
 }
@@ -206,32 +222,41 @@ func (b *PermissionBroker) SetPolicy(ctx context.Context, u PolicyUpdate, truste
 		return Ability{}, errors.New("unsupported ability")
 	}
 	a := items[0]
+	d := catalog.Items[slices.IndexFunc(catalog.Items, func(d definition) bool { return d.ID == u.ID })]
+	supported, reason := b.supportedOps(ctx, d)
 	b.mu.Lock()
 	prev := b.policies[u.ID]
 	if b.policyUnavailable || session != b.session || prev.Revision != u.IfPolicyRevision || a.PolicyRevision != prev.Revision {
 		b.mu.Unlock()
 		return Ability{}, errors.New("stale policy")
 	}
-	next := policy{u.AgentPolicy, prev.Revision + 1}
+	next := policy{Value: u.AgentPolicy, Revision: prev.Revision + 1}
+	action, writing := ctx.Value(actionKey{}).(actionContext)
+	if ctx.Err() != nil || (writing && (action.session != session || b.receipts[action.key].State != "executing")) {
+		b.mu.Unlock()
+		return Ability{}, errors.New("expired policy request")
+	}
 	b.policies[u.ID] = next
-	if b.path != "" {
-		raw, _ := json.Marshal(b.policies)
-		err := os.MkdirAll(filepath.Dir(b.path), 0700)
-		if err == nil {
-			err = os.WriteFile(b.path+".tmp", raw, 0600)
+	old := b.receipts[action.key]
+	if writing {
+		// Commit the exact public result and the policy revision together.
+		a = b.projectLocked(d, supported, reason, b.rev+1)
+		row := old
+		row.State = "committed"
+		row.Result, _ = json.Marshal(a)
+		b.receipts[action.key] = row
+	}
+	if b.path != "" && b.saveLocked() != nil {
+		if writing {
+			b.receipts[action.key] = old
 		}
-		if err == nil {
-			err = os.Rename(b.path+".tmp", b.path)
+		if prev.Value == "" {
+			delete(b.policies, u.ID)
+		} else {
+			b.policies[u.ID] = prev
 		}
-		if err != nil {
-			if prev.Value == "" {
-				delete(b.policies, u.ID)
-			} else {
-				b.policies[u.ID] = prev
-			}
-			b.mu.Unlock()
-			return Ability{}, errors.New("policy save failed")
-		}
+		b.mu.Unlock()
+		return Ability{}, errors.New("policy save failed")
 	}
 	b.rev++
 	for k := range b.remembered {
@@ -248,6 +273,9 @@ func (b *PermissionBroker) SetPolicy(ctx context.Context, u PolicyUpdate, truste
 	diag.Info("permission", "policy_changed")
 	if b.changed != nil {
 		b.changed(u.ID, "policy")
+	}
+	if writing {
+		return a, nil
 	}
 	return b.List(ctx, 0, u.ID).Items[0], nil
 }
@@ -292,7 +320,7 @@ func (b *PermissionBroker) prepare(ctx context.Context, in Invocation, reuse boo
 	if !slices.Contains(a.EffectiveOps, in.Operation) {
 		return reject("unsupported", "missing_operation")
 	}
-	if session != b.session || b.policies[a.ID].Revision != a.PolicyRevision {
+	if ctx.Err() != nil || session != b.session || b.policies[a.ID].Revision != a.PolicyRevision {
 		return reject("cancelled", "revoked")
 	}
 	canonical, _ := json.Marshal(in.Args)
@@ -535,6 +563,10 @@ func (b *PermissionBroker) Resolve(ctx context.Context, r Resolution, trustedUI 
 		return out, err
 	}
 	b.mu.Lock()
+	if ctx.Err() != nil || p.scope.Session != b.session || !b.now().Before(p.until) {
+		b.mu.Unlock()
+		return Outcome{}, errors.New("expired permission request")
+	}
 	if terminal(p.outcome.State) || p.abort != nil || (p.asked[r.Key] && (r.Action == "request" || r.Action == "settings")) {
 		out = p.outcome
 		b.mu.Unlock()

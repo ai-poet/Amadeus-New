@@ -19,6 +19,7 @@ type webviewConfig struct {
 	MessageOrigins  []string
 	Ref             *core.Ref
 	OnOpenWindow    func(core.WebWindowRequest)
+	OnLoadStart     func(core.WebNavigation)
 	OnLoad          func(core.WebNavigation)
 	OnError         func(error)
 	OnFileDrop      func([]string)
@@ -150,6 +151,7 @@ func newRoot(url, initJS string, opts ...webviewOpt) func(*core.Scope) core.Node
 			MessageOrigins: cfg.MessageOrigins,
 			OnOpenWindow:   cfg.OnOpenWindow,
 			OnLoad:         cfg.OnLoad,
+			OnLoadStart:    cfg.OnLoadStart,
 			Ref:            cfg.Ref,
 			OnError: func(err error) {
 				reportWebError(err)

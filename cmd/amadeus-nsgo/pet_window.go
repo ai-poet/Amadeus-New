@@ -1215,14 +1215,17 @@ func (c *desktopPetController) Control(req host.PetControlRequest) (host.PetStat
 // injected Windows/postMessage channel, and replies come back as
 // "amadeus:pet-reply" events dispatched by deliverPetChatBridgeReply.
 func petChatBridgeScript(pageURL string) string {
-	origin := strings.TrimSuffix(strings.TrimSuffix(pageURL, "/#/pet-chat"), "/?pet=1")
+	origin := strings.TrimSuffix(pageURL, "/?pet=1#/pet-chat")
 	return `(function(){
 try{
 if(window.__AMADEUS_NATIVE__&&window.__AMADEUS_NATIVE__.host==="nsgo")return;
+if(window!==window.top||location.origin!==` + strconv.Quote(origin) + `)return;
+var pageID=String(Date.now());
+try{pageID=Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");}catch(_){}
 var seq=0;var pending=Object.create(null);
 function post(op,args){
   return new Promise(function(resolve,reject){
-    var id="pet-"+(++seq);
+    var id="pet-"+pageID+"-"+(++seq);
     var timer=setTimeout(function(){if(pending[id]){delete pending[id];reject(new Error("bridge timeout: "+op));}},20000);
     pending[id]={resolve:resolve,reject:reject,timer:timer};
     try{
@@ -1253,7 +1256,7 @@ window.__AMADEUS_NATIVE__={version:1,host:"nsgo",platform:"linux",token:"",info:
     return Promise.reject(new Error("bridge op not available in pet window: "+op));
   }};
 }catch(_){}
-})(); /* origin: ` + origin + ` */`
+})();`
 }
 
 // deliverPetChatBridgeReply wraps a reply for the chat page's

@@ -384,6 +384,14 @@ func bootEmbeddedRuntime(
 		return nil, err
 	}
 
+	scopeHost.mu.Lock()
+	scopeHost.server = srv
+	scopeHost.mu.Unlock()
+	scopeHost.bridgeTicket, err = host.NewToken()
+	if err != nil {
+		srv.Close()
+		return nil, err
+	}
 	activeEv := srv.ActiveBackendEvent()
 	if opts.journal != nil && providerMgr != nil && activeEv.Mode == appserver.BackendModeLocal {
 		profile := checkpointProfile(activeEv, providerMgr.ActiveProfile())
@@ -413,7 +421,12 @@ func bootEmbeddedRuntime(
 	initJS := func() string {
 		activeEv := srv.ActiveBackendEvent()
 		activeMode := activeEv.Mode
-		bridgeJS := NativeBridgeScript(BridgeScriptOptions{UIProof: scopeHost.uiProof,
+		ticket := ""
+		if scopeHost.supportsEnvelopeV2() {
+			ticket = scopeHost.bridgeTicket
+		}
+		u, _ := url.Parse(srv.URL)
+		bridgeJS := NativeBridgeScript(BridgeScriptOptions{UIProof: scopeHost.uiProof, Ticket: ticket, Origin: u.Scheme + "://" + u.Host,
 			Version:                host.FormatVersion,
 			Platform:               host.CurrentPlatform(),
 			Token:                  token,

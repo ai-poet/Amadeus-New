@@ -11,7 +11,7 @@ import { audioBus } from '@/app/services/audio/bus';
 import { bindMemoryPolicy, resetMemoryPolicy } from '@/app/services/memory/modelContext';
 import { registerSessionReset } from '@/app/stores/sessionReset';
 import { activeBackendState } from '@/app/platform/nsgoProviders';
-import { onNsgoEvent, nsgoCall } from '@/app/platform/nsgoCore';
+import { onNsgoEvent, nsgoCall, nsgoNative } from '@/app/platform/nsgoCore';
 import { wsManager } from '@/app/services/websocket';
 import { stageBus } from '@/app/stage/bus';
 import { useAmAuthStore } from '@/app/stores/auth';
@@ -67,6 +67,9 @@ export function registerAllTools(): void {
     if (id==='dial') {
       args.number=sanitizePhoneNumber(String(args.number ?? ''));
       if (!args.number) throw Error('号码不合法，已拒绝');
+    }
+    if (tool.name==='self.phone.notify' && nsgoNative()?.postV2) {
+      args={body:String(args.body ?? '').trim(),title:String(args.title ?? '牧濑红莉栖').trim() || 'Amadeus'};
     }
     const input = { requestId: requestId(), ability:id, operation:summary ? 'read' : tool.name,
       args:summary ? {fields:args.fields} : args };

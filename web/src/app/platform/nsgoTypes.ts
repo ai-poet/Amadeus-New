@@ -166,6 +166,7 @@ export interface NsgoDeviceStatus {
 }
 
 export interface NsgoNative {
+  postV2?(frame: string): void;
   version: number;
   host: 'nsgo' | string;
   platform: string;
@@ -405,6 +406,11 @@ export interface SystemCapabilitiesSnapshot {
     bridge?: {
       version: number;
       ops: string[];
+      v2Ops?: string[];
+      epoch?: string;
+      windowId?: string;
+      runtimeId?: string;
+      receiptScope?: string;
       trayVisible?: boolean;
     };
     pet?: {

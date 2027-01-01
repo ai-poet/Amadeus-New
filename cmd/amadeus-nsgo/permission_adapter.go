@@ -236,8 +236,13 @@ func (h *ScopeHost) startPermissionSession(ev appserver.BackendChangedEvent) {
 	h.mu.Lock()
 	h.voiceUnavailable = ev.Kind != "" && !ev.SupportsVoiceInput
 	h.ttsUnavailable = ev.Kind != "" && !ev.SupportsTTS
+	server := h.server
 	h.mu.Unlock()
-	if err := h.broker.BeginSession(ev.ProfileID, h.policyDir); err != nil {
+	endpoint := ""
+	if ev.Mode == appserver.BackendModeCloud && server != nil {
+		endpoint = server.BackendNamespace()
+	}
+	if err := h.broker.BeginBackendSession(ev.ProfileID, h.policyDir, ev.Mode, endpoint); err != nil {
 		diag.Warn("permission", "settings_read_failed")
 	}
 }

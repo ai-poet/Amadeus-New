@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -716,5 +718,78 @@ func TestCachedCanPinAndCachedPipStatusFirstFrameUnknownThenInitialized(t *testi
 	}
 	if len(cacheUpdates) == 0 {
 		t.Fatal("expected onHostCacheUpdated to notify after background probes completed")
+	}
+}
+
+func TestBridgeEmbeddedNegotiationOnlyAfterPing(t *testing.T) {
+	for _, advertised := range []bool{false, true} {
+		var nb *platform.NativeBridge
+		h := core.NewHost()
+		h.Handle("amadeus.ping", func(call *core.HostCall) { call.Resolve(map[string]any{"bridgeV2": advertised}) })
+		var steps []string
+		h.Handle("bridge.control/v2", func(call *core.HostCall) {
+			frame, err := host.ParseEnvelopeV2([]byte(call.Data.(string)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			steps = append(steps, frame.Op)
+			frame.Kind, frame.ID, frame.ReplyTo, frame.Payload = "response", "reply", frame.ID, nil
+			frame.Result = json.RawMessage(`{"ok":true,"version":2}`)
+			call.Resolve(frame)
+		})
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node { nb = platform.NewNativeBridge(cx); return core.View{} }, nsgotest.Environment(core.Environment{OS: core.OSAndroid}), nsgotest.Host(h))
+		app.Settle()
+		if nb.HostBridgeV2() != advertised || advertised && strings.Join(steps, ",") != "bridge.negotiate,bridge.ready,bridge.ack" || !advertised && len(steps) != 0 {
+			t.Fatal(advertised, steps)
+		}
+	}
+}
+func TestBridgeCancelledNativeQueue(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	h := newScopeHost(nil)
+	var pending func()
+	called := false
+	h.Attach(scopeOps{post: func(fn func()) bool { pending = fn; cancel(); return true }, openURL: func(s string, done func(bool)) { called = true; done(true) }})
+	if _, err := h.OpenURLContext(ctx, "https://example.test"); err == nil {
+		t.Fatal("accepted cancelled work")
+	}
+	pending()
+	if called {
+		t.Fatal("stale UI action")
+	}
+}
+
+func TestBridgeBootstrapOnTopFrame(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	js := NativeBridgeScript(BridgeScriptOptions{Origin: "http://127.0.0.1:8111", Ticket: "private", UIProof: "gesture"})
+	test := `
+const assert = require("node:assert/strict");
+const hooks = {}, packets = [];
+global.window = {top:{},addEventListener:(key,fn)=>{hooks[key]=fn},nsgo:{postMessage:s=>packets.push(JSON.parse(s))}};
+global.location = {origin:"http://127.0.0.1:8111",hash:"#/settings/abilities"};
+global.document = {hidden:false};
+global.localStorage = {getItem:()=> "person"};
+function install(){` + js + `}
+install(); assert.equal(window.__AMADEUS_NATIVE__,undefined);
+window.top=window; location.origin="https://remote.test"; install();
+assert.equal(window.__AMADEUS_NATIVE__,undefined);
+location.origin="http://127.0.0.1:8111";install();
+const api=window.__AMADEUS_NATIVE__;
+assert.equal(api.ticket,undefined);
+const post = () => api.postV2(JSON.stringify({v:2,kind:"request",op:"bridge.writer"}));
+assert.throws(post, {code:"DENIED"});
+hooks.click({isTrusted:true});post();
+assert.equal(packets[0].ticket,"private");
+assert.equal(packets[0].uiProof,"gesture");
+assert.throws(()=>api.postV2('{"v":2,"kind":"request","op":"bridge.writer","uiProof":"fake"}'),{code:"DENIED"});
+api.call("system.capabilities",{});
+assert.equal(packets[1].account,"person");
+hooks.message({data:{id:packets[1].id,ok:true,result:{}}});
+`
+	if out, err := exec.Command(node, "-e", test).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
 	}
 }

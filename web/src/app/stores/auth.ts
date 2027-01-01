@@ -65,16 +65,16 @@ export const useAmAuthStore = defineStore('am-auth', {
     async login(data: LoginData) {
       const res = await authApi.login(data);
       this.persist(res.token, res.expire ?? res.expiresIn ?? 2592000, res.userId);
-      await this.fetchUser();
       resetDeviceSession();
+      await this.fetchUser();
       return res;
     },
 
     async register(data: RegisterData) {
       const res = await authApi.register(data);
       this.persist(res.token, res.expire ?? res.expiresIn ?? 2592000, res.userId);
-      await this.fetchUser();
       resetDeviceSession();
+      await this.fetchUser();
       return res;
     },
 
@@ -93,7 +93,9 @@ export const useAmAuthStore = defineStore('am-auth', {
       if (!this.shouldRefresh) return;
       try {
         const res = await authApi.refreshToken();
-        this.persist(res.token, res.expire ?? res.expiresIn ?? 2592000, res.userId ?? this.userId);
+        const previous = this.userId;
+        this.persist(res.token, res.expire ?? res.expiresIn ?? 2592000, res.userId ?? previous);
+        if (previous !== this.userId) resetDeviceSession();
       } catch {
         // 续期失败不主动登出，等下一次 401 再处理
       }

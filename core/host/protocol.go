@@ -3,6 +3,7 @@
 package host
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -17,6 +18,10 @@ const FormatVersion = 1
 
 // Request is an inbound bridge op call posted from the WebView page.
 type Request struct {
+	ctx     context.Context
+	page    *bridgePage
+	Ticket  string `json:"ticket,omitempty"`
+	Account string `json:"account,omitempty"`
 	UIProof string `json:"uiProof,omitempty"`
 	localUI bool
 	remote  bool

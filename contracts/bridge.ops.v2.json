@@ -1,0 +1,470 @@
+{
+  "version": 2,
+  "ops": [
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "bridge",
+      "op": "bridge.negotiate",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 3000,
+      "queueClass": "normal",
+      "mode": "control",
+      "fields": {}
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "bridge",
+      "op": "bridge.ready",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 3000,
+      "queueClass": "normal",
+      "mode": "control",
+      "fields": {}
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "bridge",
+      "op": "bridge.ack",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 3000,
+      "queueClass": "normal",
+      "mode": "control",
+      "fields": {}
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "bridge",
+      "op": "bridge.receipt",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "read",
+      "fields": {
+        "op": "string",
+        "requestId": "string",
+        "args": "object?"
+      }
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "bridge",
+      "op": "bridge.subscribe",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "read",
+      "fields": {}
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "bridge",
+      "op": "bridge.confirm",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "control",
+      "fields": {
+        "subscriptionId": "string",
+        "highWater": "int"
+      }
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "bridge",
+      "op": "bridge.unsubscribe",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 5000,
+      "queueClass": "stop",
+      "mode": "stop",
+      "fields": {
+        "subscriptionId": "string"
+      }
+    },
+    {
+      "version": 2,
+      "kind": "event",
+      "capability": "ability",
+      "op": "ability.changed",
+      "requestResponse": false,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "event",
+      "fields": {
+        "subscriptionId": "string",
+        "revision": "int"
+      }
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "ability",
+      "op": "ability.list",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "read",
+      "fields": {
+        "sinceRevision": "int?"
+      }
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "permission",
+      "op": "permission.probeMany",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "read",
+      "fields": {
+        "keys": "strings"
+      }
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "ability",
+      "op": "ability.prepare",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "control",
+      "fields": {
+        "requestId": "string",
+        "ability": "string",
+        "operation": "string",
+        "args": "object",
+        "version": "int?"
+      }
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "ability",
+      "op": "ability.resume",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "control",
+      "fields": {
+        "continuationId": "string",
+        "consume": "object?"
+      }
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "ability",
+      "op": "ability.resolve",
+      "requestResponse": true,
+      "permissions": [
+        "local",
+        "gesture"
+      ],
+      "timeout": 120000,
+      "queueClass": "normal",
+      "mode": "control",
+      "fields": {
+        "requestId": "string",
+        "action": "string",
+        "key": "string?"
+      }
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "ability",
+      "op": "ability.cancel",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 5000,
+      "queueClass": "stop",
+      "mode": "stop",
+      "fields": {
+        "continuationId": "string"
+      }
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "ability",
+      "op": "ability.setPolicy",
+      "requestResponse": true,
+      "permissions": [
+        "local",
+        "gesture"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "write",
+      "fields": {
+        "id": "string",
+        "agentPolicy": "string",
+        "ifPolicyRevision": "int"
+      }
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "clipboard",
+      "op": "clipboard.read",
+      "requestResponse": true,
+      "permissions": [
+        "local",
+        "approval"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "read",
+      "fields": {
+        "requestId": "string"
+      }
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "clipboard",
+      "op": "clipboard.write",
+      "requestResponse": true,
+      "permissions": [
+        "local",
+        "approval"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "write",
+      "fields": {
+        "requestId": "string",
+        "text": "string"
+      }
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "openUrl",
+      "op": "openUrl",
+      "requestResponse": true,
+      "permissions": [
+        "local",
+        "target"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "write",
+      "fields": {
+        "url": "string",
+        "requestId": "string?"
+      }
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "notify",
+      "op": "notify",
+      "requestResponse": true,
+      "permissions": [
+        "local",
+        "notification.post",
+        "approval"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "write",
+      "fields": {
+        "title": "string?",
+        "body": "string"
+      }
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "screen",
+      "op": "screen.stopSession",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 20000,
+      "queueClass": "stop",
+      "mode": "stop",
+      "fields": {}
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "screen",
+      "op": "screen.mobileStatus",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "read",
+      "fields": {}
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "widget",
+      "op": "widget.status",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "read",
+      "fields": {}
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "pip",
+      "op": "pip.status",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "read",
+      "fields": {}
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "videoWatch",
+      "op": "videoWatch.status",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "read",
+      "fields": {}
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "device",
+      "op": "device.status",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "read",
+      "fields": {}
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "notification",
+      "op": "notification.permission",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "read",
+      "fields": {}
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "permission",
+      "op": "permission.status",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "read",
+      "fields": {
+        "name": "string"
+      }
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "alarm",
+      "op": "alarm.capabilities",
+      "requestResponse": true,
+      "permissions": [
+        "local"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "read",
+      "fields": {}
+    },
+    {
+      "version": 2,
+      "kind": "request",
+      "capability": "bridge",
+      "op": "bridge.writer",
+      "requestResponse": true,
+      "permissions": [
+        "local",
+        "gesture"
+      ],
+      "timeout": 5000,
+      "queueClass": "normal",
+      "mode": "control",
+      "fields": {
+        "sessionId": "string",
+        "revision": "int"
+      }
+    }
+  ]
+}

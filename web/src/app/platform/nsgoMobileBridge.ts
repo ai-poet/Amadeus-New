@@ -1,3 +1,4 @@
+import { bridgeGeneration } from './bridgeV2';
 import { isNsgoHost, nsgoCall, onNsgoEvent } from './nsgoCore';
 import type {
   NsgoMobileLookAck,
@@ -153,7 +154,10 @@ export async function triggerMobileLookOnce(req?: {
       message: '仅 Android 客户端支持「看看这条」按需单帧截屏点评',
     };
   }
-  return nsgoCall<NsgoMobileLookLastResult>('screen.lookOnce', (req ?? {}) as Record<string, unknown>);
+  const generation = bridgeGeneration();
+  const result = await nsgoCall<NsgoMobileLookLastResult>('screen.lookOnce', (req ?? {}) as Record<string, unknown>);
+  if (generation !== bridgeGeneration()) throw Error('截屏请求已失效');
+  return result;
 }
 
 /** Stops any active Android MediaProjection short session and destroys its foreground service. */
@@ -200,7 +204,9 @@ export async function ackMobileScreenLook(ack: NsgoMobileLookAck): Promise<{ ok:
 /** Consumes a RAM-only captured frame held while WebView was backgrounded in cloud mode. */
 export async function consumePendingLookFrame(): Promise<NsgoPendingLookFrame> {
   if (!isNsgoHost()) return { pending: false };
-  return nsgoCall<NsgoPendingLookFrame>('screen.consumePendingLook', {});
+  const generation = bridgeGeneration();
+  const frame = await nsgoCall<NsgoPendingLookFrame>('screen.consumePendingLook', {});
+  return generation === bridgeGeneration() ? frame : { pending: false };
 }
 
 export function onVideoWatchUpdate(handler: (st: NsgoVideoWatchStatus) => void): () => void {

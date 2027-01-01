@@ -42,6 +42,14 @@ func TestProxyAndHTTPDiagnosticsRedactRequests(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/xiaozhi/"+marker+"?token="+marker, strings.NewReader("body "+marker))
 	req.Header.Set("Authorization", "Bearer "+marker)
 	h.ServeHTTP(rec, req)
+	if attempts != 1 || rec.Code != http.StatusBadGateway {
+		t.Fatal(attempts, rec.Code)
+	}
+	attempts = 0
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/xiaozhi/"+marker+"?token="+marker, nil)
+	req.Header.Set("Authorization", "Bearer "+marker)
+	h.ServeHTTP(rec, req)
 	if attempts != 2 || rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "云端服务连接失败：upstream "+marker) {
 		t.Fatalf("unexpected response after %d attempts: %d %s", attempts, rec.Code, rec.Body)
 	}

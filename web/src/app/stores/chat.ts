@@ -1,4 +1,5 @@
 import { clearQuotes } from '@/app/platform/quoteProjection';
+import { requestLocalConfirmation } from '@/app/services/mcp/toolConfirm';
 import {
   DEFAULT_AUDIO_PARAMS,
   wsManager,
@@ -1614,6 +1615,15 @@ export const useAmChatStore = defineStore('am-chat', {
 
     /** failed 终态下用户手动重连 */
     reconnect() {
+      if (wsManager.readOnly) {
+        void wsManager.takeOver(() => requestLocalConfirmation({
+          title: '接管当前会话？',
+          message: '接管后，另一窗口将变为只读。',
+        })).then(ok => {
+          if (ok === false) this.error = '无法接管，请在原窗口关闭会话后重新打开。';
+        }).catch(() => { this.error = '会话已变化，请重新打开确认。'; });
+        return;
+      }
       this.unlockAudio();
       this.error = '';
       wsManager.reconnectNow();

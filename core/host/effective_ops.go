@@ -186,7 +186,11 @@ func (b *Bridge) abilityContext(req Request) context.Context {
 		ops = nil
 	}
 	screen, fun := snap.Capabilities.ScreenCapture, snap.Capabilities.Fun
-	return context.WithValue(context.Background(), accessKey{}, access{
+	ctx := req.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, accessKey{}, access{
 		remote: req.remote, ops: ops, screenDisabled: screen.Supported && !screen.Enabled,
 		watchDisabled: fun != nil && fun.VideoWatch != nil && !fun.VideoWatch.Enabled,
 	})

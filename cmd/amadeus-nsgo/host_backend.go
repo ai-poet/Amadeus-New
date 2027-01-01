@@ -52,6 +52,11 @@ func (h *ScopeHost) currentNotification(n core.Notification) core.Notification {
 }
 
 func (h *ScopeHost) Notify(req host.NotifyRequest) (bool, error) {
+	return h.NotifyContext(context.Background(), req)
+}
+func (h *ScopeHost) NotifyContext(ctx context.Context, req host.NotifyRequest) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, h.timeout)
+	defer cancel()
 	ops, err := h.getOps()
 	if err != nil {
 		return false, err
@@ -63,6 +68,9 @@ func (h *ScopeHost) Notify(req host.NotifyRequest) (bool, error) {
 	}
 	ch := make(chan res, 1)
 	posted := ops.post(func() {
+		if ctx.Err() != nil {
+			return
+		}
 		err := ops.showNotification(h.currentNotification(n), func(shown bool) {
 			ch <- res{shown: shown}
 		})
@@ -82,8 +90,8 @@ func (h *ScopeHost) Notify(req host.NotifyRequest) (bool, error) {
 			return false, errors.New("notification was not shown (system refused or notification service unavailable)")
 		}
 		return true, nil
-	case <-time.After(h.timeout):
-		return false, errors.New("notify timed out")
+	case <-ctx.Done():
+		return false, ctx.Err()
 	}
 }
 
@@ -265,10 +273,13 @@ func (h *ScopeHost) OpenPermissionSettings(name string) (bool, error) {
 }
 
 func (h *ScopeHost) OpenURL(u string) (bool, error) {
+	return h.OpenURLContext(context.Background(), u)
+}
+func (h *ScopeHost) OpenURLContext(ctx context.Context, u string) (bool, error) {
 	if !host.AllowedURL(u) {
 		return false, fmt.Errorf("URL scheme not allowed")
 	}
-	return postAndWait(h, h.timeout, "openURL timed out", func(ops *scopeOps, done func(bool)) {
+	return postAndWaitContext(ctx, h, h.timeout, "openURL timed out", func(ops *scopeOps, done func(bool)) {
 		ops.openURL(u, done)
 	})
 }
@@ -280,7 +291,10 @@ func (h *ScopeHost) ClipboardRead() (string, error) {
 }
 
 func (h *ScopeHost) ClipboardWrite(text string) error {
-	writeErr, err := postAndWait(h, h.timeout, "clipboard write timed out", func(ops *scopeOps, done func(error)) {
+	return h.ClipboardWriteContext(context.Background(), text)
+}
+func (h *ScopeHost) ClipboardWriteContext(ctx context.Context, text string) error {
+	writeErr, err := postAndWaitContext(ctx, h, h.timeout, "clipboard write timed out", func(ops *scopeOps, done func(error)) {
 		if ops.setClipboard == nil {
 			done(errors.New("clipboard write unavailable"))
 			return

@@ -308,77 +308,83 @@ func (b *PermissionBroker) List(ctx context.Context, since uint64, only string) 
 		return out
 	}
 	for _, d := range defs {
-		a := Ability{
-			Description: d.Description, Version: catalog.Version, Revision: b.rev,
-			Supported: len(supported[d.ID]) > 0, Reason: reasons[d.ID], Intent: "available",
-			Optional: []Need{}, Needs: []Need{}, EffectiveOps: []string{},
-		}
-		if p, ok := b.policies[d.ID]; ok {
-			a.AgentPolicy = p.Value
-			a.PolicyRevision = p.Revision
-		}
-		a.Policy = a.AgentPolicy
-		project := func(keys []string) []Need {
-			needs := []Need{}
-			for _, k := range keys {
-				g, ok := b.grants[k]
-				if !ok {
-					g = GrantFor(k, "unknown")
-				}
-				if !a.Supported || !b.applicable(k) {
-					g = GrantFor(k, "unavailable")
-				}
-				g.Revision = b.rev
-				needs = append(needs, Need{g, catalog.Keys[k].Kind, action(g.Route)})
-			}
-			return needs
-		}
-		for _, branch := range d.branches(b.platform) {
-			a.Alternatives = append(a.Alternatives, project(branch))
-		}
-		if len(a.Alternatives) == 0 {
-			a.Alternatives = [][]Need{{}}
-			a.Supported = false
-		}
-		for _, k := range d.Optional {
-			if b.applicable(k) {
-				a.Optional = append(a.Optional, project([]string{k})...)
-			}
-		}
-		status, branch := chosenBranch(a.Alternatives)
-		a.SystemStatus = status
-		for _, n := range branch {
-			if n.SystemStatus != "ready" {
-				a.Needs = append(a.Needs, n)
-			}
-		}
-		switch {
-		case !a.Supported || status == "unavailable":
-			a.Supported = false
-			a.SystemStatus = "unavailable"
-			a.State = "unsupported"
-			if a.Reason == "" {
-				a.Reason = "unavailable"
-			}
-		case a.Policy == "off":
-			a.Intent = "paused"
-			a.State = "paused"
-			a.Reason = "level_not_allowed"
-		default:
-			a.EffectiveOps = supported[d.ID]
-			a.Available = status == "ready" && a.Reason != "feature_disabled"
-			a.State = "ready"
-			if !a.Available {
-				a.State = "needs_action"
-				if len(a.Needs) > 0 && a.Reason != "feature_disabled" {
-					a.Reason = a.Needs[0].Reason
-					if a.Reason == "" {
-						a.Reason = "manual_check"
-					}
-				}
-			}
-		}
+		a := b.projectLocked(d, supported[d.ID], reasons[d.ID], b.rev)
 		out.Items = append(out.Items, a)
 	}
 	return out
+}
+
+// Policy and receipt use the same projection as the live directory.
+func (b *PermissionBroker) projectLocked(d definition, supported []string, reason string, revision uint64) Ability {
+	a := Ability{
+		Description: d.Description, Version: catalog.Version, Revision: revision,
+		Supported: len(supported) > 0, Reason: reason, Intent: "available",
+		Optional: []Need{}, Needs: []Need{}, EffectiveOps: []string{},
+	}
+	if p, ok := b.policies[d.ID]; ok {
+		a.AgentPolicy = p.Value
+		a.PolicyRevision = p.Revision
+	}
+	a.Policy = a.AgentPolicy
+	project := func(keys []string) []Need {
+		needs := []Need{}
+		for _, k := range keys {
+			g, ok := b.grants[k]
+			if !ok {
+				g = GrantFor(k, "unknown")
+			}
+			if !a.Supported || !b.applicable(k) {
+				g = GrantFor(k, "unavailable")
+			}
+			g.Revision = revision
+			needs = append(needs, Need{g, catalog.Keys[k].Kind, action(g.Route)})
+		}
+		return needs
+	}
+	for _, branch := range d.branches(b.platform) {
+		a.Alternatives = append(a.Alternatives, project(branch))
+	}
+	if len(a.Alternatives) == 0 {
+		a.Alternatives = [][]Need{{}}
+		a.Supported = false
+	}
+	for _, k := range d.Optional {
+		if b.applicable(k) {
+			a.Optional = append(a.Optional, project([]string{k})...)
+		}
+	}
+	status, branch := chosenBranch(a.Alternatives)
+	a.SystemStatus = status
+	for _, n := range branch {
+		if n.SystemStatus != "ready" {
+			a.Needs = append(a.Needs, n)
+		}
+	}
+	switch {
+	case !a.Supported || status == "unavailable":
+		a.Supported = false
+		a.SystemStatus = "unavailable"
+		a.State = "unsupported"
+		if a.Reason == "" {
+			a.Reason = "unavailable"
+		}
+	case a.Policy == "off":
+		a.Intent = "paused"
+		a.State = "paused"
+		a.Reason = "level_not_allowed"
+	default:
+		a.EffectiveOps = supported
+		a.Available = status == "ready" && a.Reason != "feature_disabled"
+		a.State = "ready"
+		if !a.Available {
+			a.State = "needs_action"
+			if len(a.Needs) > 0 && a.Reason != "feature_disabled" {
+				a.Reason = a.Needs[0].Reason
+				if a.Reason == "" {
+					a.Reason = "manual_check"
+				}
+			}
+		}
+	}
+	return a
 }

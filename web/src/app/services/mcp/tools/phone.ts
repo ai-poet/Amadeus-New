@@ -133,12 +133,13 @@ export function createPhoneTools(ctx: PhoneToolContext): ToolDefinition[] {
         required: ['body'],
       },
       permission: PERMISSION.notify,
-      handler: async (args) => {
+      handler: async (args,requestId) => {
         const body = String(args.body ?? '').trim();
         if (!body) return '通知正文不能为空';
         const title = String(args.title ?? '牧濑红莉栖');
         if (isNsgoHost()) {
-          const r = await nsgoCall<{ shown: boolean }>('notify', { title, body });
+          const r = await nsgoCall<{ shown: boolean; message?: string }>('notify', { title, body },requestId);
+          if (r.message) return r.message;
           return r?.shown ? '通知已发出' : '系统通知未能显示';
         }
         if (typeof Notification === 'undefined') return '当前环境不支持通知';
@@ -264,9 +265,9 @@ export function createPhoneTools(ctx: PhoneToolContext): ToolDefinition[] {
         const platform = nsgoPlatform();
         if (platform !== 'android' && platform !== 'ios') throw Error('请手动打开地图');
         const url = platform === 'ios' ? 'https://maps.apple.com/' : 'https://www.google.com/maps/';
-        const result = await nsgoCall<{opened: boolean}>('openUrl', {url,...(requestId ? {requestId} : {})});
+        const result = await nsgoCall<{opened: boolean; message?:string}>('openUrl', {url,...(requestId ? {requestId} : {})});
         if (!result?.opened) throw Error('未能打开地图，请手动打开');
-        return '已打开地图首页';
+        return result.message ?? '已打开地图首页';
       },
     },
     {
@@ -283,7 +284,11 @@ export function createPhoneTools(ctx: PhoneToolContext): ToolDefinition[] {
         const number = sanitizePhoneNumber(String(args.number ?? ''));
         if (!number) return '号码不合法，已拒绝';
         if (isNsgoHost()) {
-          const res = await nsgoCall<{ opened: boolean }>('openUrl', { url: `tel:${number}`, ...(requestId ? {requestId} : {}) }).catch(() => null);
+          const res = await nsgoCall<{ opened: boolean; message?:string }>('openUrl', { url: `tel:${number}`, ...(requestId ? {requestId} : {}) }).catch(error => {
+            if (error?.code === 'RESULT_UNKNOWN') throw error;
+            return null;
+          });
+          if (res?.message) return res.message;
           return res?.opened ? `已打开拨号盘，号码 ${number}，需要用户自己按拨出` : '无法打开拨号盘';
         }
         if (typeof window !== 'undefined') {

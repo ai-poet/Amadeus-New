@@ -11,11 +11,13 @@ import (
 
 // BridgeOptions configures a WebView message Bridge.
 type BridgeOptions struct {
-	Broker       *PermissionBroker
-	UIProof      string
-	Host         Backend
-	Capabilities func() CapabilitiesSnapshot
-	Send         func(msg []byte)
+	Ticket, Role, RuntimeID string
+	Takeover                func(context.Context, string, int64) (string, bool)
+	Broker                  *PermissionBroker
+	UIProof                 string
+	Host                    Backend
+	Capabilities            func() CapabilitiesSnapshot
+	Send                    func(msg []byte)
 	// SendLookFrame validates the one-time claim on the UI thread at delivery.
 	SendLookFrame      func(requestID string, msg []byte)
 	AllowedOrigins     []string
@@ -35,6 +37,7 @@ type queuedBridgeEvent struct {
 // Bridge validates origins, decodes bridge requests, dispatches ops to Host,
 // and encodes replies with source:"bridge".
 type Bridge struct {
+	v2                 bridgeSession
 	broker             *PermissionBroker
 	uiProof            string
 	host               Backend
@@ -62,7 +65,10 @@ func NewBridge(opts BridgeOptions) *Bridge {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	return &Bridge{broker: opts.Broker, uiProof: opts.UIProof,
+	if opts.RuntimeID == "" {
+		opts.RuntimeID = opaqueID()
+	}
+	b := &Bridge{v2: bridgeSession{ticket: opts.Ticket, role: opts.Role, runtime: opts.RuntimeID, window: opaqueID(), takeover: opts.Takeover}, broker: opts.Broker, uiProof: opts.UIProof,
 		host:               opts.Host,
 		capabilities:       opts.Capabilities,
 		send:               opts.Send,
@@ -73,6 +79,8 @@ func NewBridge(opts BridgeOptions) *Bridge {
 		nowFn:              nowFn,
 		stickyEvents:       make(map[string][]byte),
 	}
+	b.rotateLocked()
+	return b
 }
 
 func (b *Bridge) logReason(reason string) {
@@ -159,10 +167,10 @@ func (b *Bridge) HandleMessage(origin, data string) ([]byte, bool) {
 // HandleMessageContext carries the host's admission lifetime through queued
 // work. Cleanup and release receipts must still run after cancellation.
 func (b *Bridge) HandleMessageContext(ctx context.Context, origin, data string) ([]byte, bool) {
-	if !b.OriginAllowed(origin) {
-		b.logReason("origin_denied")
-		return nil, false
-	}
+	return b.PrepareMessage(ctx, origin, data, true)()
+}
+
+func (b *Bridge) handleLegacy(ctx context.Context, origin, data string, p *bridgePage) ([]byte, bool) {
 	var req Request
 	if err := json.Unmarshal([]byte(data), &req); err != nil {
 		b.logReason("invalid_json")
@@ -172,9 +180,16 @@ func (b *Bridge) HandleMessageContext(ctx context.Context, origin, data string) 
 		return nil, false
 	}
 
+	req.page = p
+	req.ctx = p.ctx
 	req.remote = !localOrigin(origin)
 	req.localUI = localOrigin(origin) && b.uiProof != "" && req.UIProof == b.uiProof
 	resp := b.dispatchContext(ctx, req)
+	// Directory negotiation may itself rotate the page. All other legacy
+	// replies must still belong to the page that started the operation.
+	if p.ctx.Err() != nil && req.Op != "system.capabilities" {
+		return nil, false
+	}
 	resp.ID = req.ID
 	resp.Source = "bridge"
 
@@ -259,6 +274,7 @@ func (b *Bridge) DropQueuedEvent(event string) int {
 // ResetReady marks the WebView page as unready (for example when reloading after
 // a renderer crash) so subsequent events buffer until bridge.ready fires again.
 func (b *Bridge) ResetReady() {
+	b.resetSession()
 	b.replayMu.Lock()
 	b.pageReady = false
 	b.replayMu.Unlock()
@@ -309,6 +325,15 @@ func (b *Bridge) CanPushLook() bool {
 // the page confirms readiness.
 func (b *Bridge) EmitEvent(event string, data any) {
 	if b.send == nil || strings.TrimSpace(event) == "" {
+		return
+	}
+	if event == "backend.changed" {
+		b.resetSession()
+		b.replayMu.Lock()
+		b.queuedEvents = nil
+		b.replayMu.Unlock()
+	}
+	if event == "ability.changed" && b.emitAbilityChange() {
 		return
 	}
 	msg, err := json.Marshal(Response{

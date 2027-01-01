@@ -56,8 +56,11 @@ type wsOutbound struct {
 }
 
 type wsClient struct {
-	handler *Handler
-	conn    *websocket.Conn
+	writerTicket    string
+	writerPrincipal [32]byte
+	releaseWriter   func()
+	handler         *Handler
+	conn            *websocket.Conn
 
 	// ctx is cancelled by shutdown (before closeSession) and by writeLoop when
 	// the connection dies. Every enqueue is bounded by ctx and
@@ -196,20 +199,22 @@ func (h *Handler) handleWS(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	ctx, cancel := context.WithCancel(context.Background())
 	client := &wsClient{
-		handler:       h,
-		conn:          conn,
-		ctx:           ctx,
-		cancel:        cancel,
-		queryDeviceID: strings.TrimSpace(q.Get("device-id")),
-		queryClientID: strings.TrimSpace(q.Get("client-id")),
-		queryAgentID:  strings.TrimSpace(q.Get("agent-id")),
-		dec:           dec,
-		downlink:      downlink,
-		writeCh:       make(chan wsOutbound, wsWriteQueueSize),
-		writeDone:     make(chan struct{}),
-		agentID:       localAgentID,
-		lastEmotion:   "neutral",
-		debugf:        func(reason string, _ ...any) { diag.Debug("ws", reason) },
+		handler:         h,
+		writerPrincipal: writerPrincipal(r),
+		writerTicket:    q.Get("writer_ticket"),
+		conn:            conn,
+		ctx:             ctx,
+		cancel:          cancel,
+		queryDeviceID:   strings.TrimSpace(q.Get("device-id")),
+		queryClientID:   strings.TrimSpace(q.Get("client-id")),
+		queryAgentID:    strings.TrimSpace(q.Get("agent-id")),
+		dec:             dec,
+		downlink:        downlink,
+		writeCh:         make(chan wsOutbound, wsWriteQueueSize),
+		writeDone:       make(chan struct{}),
+		agentID:         localAgentID,
+		lastEmotion:     "neutral",
+		debugf:          func(reason string, _ ...any) { diag.Debug("ws", reason) },
 	}
 	client.mcpPeer = newWSMCPPeer(func(payload json.RawMessage) error {
 		return client.sendJSON(map[string]any{
@@ -238,6 +243,9 @@ func (h *Handler) handleWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	client.readLoop()
+	if client.releaseWriter != nil {
+		client.releaseWriter()
+	}
 }
 
 // lateSessionClose reports whether a write error means the peer simply left
@@ -470,6 +478,9 @@ func (c *wsClient) readLoop() {
 		if err != nil {
 			return
 		}
+		if c.ctx.Err() != nil {
+			return
+		}
 		switch msgType {
 		case websocket.BinaryMessage:
 			c.handleBinary(payload)
@@ -502,8 +513,22 @@ func (c *wsClient) handleText(raw []byte) bool {
 		return true
 	}
 
+	if msg.Type != "hello" && c.releaseWriter == nil && msg.Type != "ping" {
+		return false
+	}
 	switch msg.Type {
 	case "hello":
+		if c.releaseWriter != nil {
+			return false
+		}
+		if strings.TrimSpace(msg.SessionID) == "" {
+			msg.SessionID = uuid.NewString()
+		}
+		release, ok := c.handler.writers.claim(strings.TrimSpace(msg.SessionID), c.writerTicket, c.writerPrincipal, c.conn, c.cancel)
+		if !ok {
+			return false
+		}
+		c.releaseWriter = release
 		c.handleHello(msg)
 	case "listen":
 		c.handleListen(msg)
@@ -606,14 +631,19 @@ func (c *wsClient) initWebViewMCP() {
 	if c.mcpPeer == nil {
 		return
 	}
-	if err := c.mcpPeer.Initialize(c.ctx); err != nil {
+	ctx, cancel := context.WithTimeout(c.ctx, 3*time.Second)
+	defer cancel()
+	if err := c.mcpPeer.Initialize(ctx); err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return
+		}
 		// Retry once briefly in case the client attached its MCP endpoint async.
 		select {
-		case <-c.ctx.Done():
+		case <-ctx.Done():
 			return
 		case <-time.After(200 * time.Millisecond):
 		}
-		if err := c.mcpPeer.Initialize(c.ctx); err != nil {
+		if err := c.mcpPeer.Initialize(ctx); err != nil {
 			c.logReason("mcp_init_failed")
 			return
 		}

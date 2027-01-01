@@ -8,6 +8,7 @@ import (
 
 // BridgeScriptOptions configures the window.__AMADEUS_NATIVE__ bootstrap snippet.
 type BridgeScriptOptions struct {
+	Ticket, Origin         string
 	UIProof                string
 	Version                int
 	Platform               string
@@ -113,13 +114,18 @@ func NativeBridgeScript(opts BridgeScriptOptions) string {
 	return fmt.Sprintf(`(function(){
 try{
 if(window.__AMADEUS_NATIVE__&&window.__AMADEUS_NATIVE__.host==="nsgo")return;
+if(window!==window.top||(%q&&location.origin!==%q))return;
 var meta=%s;
+var ticket=%q;
+var pageID=String(Date.now());
+try{pageID=Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");}catch(_){}
 var proof=%q;
 var gestureUntil=0;
 window.addEventListener("click",function(e){if(e.isTrusted)gestureUntil=performance.now()+4000;},true);
 var seq=0;
 var pending=Object.create(null);
 window.addEventListener("message",function(e){
+  if(e.source&&e.source!==window)return;
   var msg=e&&e.data;
   if(typeof msg==="string"){try{msg=JSON.parse(msg);}catch(_){return;}}
   if(!msg||typeof msg!=="object")return;
@@ -157,13 +163,29 @@ window.addEventListener("amadeus:navigate",function(e){
     try{var target="#"+p;if(window.location.hash!==target){window.location.hash=target;}}catch(_){}
   }
 });
+if(ticket)meta.postV2=function(raw){
+  var packet=JSON.parse(raw);
+  if(packet.v!==2||packet.kind!=="request")throw Error("invalid frame");
+  if("ticket" in packet||"uiProof" in packet)throw Object.assign(Error("invalid proof"),{code:"DENIED"});
+  var local={ticket:ticket};
+  var op=packet.op;
+  if(op==="ability.resolve"||op==="ability.setPolicy"||op==="bridge.writer"){
+    var route=location.hash.slice(1).split("?")[0]||location.pathname;
+    if(document.hidden||!gestureUntil||performance.now()>gestureUntil||(op==="ability.setPolicy"&&route!=="/settings/abilities"&&route!=="/permissions"))throw Object.assign(Error("请在本机页面点击操作"),{code:"DENIED"});
+    local.uiProof=proof;
+  }
+  // Keep original keys and number lexemes for the host's strict decoder.
+  var data=raw.slice(0,raw.lastIndexOf("}"))+","+JSON.stringify(local).slice(1);
+  if(new TextEncoder().encode(data).length>65536)throw Object.assign(Error("FRAME_TOO_LARGE"),{code:"FRAME_TOO_LARGE"});
+  window.nsgo.postMessage(data);
+};
 meta.call=function(op,args){
   return new Promise(function(resolve,reject){
     if(!window.nsgo||typeof window.nsgo.postMessage!=="function"){
       reject(new Error("bridge unavailable"));
       return;
     }
-    var id="nsgo-"+(++seq);
+    var id="nsgo-"+pageID+"-"+(++seq);
     var timeoutMs=(op==="file.pickImages"||op==="file.pickFiles"||op==="camera.takePhoto"||op==="appUpdate.downloadAndInstall"||op==="appUpdate.install"||op==="overlay.requestPermission")?300000:((op==="ability.resolve"||op==="permission.request"||op==="notification.request")?150000:(op==="screen.lookOnce"?105000:(op==="appUpdate.check"?45000:20000)));
     var timer=setTimeout(function(){
       if(pending[id]){delete pending[id];reject(new Error("bridge timeout: "+op));}
@@ -172,6 +194,10 @@ meta.call=function(op,args){
     try{
       var packet={id:id,op:op,args:args||{}};
       if(op==="quote.sync")packet.uiProof=proof;
+      if(ticket&&op==="system.capabilities"){
+        packet.ticket=ticket;
+        packet.account=localStorage.getItem("CapacitorStorage.userId")||"";
+      }
       if(op==="ability.resolve"||op==="ability.setPolicy"||op==="videoWatch.lease"){
         var route=location.hash.slice(1).split("?")[0]||location.pathname;
         if(document.hidden||performance.now()>gestureUntil||(op==="ability.setPolicy"&&route!=="/settings/abilities"&&route!=="/permissions"))throw new Error("请在本机页面点击操作");
@@ -187,5 +213,5 @@ meta.call=function(op,args){
 };
 window.__AMADEUS_NATIVE__=meta;
 }catch(_){}
-})();`, safeMeta, opts.UIProof)
+})();`, opts.Origin, opts.Origin, safeMeta, opts.Ticket, opts.UIProof)
 }

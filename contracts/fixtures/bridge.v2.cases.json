@@ -1,0 +1,162 @@
+[
+  {
+    "name": "read",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{}}",
+    "valid": true
+  },
+  {
+    "name": "reply",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"response\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"result\":{},\"replyTo\":\"m1\"}",
+    "valid": true
+  },
+  {
+    "name": "write",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"clipboard\",\"op\":\"clipboard.write\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{\"requestId\":\"biz\",\"text\":\"\\u4f60\\u597d\"},\"requestId\":\"biz\"}",
+    "valid": true
+  },
+  {
+    "name": "sameId",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"response\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"result\":{},\"replyTo\":\"m17\"}",
+    "valid": false
+  },
+  {
+    "name": "both",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"response\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"result\":{},\"replyTo\":\"m1\",\"error\":{\"code\":\"ERR\",\"message\":\"x\"}}",
+    "valid": false
+  },
+  {
+    "name": "neither",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"response\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"replyTo\":\"m1\"}",
+    "valid": false
+  },
+  {
+    "name": "array",
+    "raw": "[{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{}}]",
+    "valid": false
+  },
+  {
+    "name": "trailing",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{}}{}",
+    "valid": false
+  },
+  {
+    "name": "duplicate",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{},\"\\u0076\":2}",
+    "valid": false
+  },
+  {
+    "name": "nested",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{\"sinceRevision\":0,\"sinceRevision\":2}}",
+    "valid": false
+  },
+  {
+    "name": "missing",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"payload\":{}}",
+    "valid": false
+  },
+  {
+    "name": "wrongCase",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"TraceId\":\"t7\",\"ttl\":5000,\"payload\":{}}",
+    "valid": false
+  },
+  {
+    "name": "v1",
+    "raw": "{\"v\":1,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{}}",
+    "valid": false
+  },
+  {
+    "name": "v2",
+    "raw": "{\"v\":\"2\",\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{}}",
+    "valid": false
+  },
+  {
+    "name": "seq0",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":0,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{}}",
+    "valid": false
+  },
+  {
+    "name": "seq1.3",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":1.3,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{}}",
+    "valid": false
+  },
+  {
+    "name": "ts9007199254740992",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":9007199254740992,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{}}",
+    "valid": false
+  },
+  {
+    "name": "epoch",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{}}",
+    "valid": false
+  },
+  {
+    "name": "ttl0",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":0,\"payload\":{}}",
+    "valid": false
+  },
+  {
+    "name": "ttl300001",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":300001,\"payload\":{}}",
+    "valid": false
+  },
+  {
+    "name": "kindpush",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"push\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{}}",
+    "valid": false
+  },
+  {
+    "name": "capabilitydevice",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"device\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{}}",
+    "valid": false
+  },
+  {
+    "name": "opability.unknown",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.unknown\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{}}",
+    "valid": false
+  },
+  {
+    "name": "traceIdNone",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":null,\"ttl\":5000,\"payload\":{}}",
+    "valid": false
+  },
+  {
+    "name": "ticketNone",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{},\"ticket\":null}",
+    "valid": false
+  },
+  {
+    "name": "payload[]",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":[]}",
+    "valid": false
+  },
+  {
+    "name": "payload{'other': 1}",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{\"other\":1}}",
+    "valid": false
+  },
+  {
+    "name": "payload{'sinceRevision': '1'}",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{\"sinceRevision\":\"1\"}}",
+    "valid": false
+  },
+  {
+    "name": "payload{'sinceRevision': 9007199254740992}",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{\"sinceRevision\":9007199254740992}}",
+    "valid": false
+  },
+  {
+    "name": "extra1",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{},\"extra\":1}",
+    "valid": false
+  },
+  {
+    "name": "empty business alias",
+    "raw": "{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"clipboard\",\"op\":\"clipboard.write\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{\"requestId\":\"\",\"text\":\"\\u4f60\\u597d\"},\"requestId\":\"biz\"}",
+    "valid": false
+  },
+  {
+    "name": "UTF-8 BOM",
+    "raw": "\ufeff{\"v\":2,\"id\":\"m17\",\"epoch\":\"e2\",\"seq\":17,\"ts\":1798761600000,\"kind\":\"request\",\"capability\":\"ability\",\"op\":\"ability.list\",\"traceId\":\"t7\",\"ttl\":5000,\"payload\":{}}",
+    "valid": false
+  }
+]

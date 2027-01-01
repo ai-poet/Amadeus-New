@@ -1,3 +1,4 @@
+import { nsgoCall, nsgoNative } from '@/app/platform/nsgoCore';
 import { mcpEndpoint } from '@/app/services/mcp/McpEndpoint';
 import {
   DEFAULT_AUDIO_PARAMS,
@@ -34,7 +35,7 @@ export interface WebSocketEvents {
 
 type Listener<K extends keyof WebSocketEvents> = WebSocketEvents[K];
 
-const MAX_QUEUE = 200;
+const MAX_QUEUE = 64;
 /** 排队消息的保鲜期。断线几分钟后重连，把陈年消息灌给服务端只会造成混乱 */
 const QUEUE_TTL_MS = 60_000;
 const HEARTBEAT_MS = 25_000;
@@ -45,13 +46,46 @@ const MAX_CONSECUTIVE_SHUTDOWNS = 3;
 const STABLE_CONNECTION_MS = 30_000;
 /** 连续失败这么多次就放弃自动重连，转 failed 终态等用户手动重试 */
 const MAX_RETRY_ATTEMPTS = 8;
+const DIAL_BUDGET_MS = 15_000;
 
 export class WebSocketManager {
   private ws: WebSocket | null = null;
   private opts: ConnectOptions | null = null;
   private state: ConnectionState = 'idle';
-  private queue: Array<{ raw: string; at: number }> = [];
+  private queue: Array<{ raw: string; at: number; bytes: number; stop: boolean }> = [];
+  private revision: number | null = null;
+  private ticket = '';
+  get readOnly() {
+    return this.revision !== null;
+  }
+
+  async takeOver(confirm: () => Promise<boolean>) {
+    const opts = this.opts;
+    const revision = this.revision;
+    if (!opts?.sessionId || !revision || !nsgoNative()?.postV2) return false;
+    if (!(await confirm())) return;
+    if (opts !== this.opts || revision !== this.revision) return false;
+    const result = await nsgoCall<{ ticket: string }>('bridge.writer', {
+      sessionId: opts.sessionId,
+      revision,
+    });
+    if (opts !== this.opts || revision !== this.revision || !result.ticket) return false;
+    this.ticket = result.ticket;
+    this.revision = null;
+    this.reconnectNow();
+    return true;
+  }
   private heartbeat: ReturnType<typeof setInterval> | null = null;
+  private dialDeadline = 0;
+  private dialTimer?: ReturnType<typeof setTimeout>;
+  private transferring = false;
+
+  private clearDial() {
+    clearTimeout(this.dialTimer);
+    this.dialDeadline = 0;
+    this.transferring = false;
+  }
+
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private attempt = 0;
   private shutdownCount = 0;
@@ -117,16 +151,13 @@ export class WebSocketManager {
   }
 
   private fail(message: string): void {
+    this.clearDial();
     this.emit('error', { message, fatal: true });
     this.setState('failed');
   }
 
   private buildUrl(o: ConnectOptions): string {
-    const base = (
-      o.url ||
-      (import.meta.env.VITE_REALTIME_WS_URL as string) ||
-      '/xiaozhi/v1'
-    ).trim();
+    const base = (o.url || (import.meta.env.VITE_REALTIME_WS_URL as string) || '/xiaozhi/v1').trim();
 
     let u: URL;
     if (/^wss?:\/\//i.test(base)) {
@@ -148,6 +179,16 @@ export class WebSocketManager {
     if (o.agentId) u.searchParams.set('agent-id', o.agentId);
     const token = normalizeAccessToken(o.token);
     if (token) u.searchParams.set('token', token);
+    const loopback =
+      u.host === globalThis.location?.host && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
+    if (loopback && this.dialDeadline) {
+      u.searchParams.set('bridge_ttl', String(Math.floor(this.dialDeadline - performance.now())));
+    }
+    if (this.ticket) {
+      if (!loopback) throw Error('仅本机可接管');
+      u.searchParams.set('writer_ticket', this.ticket);
+      this.ticket = '';
+    }
     u.searchParams.set('protocol-version', '1');
     return u.toString();
   }
@@ -164,6 +205,9 @@ export class WebSocketManager {
   }
 
   connect(opts: ConnectOptions): void {
+    if (this.readOnly && this.opts?.sessionId === opts.sessionId && this.opts?.token === opts.token) return;
+    this.revision = null;
+    this.ticket = '';
     if (opts.listenMode) {
       this.listenMode = opts.listenMode;
     }
@@ -196,6 +240,20 @@ export class WebSocketManager {
     this.selfClosed = false;
     this.setState(this.attempt === 0 ? 'connecting' : 'reconnecting');
 
+    // On v2 the UI owns one redial. The loopback proxy gets only the
+    // remaining time and performs exactly one upstream dial per attempt.
+    if (nsgoNative()?.postV2 && !this.dialDeadline) {
+      this.transferring = Boolean(this.ticket);
+      this.dialDeadline = performance.now() + DIAL_BUDGET_MS;
+      this.dialTimer = setTimeout(() => {
+        if (this.retryTimer) clearTimeout(this.retryTimer);
+        this.closeCurrentSocket();
+        this.fail('实时连接超时，请手动重试');
+      }, DIAL_BUDGET_MS);
+    }
+    if (this.dialDeadline && this.dialDeadline - performance.now() < 1) {
+      return this.fail('实时连接超时，请手动重试');
+    }
     let ws: WebSocket;
     try {
       ws = new WebSocket(this.buildUrl(this.opts));
@@ -241,9 +299,21 @@ export class WebSocketManager {
         this.setState('closed');
         return;
       }
-      if (this.selfClosed) return this.scheduleRetry();
+
       const reason = (ev.reason ?? '').trim().toLowerCase();
+      const revision = /^writer:(\d+)$/.exec(reason);
+      if (ev.code === 4409 && (revision || nsgoNative()?.postV2)) {
+        this.revision = Number(revision?.[1] ?? 0);
+        this.queue = [];
+        return this.fail('当前会话正在其他窗口使用，本页只读。');
+      }
+      if (this.selfClosed) {
+        return this.scheduleRetry();
+      }
+      // Older servers expose no local writer lease. A manual reconnect
+      // can only request another connection, never force a takeover.
       if (ev.code === 4409 || reason.includes('replaced')) {
+        this.queue = [];
         return this.fail('当前账号已在其他页面或设备上打开，本页连接已断开。请关闭其他页面后重试。');
       }
       // 4xxx 是服务端的业务拒绝（如 4401 设备未激活）：重连一万次也是同一个答案
@@ -297,6 +367,7 @@ export class WebSocketManager {
   private onHello(hello: ServerHello): void {
     // 首次握手服务端刻意连发两次相同 hello，第二次直接忽略
     if (this.helloAt !== null) return;
+    this.clearDial();
     this.helloAt = Date.now();
 
     this.sessionId = hello.session_id ?? '';
@@ -324,19 +395,31 @@ export class WebSocketManager {
   // ---------------------------------------------------------------- 发送
 
   send(msg: ClientMessage): void {
+    if (this.readOnly) return;
     if (this.state === 'connected') {
       this.rawSend(msg);
       return;
     }
-    // 握手未完成时排队，超上限丢最旧的。入队时先清一遍过期项：
-    // 否则断线久了队列被陈年消息塞满，被 shift 挤掉的反而是新鲜的
-    const cutoff = Date.now() - QUEUE_TTL_MS;
+    // Only unsent frames can wait for a connection. Never evict accepted work.
+    const cutoff = performance.now() - QUEUE_TTL_MS;
     this.queue = this.queue.filter((item) => item.at >= cutoff);
     // 重连时身份和授权可能已改变。离线队列不保留可选的本机档案片段。
-    const queued = msg.type === 'text' && msg.diary_context
-      ? { ...msg, diary_context: msg.diary_context.filter(item => item.id !== 'local-memory') } : msg;
-    this.queue.push({ raw: JSON.stringify(queued), at: Date.now() });
-    if (this.queue.length > MAX_QUEUE) this.queue.shift();
+    const queued =
+      msg.type === 'text' && msg.diary_context
+        ? { ...msg, diary_context: msg.diary_context.filter((item) => item.id !== 'local-memory') }
+        : msg;
+    const stop = msg.type === 'abort' || (msg.type === 'listen' && msg.state === 'stop');
+    const raw = JSON.stringify(queued);
+    const bytes = new TextEncoder().encode(raw).length;
+    const lane = this.queue.filter((item) => item.stop === stop);
+    if (
+      lane.length >= (stop ? 4 : MAX_QUEUE) ||
+      lane.reduce((n, item) => n + item.bytes, bytes) > 256 * 1024
+    ) {
+      this.emit('error', { message: '队列已满，本次消息未发送', fatal: false });
+      return;
+    }
+    this.queue.push({ raw, at: performance.now(), bytes, stop });
   }
 
   sendAudio(frame: ArrayBuffer | Uint8Array): void {
@@ -352,11 +435,13 @@ export class WebSocketManager {
   private flushQueue(): void {
     if (this.ws?.readyState !== WebSocket.OPEN) return;
     // 过保鲜期的直接丢：断线五分钟前排队的「嗯」现在发出去只会精神污染
-    const cutoff = Date.now() - QUEUE_TTL_MS;
-    for (const item of this.queue) {
+    const cutoff = performance.now() - QUEUE_TTL_MS;
+    // Remove each accepted frame before sending. A throw after a partial
+    // flush must never replay earlier writes on the next connection.
+    while (this.queue.length) {
+      const item = this.queue.shift()!;
       if (item.at >= cutoff) this.ws.send(item.raw);
     }
-    this.queue = [];
   }
 
   // ---------------------------------------------------------------- 心跳与重连
@@ -412,7 +497,8 @@ export class WebSocketManager {
     }
     // 有上限的退避：连续失败 8 次说明短期内不会自己好，
     // 转 failed 终态把「重试」的决定权交还给用户，别在口袋里默默耗电
-    if (this.attempt >= MAX_RETRY_ATTEMPTS) {
+    if (this.transferring) return this.fail('接管结果待核，请重新打开会话');
+    if (this.attempt >= (this.dialDeadline ? 1 : MAX_RETRY_ATTEMPTS)) {
       return this.fail('多次重连失败，已暂停自动重连');
     }
     this.setState('reconnecting');
@@ -423,8 +509,9 @@ export class WebSocketManager {
 
   /** 手动重试或切换通话模式时，沿用会话号和待发队列重新握手 */
   reconnectNow(): void {
-    if (!this.opts) return;
+    if (this.readOnly || !this.opts) return;
     // 从已连接的舞台屏进入通话时，旧连接的心跳和 MCP 仍在运行。
+    this.clearDial();
     this.stopHeartbeat();
     mcpEndpoint.detach();
     // 先掐掉可能残存的连接（连点两次「重新连接」不能留下无主 socket）
@@ -454,9 +541,12 @@ export class WebSocketManager {
   }
 
   disconnect(silent = false): void {
+    this.revision = null;
+    this.ticket = '';
     this.manualClose = true;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
+    this.clearDial();
     this.stopHeartbeat();
     mcpEndpoint.detach();
     this.closeCurrentSocket();

@@ -1,3 +1,4 @@
+import { bridgeGeneration } from './bridgeV2';
 import { ref } from 'vue';
 import { stageBus } from '@/app/stage/bus';
 import { prefersReducedMotion } from '@/app/stage/singingFx';
@@ -43,6 +44,7 @@ export async function runPetSendText(
   source: string | undefined,
   deps: PetSendTextDeps,
 ): Promise<boolean> {
+  const generation = bridgeGeneration();
   const text = rawText.trim();
   if (!text) return false;
   const fromOverlay = source === 'overlay';
@@ -59,6 +61,7 @@ export async function runPetSendText(
   }
   if (!deps.isConnected()) {
     await deps.ensureSession().catch(() => {});
+    if (generation !== bridgeGeneration() || !deps.isLoggedIn()) return false;
   }
   if (!deps.isConnected()) {
     const msg = deps.getChatError()?.trim() || '会话尚未连接，请检查网络或模型配置';
@@ -103,6 +106,7 @@ export type PetStartRealtimeOutcome =
 export async function runPetStartRealtime(
   deps: PetStartRealtimeDeps,
 ): Promise<PetStartRealtimeOutcome> {
+  const generation = bridgeGeneration();
   const notifyOverlay = (msg: string) => {
     if (!deps.showPetBubble) return;
     void Promise.resolve(deps.showPetBubble(msg, { emotion: 'error', durationMs: 5500 })).catch(() => {});
@@ -127,7 +131,7 @@ export async function runPetStartRealtime(
       if (!deps.isConnected()) {
         await deps.ensureSession().catch(() => {});
         // Hanging up or logging out while reconnecting invalidates this tap.
-        if (!deps.isLoggedIn()) return 'unauthenticated';
+        if (generation !== bridgeGeneration() || !deps.isLoggedIn()) return 'unauthenticated';
         if (deps.currentRouteName() !== 'voice') return 'error';
       }
       if (!deps.isConnected()) {
@@ -137,6 +141,7 @@ export async function runPetStartRealtime(
         return 'error';
       }
       await deps.startRealtimeCall();
+      if (generation !== bridgeGeneration()) return 'error';
       const err = deps.getChatError()?.trim();
       if (err) {
         deps.toast(err, 'error', 4500);
@@ -378,7 +383,10 @@ export function isAudioPickedFile(f: NsgoPickedFile): boolean {
 }
 
 export async function readDroppedFile(info: NsgoPickedFile): Promise<File> {
-  return fetchPickedAsFile(info);
+  const generation = bridgeGeneration();
+  const file = await fetchPickedAsFile(info);
+  if (generation !== bridgeGeneration()) throw Error('文件选择已失效');
+  return file;
 }
 
 /**

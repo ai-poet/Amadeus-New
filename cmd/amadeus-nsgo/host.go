@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"runtime"
 	"strings"
@@ -129,6 +130,8 @@ type ScopeHost struct {
 	voiceUnavailable bool
 	ttsUnavailable   bool
 	uiProof          string
+	bridgeTicket     string
+	server           *appserver.Server
 	policyDir        string
 	permissionEvents chan host.GrantState
 	requestDecision  func(any)
@@ -428,6 +431,10 @@ func (h *ScopeHost) Capabilities() host.CapabilitiesSnapshot {
 // callback value or timeout, returning the exact disposed/timeout errors
 // expected by ScopeHost callers.
 func postAndWait[T any](h *ScopeHost, timeout time.Duration, timeoutMsg string, fn func(ops *scopeOps, done func(T))) (T, error) {
+	return postAndWaitContext(context.Background(), h, timeout, timeoutMsg, fn)
+}
+
+func postAndWaitContext[T any](ctx context.Context, h *ScopeHost, timeout time.Duration, timeoutMsg string, fn func(ops *scopeOps, done func(T))) (T, error) {
 	var zero T
 	ops, err := h.getOps()
 	if err != nil {
@@ -435,11 +442,15 @@ func postAndWait[T any](h *ScopeHost, timeout time.Duration, timeoutMsg string, 
 	}
 	ch := make(chan T, 1)
 	if !ops.post(func() {
-		fn(ops, func(v T) { ch <- v })
+		if ctx.Err() == nil {
+			fn(ops, func(v T) { ch <- v })
+		}
 	}) {
 		return zero, errors.New("host scope disposed")
 	}
 	select {
+	case <-ctx.Done():
+		return zero, ctx.Err()
 	case v := <-ch:
 		return v, nil
 	case <-time.After(timeout):

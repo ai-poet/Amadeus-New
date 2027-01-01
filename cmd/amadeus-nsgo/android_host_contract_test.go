@@ -587,13 +587,16 @@ func TestAndroidHostStaticReviewContractsAndBridgeOpCounts(t *testing.T) {
 		t.Fatal("N1/N2: AmadeusApp must pass strict no-cache liveForegroundPackageProvider to ScreenCaptureManager")
 	}
 
-	// Bridge op count invariants (WebView SupportedBridgeOps = 79, Kotlin view.handle = 39).
+	// Bridge op count invariants (WebView SupportedBridgeOps = 79, Kotlin view.handle = 40).
 	if got := len(host.SupportedBridgeOps()); got != 79 {
 		t.Fatalf("WebView SupportedBridgeOps count = %d, want 79 (75 baseline + 3 media + quote.sync)", got)
 	}
+	if !strings.Contains(appKt, `view.handle("bridge.control/v2")`) || !strings.Contains(appKt, `"bridgeV2" to true`) {
+		t.Fatal("missing envelope advertisement or control handler")
+	}
 	reHandle := regexp.MustCompile(`view\.handle\("([^"]+)"\)`)
-	if got := len(reHandle.FindAllStringSubmatch(appKt, -1)); got != 39 {
-		t.Fatalf("Kotlin AmadeusApp view.handle count = %d, want 39 (38 baseline + quote.sync)", got)
+	if got := len(reHandle.FindAllStringSubmatch(appKt, -1)); got != 40 {
+		t.Fatalf("Kotlin AmadeusApp view.handle count = %d, want 40 (38 baseline + quote.sync + v2 control)", got)
 	}
 }
 

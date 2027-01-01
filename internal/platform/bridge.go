@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ai-poet/amadeus-system-new/core/host"
+	"github.com/google/uuid"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/mobile"
 )
@@ -78,6 +80,7 @@ type NativeBridge struct {
 	hostReadyHandlers     []func()
 	hostPresent           bool
 	hostPermissionsV1     bool
+	hostBridgeV2          bool
 	hostPipSupported      bool
 	hostPipSupportedKnown bool
 	hostCheckedCh         chan struct{}
@@ -252,12 +255,14 @@ func NewNativeBridge(cx *core.Scope) *NativeBridge {
 	// Probe whether an embedded native host (android-host) is attached.
 	cx.CallHost("amadeus.ping", nil, func(res any, err error) {
 		var readyCallbacks []func()
+		bridgeV2 := false
 		if err == nil {
 			permissionsV1 := false
 			pipKnown := false
 			pipSupported := false
 			if m, ok := res.(map[string]any); ok {
 				permissionsV1, _ = m["permissionsV1"].(bool)
+				bridgeV2, _ = m["bridgeV2"].(bool)
 				if v, ok := m["pipSupported"].(bool); ok {
 					pipKnown = true
 					pipSupported = v
@@ -274,13 +279,61 @@ func NewNativeBridge(cx *core.Scope) *NativeBridge {
 			b.hostReadyHandlers = nil
 			b.mu.Unlock()
 		}
-		close(b.hostCheckedCh)
-		for _, fn := range readyCallbacks {
-			fn()
+		finish := func(enabled bool) {
+			b.mu.Lock()
+			b.hostBridgeV2 = enabled
+			b.mu.Unlock()
+			close(b.hostCheckedCh)
+			for _, fn := range readyCallbacks {
+				fn()
+			}
 		}
+		if !bridgeV2 {
+			finish(false)
+			return
+		}
+		negotiateEmbedded(cx, finish)
 	})
 
 	return b
+}
+
+// The Android engine channel has an independent transport version. Never
+// probe an interactive method or send business data to detect support.
+func negotiateEmbedded(cx *core.Scope, finish func(bool)) {
+	epoch := uuid.NewString()
+	deadline := time.Now().Add(3 * time.Second)
+	steps := []string{"bridge.negotiate", "bridge.ready", "bridge.ack"}
+	var step func(int)
+	step = func(i int) {
+		left := time.Until(deadline)
+		if left.Milliseconds() < 1 {
+			finish(false)
+			return
+		}
+		if i == len(steps) {
+			finish(true)
+			return
+		}
+		id := uuid.NewString()
+		raw, _ := json.Marshal(map[string]any{"v": 2, "id": id, "epoch": epoch, "seq": i + 1, "ts": time.Now().UnixMilli(), "traceId": epoch, "ttl": left.Milliseconds(), "kind": "request", "op": steps[i], "capability": "bridge", "payload": struct{}{}})
+		cx.CallHostTimeout("bridge.control/v2", string(raw), left, func(value any, err error) {
+			packet, marshalErr := json.Marshal(value)
+			r, parseErr := host.ParseEnvelopeV2(packet)
+			var result struct {
+				OK      bool
+				Version int
+			}
+			if err != nil || marshalErr != nil || parseErr != nil || r.Kind != "response" ||
+				r.Epoch != epoch || r.TraceID != epoch || r.Seq != int64(i+1) || r.Op != steps[i] || r.ReplyTo != id ||
+				json.Unmarshal(r.Result, &result) != nil || !result.OK || result.Version != 2 {
+				finish(false)
+				return
+			}
+			step(i + 1)
+		})
+	}
+	step(0)
 }
 
 // OnAudioBgPCM subscribes to 16kHz PCM frames emitted by Android AudioBackgroundService.
@@ -302,6 +355,12 @@ func (b *NativeBridge) HasEmbeddedHost() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.hostPresent
+}
+
+func (b *NativeBridge) HostBridgeV2() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.hostPresent && b.hostBridgeV2
 }
 
 // HostPermissionsV1 is advertised explicitly to avoid retrying unknown

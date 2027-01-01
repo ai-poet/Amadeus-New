@@ -82,7 +82,18 @@ android {
 
 dependencies {
     implementation(files("libs/Amadeus.aar"))
+    implementation("com.google.code.gson:gson:2.10.1")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     testImplementation("junit:junit:4.13.2")
 }
+
+// Package only wire contracts. Fixtures remain JVM test inputs.
+val bridgeContracts = tasks.register<Sync>("bridgeContracts") {
+    from(rootProject.file("../contracts")) {
+        include("bridge.ops.v2.json", "bridge.envelope.v2.schema.json")
+    }
+    into(layout.buildDirectory.dir("generated/bridgeContracts"))
+}
+android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/bridgeContracts"))
+tasks.named("preBuild") { dependsOn(bridgeContracts) }

@@ -23,6 +23,7 @@ import {
 import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
 import { setEasterEggCallActive } from '@/app/services/easterEgg';
 import { stageBus } from '@/app/stage/bus';
+import { onBridgeNotice } from '@/app/platform/bridgeV2';
 import { toast } from '@/app/platform/feedback';
 import { ackNativeNavigate, navigateToPath, onNativeNavigate } from '@/app/platform/nsgoNavigate';
 import {
@@ -250,6 +251,7 @@ async function goToCall(call: IncomingCall) {
 }
 
 onMounted(() => {
+  cleanups.push(onBridgeNotice(message => toast(message,'info',4500)));
   void initBarStyle();
 
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {

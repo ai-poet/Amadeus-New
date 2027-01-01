@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "UTF-8, unique keys, at most 65536 bytes. Operation fields and required write requestId follow bridge.ops.v2.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "id",
+    "epoch",
+    "seq",
+    "ts",
+    "kind",
+    "capability",
+    "op",
+    "traceId",
+    "ttl"
+  ],
+  "properties": {
+    "v": {
+      "const": 2
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_./:-]{1,128}$"
+    },
+    "epoch": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_./:-]{1,128}$"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "ts": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "kind": {
+      "enum": [
+        "request",
+        "response",
+        "event"
+      ]
+    },
+    "capability": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_./:-]{1,128}$"
+    },
+    "op": {
+      "enum": [
+        "bridge.negotiate",
+        "bridge.ready",
+        "bridge.ack",
+        "bridge.receipt",
+        "bridge.subscribe",
+        "bridge.confirm",
+        "bridge.unsubscribe",
+        "ability.changed",
+        "ability.list",
+        "permission.probeMany",
+        "ability.prepare",
+        "ability.resume",
+        "ability.resolve",
+        "ability.cancel",
+        "ability.setPolicy",
+        "clipboard.read",
+        "clipboard.write",
+        "openUrl",
+        "notify",
+        "screen.stopSession",
+        "screen.mobileStatus",
+        "widget.status",
+        "pip.status",
+        "videoWatch.status",
+        "device.status",
+        "notification.permission",
+        "permission.status",
+        "alarm.capabilities",
+        "bridge.writer"
+      ]
+    },
+    "traceId": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_./:-]{1,128}$"
+    },
+    "ttl": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 300000
+    },
+    "payload": {
+      "type": "object"
+    },
+    "requestId": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_./:-]{1,128}$"
+    },
+    "ticket": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_./:-]{1,128}$"
+    },
+    "uiProof": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_./:-]{1,128}$"
+    },
+    "replyTo": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_./:-]{1,128}$"
+    },
+    "result": {},
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_./:-]{1,128}$"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "replyTo": false,
+        "result": false,
+        "error": false,
+        "kind": {
+          "const": "request"
+        }
+      },
+      "required": [
+        "payload"
+      ]
+    },
+    {
+      "properties": {
+        "requestId": false,
+        "ticket": false,
+        "uiProof": false,
+        "replyTo": false,
+        "result": false,
+        "error": false,
+        "kind": {
+          "const": "event"
+        }
+      },
+      "required": [
+        "payload"
+      ]
+    },
+    {
+      "properties": {
+        "payload": false,
+        "requestId": false,
+        "ticket": false,
+        "uiProof": false,
+        "kind": {
+          "const": "response"
+        }
+      },
+      "required": [
+        "replyTo"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "result"
+          ]
+        },
+        {
+          "required": [
+            "error"
+          ]
+        }
+      ]
+    }
+  ]
+}

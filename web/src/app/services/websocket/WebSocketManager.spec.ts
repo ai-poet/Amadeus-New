@@ -129,7 +129,10 @@ describe('WebSocketManager hello location', () => {
     expect(sockets).toHaveLength(1);
 
     sockets[0].open();
-    expect(JSON.parse(sockets[0].send.mock.calls[0][0]).location).toEqual({ latitude: 36.08, longitude: 120.38 });
+    expect(JSON.parse(sockets[0].send.mock.calls[0][0]).location).toEqual({
+      latitude: 36.08,
+      longitude: 120.38,
+    });
     sockets[0].serverHello('sess-loc-1');
     expect(sockets[0].send).toHaveBeenCalledTimes(1);
 
@@ -153,11 +156,88 @@ describe('WebSocketManager hello location', () => {
 it('离线重连队列不携带可撤销的本机档案副本', () => {
   const manager = new WebSocketManager();
   manager.connect({ deviceId: 'device', clientId: 'app', url: 'wss://example.com/' });
-  manager.send({ type: 'text', text: 'hello', diary_context: [
-    { id: 'local-memory', title: '本地记忆', content: 'PRIVATE_MARKER', createdAt: 1 },
-  ] });
+  manager.send({
+    type: 'text',
+    text: 'hello',
+    diary_context: [{ id: 'local-memory', title: '本地记忆', content: 'PRIVATE_MARKER', createdAt: 1 }],
+  });
   sockets[0].open();
   sockets[0].serverHello();
   expect(sockets[0].send.mock.calls[1][0]).not.toContain('PRIVATE_MARKER');
   manager.disconnect();
+});
+
+it('4409 clears unsent writes and disables automatic and manual reconnect', () => {
+  vi.useFakeTimers();
+  const manager = new WebSocketManager();
+  const opts = { deviceId: 'd', clientId: 'c', sessionId: 'same', url: 'wss://example.com/' };
+  manager.connect(opts);
+  manager.send({ type: 'text', text: 'pending' });
+  sockets[0].drop(4409, 'writer:42');
+  manager.send({ type: 'text', text: 'readonly' });
+  manager.reconnectNow();
+  manager.connect(opts);
+  vi.advanceTimersByTime(60000);
+  expect(manager.readOnly).toBe(true);
+  expect(sockets).toHaveLength(1);
+  manager.connect({ ...opts, sessionId: 'new' });
+  sockets[1].open();
+  sockets[1].serverHello('new');
+  expect(sockets[1].send).toHaveBeenCalledTimes(1);
+  manager.disconnect();
+});
+
+it('rejects new work when either limit fills and preserves four stop slots', () => {
+  const manager = new WebSocketManager();
+  manager.connect({ deviceId: 'd', clientId: 'c', url: 'wss://example.com/' });
+  const error = vi.fn();
+  manager.on('error', error);
+  manager.send({ type: 'text', text: '字'.repeat(90000) });
+  for (let i = 0; i < 65; i++) manager.send({ type: 'text', text: String(i) });
+  for (let i = 0; i < 5; i++) manager.send({ type: 'abort' });
+  sockets[0].open();
+  sockets[0].serverHello();
+  expect(sockets[0].send).toHaveBeenCalledTimes(69);
+  expect(JSON.parse(sockets[0].send.mock.calls[1][0]).text).toBe('0');
+  expect(error).toHaveBeenCalledTimes(3);
+  manager.disconnect();
+});
+
+it('shares one monotonic dial deadline with the v2 proxy and retries at most once', () => {
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+  vi.stubGlobal('__AMADEUS_NATIVE__', { host: 'nsgo', postV2: vi.fn() });
+  vi.stubGlobal('location', { host: '127.0.0.1:9123', protocol: 'http:' });
+  const manager = new WebSocketManager();
+  manager.connect({ deviceId: 'd', clientId: 'c', url: '/xiaozhi/v1' });
+  const ttl = (i: number) => Number(new URL(sockets[i].url).searchParams.get('bridge_ttl'));
+  expect(ttl(0)).toBe(15000);
+  sockets[0].drop();
+  vi.advanceTimersByTime(800);
+  expect(ttl(1)).toBe(14200);
+  sockets[1].drop();
+  vi.advanceTimersByTime(60000);
+  expect(sockets).toHaveLength(2);
+  expect(manager.currentState).toBe('failed');
+  manager.reconnectNow();
+  sockets[2].open();
+  vi.advanceTimersByTime(15000);
+  expect(manager.currentState).toBe('failed');
+  expect(sockets[2].close).toHaveBeenCalled();
+  manager.disconnect();
+});
+
+it('requires confirmation on the same writer revision before asking for a transfer', async () => {
+  const manager = new WebSocketManager();
+  const call = vi.fn();
+  vi.stubGlobal('__AMADEUS_NATIVE__', { host: 'nsgo', postV2: vi.fn(), call });
+  manager.connect({ deviceId: 'd', clientId: 'c', sessionId: 'same', url: 'wss://example.com/' });
+  sockets[0].drop(4409, 'writer:17');
+  await manager.takeOver(async () => false);
+  expect(manager.readOnly).toBe(true);
+  await manager.takeOver(async () => {
+    manager.disconnect();
+    return true;
+  });
+  expect(call).not.toHaveBeenCalled();
+  expect(sockets).toHaveLength(1);
 });

@@ -256,6 +256,7 @@ class AmadeusApp : Application() {
                 mapOf(
                     "host" to "android-host",
                     "permissionsV1" to true,
+                    "bridgeV2" to true,
                     "sdkInt" to Build.VERSION.SDK_INT,
                     "manufacturer" to Build.MANUFACTURER,
                 ),
@@ -362,12 +363,18 @@ class AmadeusApp : Application() {
             val fields = (data as? Map<*, *>)?.get("fields") as? List<*> ?: emptyList<String>()
             reply.resolve(DeviceSummary.read(this, fields))
         }
+        val envelope = BridgeEnvelope { name -> assets.open(name).use { it.readBytes() } }
+        view.handle("bridge.control/v2") { data, reply ->
+            val result = runCatching { envelope.handshake((data as String).toByteArray()) }
+            reply.resolve(result.getOrElse { mapOf("ok" to false) })
+        }
         view.handle("amadeus.ping") { _, reply ->
             reply.resolve(
                 mapOf(
                     "ok" to true,
                     "host" to "android-host",
                     "permissionsV1" to true,
+                    "bridgeV2" to true,
                     "sdk" to Build.VERSION.SDK_INT,
                     "pipSupported" to isPipSupported(),
                 ),

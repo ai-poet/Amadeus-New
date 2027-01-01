@@ -1,3 +1,4 @@
+import { bridgeFor, invalidateBridge } from './bridgeV2';
 import { shallowRef } from 'vue';
 import contract from '../../../../contracts/abilities.v1.json';
 import { isNsgoHost, nsgoCall, nsgoNative, nsgoPlatform, onNsgoEvent } from './nsgoCore';
@@ -173,6 +174,8 @@ export class CapabilityBroker {
   private subscriptions = new Map<string,PermissionStatus>();
   private generation = 0;
   private initialized = false;
+  private listening = false;
+  private subscribed = false;
   private epoch = 0;
   private identity = '';
   bindIdentity(value: string) {
@@ -187,6 +190,8 @@ export class CapabilityBroker {
   private consumed = new Set<string>();
   private bindings = new Map<string,string>();
   reset() {
+    invalidateBridge();
+    this.subscribed = false;
     this.epoch++; this.generation++;
     this.remembered.clear(); this.declined.clear(); this.consumed.clear(); this.bindings.clear();
     this.outcomes.clear(); this.pending.clear(); this.inFlight.clear(); this.grants.value = {};
@@ -273,7 +278,8 @@ export class CapabilityBroker {
     if (isNsgoHost()) {
       try {
         if (!this.initialized || force || !this.supports('ability.list')) {
-          const snap = await nsgoCall<{platform?:string;capabilities?: {bridge?: {version?:number;ops?:string[]}}}>('system.capabilities');
+          const snap = await (bridgeFor(nsgoNative())?.directory() ??
+            nsgoCall<{platform?:string;capabilities?: {bridge?: {version?:number;ops?:string[]}}}>('system.capabilities'));
           if (gen !== this.generation) return;
           const bridge = snap?.capabilities?.bridge;
           const incompatible = (bridge?.version!==undefined && bridge.version!==1) ||
@@ -289,6 +295,26 @@ export class CapabilityBroker {
           this.ops.value = advertised;
         }
         if (this.supports('ability.list')) {
+          const bridge = bridgeFor(nsgoNative());
+          if (bridge && this.listening && !this.subscribed) {
+            const epoch = this.epoch;
+            this.subscribed = true;
+            try {
+              await bridge.subscribe<List>(snapshot => {
+                if (epoch === this.epoch && this.listening) this.merge(snapshot);
+              }, () => {
+                if (epoch === this.epoch && this.listening) void this.refresh().catch(() => {});
+              });
+              if (epoch !== this.epoch || !this.listening || gen !== this.generation) return;
+              this.initialized = true;
+              return;
+            } catch (error) {
+              if (epoch !== this.epoch || gen !== this.generation) return;
+              this.subscribed = false;
+              if (!['TIMEOUT', 'EXPIRED', 'UNSUPPORTED'].includes((error as {code: string}).code)) throw error;
+              // A timed-out negotiation still permits a v2 directory read.
+            }
+          }
           const sinceRevision = force || !this.initialized ? 0 : this.revision;
           const list = await nsgoCall<List>('ability.list', {sinceRevision});
           if (gen !== this.generation) return;
@@ -306,6 +332,7 @@ export class CapabilityBroker {
       } catch (error) {
         if (gen!==this.generation) return;
         this.initialized=false;
+        this.subscribed=false;
         this.grants.value={};
         this.items.value=localList(0).map(a=>({...a,supported:false,reason:'probe_failed'}));
         throw error;
@@ -316,6 +343,7 @@ export class CapabilityBroker {
 
   private refreshEvent = () => { if (!globalThis.document?.hidden) void this.refresh(true).catch(() => {}); };
   listen() {
+    this.listening = true;
     const offs = ['system.capabilities','ability.changed','host.ready'].map(event => onNsgoEvent(event, this.refreshEvent));
     offs.push(onNsgoEvent('backend.changed', () => {
       this.reset(); this.refreshEvent();
@@ -325,6 +353,9 @@ export class CapabilityBroker {
     this.refreshEvent();
     return () => {
       this.generation++;
+      this.listening = false;
+      this.subscribed = false;
+      bridgeFor(nsgoNative())?.unsubscribe();
       offs.forEach(off => off());
       document.removeEventListener('visibilitychange',this.refreshEvent);
       window.removeEventListener('focus',this.refreshEvent);
@@ -482,7 +513,7 @@ export class CapabilityBroker {
     if (isNsgoHost()) {
       if (!this.supports('ability.resume') || !outcome.continuationId) return false;
       // Summary and public phone targets consume at their native provider boundary.
-      const provider = ['device.summary','app.open','dial','clipboard'].includes(input.ability);
+      const provider = (input.ability==='notify.send' && !!nsgoNative()?.postV2) || ['device.summary','app.open','dial','clipboard'].includes(input.ability);
       const fresh = await nsgoCall<Outcome>('ability.resume',{continuationId:outcome.continuationId,
         ...(provider ? {} : {consume:input})});
       if (fresh.requestId!==id || fresh.state!=='ready' || fresh.revision<this.revision) return false;

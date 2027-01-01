@@ -25,10 +25,10 @@ func (b *Bridge) dispatchContext(ctx context.Context, req Request) Response {
 	}
 	if req.Op == "system.capabilities" {
 		if b.capabilities != nil {
-			return Response{OK: true, Result: b.capabilities()}
+			return Response{OK: true, Result: b.directory(b.capabilities(), req)}
 		}
 		if b.host != nil {
-			return Response{OK: true, Result: b.host.Capabilities()}
+			return Response{OK: true, Result: b.directory(b.host.Capabilities(), req)}
 		}
 		return errResp("unavailable", "capabilities unavailable")
 	}
@@ -91,7 +91,20 @@ func (b *Bridge) dispatchContext(ctx context.Context, req Request) Response {
 	}
 }
 
+// Context-aware hooks recheck the deadline on the native UI queue.
+type actionBackend interface {
+	NotifyContext(context.Context, NotifyRequest) (bool, error)
+	OpenURLContext(context.Context, string) (bool, error)
+	ClipboardWriteContext(context.Context, string) error
+}
+
 func (b *Bridge) dispatchCore(req Request) Response {
+	notify, open, write := b.host.Notify, b.host.OpenURL, b.host.ClipboardWrite
+	if h, ok := b.host.(actionBackend); ok && req.ctx != nil {
+		notify = func(n NotifyRequest) (bool, error) { return h.NotifyContext(req.ctx, n) }
+		open = func(url string) (bool, error) { return h.OpenURLContext(req.ctx, url) }
+		write = func(text string) error { return h.ClipboardWriteContext(req.ctx, text) }
+	}
 	switch req.Op {
 	case "notify":
 		var args struct {
@@ -116,7 +129,12 @@ func (b *Bridge) dispatchCore(req Request) Response {
 		if id == "" {
 			id = "amadeus:bridge:" + req.ID
 		}
-		shown, err := b.host.Notify(NotifyRequest{
+		if req.ctx != nil && req.ctx.Value(actionKey{}) != nil {
+			if !b.consumeTarget(req, req.ID, "notify.send", "self.phone.notify", map[string]string{"title": title, "body": body}) {
+				return errResp("denied", "notification approval required")
+			}
+		}
+		shown, err := notify(NotifyRequest{
 			ID:        id,
 			Title:     title,
 			Body:      body,
@@ -214,7 +232,7 @@ func (b *Bridge) dispatchCore(req Request) Response {
 		if !b.consumeTarget(req, args.RequestID, "clipboard", "self.phone.write_clipboard", map[string]string{"text": args.Text}) {
 			return errResp("denied", "clipboard approval required")
 		}
-		if err := b.host.ClipboardWrite(args.Text); err != nil {
+		if err := write(args.Text); err != nil {
 			return errResp("failed", err.Error())
 		}
 		return Response{OK: true, Result: map[string]any{"ok": true}}
@@ -233,7 +251,7 @@ func (b *Bridge) dispatchCore(req Request) Response {
 		if !b.approvedURL(req, args.RequestID, args.URL) {
 			return errResp("denied", "target approval required")
 		}
-		opened, err := b.host.OpenURL(args.URL)
+		opened, err := open(args.URL)
 		if err != nil {
 			return errResp("failed", err.Error())
 		}

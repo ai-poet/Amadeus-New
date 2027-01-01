@@ -60,6 +60,7 @@ func isAudioCommand(data string) bool {
 // frontend inside core.WebView with full native capability bridging.
 func makeApp(opts appOptions) func(cx *core.Scope) {
 	return func(cx *core.Scope) {
+		runtimeID, _ := host.NewToken()
 		var visiblePage atomic.Pointer[webAttempt]
 		pip := core.NewSignal(cx, false)
 		authorizations := core.NewSignal(cx, 0)
@@ -317,19 +318,27 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 				allowedOrigins = []string{u.Scheme + "://" + u.Host}
 			}
 
-			b := host.NewBridge(host.BridgeOptions{
-				Host:   scopeHost,
+			var b *host.Bridge
+			b = host.NewBridge(host.BridgeOptions{
+				Host: scopeHost, Role: "main", Ticket: scopeHost.bridgeTicket, RuntimeID: runtimeID,
+				Takeover: func(ctx context.Context, sid string, rev int64) (string, bool) {
+					if scopeHost.server == nil {
+						return "", false
+					}
+					return scopeHost.server.WriterTicket(ctx, sid, rev)
+				},
 				Broker: scopeHost.broker, UIProof: scopeHost.uiProof,
 				Capabilities:       capsFn,
 				AllowedOrigins:     allowedOrigins,
 				EnableReplayBuffer: true,
 				SendLookFrame: func(id string, msg []byte) {
+					page := b.PageContext()
 					a := visiblePage.Load()
 					if a == nil {
 						return
 					}
 					a.scope.Post(func() {
-						if !a.live() {
+						if !a.live() || page.Err() != nil {
 							return
 						}
 						scopeHost.mu.RLock()
@@ -341,10 +350,11 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 					})
 				},
 				Send: func(msg []byte) {
+					page := b.PageContext()
 					payload := string(msg)
 					if a := visiblePage.Load(); a != nil {
 						a.scope.Post(func() {
-							if a.live() {
+							if a.live() && page.Err() == nil {
 								a.ref.PostMessage(payload)
 							}
 						})
@@ -400,7 +410,9 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 							return
 						}
 						startCtx := scopeHost.media.StartContext()
-						handle := a.writer(func() { b.HandleMessageContext(startCtx, msg.Origin, msg.Data) })
+						// NSGo WebMessage is top-frame-only after MessageOrigins.
+						run := b.PrepareMessage(startCtx, msg.Origin, msg.Data, true)
+						handle := a.writer(func() { run() })
 						if isQuoteCommand(msg.Data) {
 							quoteCommands.enqueue(handle)
 							return
@@ -411,8 +423,20 @@ func makeApp(opts appOptions) func(cx *core.Scope) {
 						}
 						go handle()
 					}),
+					func(c *webviewConfig) {
+						c.OnLoadStart = func(n core.WebNavigation) {
+							if a.live() && n.URL != "about:blank" {
+								b.ResetReady()
+							}
+						}
+					},
 					withWebViewOnLoad(func(n core.WebNavigation) {
 						if a.live() && !n.Loading && n.URL != "about:blank" {
+							u, err := url.Parse(n.URL)
+							if err != nil || !b.OriginAllowed(u.Scheme+"://"+u.Host) {
+								b.ResetReady()
+								return
+							}
 							a.loaded()
 							nav.send(&a.ref)
 						}

@@ -225,9 +225,14 @@ type MCPCap struct {
 }
 
 type BridgeCap struct {
-	Version     int      `json:"version"`
-	Ops         []string `json:"ops"`
-	TrayVisible bool     `json:"trayVisible"`
+	ReceiptScope string   `json:"receiptScope,omitempty"`
+	Epoch        string   `json:"epoch,omitempty"`
+	WindowID     string   `json:"windowId,omitempty"`
+	RuntimeID    string   `json:"runtimeId,omitempty"`
+	V2Ops        []string `json:"v2Ops,omitempty"`
+	Version      int      `json:"version"`
+	Ops          []string `json:"ops"`
+	TrayVisible  bool     `json:"trayVisible"`
 }
 
 // PlatformName maps runtime.GOOS values to the frontend capability platform string.

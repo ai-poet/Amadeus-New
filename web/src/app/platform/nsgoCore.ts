@@ -1,3 +1,4 @@
+import { bridgeFor, usesEnvelope } from './bridgeV2';
 import type {
   NsgoCaps,
   NsgoNative,
@@ -74,17 +75,35 @@ export function buildBridgeRequest(
 }
 
 let fallbackSeq = 0;
+const legacyDirectory = new WeakMap<NsgoNative, Set<string>>();
 
 export function nsgoCall<T = unknown>(
   op: string,
   args?: Record<string, unknown>,
+  requestId?: string,
 ): Promise<T> {
   const native = nsgoNative();
   if (!native) {
     return Promise.reject(new Error('not running in NSGo host'));
   }
+  if (usesEnvelope(op)) {
+    const v2 = bridgeFor(native);
+    if (v2) return v2.call<T>(op, args ?? {}, requestId);
+    const advertised = legacyDirectory.get(native);
+    if (advertised && !advertised.has(op)) return Promise.reject(new Error('unsupported'));
+    if (op.startsWith('bridge.')) return Promise.reject(new Error('unsupported'));
+  }
   if (typeof native.call === 'function') {
-    return native.call<T>(op, args ?? {});
+    const result = native.call<T>(op, args ?? {});
+    if (op !== 'system.capabilities') return result;
+    return result.then(snapshot => {
+      const s = snapshot as {platform?:string; capabilities?: {bridge?: {version?:number; ops?:string[]}}};
+      const bridge = s?.capabilities?.bridge;
+      const valid = (!s?.platform || s.platform === native.platform) &&
+        (bridge?.version === undefined || bridge.version === 1);
+      legacyDirectory.set(native, new Set(valid && Array.isArray(bridge?.ops) ? bridge.ops : []));
+      return snapshot;
+    });
   }
 
   // Fallback for environments/tests where window.nsgo.postMessage is stubbed directly.
@@ -170,7 +189,8 @@ export function onNsgoEvent<T = unknown>(
     return () => {};
   }
 
-  const onMessage = (e: { data?: unknown; origin?: string }) => {
+  const onMessage = (e: { data?: unknown; origin?: string; source?: unknown }) => {
+    if (e.source && e.source!==globalThis.window) return;
     let payload = e?.data;
     if (typeof payload === 'string') {
       try {

@@ -193,6 +193,9 @@ async function request<T>(
     if (token) headers.Authorization = `Bearer ${token}`;
   }
 
+  if (url.startsWith('/') && !url.startsWith('//')) {
+    headers['X-Amadeus-TTL'] = String(options.timeout ?? DEFAULT_TIMEOUT);
+  }
   // 外部传入的 signal 与超时共同控制中断
   const controller = new AbortController();
   // 已 abort 的 signal 不会再触发事件，不先判就等于没传
