@@ -1,4 +1,4 @@
-import { onNsgoEvent } from '@/app/platform/nsgoCore';
+import { nsgoCapabilities, onNsgoEvent } from '@/app/platform/nsgoCore';
 import { MicrophoneSession } from '@/app/platform/microphone';
 import { AudioBackground, decodePcmFrame } from '@/app/platform/audioBackground';
 import { getPrefs } from '@/app/platform/prefs';
@@ -192,12 +192,21 @@ export class NativeAudioRecorder {
     }
   }
 
+  private checkReceipt(status: { capturing?: boolean; released?: boolean; epoch?: number }) {
+    const missing = nsgoCapabilities()?.mediaLease && this.epoch !== undefined &&
+      (status.released !== true || status.epoch !== this.epoch);
+    if (missing || status.capturing || status.released === false ||
+        (this.epoch !== undefined && status.epoch !== undefined && status.epoch !== this.epoch)) {
+      throw new Error('麦克风等待释放确认');
+    }
+  }
+
   private async releaseService(): Promise<void> {
     try {
       const status = await AudioBackground.deactivateCapture(this.sessionId, this.epoch);
-      if (status.capturing) throw new Error('麦克风仍在录音');
+      this.checkReceipt(status);
     } catch {
-      await AudioBackground.stopBackground(this.sessionId, this.epoch);
+      this.checkReceipt(await AudioBackground.stopBackground(this.sessionId, this.epoch));
       return;
     }
     if (!getPrefs().persistentNotification) await AudioBackground.stopBackground(this.sessionId, this.epoch);

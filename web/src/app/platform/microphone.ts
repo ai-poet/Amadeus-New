@@ -17,15 +17,17 @@ export class MicrophoneSession {
   private readonly controller = new AbortController();
   private opening?: Promise<void>;
   private closing?: Promise<void>;
-  private readonly lease = new WebMediaLease('mic', () => {
-    this.interrupted?.();
-    void this.close().catch(() => {});
-  });
+  private readonly lease: WebMediaLease;
 
   constructor(
     private readonly cleanup: () => void | Promise<void> = () => {},
     private readonly interrupted?: () => void,
-  ) {}
+  ) {
+    this.lease = new WebMediaLease('mic', () => {
+      this.interrupted?.();
+      void this.close().catch(() => {});
+    }, !!interrupted);
+  }
 
   get cancelled(): boolean {
     return this.controller.signal.aborted;

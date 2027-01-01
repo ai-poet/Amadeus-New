@@ -35,6 +35,7 @@ export interface ClientHello {
   transport: 'websocket';
   version: 1;
   session_id: string;
+  text_cursor?: number;
   agent_id?: string;
   agentId?: string;
   listen_mode: ListenMode;
@@ -118,6 +119,7 @@ export interface ServerHello {
   memoryConnection?: string;
   type: 'hello';
   session_id: string;
+  text_cursor?: number;
   agentId?: string;
   agent_id?: string;
   version: number;
@@ -126,6 +128,7 @@ export interface ServerHello {
 }
 
 export interface ServerTts {
+  interrupted?: boolean;
   type: 'tts';
   /**
    * 普通语音轮会发 start，suppress_tts 轮可以直接从 sentence_start 开始。

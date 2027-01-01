@@ -128,7 +128,8 @@ type ScopeHost struct {
 	media            appserver.MediaLeases
 	audioMu          sync.Mutex
 	mediaEvent       func(string, any)
-	lastAudio        appserver.Lease // guarded by audioMu
+	consumedCalls    map[string]int64 // action ID -> expiry, guarded by mu
+	lastAudio        appserver.Lease  // guarded by audioMu
 	authorization    func(int)
 	broker           *host.PermissionBroker
 	voiceUnavailable bool

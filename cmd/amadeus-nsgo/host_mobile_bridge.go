@@ -110,6 +110,30 @@ func (h *ScopeHost) OpenFullScreenIntentSettings() error {
 	return h.callAndroidHost("alarm.openFullScreenSettings", nil, nil)
 }
 
+// The Android ledger commits consumed before replying. Keep the same
+// one-way transition here if a duplicate bridge result races a foreground pull.
+func (h *ScopeHost) claimPendingCall(call host.IncomingCallPayload, now int64) bool {
+	if !call.Local || !call.Pending || !call.Answered || call.OccurrenceID == "" ||
+		call.InvitationID == "" || call.ActionID == "" || call.ExpiresAt <= now || call.ExpiresAt > now+60_000 {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.consumedCalls == nil {
+		h.consumedCalls = make(map[string]int64)
+	}
+	for id, expires := range h.consumedCalls {
+		if expires <= now {
+			delete(h.consumedCalls, id)
+		}
+	}
+	if _, consumed := h.consumedCalls[call.ActionID]; consumed {
+		return false
+	}
+	h.consumedCalls[call.ActionID] = call.ExpiresAt
+	return true
+}
+
 func (h *ScopeHost) ConsumePendingCall() (*host.IncomingCallPayload, error) {
 	nb := h.getNativeBridge()
 	if nb == nil {
@@ -130,6 +154,10 @@ func (h *ScopeHost) ConsumePendingCall() (*host.IncomingCallPayload, error) {
 			return nil, errContact
 		}
 		if local.Pending && local.Local {
+			if !h.claimPendingCall(local, time.Now().UnixMilli()) {
+				return &host.IncomingCallPayload{}, nil
+			}
+			local.Message = ""
 			return &local, nil
 		}
 	}

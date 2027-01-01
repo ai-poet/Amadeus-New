@@ -53,7 +53,7 @@ export class WebSocketManager {
   private ws: WebSocket | null = null;
   private opts: ConnectOptions | null = null;
   private state: ConnectionState = 'idle';
-  private queue: Array<{ raw: string; at: number; bytes: number; stop: boolean }> = [];
+  private queue: Array<{ raw: string; at: number; bytes: number; stop: boolean; settled?: (sent: boolean) => void }> = [];
   private revision: number | null = null;
   private ticket = '';
   get readOnly() {
@@ -91,12 +91,62 @@ export class WebSocketManager {
   private attempt = 0;
   private shutdownCount = 0;
   private manualClose = false;
-  /** 探活失败后由我们自己发起的断开，onclose 时据此跳过「服务端拒绝」判定 */
-  private selfClosed = false;
   /** 最后一次收到任何服务端数据的时刻，心跳靠它探活 */
   private lastAliveAt = 0;
 
   private sessionId = '';
+  // Last applied text event on the logical timeline, independent of the
+  // physical socket ID. Legacy servers simply omit the field.
+  private textCursor = 0;
+  get currentTextCursor() { return this.textCursor; }
+
+  private offline = false;
+  private foreground = true;
+  private unbindNetwork?: () => void;
+
+  private bindNetwork() {
+    const win = globalThis.window;
+    const doc = globalThis.document;
+    this.offline = globalThis.navigator?.onLine === false;
+    const pause = () => {
+      if (!this.opts || this.state === 'failed') return;
+      if (this.retryTimer) clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+      this.stopHeartbeat();
+      this.closeCurrentSocket();
+      this.memoryBinding.value = '';
+      mcpEndpoint.detach();
+      if (this.transferring) return this.fail('接管结果待核，请重新打开会话');
+      this.clearDial();
+      this.setState('reconnecting');
+    };
+    const resume = () => {
+      if (this.offline || !this.foreground || doc?.hidden || this.state !== 'reconnecting' || this.ws || this.retryTimer) return;
+      this.open();
+    };
+    const offline = () => { this.offline = true; pause(); };
+    const online = () => { this.offline = false; resume(); };
+    const appState = (ev: Event) => {
+      this.foreground = (ev as CustomEvent).detail?.active !== false;
+      visibility();
+    };
+    const visibility = () => {
+      if ((!this.foreground || doc?.hidden) && this.state !== 'connected') pause();
+      else resume();
+    };
+    win?.addEventListener?.('amadeus:appstate', appState);
+    win?.addEventListener?.('offline', offline);
+    win?.addEventListener?.('online', online);
+    win?.addEventListener?.('pageshow', resume);
+    doc?.addEventListener?.('visibilitychange', visibility);
+    this.unbindNetwork = () => {
+      win?.removeEventListener?.('amadeus:appstate', appState);
+      win?.removeEventListener?.('offline', offline);
+      win?.removeEventListener?.('online', online);
+      win?.removeEventListener?.('pageshow', resume);
+      doc?.removeEventListener?.('visibilitychange', visibility);
+    };
+  }
   private readonly memoryBinding = shallowRef('');
   get memoryConnection() { return this.memoryBinding.value; }
   private audioParams: AudioParams = DEFAULT_AUDIO_PARAMS;
@@ -155,6 +205,7 @@ export class WebSocketManager {
 
   private fail(message: string): void {
     this.clearDial();
+    for (const item of this.queue.splice(0)) item.settled?.(false);
     this.emit('error', { message, fatal: true });
     this.setState('failed');
   }
@@ -208,7 +259,11 @@ export class WebSocketManager {
   }
 
   connect(opts: ConnectOptions): void {
-    if (this.readOnly && this.opts?.sessionId === opts.sessionId && this.opts?.token === opts.token) return;
+    const same = this.opts && this.opts.deviceId === opts.deviceId &&
+      this.opts.clientId === opts.clientId && this.opts.url === opts.url &&
+      this.opts.agentId === opts.agentId && this.opts.sessionId === opts.sessionId &&
+      this.opts.token === opts.token;
+    if (same && this.readOnly) return;
     this.revision = null;
     this.ticket = '';
     if (opts.listenMode) {
@@ -217,17 +272,16 @@ export class WebSocketManager {
     // 同参去重：连接还活着（或正在建）时重复 connect 不许拆了重建 ——
     // 多屏快切各自 ensureSession 时，任何路径都不允许并存两条连接
     if (
-      this.opts &&
-      this.opts.deviceId === opts.deviceId &&
-      this.opts.agentId === opts.agentId &&
-      this.opts.sessionId === opts.sessionId &&
-      this.opts.token === opts.token &&
+      same &&
       ['connecting', 'handshaking', 'reconnecting', 'connected'].includes(this.state)
     ) {
       return;
     }
+    if (same && this.state === 'failed') return this.reconnectNow();
     this.disconnect(true);
-    this.opts = { ...opts, listenMode: opts.listenMode ?? this.listenMode };
+    this.listenMode = opts.listenMode ?? 'manual';
+    this.opts = { ...opts, listenMode: this.listenMode };
+    this.bindNetwork();
     this.manualClose = false;
     this.attempt = 0;
     this.shutdownCount = 0;
@@ -235,13 +289,18 @@ export class WebSocketManager {
   }
 
   private open(): void {
-    if (!this.opts) return;
+    this.retryTimer = null;
+    if (!this.opts || this.manualClose) return;
+    if (this.offline || !this.foreground || globalThis.document?.hidden) {
+      this.clearDial();
+      this.setState('reconnecting');
+      return;
+    }
     // 幂等护栏：无论从哪条路径（重试定时器/reconnectNow/connect）走到这里，
     // 任一时刻至多存在一条 socket —— 有残留的先摘回调关掉
     this.closeCurrentSocket();
     this.helloAt = null;
     this.memoryBinding.value = '';
-    this.selfClosed = false;
     this.setState(this.attempt === 0 ? 'connecting' : 'reconnecting');
 
     // On v2 the UI owns one redial. The loopback proxy gets only the
@@ -265,6 +324,13 @@ export class WebSocketManager {
       this.scheduleRetry();
       return;
     }
+    if (!this.dialDeadline) {
+      this.dialTimer = setTimeout(() => {
+        if (this.ws !== ws || this.helloAt !== null) return;
+        this.closeCurrentSocket();
+        this.scheduleRetry();
+      }, DIAL_BUDGET_MS);
+    }
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
 
@@ -283,7 +349,7 @@ export class WebSocketManager {
       this.lastAliveAt = Date.now();
       if (ev.data instanceof ArrayBuffer) {
         // 裸 Opus 帧，没有任何封装头，一帧一个 binary message
-        this.emit('audio', ev.data);
+        if (this.helloAt !== null) this.emit('audio', ev.data);
         return;
       }
       this.handleText(ev.data);
@@ -300,6 +366,7 @@ export class WebSocketManager {
       this.memoryBinding.value = '';
       mcpEndpoint.detach();
       this.ws = null;
+      if (!this.dialDeadline) this.clearDial();
       if (this.manualClose) {
         this.setState('closed');
         return;
@@ -309,16 +376,11 @@ export class WebSocketManager {
       const revision = /^writer:(\d+)$/.exec(reason);
       if (ev.code === 4409 && (revision || nsgoNative()?.postV2)) {
         this.revision = Number(revision?.[1] ?? 0);
-        this.queue = [];
         return this.fail('当前会话正在其他窗口使用，本页只读。');
-      }
-      if (this.selfClosed) {
-        return this.scheduleRetry();
       }
       // Older servers expose no local writer lease. A manual reconnect
       // can only request another connection, never force a takeover.
       if (ev.code === 4409 || reason.includes('replaced')) {
-        this.queue = [];
         return this.fail('当前账号已在其他页面或设备上打开，本页连接已断开。请关闭其他页面后重试。');
       }
       // 4xxx 是服务端的业务拒绝（如 4401 设备未激活）：重连一万次也是同一个答案
@@ -338,6 +400,7 @@ export class WebSocketManager {
       transport: 'websocket',
       version: 1,
       session_id: this.opts.sessionId ?? '',
+      ...(this.textCursor ? { text_cursor: this.textCursor } : {}),
       ...(this.opts.agentId ? { agent_id: this.opts.agentId, agentId: this.opts.agentId } : {}),
       listen_mode: this.listenMode || this.opts.listenMode || 'manual',
       // 不带这个服务端不会发起 MCP initialize，工具就全部失效
@@ -355,11 +418,19 @@ export class WebSocketManager {
       return;
     }
 
+    if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'hello') {
       this.onHello(msg as ServerHello);
       return;
     }
 
+    const { session_id, text_cursor } = msg as { session_id?: string; text_cursor?: number };
+    if (this.helloAt === null && msg.type !== 'error') return;
+    if (this.helloAt !== null && session_id && session_id !== this.sessionId) return;
+    if (text_cursor !== undefined && (msg.type === 'stt' || msg.type === 'tts' || msg.type === 'llm')) {
+      if (!Number.isSafeInteger(text_cursor) || text_cursor <= this.textCursor) return;
+      this.textCursor = text_cursor;
+    }
     if (msg.type === 'mcp') {
       const payload = (msg as { payload?: unknown }).payload;
       if (payload) void mcpEndpoint.handle(payload as never, raw);
@@ -372,6 +443,10 @@ export class WebSocketManager {
   private onHello(hello: ServerHello): void {
     // 首次握手服务端刻意连发两次相同 hello，第二次直接忽略
     if (this.helloAt !== null) return;
+    if (typeof hello.session_id !== 'string' || !hello.session_id.trim() || (hello.text_cursor !== undefined && hello.text_cursor !== this.textCursor)) {
+      this.closeCurrentSocket();
+      return this.fail('会话恢复失败，请重试');
+    }
     this.clearDial();
     this.helloAt = Date.now();
 
@@ -386,9 +461,14 @@ export class WebSocketManager {
     this.audioParams = hello.audio_params ?? DEFAULT_AUDIO_PARAMS;
 
     this.attempt = 0;
+    const socket = this.ws;
     this.setState('connected');
-    mcpEndpoint.attach((payload) => this.rawSend({ type: 'mcp', payload }));
+    if (!socket || socket !== this.ws) return;
+    mcpEndpoint.attach((payload) => {
+      if (this.ws === socket) this.rawSend({ type: 'mcp', payload });
+    });
     this.flushQueue();
+    if (socket !== this.ws) return;
     this.startHeartbeat();
 
     this.emit('ready', {
@@ -400,15 +480,25 @@ export class WebSocketManager {
 
   // ---------------------------------------------------------------- 发送
 
-  send(msg: ClientMessage): void {
-    if (this.readOnly) return;
+  send(msg: ClientMessage, settled?: (sent: boolean) => void): boolean {
+    if (this.readOnly) return false;
     if (this.state === 'connected') {
+      if (this.ws?.readyState !== WebSocket.OPEN) return false;
       this.rawSend(msg);
-      return;
+      settled?.(true);
+      return true;
     }
+    // Media and capture starts are scoped to the socket on which the
+    // user authorised them. They must never survive a reconnect.
+    if (!this.opts || (msg.type !== 'text' && msg.type !== 'abort' &&
+        !(msg.type === 'listen' && msg.state === 'stop'))) return false;
     // Only unsent frames can wait for a connection. Never evict accepted work.
     const cutoff = performance.now() - QUEUE_TTL_MS;
-    this.queue = this.queue.filter((item) => item.at >= cutoff);
+    this.queue = this.queue.filter(item => {
+      if (item.at >= cutoff) return true;
+      item.settled?.(false);
+      return false;
+    });
     // 重连时身份和授权可能已改变。离线队列不保留可选的本机档案片段。
     const queued =
       msg.type === 'text' && msg.diary_context
@@ -423,9 +513,10 @@ export class WebSocketManager {
       lane.reduce((n, item) => n + item.bytes, bytes) > 256 * 1024
     ) {
       this.emit('error', { message: '队列已满，本次消息未发送', fatal: false });
-      return;
+      return false;
     }
-    this.queue.push({ raw, at: performance.now(), bytes, stop });
+    this.queue.push({ raw, at: performance.now(), bytes, stop, settled });
+    return true;
   }
 
   sendAudio(frame: ArrayBuffer | Uint8Array): void {
@@ -442,11 +533,26 @@ export class WebSocketManager {
     if (this.ws?.readyState !== WebSocket.OPEN) return;
     // 过保鲜期的直接丢：断线五分钟前排队的「嗯」现在发出去只会精神污染
     const cutoff = performance.now() - QUEUE_TTL_MS;
-    // Remove each accepted frame before sending. A throw after a partial
-    // flush must never replay earlier writes on the next connection.
-    while (this.queue.length) {
-      const item = this.queue.shift()!;
-      if (item.at >= cutoff) this.ws.send(item.raw);
+    const socket = this.ws;
+    while (this.queue.length && this.ws === socket) {
+      const item = this.queue[0];
+      if (item.at < cutoff) {
+        this.queue.shift();
+        item.settled?.(false);
+        continue;
+      }
+      try {
+        if (socket.readyState !== WebSocket.OPEN) throw new Error();
+        socket.send(item.raw);
+      } catch {
+        this.closeCurrentSocket();
+        this.memoryBinding.value = '';
+        mcpEndpoint.detach();
+        this.scheduleRetry();
+        return;
+      }
+      this.queue.shift();
+      item.settled?.(true);
     }
   }
 
@@ -463,14 +569,12 @@ export class WebSocketManager {
     this.heartbeat = setInterval(() => {
       if (Date.now() - this.lastAliveAt > HEARTBEAT_MS * 2) {
         this.emit('error', { message: '连接无响应，正在重连', fatal: false });
-        // 标记这是我们主动掐的：onclose 里 4xxx 一律按服务端拒绝转 failed，
-        // 自己发起的探活断开不能撞进那条分支
-        this.selfClosed = true;
-        try {
-          this.ws?.close(1000, 'heartbeat timeout');
-        } catch {
-          // close 抛错说明已经断了，onclose 会接手
-        }
+        // A half-open socket can take minutes to deliver close.
+        this.stopHeartbeat();
+        this.closeCurrentSocket('heartbeat timeout');
+        this.memoryBinding.value = '';
+        mcpEndpoint.detach();
+        this.scheduleRetry();
         return;
       }
       this.rawSend({ type: 'ping' });
@@ -483,7 +587,6 @@ export class WebSocketManager {
   }
 
   private scheduleRetry(serverShutdown = false): void {
-    this.selfClosed = false;
     if (this.manualClose || !this.opts) {
       this.setState('closed');
       return;
@@ -508,6 +611,10 @@ export class WebSocketManager {
       return this.fail('多次重连失败，已暂停自动重连');
     }
     this.setState('reconnecting');
+    if (this.offline || !this.foreground || globalThis.document?.hidden) {
+      this.clearDial();
+      return;
+    }
     this.attempt += 1;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = setTimeout(() => this.open(), Math.min(delay, BACKOFF_MAX_MS));
@@ -531,7 +638,7 @@ export class WebSocketManager {
   }
 
   /** 摘除回调后关闭当前 socket：摘回调是为了让迟到的 close 事件彻底哑火 */
-  private closeCurrentSocket(): void {
+  private closeCurrentSocket(reason = 'client disconnect'): void {
     const ws = this.ws;
     if (!ws) return;
     this.ws = null;
@@ -540,7 +647,7 @@ export class WebSocketManager {
     ws.onerror = null;
     ws.onclose = null;
     try {
-      ws.close(1000, 'client disconnect');
+      ws.close(1000, reason);
     } catch {
       // 已经断了就无所谓
     }
@@ -551,6 +658,14 @@ export class WebSocketManager {
     this.revision = null;
     this.ticket = '';
     this.manualClose = true;
+    this.unbindNetwork?.();
+    this.unbindNetwork = undefined;
+    this.foreground = true;
+    this.opts = null;
+    this.sessionId = '';
+    this.textCursor = 0;
+    this.helloAt = null;
+    this.listenMode = 'manual';
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
     this.clearDial();

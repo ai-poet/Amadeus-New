@@ -30,6 +30,26 @@ export const accountGeneration = ref(0);
 let timer: ReturnType<typeof setTimeout> | undefined;
 let authTimer: ReturnType<typeof setTimeout> | undefined;
 let answered: QuoteProjection | undefined;
+let outgoingUntil = 0;
+export const answerSequence = ref(0);
+const claimedActions = new Set<string>();
+
+export function cancelCallEntry() {
+  answered = undefined;
+  outgoingUntil = 0;
+}
+
+// Route parameters, history and notification clicks never grant microphone access.
+export function requestOutgoingCall() {
+  cancelCallEntry();
+  outgoingUntil = Date.now() + 10_000;
+}
+
+export function consumeOutgoingCall() {
+  const valid = outgoingUntil > Date.now();
+  outgoingUntil = 0;
+  return valid;
+}
 const retired = new Set<string>();
 
 function remove() {
@@ -59,8 +79,9 @@ export function acceptProjection(q: QuoteProjection) {
   if (quote.value?.occurrenceId !== q.occurrenceId) remove();
   clearTimeout(timer);
   revision = q.revision;
-  answered = undefined;
-  quote.value = { ...q, text };
+  if (q.kind === 'call') cancelCallEntry();
+  else answered = undefined;
+  quote.value = Object.freeze({ ...q, text });
   timer = setTimeout(() => {
     if (revision === q.revision) remove();
   }, q.expiresAt - Date.now());
@@ -85,7 +106,8 @@ function send(kind: 'bind' | 'clear' | 'subtitle', occurrenceId = '', text = '',
 export function bindQuotes(account: string, authUntil: number) {
   clearTimeout(authTimer);
   remove();
-  answered = undefined;
+  cancelCallEntry();
+  claimedActions.clear();
   subjectGeneration.value++;
   retired.clear();
   revision = 0;
@@ -132,15 +154,36 @@ export function quoteRoute(q: QuoteProjection | null) {
   return q && q === quote.value && q.subject === subject && q.expiresAt > Date.now() ? { name: 'chat' } : null;
 }
 
+export function matchesCall(ev: QuoteProjection, q: QuoteProjection | null): q is QuoteProjection {
+  return !!q && !!quoteRoute(q) && q.kind === 'call' && ev?.kind === 'call' &&
+    ev.subject === q.subject && ev.revision === q.revision && ev.expiresAt === q.expiresAt &&
+    ev.occurrenceId === q.occurrenceId && !!q.invitationId && ev.invitationId === q.invitationId &&
+    !!q.actionId && ev.actionId === q.actionId;
+}
+
 export function answerQuote(q: QuoteProjection | null) {
-  if (!q || !quoteRoute(q) || q.kind !== 'call' || !q.invitationId || !q.actionId) return false;
+  if (!q || !matchesCall(q, q) || !q.actionId || claimedActions.has(q.actionId)) return false;
+  claimedActions.add(q.actionId);
+  outgoingUntil = 0;
   clearQuotes();
   answered = q;
+  answerSequence.value++;
   return true;
 }
 
-export function consumeAnswer() {
-  const q = answered;
+export function hasAnswer() {
+  return !!answered && answered.subject === subject && answered.expiresAt > Date.now();
+}
+
+export function takeAnswer() {
+  const q = hasAnswer() ? answered : undefined;
   answered = undefined;
-  return !!q && q.subject === subject && q.expiresAt > Date.now();
+  if (!q) return;
+  const sequence = answerSequence.value;
+  return () => sequence === answerSequence.value && subject === q.subject &&
+    q.expiresAt > Date.now() && (!quote.value || quote.value.kind !== 'call');
+}
+
+export function consumeAnswer() {
+  return !!takeAnswer();
 }

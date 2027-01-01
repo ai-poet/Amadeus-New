@@ -41,7 +41,7 @@ export function callSoundForSource(src: string): 'alarm' | 'tone' {
   return 'tone';
 }
 
-const seen = new Set<string>();
+const seen = new Map<string, number>();
 
 /** 取走冷启动时暂存的那一通来电。返回 null 表示普通启动。 */
 export async function consumePendingCall(): Promise<IncomingCall | null> {
@@ -52,9 +52,11 @@ export async function consumePendingCall(): Promise<IncomingCall | null> {
     if (subject !== projectionSubject()) return null;
     if (r?.local) {
       const { occurrenceId, invitationId, actionId } = r;
+      const now = Date.now();
+      for (const [id, until] of seen) if (until <= now) seen.delete(id);
       if (!subject || !r.pending || !r.answered || !occurrenceId || !invitationId || !actionId ||
-          !r.expiresAt || r.expiresAt <= Date.now() || seen.has(actionId)) return null;
-      seen.add(actionId);
+          !r.expiresAt || !Number.isSafeInteger(r.expiresAt) || r.expiresAt <= now || r.expiresAt > now + 60_000 || seen.has(actionId)) return null;
+      seen.set(actionId, r.expiresAt);
       return { ...normalize(r), appointment: { occurrenceId, invitationId, actionId, expiresAt: r.expiresAt } };
     }
     return r?.pending ? normalize(r) : null;

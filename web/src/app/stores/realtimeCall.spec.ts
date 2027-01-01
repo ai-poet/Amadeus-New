@@ -1077,3 +1077,166 @@ describe('实时通话链路（TogetherView / startRealtimeCall）', () => {
     expect('user_persona' in stopManualFrame).toBe(false);
   });
 });
+
+it('系统中断先封上行，等旧释放回执，再由点按恢复且拒绝迟到帧', async () => {
+  const chat = useAmChatStore();
+  const start = chat.startRealtimeCall();
+  await vi.waitFor(() => expect(sockets).toHaveLength(1));
+  sockets[0].hello('live');
+  await start;
+  const old = capture.instances[0];
+  let release!: () => void;
+  capture.destroyImpl.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const stopping = chat.interruptVoice();
+  expect(chat.voiceInterrupted).toBe(true);
+  expect(chat.recording).toBe(false);
+  const retry = chat.startRealtimeCall();
+  await Promise.resolve();
+  old.opts.onFrame(new Uint8Array([9]));
+  expect(capture.instances).toHaveLength(1);
+  release();
+  await Promise.all([stopping, retry]);
+  expect(chat.voiceInterrupted).toBe(false);
+  expect(chat.recording).toBe(true);
+  old.opts.onFrame(new Uint8Array([9]));
+  capture.instances[1].opts.onFrame(new Uint8Array([8]));
+  expect(sockets[0].send.mock.calls.filter(([data]) => typeof data !== 'string')).toEqual([[new Uint8Array([8])]]);
+});
+
+it('接听在授权中失效则丢流，失败重试不假接通', async () => {
+  const chat = useAmChatStore();
+  let valid = true;
+  capture.startImpl.mockImplementationOnce(async () => { valid = false; });
+  const start = chat.startRealtimeCall(() => valid);
+  await vi.waitFor(() => expect(sockets).toHaveLength(1));
+  sockets[0].hello('answer');
+  await start;
+  expect(chat.recording).toBe(false);
+  expect(chat.voiceInterrupted).toBe(true);
+  expect(capture.instances[0].destroyed).toBe(true);
+  capture.startImpl.mockRejectedValueOnce(new Error('麦克风权限被拒绝'));
+  await chat.startRealtimeCall();
+  expect(chat.error).toBeTruthy();
+  expect(chat.recording).toBe(false);
+  expect(sentJsonFrames(sockets[0])).toHaveLength(1);
+  await chat.startRealtimeCall();
+  expect(chat.recording).toBe(true);
+  expect(chat.error).toBe('');
+});
+
+it('服务端打断立即停播，迟到尾帧越过静默窗也不播放，当前说话轮不受影响', async () => {
+  vi.useFakeTimers();
+  const chat = useAmChatStore();
+  const start = chat.startRealtimeCall();
+  await vi.waitFor(() => expect(sockets).toHaveLength(1));
+  sockets[0].hello('barge');
+  await start;
+  chat.onServerMessage({ type: 'tts', state: 'start' });
+  chat.onServerMessage({ type: 'tts', state: 'sentence_start', text: '上一句' });
+  chat.onServerMessage({ type: 'tts', state: 'stop', interrupted: true });
+  expect(playback.stop).toHaveBeenCalled();
+  expect(chat.speaking).toBe(false);
+  expect(chat.level).toBe(0);
+  vi.advanceTimersByTime(3000);
+  sockets[0].onmessage?.({ data: new ArrayBuffer(4) });
+  expect(playback.push).not.toHaveBeenCalled();
+  capture.instances[0].opts.onFrame(new Uint8Array([4]));
+  expect(sockets[0].send).toHaveBeenLastCalledWith(new Uint8Array([4]));
+  chat.onServerMessage({ type: 'stt', text: '新一轮' });
+  chat.onServerMessage({ type: 'tts', state: 'start' });
+  sockets[0].onmessage?.({ data: new ArrayBuffer(4) });
+  expect(playback.push).toHaveBeenCalledOnce();
+  expect(chat.messages.some(m => m.role === 'user' && m.text === '新一轮')).toBe(true);
+  expect(chat.recording).toBe(true);
+});
+
+it('断线期间新文字只发一次，恢复原游标且不重开麦', async () => {
+  vi.useFakeTimers();
+  const chat = useAmChatStore();
+  const start = chat.startRealtimeCall();
+  await vi.waitFor(() => expect(sockets).toHaveLength(1));
+  sockets[0].hello('timeline');
+  await start;
+  const data = JSON.stringify({ type: 'stt', text_cursor: 8, session_id: 'timeline', text: 'before' });
+  sockets[0].onmessage?.({ data });
+  sockets[0].onclose?.({ code: 1006 });
+  chat.sendText('during');
+  vi.advanceTimersByTime(800);
+  sockets[1].hello('timeline');
+  sockets[1].onmessage?.({ data });
+  expect(sentJsonFrames(sockets[1])).toEqual([
+    expect.objectContaining({ session_id: 'timeline', text_cursor: 8 }),
+    expect.objectContaining({ type: 'text', text: 'during' }),
+  ]);
+  expect(chat.messages.map(m => m.text)).toEqual(['before', 'during']);
+  expect(chat.recording).toBe(false);
+  expect(chat.voiceInterrupted).toBe(true);
+  expect(capture.instances).toHaveLength(1);
+});
+
+it('重连超时把未发文字退回草稿，不能作为已发历史写入或跨账号发送', async () => {
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  const win = new EventTarget();
+  vi.stubGlobal('window', win);
+  const chat = useAmChatStore();
+  await chat.ensureSession();
+  sockets[0].hello('main');
+  win.dispatchEvent(new Event('offline'));
+  chat.sendText('draft', { suppressTts: true });
+  vi.advanceTimersByTime(61_000);
+  win.dispatchEvent(new Event('online'));
+  sockets[1].hello('main');
+  expect(chat.recoveredDraft).toBe('draft');
+  expect(chat.messages).toHaveLength(0);
+  expect(sentJsonFrames(sockets[1])).toHaveLength(1);
+  await chat.disconnect();
+  expect(chat.recoveredDraft).toBe('');
+});
+
+it('主动打断后先停播放器，旧 stop 不能清掉新文字或误开口', async () => {
+  const chat = useAmChatStore();
+  await chat.ensureSession();
+  sockets[0].hello('text');
+  chat.onServerMessage({ type: 'tts', state: 'start' });
+  sockets[0].send.mockClear();
+  chat.abort();
+  expect(playback.stop.mock.invocationCallOrder.at(-1)).toBeLessThan(sockets[0].send.mock.invocationCallOrder[0]);
+  chat.sendText('new', { suppressTts: true });
+  chat.onServerMessage({ type: 'tts', state: 'stop', interrupted: true });
+  expect(chat.awaitingReply).toBe(true);
+  chat.onServerMessage({ type: 'tts', state: 'sentence_start', text: 'answer' });
+  chat.onServerMessage({ type: 'tts', state: 'stop' });
+  expect(chat.lastAssistant?.text).toBe('answer');
+  expect(chat.speaking).toBe(false);
+});
+
+it('设备准备失败后点按可以重新接通，准备期间没有上行', async () => {
+  const chat = useAmChatStore();
+  loadAgents.mockRejectedValueOnce(new Error('设备暂不可用'));
+  await chat.startRealtimeCall();
+  expect(chat.voiceInterrupted).toBe(true);
+  expect(chat.recording).toBe(false);
+  const retry = chat.startRealtimeCall();
+  await vi.waitFor(() => expect(sockets).toHaveLength(1));
+  expect(capture.instances).toHaveLength(0);
+  sockets[0].hello('retry');
+  await retry;
+  expect(chat.recording).toBe(true);
+  expect(chat.voiceInterrupted).toBe(false);
+});
+
+it('恢复时变为只读，待发文字退回草稿且不再自动发送', async () => {
+  vi.useFakeTimers();
+  const chat = useAmChatStore();
+  await chat.ensureSession();
+  sockets[0].hello('timeline');
+  sockets[0].onclose?.({ code: 1006 });
+  chat.sendText('unsent');
+  vi.advanceTimersByTime(800);
+  sockets[1].onclose?.({ code: 4409, reason: 'writer:42' });
+  expect(chat.recoveredDraft).toBe('unsent');
+  expect(chat.messages).toHaveLength(0);
+  vi.advanceTimersByTime(60_000);
+  expect(sockets).toHaveLength(2);
+  expect(wsManager.readOnly).toBe(true);
+});

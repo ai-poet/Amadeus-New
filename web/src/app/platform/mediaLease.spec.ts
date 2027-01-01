@@ -46,3 +46,47 @@ it('撤权后对账失败则立刻关相机', async () => {
   await camera.close();
   expect(ops).toEqual(['media.acquire', 'media.check', 'stop', 'media.release']);
 });
+
+it.each(['mic', 'camera'] as const)('%s 撤权立刻停止，重新申请必须重新探针', async resource => {
+  const status = Object.assign(new EventTarget(), { state: 'granted' });
+  const query = vi.fn(async () => status);
+  vi.stubGlobal('navigator', { permissions: { query }, mediaDevices: { getUserMedia: vi.fn() } });
+  const stop = vi.fn();
+  const get = vi.fn(async () => ({ getTracks: () => [{ stop }] } as unknown as MediaStream));
+  const first = new WebMediaLease(resource, () => { void first.close(); }, true);
+  await first.open(get);
+  status.state = 'denied';
+  status.dispatchEvent(new Event('change'));
+  expect(stop).toHaveBeenCalledOnce();
+  const second = new WebMediaLease(resource, () => { void second.close(); }, true);
+  await expect(second.open(get)).rejects.toThrow();
+  await second.close();
+  expect(get).toHaveBeenCalledOnce();
+  status.state = 'granted';
+  status.dispatchEvent(new Event('change'));
+  expect(get).toHaveBeenCalledOnce();
+  const third = new WebMediaLease(resource, () => { void third.close(); }, true);
+  await third.open(get);
+  expect(query).toHaveBeenCalledTimes(3);
+  await third.close();
+});
+
+it('拒绝释放回执时隔离旧租约，重试对账成功才允许替换', async () => {
+  let confirmed = false;
+  vi.stubGlobal('__AMADEUS_NATIVE__', { host: 'nsgo', capabilities: { mediaLease: true },
+    call: async (op: string, args: Record<string, unknown>) =>
+      op === 'media.acquire' ? { ...args, epoch: 9 } : op === 'media.check' || confirmed,
+  });
+  const get = vi.fn(async () => ({ getTracks: () => [] } as unknown as MediaStream));
+  const old = new WebMediaLease('mic', () => { void old.close(); });
+  await old.open(get);
+  await old.close();
+  const blocked = new WebMediaLease('mic', () => {});
+  await expect(blocked.open(get)).rejects.toThrow();
+  expect(get).toHaveBeenCalledOnce();
+  confirmed = true;
+  const fresh = new WebMediaLease('mic', () => {});
+  await fresh.open(get);
+  expect(get).toHaveBeenCalledTimes(2);
+  await fresh.close();
+});

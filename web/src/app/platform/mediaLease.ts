@@ -1,3 +1,4 @@
+import { getMediaDevices } from './media';
 import { nsgoCall, nsgoCapabilities, onNsgoEvent } from './nsgoCore';
 
 type Resource = 'mic' | 'camera';
@@ -16,18 +17,42 @@ export class WebMediaLease {
   private readonly sessionId = `${Date.now()}-${++sequence}`;
   private receipt?: Receipt;
   private detached?: () => void;
+  private unwatchPermission?: () => void;
+
+  private async probe() {
+    const name = this.resource === 'mic' ? 'microphone' : 'camera';
+    let status: PermissionStatus;
+    try {
+      status = await navigator.permissions.query({ name: name as PermissionName });
+    } catch {
+      // Browsers without Permissions API still check each getUserMedia call.
+      return;
+    }
+    if (this.closed) throw new Error('采集已取消');
+    if (!status) return;
+    if (status.state === 'denied') {
+      const device = this.resource === 'mic' ? '麦克风' : '摄像头';
+      throw new DOMException(device + '权限已拒绝，请在系统设置中重新授权。', 'NotAllowedError');
+    }
+    const changed = () => {
+      if (!this.closed && status.state !== 'granted') this.stop();
+    };
+    this.unwatchPermission?.();
+    status.addEventListener?.('change', changed);
+    this.unwatchPermission = () => status.removeEventListener?.('change', changed);
+  }
   private closed = false;
   private pending = 0;
   private streams = new Set<MediaStream>();
   private opening?: Promise<void>;
   private closing?: Promise<void>;
 
-  constructor(private resource: Resource, readonly stop: () => void) {}
+  constructor(private resource: Resource, readonly stop: () => void, private readonly monitor = false) {}
 
   private async reserve() {
     const old = slots.get(this.resource);
     if (old && old !== this) {
-      old.stop();
+      if (!old.closed) old.stop();
       if (old.closed) void old.close();
       await old.closing;
       if (slots.has(this.resource)) throw new Error('设备正在停止，请稍后重试');
@@ -46,10 +71,10 @@ export class WebMediaLease {
   // Keep browser video metadata listeners in the same microtask as the
   // getUserMedia result. No native round trip exists in a standalone tab.
   openVideo(get: () => Promise<MediaStream>) {
-    if (nsgoCapabilities()?.mediaLease) return this.open(get);
+    if (nsgoCapabilities()?.mediaLease || (this.monitor && globalThis.navigator?.permissions)) return this.open(get);
     const old = slots.get(this.resource);
     if (old && old !== this) {
-      old.stop();
+      if (!old.closed) old.stop();
       if (slots.has(this.resource)) throw new Error('摄像头正在停止');
     }
     slots.set(this.resource, this);
@@ -65,6 +90,8 @@ export class WebMediaLease {
     try {
       this.opening ??= this.reserve();
       if (nsgoCapabilities()?.mediaLease || slots.get(this.resource) !== this) await this.opening;
+      if (this.closed) throw new Error('采集已取消');
+      if (this.monitor && globalThis.navigator?.permissions && getMediaDevices()) await this.probe();
       if (this.closed) throw new Error('采集已取消');
       const stream = await get();
       this.streams.add(stream);
@@ -98,6 +125,8 @@ export class WebMediaLease {
 
   close(): Promise<void> {
     this.closed = true;
+    this.unwatchPermission?.();
+    this.unwatchPermission = undefined;
     for (const stream of this.streams) this.drop(stream);
     if (this.pending || this.streams.size) {
       if (this.receipt) void nsgoCall('media.release', { ...this.args(), released: false }).catch(() => {});
@@ -110,7 +139,11 @@ export class WebMediaLease {
     this.detached?.();
     if (this.receipt) {
       try {
-        await nsgoCall('media.release', { ...this.args(), released: true });
+        const released = await nsgoCall<boolean>('media.release', { ...this.args(), released: true });
+        if (released !== true) {
+          this.closing = undefined;
+          return;
+        }
       } catch {
         // The host keeps the slot isolated until the receipt can be retried.
         this.closing = undefined;

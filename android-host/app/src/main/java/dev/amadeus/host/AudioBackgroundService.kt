@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -255,7 +256,20 @@ class AudioBackgroundService : Service() {
                 )
                 check(recorder.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord 初始化失败" }
                 if (session.cancelled.get()) return@execute
+                val manager = getSystemService(AudioManager::class.java)
                 recorder.startRecording()
+                // Sample only while this explicit capture owns AudioRecord.
+                // A route change can otherwise splice two devices into one frame.
+                val initialRoute = recorder.routedDevice?.id
+                fun checkInput(record: AudioRecord) {
+                    val mode = manager.mode
+                    val silenced = Build.VERSION.SDK_INT >= 29 && record.activeRecordingConfiguration?.isClientSilenced == true
+                    check(inputStillOwned(initialRoute, record.routedDevice?.id,
+                        mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE, silenced)) {
+                        "音频输入已切换或中断"
+                    }
+                }
+                checkInput(recorder)
                 check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "麦克风未开始录音" }
                 main.post {
                     if (capture === session) {
@@ -279,6 +293,8 @@ class AudioBackgroundService : Service() {
                     lastRead = SystemClock.elapsedRealtime()
                     offset += read
                     if (offset == FRAME_BYTES && !session.cancelled.get()) {
+                        checkInput(recorder)
+                        if (session.cancelled.get()) break
                         pcmListener?.invoke(Base64.encodeToString(frame, Base64.NO_WRAP), FRAME_SAMPLES, captureEpoch)
                         offset = 0
                     }
@@ -383,3 +399,6 @@ class AudioBackgroundService : Service() {
         nm.createNotificationChannel(ch)
     }
 }
+
+internal fun inputStillOwned(initial: Int?, current: Int?, phoneCall: Boolean, silenced: Boolean): Boolean =
+    !phoneCall && !silenced && initial == current

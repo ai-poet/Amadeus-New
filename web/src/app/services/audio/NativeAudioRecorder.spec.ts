@@ -126,3 +126,20 @@ describe('NativeAudioRecorder', () => {
     expect(AudioBackground.deactivateCapture).toHaveBeenCalledOnce();
   });
 });
+
+it('旧代释放状态和未释放状态均须等待服务停止回执', async () => {
+  const recorder = new NativeAudioRecorder({ onFrame: vi.fn() });
+  await recorder.start();
+  vi.mocked(AudioBackground.deactivateCapture).mockResolvedValueOnce({
+    running: true, epoch: 4, released: true, manufacturer: 'test', batteryOptimizationExempt: false,
+  });
+  vi.mocked(AudioBackground.stopBackground).mockResolvedValueOnce({
+    running: true, epoch: 5, released: false, manufacturer: 'test', batteryOptimizationExempt: false,
+  });
+  await expect(recorder.destroy()).rejects.toThrow('等待释放');
+  const replacement = new MicrophoneSession();
+  await replacement.start(async () => {
+    expect(AudioBackground.deactivateCapture).toHaveBeenCalledTimes(2);
+  });
+  await replacement.close();
+});

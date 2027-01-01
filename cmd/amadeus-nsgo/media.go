@@ -51,6 +51,16 @@ func (h *ScopeHost) mediaStartContext(q host.MediaRequest) context.Context {
 	return h.media.StartContext()
 }
 
+func (h *ScopeHost) checkCaptureGrant(resource string) error {
+	if h.hasPermissionBridge() {
+		state, _ := h.legacyGrant(permissionAlias(resource), false)
+		if state != "granted" && state != "not-gated" {
+			return errors.New("采集权限未确认，请重新授权")
+		}
+	}
+	return nil
+}
+
 func (h *ScopeHost) MediaCommand(op string, q host.MediaRequest) (any, error) {
 	if op != "media.check" && h.contacts != nil {
 		defer func() { go h.syncContactBusy() }()
@@ -60,11 +70,8 @@ func (h *ScopeHost) MediaCommand(op string, q host.MediaRequest) (any, error) {
 	}
 	if op == "media.acquire" {
 		start := h.mediaStartContext(q)
-		if h.hasPermissionBridge() {
-			state, _ := h.legacyGrant(permissionAlias(q.Resource), false)
-			if state == "denied" || state == "blocked" {
-				return nil, errors.New("采集权限已拒绝")
-			}
+		if err := h.checkCaptureGrant(q.Resource); err != nil {
+			return nil, err
 		}
 		ctx, cancel := context.WithTimeout(start, 2*time.Second)
 		defer cancel()
@@ -75,7 +82,12 @@ func (h *ScopeHost) MediaCommand(op string, q host.MediaRequest) (any, error) {
 		return false, nil
 	}
 	if op == "media.check" {
-		return live, nil
+		if live && h.checkCaptureGrant(q.Resource) != nil {
+			h.media.Stop(l)
+			return false, nil
+		}
+		current, ok := h.media.Current(q.Resource)
+		return ok && current == l, nil
 	}
 	if !q.Released {
 		h.media.Stop(l)
@@ -109,6 +121,9 @@ func (h *ScopeHost) AudioBgCommand(op string, req host.MediaRequest) (host.Audio
 	}
 	if !h.HasAndroidHost() {
 		return out, errors.New("录音服务不可用")
+	}
+	if err := h.checkCaptureGrant("mic"); err != nil {
+		return out, err
 	}
 	if l, live := h.media.Current("mic"); l.Owner == "native" {
 		if live && l.SessionID == req.SessionID {

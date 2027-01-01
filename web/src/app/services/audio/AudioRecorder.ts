@@ -71,6 +71,7 @@ export class AudioRecorder {
 
     this.session.check();
     for (const track of stream.getTracks()) {
+      track.addEventListener?.('mute', () => this.fail(new Error('麦克风已被系统暂停')), { once: true });
       track.addEventListener?.('ended', () => this.fail(new Error('麦克风连接已中断')), { once: true });
     }
 

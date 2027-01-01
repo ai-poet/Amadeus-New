@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Camera, CameraOff, Mic, MicOff, PhoneOff, PictureInPicture2, SwitchCamera, X } from 'lucide-vue-next';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { clearQuotes, consumeAnswer, accountGeneration } from '@/app/platform/quoteProjection';
+import { quote, clearQuotes, takeAnswer, answerSequence, consumeOutgoingCall, accountGeneration } from '@/app/platform/quoteProjection';
 import { useRoute, useRouter } from 'vue-router';
 import { pointInside } from '@/app/platform/inputFocus';
 import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
@@ -32,7 +32,7 @@ import { clampSelfcamPosition, type SelfcamPosition } from './selfcamPosition';
 import { createStageVoicePresenceController } from './stageVoicePresence';
 
 /**
- * 全屏实时通话屏。进屏自动开麦（来电接通、舞台屏电话钮都走这里）。
+ * 全屏实时通话屏。仅凭本次接听或主动拨号动作开麦。
  *
  * 曾经这一屏兼做「陪伴/沉浸模式」（route query mode=stay：藏起全部控制、
  * 只看她不开麦）。那套形态已整个移除 —— 入口藏在舞台屏一枚全屏图标后面，
@@ -310,12 +310,24 @@ onMounted(() => {
       void setCallPipState({ inCall: true, enabled: p.callPip }).catch(() => {});
     }
   });
-  // 接通即开麦：等待 WS hello 握手完成后启动 realtime 持续拾音与服务端 VAD 判轮
-  if (route.query.from !== 'call' || consumeAnswer()) void chat.startRealtimeCall().catch(() => {});
-  else void chat.ensureSession().catch(() => {});
+  if (route.query.from === undefined && consumeOutgoingCall()) void chat.startRealtimeCall();
+  else if (!enterAnsweredCall()) void chat.ensureSession().catch(() => {});
+  // Native answer and navigation can arrive in either order.
+  watch([answerSequence, () => route.query.from], enterAnsweredCall);
 });
 
-watch(accountGeneration, stopCamera);
+function enterAnsweredCall() {
+  if (route.name !== 'voice' || route.query.from !== 'call' || generation !== accountGeneration.value) return false;
+  const current = takeAnswer();
+  if (!current) return false;
+  void chat.startRealtimeCall(current);
+  return true;
+}
+
+watch(accountGeneration, stopCamera, { flush: 'sync' });
+watch(() => chat.voiceInterrupted, interrupted => {
+  if (interrupted) stopCamera();
+}, { flush: 'sync' });
 
 const offBack = onBackButton(() => {
   hangup();
@@ -323,7 +335,7 @@ const offBack = onBackButton(() => {
 });
 
 onBeforeUnmount(() => {
-  clearQuotes();
+  if (generation === accountGeneration.value && quote.value?.kind === 'subtitle') clearQuotes();
   setCallKeepAwake(false);
   offBack();
   stopCamera();
@@ -361,6 +373,7 @@ const statusText = computed(() => {
   }
   if (chat.speaking) return '她正在说';
   if (chat.awaitingReply) return '她在想怎么回你';
+  if (chat.voiceInterrupted && !chat.recording) return '点按恢复语音';
   if (chat.muted) return '已静音';
   if (chat.recording) return '正在听你说';
   return chat.realtimeCall ? '点按恢复语音' : '点「开麦」开始说话';
@@ -524,7 +537,7 @@ function hangup() {
         @click="onMicButton"
       >
         <component :is="chat.recording && !chat.muted ? Mic : MicOff" :size="15" />
-        {{ !chat.recording ? '开麦' : chat.muted ? '取消静音' : '静音' }}
+        {{ !chat.recording ? (chat.voiceInterrupted ? '点按恢复语音' : '开麦') : chat.muted ? '取消静音' : '静音' }}
       </button>
       <button
         type="button"

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { requestOutgoingCall } from '@/app/platform/quoteProjection';
 import {
   BatteryCharging,
   Bell,
@@ -320,7 +321,7 @@ const mobileFeatures = computed<MobileFeatureEntry[]>(() => {
       needsAction: !granted,
       primaryLabel: granted ? '进入实时通话' : '授权麦克风',
       primaryAction: granted
-        ? () => goToFeature({ name: 'voice' })
+        ? () => { requestOutgoingCall(); goToFeature({ name: 'voice' }); }
         : () => requestByPermKey('mic'),
       secondaryLabel: '去舞台对话',
       secondaryAction: () => goToFeature({ name: 'chat' }),

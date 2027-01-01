@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { Image as ImageIcon, Send } from 'lucide-vue-next';
-import { subjectGeneration } from '@/app/platform/quoteProjection';
+import { hasAnswer, subjectGeneration } from '@/app/platform/quoteProjection';
 import { onMounted, ref, watch, onUnmounted } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { AmButton, AmStatusBar } from '@/app/components/am';
 import { backOrChat } from '@/app/router/backButton';
 import { toolRegistry } from '@/app/services/mcp';
@@ -16,6 +16,7 @@ import { useAmChatStore } from '@/app/stores/chat';
  * 只有一处需要维护。
  */
 const router = useRouter();
+const route = useRoute();
 const chat = useAmChatStore();
 
 const question = ref('这是什么？');
@@ -30,10 +31,15 @@ function clearAnswer() {
   busy.value = false;
 }
 watch(subjectGeneration, clearAnswer, { flush: 'sync' });
+watch(() => chat.isConnected, connected => { if (!connected) clearAnswer(); }, { flush: 'sync' });
 onUnmounted(clearAnswer);
 
 // 会话自愈：深链直达时也要有连接，失败则拍照按钮保持禁用
 onMounted(() => {
+  if (route.query.from === 'call') {
+    void router.replace(hasAnswer() ? { name: 'voice', query: { from: 'call' } } : { name: 'chat' });
+    return;
+  }
   void chat.ensureSession().catch(() => {});
 });
 
@@ -42,6 +48,7 @@ onMounted(() => {
  * 用户手动和 LLM 主动调用共用一条链路，只有一处要维护。
  */
 async function capture(source: 'camera' | 'gallery' = 'camera') {
+  if (busy.value || !chat.isConnected || route.query.from === 'call') return;
   clearAnswer();
   const current = request;
   busy.value = true;

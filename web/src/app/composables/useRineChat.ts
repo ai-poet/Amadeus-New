@@ -69,6 +69,17 @@ export function useRineChat(options: UseRineChatOptions = {}) {
   const previewSrc = ref('');
   const draft = ref('');
   const pendingImage = ref('');
+  watch(() => chat.sessionId, (_, previous) => {
+    if (previous) {
+      draft.value = '';
+      pendingImage.value = '';
+    }
+  }, { flush: 'sync' });
+  watch(() => chat.recoveredDraft, text => {
+    if (!text) return;
+    draft.value = [text, draft.value].filter(Boolean).join('\n');
+    chat.recoveredDraft = '';
+  }, { immediate: true });
   const { fileInput, processing, selectImage, openImagePicker, onPaste } = useChatImage((dataUrl) => {
     pendingImage.value = dataUrl;
   });
@@ -447,7 +458,8 @@ export function useRineChat(options: UseRineChatOptions = {}) {
 
   function send() {
     const t = draft.value.trim();
-    if ((!t && !pendingImage.value) || !chat.isConnected || processing.value) return;
+    const queueText = chat.connection === 'reconnecting' && !!chat.sessionId && !pendingImage.value;
+    if ((!t && !pendingImage.value) || (!chat.isConnected && !queueText) || processing.value) return;
     if (busy.value) chat.abort();
     try {
       stickToBottom.value = true;

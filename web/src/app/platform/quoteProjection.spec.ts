@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  acceptProjection, answerQuote, bindQuotes, clearQuotes, consumeAnswer,
+  acceptProjection, answerQuote, bindQuotes, clearQuotes, consumeAnswer, matchesCall, takeAnswer, requestOutgoingCall, consumeOutgoingCall,
   revokeProjection, enableQuotes, publishSubtitle, quote, quoteRoute, type QuoteProjection,
 } from './quoteProjection';
 
@@ -107,4 +107,31 @@ describe('本机原话', () => {
     expect(quote.value).toBeNull();
     expect(acceptProjection(line(3))).toBe(false);
   });
+});
+
+it('原生接听须匹配本代全部字段，重复、替换、过期、换号均失效', () => {
+  const first = { ...line(1), kind: 'call' as const, invitationId: 'invite', actionId: 'act' };
+  acceptProjection(first);
+  for (const field of ['subject', 'occurrenceId', 'invitationId', 'actionId', 'revision', 'expiresAt']) {
+    expect(matchesCall({ ...first, [field]: 'other' }, quote.value)).toBe(false);
+  }
+  expect(matchesCall(first, quote.value)).toBe(true);
+  expect(answerQuote(quote.value)).toBe(true);
+  const current = takeAnswer()!;
+  expect(current()).toBe(true);
+  expect(takeAnswer()).toBeUndefined();
+  vi.advanceTimersByTime(500);
+  expect(current()).toBe(false);
+  bindQuotes('bob', 0);
+  expect(consumeAnswer()).toBe(false);
+});
+
+it('路由本身不能授权外呼，显式外呼只消费一次', () => {
+  expect(consumeOutgoingCall()).toBe(false);
+  requestOutgoingCall();
+  expect(consumeOutgoingCall()).toBe(true);
+  expect(consumeOutgoingCall()).toBe(false);
+  requestOutgoingCall();
+  bindQuotes('bob', 0);
+  expect(consumeOutgoingCall()).toBe(false);
 });

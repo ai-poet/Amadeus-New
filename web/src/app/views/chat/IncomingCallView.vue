@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { contactEvent } from '@/app/platform/contacts';
+import { useAmChatStore } from '@/app/stores/chat';
+import { computed, watch, onMounted, onUnmounted, ref } from 'vue';
 import { recordActivity } from '@/app/stores/companion';
-import { answerQuote, quote, clearQuotes, subjectGeneration } from '@/app/platform/quoteProjection';
+import { answerQuote, hasAnswer, quote, clearQuotes, subjectGeneration } from '@/app/platform/quoteProjection';
 import { useRoute, useRouter } from 'vue-router';
 import { AmLogo, AmStatusBar } from '@/app/components/am';
 import { confirmFeedback, startRingFeedback, stopRingFeedback } from '@/app/platform/feedback';
@@ -13,6 +15,7 @@ import { playAlarmRingtone, playCallTone, stopSfx } from '@/app/services/audio/s
  *
  * 路由只提供来源。原话和一次性接听动作都绑定到本机当前来电。
  */
+const chat = useAmChatStore();
 const router = useRouter();
 const route = useRoute();
 
@@ -123,20 +126,25 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
+watch(quote, current => {
+  if (current !== ringingQuote && ringing.value) dismiss(true);
+});
 onMounted(() => {
+  if (!ringingQuote || ringingQuote.expiresAt <= Date.now()) return dismiss(true);
+  void chat.interruptVoice();
   void startRingFeedback();
   // 声音是这一屏的另一半：闹钟来电放用户选定的 S;G 原声铃声，
   // 其余（LLM 主动呼叫 / 2-1 source='amadeus'）放老版的拨号音 tone.ogg
   if (callSoundForSource(source.value) === 'alarm') playAlarmRingtone();
   else playCallTone();
 
-  const startedAt = Date.now();
-  remainingSeconds.value = AUTO_DISMISS_SECONDS;
+  const deadline = Math.min(ringingQuote.expiresAt, Date.now() + AUTO_DISMISS_MS);
+  remainingSeconds.value = Math.ceil((deadline - Date.now()) / 1000);
   countdownTimer = setInterval(() => {
-    const leftMs = Math.max(0, AUTO_DISMISS_MS - (Date.now() - startedAt));
+    const leftMs = Math.max(0, deadline - Date.now());
     remainingSeconds.value = Math.ceil(leftMs / 1000);
   }, 500);
-  autoDismissTimer = setTimeout(() => dismiss(true), AUTO_DISMISS_MS);
+  autoDismissTimer = setTimeout(() => dismiss(true), deadline - Date.now());
 
   if (typeof window !== 'undefined') {
     window.addEventListener('keydown', onKeydown);
@@ -156,6 +164,7 @@ onUnmounted(() => {
 function accept() {
   if (callPhase.value !== 'ringing') return;
   if (!answerQuote(ringingQuote)) { dismiss(true); return; }
+  contactEvent('accepted', ringingQuote);
   if (ringingQuote) recordActivity('answered', 'call-' + ringingQuote.occurrenceId);
   callPhase.value = 'connecting';
   clearTimers();
@@ -164,7 +173,10 @@ function accept() {
   void confirmFeedback();
   // 接听 = 进通话屏并自动开麦——「接电话」的语义就该落在通话，不是舞台
   settleTimer = setTimeout(() => {
-    if (generation !== subjectGeneration.value) return;
+    if (generation !== subjectGeneration.value || !hasAnswer()) {
+      void router.replace({ name: 'chat' });
+      return;
+    }
     void router.replace({ name: 'voice', query: { from: 'call' } });
   }, 180);
 }
@@ -172,6 +184,7 @@ function accept() {
 function dismiss(immediate = false) {
   if (callPhase.value !== 'ringing') return;
   if (ringingQuote && quote.value === ringingQuote) {
+    contactEvent('declined', ringingQuote);
     recordActivity('missed', 'call-' + ringingQuote.occurrenceId);
     clearQuotes();
   }

@@ -11,7 +11,7 @@ import { activityOwner, bindProfile, profilePort } from '@/app/platform/profile'
 import { connectArchive, refreshArchive } from '@/app/services/memory/localMemory';
 import { resetMemoryPolicy } from '@/app/services/memory/modelContext';
 import { useCompanionStore } from '@/app/stores/companion';
-import { revokeProjection, acceptProjection, answerQuote, bindQuotes, clearQuotes, publishSubtitle, quote, subjectGeneration, type QuoteProjection } from '@/app/platform/quoteProjection';
+import { requestOutgoingCall, cancelCallEntry, matchesCall, revokeProjection, acceptProjection, answerQuote, bindQuotes, clearQuotes, publishSubtitle, quote, subjectGeneration, type QuoteProjection } from '@/app/platform/quoteProjection';
 import { stopWebMedia } from '@/app/platform/mediaLease';
 import { syncStandbyService } from '@/app/platform/audioBackground';
 import { attachContacts, contactEvent, contactConnected } from '@/app/platform/contacts';
@@ -184,6 +184,7 @@ watch(
   () => String(route.name ?? ''),
   (name, previous) => {
     if (previous) void chat.cancelRecording();
+    if (previous && name !== 'voice' && name !== 'vision') cancelCallEntry();
     setHandTrackingRoute(name);
   },
   { immediate: true },
@@ -243,7 +244,11 @@ watch(() => [chat.lastAssistant?.id, chat.lastAssistant?.text, chat.lastAssistan
   }
   if (!m.pending) publishSubtitle(m.id, m.text, m.at);
 });
-watch(quote, () => {
+watch(quote, current => {
+  if (current?.kind === 'call') {
+    void chat.interruptVoice();
+    stopWebMedia();
+  }
   clearStageCallNotice();
   clearStageReminderNotice();
   // Only pet.callNotice opens the foreground card. A projected lock-screen call stays on its chosen surface.
@@ -275,7 +280,7 @@ async function goToCall(call: IncomingCall) {
       if (session) await chat.returnToAppointment(session).catch(() => {
         if (owner === subjectGeneration.value) toast('原会话暂时无法连接，已返回聊天', 'error');
       });
-      if (owner !== subjectGeneration.value) return;
+      if (owner !== subjectGeneration.value || call.appointment.expiresAt <= Date.now()) return;
       appointment = call.appointment;
       await router.replace({ name: 'chat' });
       return;
@@ -348,6 +353,8 @@ onMounted(() => {
   );
 
   if (caps.value.inNsgo) {
+    let backendGeneration = 0;
+    cleanups.push(() => { backendGeneration++; });
     let lastFailedToastAt = 0;
     cleanups.push(
       onNsgoEvent('reminder.deliveryFailed', () => {
@@ -363,8 +370,7 @@ onMounted(() => {
       onNsgoEvent<QuoteProjection>('quote.revoked', revokeProjection),
       onNsgoEvent<QuoteProjection>('quote.answered', ev => {
         const q = quote.value;
-        if (q && ev.subject === q.subject && ev.revision === q.revision && ev.occurrenceId === q.occurrenceId &&
-            ev.invitationId === q.invitationId && ev.actionId === q.actionId) { contactEvent('accepted', q); answerQuote(q); }
+        if (matchesCall(ev, q) && answerQuote(q)) contactEvent('accepted', q);
       }),
       onNsgoEvent<{ projection?: QuoteProjection }>('reminder.stageNotice', (ev) => {
         if (!ev || typeof ev !== 'object') return;
@@ -382,6 +388,7 @@ onMounted(() => {
       onNsgoEvent<{ projection?: QuoteProjection }>('pet.callNotice', (ev) => {
         if (!ev || typeof ev !== 'object') return;
         if (!ev.projection || ev.projection.kind !== 'call' || ev.projection.occurrenceId !== quote.value?.occurrenceId || ev.projection.revision !== quote.value.revision || ev.projection.subject !== quote.value.subject) return;
+        if (!matchesCall(ev.projection, quote.value)) return;
         setStageCallNotice({ text: quote.value.text });
         if (route.name !== 'chat') {
           void router.push({ name: 'chat' });
@@ -415,13 +422,25 @@ onMounted(() => {
     cleanups.push(
       onBackendChanged((ev) => {
         // 换了 Provider：旧密钥留下的 401 错误条/鉴权阻断不再适用（R-02 P2）。
+        const version = ++backendGeneration;
+        const owner = account.value;
         chat.releaseAuthBlock();
         const modeChanged = ev.mode === 'local'
           ? auth.token !== 'local'
           : auth.token === 'local';
+        cancelCallEntry();
+        stopWebMedia();
+        if (!modeChanged && (chat.sessionId || chat.connection !== 'closed')) {
+          void chat.disconnect(true).then(() => {
+            if (version === backendGeneration && owner === account.value && auth.isLoggedIn) {
+              void chat.ensureSession().catch(() => {});
+            }
+          });
+        }
         if (modeChanged) {
           void (async () => {
             await chat.disconnect().catch(() => {});
+            if (version !== backendGeneration || owner !== account.value) return;
             const { needsCloudLogin } = reconcileAuthForBackendSwitch(ev.mode, auth);
             device.$reset();
             if (needsCloudLogin && route.name !== 'providers') {
@@ -505,7 +524,7 @@ onMounted(() => {
             ensureSession: () => chat.ensureSession(),
             startRealtimeCall: () => chat.startRealtimeCall(),
             getChatError: () => chat.error,
-            pushVoiceRoute: () => router.push({ name: 'voice' }),
+            pushVoiceRoute: () => { requestOutgoingCall(); return router.push({ name: 'voice' }); },
             toast,
             showPetBubble: showDesktopPetBubble,
             onVoiceUnsupported: () => {
@@ -642,16 +661,31 @@ onMounted(() => {
   // Seal the capture paths synchronously before a hidden page can suspend.
   const releasePage = () => {
     lookGeneration++;
+    cancelCallEntry();
+    if (chat.realtimeCall || chat.recording || chat.capturePending) void chat.interruptVoice();
     stopWebMedia();
-    if (chat.realtimeCall) void chat.stopRealtimeCall();
-    else void chat.cancelRecording();
   };
+  cleanups.push(watch(
+    () => chat.realtimeCall || chat.recording || chat.capturePending || route.name === 'voice',
+    (active, _, cleanup) => {
+      if (!active) return;
+      const devices = navigator.mediaDevices;
+      window.addEventListener('blur', releasePage);
+      devices?.addEventListener?.('devicechange', releasePage);
+      cleanup(() => {
+        window.removeEventListener('blur', releasePage);
+        devices?.removeEventListener?.('devicechange', releasePage);
+      });
+    }, { immediate: true, flush: 'sync' },
+  ));
   window.addEventListener('offline', releasePage);
   window.addEventListener('pagehide', releasePage);
   cleanups.push(() => {
     window.removeEventListener('offline', releasePage);
     window.removeEventListener('pagehide', releasePage);
     releasePage();
+    if (chat.realtimeCall) void chat.stopRealtimeCall();
+    void chat.disconnect(true);
   });
 
   const onVisibilityChange = () => {

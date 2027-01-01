@@ -88,7 +88,7 @@ export class VideoCall {
     const source = { stream, video, mode };
     if (controller === this.controller) this.camera = source;
     for (const track of stream.getTracks()) {
-      track.addEventListener?.('ended', () => {
+      const interrupted = () => {
         if (signal.aborted) return;
         if (controller !== this.controller) {
           // 候选设备在就绪前断开，只放弃本次切换。
@@ -97,7 +97,9 @@ export class VideoCall {
         }
         this.stop();
         this.options.onError?.('摄像头已断开，请检查设备或权限后重试。');
-      }, { once: true, signal });
+      };
+      track.addEventListener?.('ended', interrupted, { once: true, signal });
+      track.addEventListener?.('mute', interrupted, { once: true, signal });
     }
     video.autoplay = true;
     video.playsInline = true;
@@ -118,7 +120,11 @@ export class VideoCall {
   async start(): Promise<void> {
     if (this.controller) return;
     this.controller = new AbortController();
-    this.lease = new WebMediaLease('camera', () => this.stop());
+    this.lease = new WebMediaLease('camera', () => {
+      if (!this.controller) return;
+      this.stop();
+      this.options.onError?.('摄像头已停止，请检查权限后重新开启。');
+    }, true);
     const { signal } = this.controller;
     const { send, now = Date.now, intervalMs = 3000 } = this.options;
     try {

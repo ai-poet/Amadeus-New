@@ -37,12 +37,14 @@ export const RINGTONES = [
 
 let channel: HTMLAudioElement | null = null;
 let eggChannel = false;
+let dialing = false;
 let channelCleanup: (() => void) | null = null;
 
 export interface PlaySfxOptions {
   loop?: boolean;
   volume?: number;
   egg?: boolean;
+  dialing?: boolean;
   onError?: () => void;
   onEnded?: () => void;
 }
@@ -77,6 +79,7 @@ export function playSfxAudio(file: string, opts: PlaySfxOptions = {}): HTMLAudio
   el.volume = opts.volume ?? 1;
   channel = el;
   eggChannel = !!opts.egg;
+  dialing = !!opts.dialing;
 
   let settled = false;
   const finish = () => {
@@ -114,9 +117,10 @@ export function playSfx(file: string, opts: PlaySfxOptions = {}): void {
   playSfxAudio(file, opts);
 }
 
-export function stopSfx(only?: 'egg'): void {
+export function stopSfx(only?: 'egg' | 'dialing'): void {
   // 退出图鉴、暂停游戏或 TTS 抢占时，不得误停后来接管通道的来电铃声。
-  if (only === 'egg' && !eggChannel) return;
+  if ((only === 'egg' && !eggChannel) || (only === 'dialing' && !dialing)) return;
+  dialing = false;
   eggChannel = false;
   const cleanup = channelCleanup;
   channelCleanup = null;

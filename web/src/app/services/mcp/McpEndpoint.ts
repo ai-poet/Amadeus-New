@@ -37,6 +37,7 @@ export class McpEndpoint {
   /** 连接断开时调用。重连后服务端会重新 initialize，状态必须清干净 */
   detach(): void {
     this.send = null;
+    this.vision = null;
     this.initialized = false;
   }
 
@@ -115,8 +116,9 @@ export class McpEndpoint {
           break;
         }
         // 服务端回传的是原始名（含点号），不是给 LLM 看的 sanitize 后的名字
+        const owner = this.send;
         const result = await this.registry.call(params.name, params.arguments ?? {});
-        this.reply(req.id, result);
+        if (owner === this.send) this.reply(req.id, result);
         break;
       }
 

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -53,6 +54,7 @@ type wsOutbound struct {
 	// stopEpoch links a coalesced tts:stop frame to ttsStopOutstanding so
 	// writeLoop (or a drop) can clear it.
 	stopEpoch uint64
+	playback  uint64
 }
 
 type wsClient struct {
@@ -95,10 +97,17 @@ type wsClient struct {
 
 	// audioMu serializes downlink opus framing and event ordering across
 	// realtime and TTS callbacks.
-	audioMu     sync.Mutex
-	lastEmotion string
-	ttsActive   bool
-	sawTextOnly bool
+	audioMu sync.Mutex
+	// Retire callbacks when the upstream session changes, even if its
+	// logical timeline and WebSocket stay the same.
+	sessionEpoch uint64
+	playback     atomic.Uint64
+	interrupted  bool
+	discardAudio bool
+	textCursor   uint64
+	lastEmotion  string
+	ttsActive    bool
+	sawTextOnly  bool
 	// ttsStopOutstanding is the epoch of the tts:stop frame currently queued
 	// (or dropped while the connection is still alive) and 0 when no stop is
 	// outstanding. A new tts:start bumps the epoch, which supersedes any older
@@ -140,6 +149,7 @@ type wsInbound struct {
 	DeviceID    string `json:"device_id"`
 	ClientType  string `json:"client_type"`
 	SessionID   string `json:"session_id"`
+	TextCursor  uint64 `json:"text_cursor"`
 	AgentID     string `json:"agent_id"`
 	AgentIDAlt  string `json:"agentId"`
 	ListenMode  string `json:"listen_mode"`
@@ -303,6 +313,9 @@ func (c *wsClient) writeLoop() {
 		case <-c.ctx.Done():
 			return
 		case frame := <-c.writeCh:
+			if frame.msgType == websocket.BinaryMessage && frame.playback != c.playback.Load() {
+				continue
+			}
 			_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 			err := c.conn.WriteMessage(frame.msgType, frame.data)
 			if frame.stopEpoch != 0 {
@@ -339,7 +352,7 @@ func (c *wsClient) sendJSON(v any) error {
 func (c *wsClient) sendBinary(data []byte) error {
 	buf := make([]byte, len(data))
 	copy(buf, data)
-	return c.enqueue(websocket.BinaryMessage, buf, nil)
+	return c.enqueueOutbound(wsOutbound{msgType: websocket.BinaryMessage, data: buf, playback: c.playback.Load()})
 }
 
 func (c *wsClient) tryWrite(m wsOutbound) bool {
@@ -439,9 +452,10 @@ func (c *wsClient) emitTTSStopOnceLocked() error {
 	sid := c.currentSessionID()
 
 	raw, err := json.Marshal(map[string]any{
-		"type":       "tts",
-		"state":      "stop",
-		"session_id": sid,
+		"interrupted": c.interrupted,
+		"type":        "tts",
+		"state":       "stop",
+		"session_id":  sid,
 	})
 	if err != nil {
 		c.ttsStopOutstanding = 0
@@ -527,6 +541,9 @@ func (c *wsClient) handleText(raw []byte) bool {
 		if c.releaseWriter != nil {
 			return false
 		}
+		if msg.TextCursor >= 1<<53-1 || msg.TextCursor > 0 && strings.TrimSpace(msg.SessionID) == "" {
+			return false
+		}
 		if strings.TrimSpace(msg.SessionID) == "" {
 			msg.SessionID = uuid.NewString()
 		}
@@ -589,6 +606,9 @@ func (c *wsClient) handleHello(msg wsInbound) {
 	c.deviceID = deviceID
 	c.listen = listenMode
 	c.sessMu.Unlock()
+	c.audioMu.Lock()
+	c.textCursor = msg.TextCursor
+	c.audioMu.Unlock()
 
 	if err := c.startFreshSession(); err != nil {
 		// Tell the page whether this is an auth problem (the key was refused
@@ -612,6 +632,7 @@ func (c *wsClient) handleHello(msg wsInbound) {
 	_ = c.sendJSON(map[string]any{
 		"type":             "hello",
 		"memoryConnection": c.memoryConnection,
+		"text_cursor":      msg.TextCursor,
 		"session_id":       sid,
 		"agentId":          agentID,
 		"agent_id":         agentID,
@@ -778,6 +799,9 @@ func (c *wsClient) handleClientImage(msg wsInbound) {
 
 func (c *wsClient) handleAbort() {
 	c.audioMu.Lock()
+	c.playback.Add(1)
+	c.interrupted = true
+	c.discardAudio = true
 	c.downlink.Reset()
 	c.ttsActive = false
 	c.sawTextOnly = false
@@ -826,7 +850,12 @@ func (c *wsClient) startFreshSession() error {
 	}
 	c.sessMu.Unlock()
 
-	local := transport.LocalTransport{OnEvent: c.emitEvent}
+	c.audioMu.Lock()
+	epoch := c.sessionEpoch
+	c.audioMu.Unlock()
+	local := transport.LocalTransport{OnEvent: func(e transport.Event) error {
+		return c.emitSessionEvent(epoch, e)
+	}}
 	sess, err := c.handler.starter(c.ctx, req, local)
 	if err != nil {
 		return err
@@ -841,11 +870,11 @@ func (c *wsClient) startFreshSession() error {
 	c.sess = sess
 	c.sessMu.Unlock()
 
-	go c.watchSession(sess)
+	go c.watchSession(sess, epoch)
 	return nil
 }
 
-func (c *wsClient) watchSession(sess Session) {
+func (c *wsClient) watchSession(sess Session, epoch uint64) {
 	done := sess.Done()
 	if done == nil {
 		return
@@ -855,9 +884,15 @@ func (c *wsClient) watchSession(sess Session) {
 		return
 	case <-done:
 	}
+	c.audioMu.Lock()
+	defer c.audioMu.Unlock()
+	if c.sessionEpoch != epoch {
+		return
+	}
 	c.sessMu.Lock()
 	stillCurrent := c.sess == sess
 	if stillCurrent {
+		c.sessionEpoch++
 		c.sess = nil
 	}
 	sid := c.sessionID
@@ -895,6 +930,10 @@ func (c *wsClient) closeSession() {
 	// Drop pending audio and outstanding stop bookkeeping; the connection is
 	// done. c.cancel() has already been called by shutdown().
 	c.audioMu.Lock()
+	c.sessionEpoch++
+	c.playback.Add(1)
+	c.interrupted = false
+	c.discardAudio = false
 	c.downlink.Reset()
 	c.ttsActive = false
 	c.sawTextOnly = false
@@ -929,17 +968,34 @@ func isAuthStatusError(err error) bool {
 var hangupError = context.Canceled
 
 func (c *wsClient) onSessionEvent(e transport.Event) error {
-	if c.ctx.Err() != nil {
+	c.audioMu.Lock()
+	defer c.audioMu.Unlock()
+	return c.sessionEventLocked(c.sessionEpoch, e)
+}
+
+// Count only transcript-bearing messages. Resumption continues from the
+// client's last applied cursor without retaining a second copy of the text.
+func (c *wsClient) sendTranscriptLocked(msg map[string]any) error {
+	msg["text_cursor"] = c.textCursor + 1
+	if err := c.sendJSON(msg); err != nil {
+		return err
+	}
+	c.textCursor++
+	return nil
+}
+
+func (c *wsClient) sessionEventLocked(epoch uint64, e transport.Event) error {
+	if c.ctx.Err() != nil || epoch != c.sessionEpoch {
 		return hangupError
 	}
 	sid := c.currentSessionID()
-
-	c.audioMu.Lock()
-	defer c.audioMu.Unlock()
+	if c.discardAudio && e.Kind == transport.Audio {
+		return nil
+	}
 
 	switch e.Kind {
 	case transport.UserTranscript:
-		return c.sendJSON(map[string]any{
+		return c.sendTranscriptLocked(map[string]any{
 			"type":       "stt",
 			"text":       e.Text,
 			"session_id": sid,
@@ -962,7 +1018,7 @@ func (c *wsClient) onSessionEvent(e transport.Event) error {
 		if emotion == "" {
 			emotion = "neutral"
 		}
-		return c.sendJSON(map[string]any{
+		return c.sendTranscriptLocked(map[string]any{
 			"type":       "llm",
 			"emotion":    emotion,
 			"text":       e.Text,
@@ -970,6 +1026,8 @@ func (c *wsClient) onSessionEvent(e transport.Event) error {
 		})
 
 	case transport.TTSStart:
+		c.interrupted = false
+		c.discardAudio = false
 		// A new utterance supersedes any pending stop: bump the epoch so a
 		// late write completion of the old stop is ignored and the next abort
 		// can emit again.
@@ -986,10 +1044,16 @@ func (c *wsClient) onSessionEvent(e transport.Event) error {
 		})
 
 	case transport.SentenceStart:
-		if !c.ttsActive {
+		// A text-only response has no TTSStart. Give the first sentence
+		// its own stop even if the previous response was interrupted.
+		if !c.ttsActive && !c.sawTextOnly {
+			c.interrupted = false
+			c.ttsEpoch++
+			c.ttsStopOutstanding = 0
+			c.stopEmittedEpoch = 0
 			c.sawTextOnly = true
 		}
-		return c.sendJSON(map[string]any{
+		return c.sendTranscriptLocked(map[string]any{
 			"type":       "tts",
 			"state":      "sentence_start",
 			"text":       e.Text,
@@ -1025,6 +1089,9 @@ func (c *wsClient) onSessionEvent(e transport.Event) error {
 		return nil
 
 	case transport.Interrupted:
+		c.interrupted = true
+		c.discardAudio = true
+		c.playback.Add(1)
 		// abort (local), barge-in (server VAD) and failed responses all land
 		// here. Reset drops stale audio and guarantees the frontend gets a
 		// tts:stop even when no TTSStop event follows (e.g. interrupted before
@@ -1055,7 +1122,17 @@ func (c *wsClient) onSessionEvent(e transport.Event) error {
 // return nil (see enqueue), and events that arrive after the client hung up
 // return hangupError. Use it as transport.LocalTransport.OnEvent.
 func (c *wsClient) emitEvent(e transport.Event) error {
-	if err := c.onSessionEvent(e); err != nil {
+	c.audioMu.Lock()
+	epoch := c.sessionEpoch
+	c.audioMu.Unlock()
+	return c.emitSessionEvent(epoch, e)
+}
+
+func (c *wsClient) emitSessionEvent(epoch uint64, e transport.Event) error {
+	c.audioMu.Lock()
+	err := c.sessionEventLocked(epoch, e)
+	c.audioMu.Unlock()
+	if err != nil {
 		if c.ctx.Err() != nil {
 			return hangupError
 		}

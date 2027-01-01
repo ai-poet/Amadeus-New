@@ -2,7 +2,7 @@
 import DailyCard from './DailyCard.vue';
 import { recordActivity } from '@/app/stores/companion';
 import { contactEvent, contactStatus, greetingText, pauseContacts } from '@/app/platform/contacts';
-import { answerQuote, clearQuotes, quote, subjectGeneration } from '@/app/platform/quoteProjection';
+import { answerQuote, requestOutgoingCall, clearQuotes, quote, subjectGeneration } from '@/app/platform/quoteProjection';
 import {
   Armchair,
   BookMarked,
@@ -1930,6 +1930,7 @@ function cancelLonerPress(e?: PointerEvent) {
             :aria-label="mediaTitle('实时通话')"
             :aria-describedby="mediaDisabled ? 'stage-call-tip' : undefined"
             :disabled="mediaDisabled"
+            @click.capture="requestOutgoingCall()"
             @click="router.push({ name: 'voice' })"
           >
             <span class="stage__call-pill">

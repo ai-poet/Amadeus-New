@@ -427,3 +427,37 @@ func authorizeTestQuotes(t *testing.T, hub *StageStateHub) {
 		}
 	})
 }
+
+func TestClaimPendingCallOnce(t *testing.T) {
+	h := newScopeHost(nil)
+	now := time.Now().UnixMilli()
+	call := host.IncomingCallPayload{Pending: true, Local: true, Answered: true, ExpiresAt: now + 60_000,
+		ContactIDs: host.ContactIDs{OccurrenceID: "occ", InvitationID: "invite", ActionID: "answer"}}
+	for _, invalidate := range []func(*host.IncomingCallPayload){
+		func(c *host.IncomingCallPayload) { c.ExpiresAt = now },
+		func(c *host.IncomingCallPayload) { c.InvitationID = "" },
+		func(c *host.IncomingCallPayload) { c.OccurrenceID = "" },
+		func(c *host.IncomingCallPayload) { c.ActionID = "" },
+		func(c *host.IncomingCallPayload) { c.Answered = false },
+		func(c *host.IncomingCallPayload) { c.Pending = false },
+	} {
+		bad := call
+		invalidate(&bad)
+		if h.claimPendingCall(bad, now) {
+			t.Fatal("invalid action consumed")
+		}
+	}
+	claimed := make(chan bool, 10)
+	for range 10 {
+		go func() { claimed <- h.claimPendingCall(call, now) }()
+	}
+	count := 0
+	for range 10 {
+		if <-claimed {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("claimed %d times", count)
+	}
+}

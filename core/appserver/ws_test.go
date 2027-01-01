@@ -545,3 +545,100 @@ func TestWSAbortDuringTTSGetsExactlyOneStop(t *testing.T) {
 		}
 	}
 }
+
+func TestResumeTextCursorAndDiscardOldSession(t *testing.T) {
+	c := newTestClient(t, 16, false)
+	var sessions []*fakeSession
+	h, err := NewHandler(Options{SessionStarter: func(_ context.Context, req SessionRequest, out transport.ServerTransport) (Session, error) {
+		if req.SessionID != "timeline" {
+			t.Fatalf("lost timeline: %q", req.SessionID)
+		}
+		session := newFakeSession(out)
+		sessions = append(sessions, session)
+		return session, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.handler = h
+	defer c.closeSession()
+	c.handleHello(wsInbound{SessionID: "timeline", TextCursor: 11})
+	read := func(kind string, cursor int) {
+		t.Helper()
+		var frame struct {
+			Type   string `json:"type"`
+			Cursor int    `json:"text_cursor"`
+			SID    string `json:"session_id"`
+		}
+		select {
+		case msg := <-c.writeCh:
+			if json.Unmarshal(msg.data, &frame) != nil || frame.Type != kind || frame.Cursor != cursor || frame.SID != "timeline" {
+				t.Fatalf("unexpected %s", msg.data)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("missing frame")
+		}
+	}
+	read("hello", 11)
+	if err := sessions[0].out.Emit(transport.Event{Kind: transport.UserTranscript, Text: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	read("stt", 12)
+	if err := c.startFreshSession(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions[0].out.Emit(transport.Event{Kind: transport.SentenceStart, Text: "late"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("old session callback: %v", err)
+	}
+	if err := sessions[1].out.Emit(transport.Event{Kind: transport.SentenceStart, Text: "next"}); err != nil {
+		t.Fatal(err)
+	}
+	read("tts", 13)
+}
+
+func TestBargeInSealsOldAudioAndKeepsInput(t *testing.T) {
+	c := newTestClient(t, 20, false)
+	if err := c.sendBinary([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	c.handleAbort()
+	frames := drainFrames(c)
+	stops := ttsStops(frames)
+	if len(frames) != 2 || frames[0].playback == c.playback.Load() || len(stops) != 1 || stops[0]["interrupted"] != true {
+		t.Fatal("abort did not invalidate queued playback")
+	}
+	for _, event := range []transport.Event{
+		{Kind: transport.Audio, PCM: make([]byte, 1920), SampleRate: 16000},
+		{Kind: transport.UserTranscript, Text: "new turn"},
+		{Kind: transport.TTSStart},
+		{Kind: transport.Audio, PCM: make([]byte, 3840), SampleRate: 16000},
+	} {
+		if err := c.onSessionEvent(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	frames = drainFrames(c)
+	if len(frames) < 3 || !strings.Contains(string(frames[0].data), "new turn") || frames[2].msgType != websocket.BinaryMessage || frames[2].playback != c.playback.Load() {
+		t.Fatal("late audio leaked or next turn was lost")
+	}
+}
+
+func TestTextOnlyAfterInterruptionGetsItsOwnStop(t *testing.T) {
+	c := newTestClient(t, 8, false)
+	c.handleAbort()
+	drainFrames(c)
+	for _, event := range []transport.Event{
+		{Kind: transport.SentenceStart, Text: "new text"},
+		{Kind: transport.Audio, PCM: make([]byte, 3840), SampleRate: 16000},
+		{Kind: transport.ResponseDone},
+	} {
+		if err := c.onSessionEvent(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	frames := drainFrames(c)
+	stops := ttsStops(frames)
+	if len(frames) != 2 || len(stops) != 1 || stops[0]["interrupted"] != false {
+		t.Fatal("text-only response lost its stop or replayed audio")
+	}
+}
