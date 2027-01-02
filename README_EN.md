@@ -130,12 +130,12 @@ Clarity takes priority over frame rate. In alpha6 the artist's static restored d
 
 ## ❤️ Sponsors
 
-This project is sponsored by **[CheapRouter.cc](https://cheaprouter.cc)**, and the AI models used in developing this project are provided by CheapRouter.cc.
+This project is sponsored by **[CheapRouter.site](https://cheaprouter.site)**, and the AI models used in developing this project are provided by CheapRouter.site.
 
 <table>
 <tr>
-<td width="150"><a href="https://cheaprouter.cc"><img src="assets/partners/logos/cheaprouter.svg" alt="CheapRouter" width="96"></a></td>
-<td><strong><a href="https://cheaprouter.cc">CheapRouter.cc</a></strong> is an AI model routing service for developers, supporting Claude, GPT, Gemini, and other popular models, and working with AI coding tools such as Claude Code and Codex. Thank you to CheapRouter.cc for sponsoring this open-source project and providing AI model support for its development.</td>
+<td width="150"><a href="https://cheaprouter.site"><img src="assets/partners/logos/cheaprouter.svg" alt="CheapRouter" width="96"></a></td>
+<td><strong><a href="https://cheaprouter.site">CheapRouter.site</a></strong> is an AI model routing service for developers, supporting Claude, GPT, Gemini, and other popular models, and working with AI coding tools such as Claude Code and Codex. Thank you to CheapRouter.site for sponsoring this open-source project and providing AI model support for its development.</td>
 </tr>
 </table>
 

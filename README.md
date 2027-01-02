@@ -8,12 +8,12 @@
 
 ## ❤️ 赞助商
 
-本项目由 **[CheapRouter.cc](https://cheaprouter.cc)** 赞助，项目开发所使用的 AI 模型亦由 CheapRouter.cc 提供支持。
+本项目由 **[CheapRouter.site](https://cheaprouter.site)** 赞助，项目开发所使用的 AI 模型亦由 CheapRouter.site 提供支持。
 
 <table>
 <tr>
-<td width="150"><a href="https://cheaprouter.cc"><img src="assets/partners/logos/cheaprouter.svg" alt="CheapRouter" width="96"></a></td>
-<td><strong><a href="https://cheaprouter.cc">CheapRouter.cc</a></strong> 是面向开发者的 AI 模型路由服务，支持 Claude、GPT、Gemini 等主流模型，适配 Claude Code、Codex 等 AI 编程工具。感谢 CheapRouter.cc 对本开源项目的赞助，并为本项目的开发提供 AI 模型支持。</td>
+<td width="150"><a href="https://cheaprouter.site"><img src="assets/partners/logos/cheaprouter.svg" alt="CheapRouter" width="96"></a></td>
+<td><strong><a href="https://cheaprouter.site">CheapRouter.site</a></strong> 是面向开发者的 AI 模型路由服务，支持 Claude、GPT、Gemini 等主流模型，适配 Claude Code、Codex 等 AI 编程工具。感谢 CheapRouter.site 对本开源项目的赞助，并为本项目的开发提供 AI 模型支持。</td>
 </tr>
 </table>
 
