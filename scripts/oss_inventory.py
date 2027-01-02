@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from urllib.request import urlopen
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
@@ -270,9 +271,30 @@ def import_web(inv, web):
 
 def pom_license(cache, coord, depth=0):
     require(depth < 5 and re.fullmatch(r'[\w.-]+:[\w.-]+:[\w.-]+', coord), f"Invalid Maven coordinate {coord}")
-    files = list((cache / coord.replace(":", "/")).glob("*/*.pom"))
-    require(len(files) == 1, f"{coord}: restore exact Gradle POM in modules-2/files-2.1")
-    pom = ET.parse(files[0])
+    files = sorted((cache / coord.replace(":", "/")).glob("*/*.pom"))
+    unique = {}
+    for path in files:
+        unique.setdefault(digest(path), path)
+    if len(unique) == 1:
+        path = next(iter(unique.values()))
+        data = path.read_bytes()
+        digest_sha = next(iter(unique))
+    elif len(unique) == 0:
+        # Gradle may use .module metadata and never download the POM on a clean
+        # cache. Fetch the exact POM from the canonical repository and hash it.
+        group, artifact, version = coord.split(":")
+        base = ("https://dl.google.com/dl/android/maven2" if group.startswith("androidx.")
+                else "https://repo.maven.apache.org/maven2")
+        url = f"{base}/{group.replace('.', '/')}/{artifact}/{version}/{artifact}-{version}.pom"
+        try:
+            with urlopen(url, timeout=30) as response:
+                data = response.read()
+        except Exception as exc:
+            raise SystemExit(f"{coord}: Gradle POM missing and download failed: {exc}")
+        digest_sha = sha(data)
+    else:
+        require(False, f"{coord}: multiple differing Gradle POMs: {[str(f) for f in unique.values()]}")
+    pom = ET.fromstring(data)
     names = [x.text for x in pom.findall("./{*}licenses/{*}license/{*}name")]
     if not names and pom.find("./{*}parent") is not None:
         parent = ":".join(pom.findtext("./{*}parent/{*}" + field, "") for field in ("groupId", "artifactId", "version"))
@@ -280,7 +302,7 @@ def pom_license(cache, coord, depth=0):
     require(names in (["The Apache Software License, Version 2.0"], ["The Apache License, Version 2.0"],
                       ["Apache License, Version 2.0"], ["Apache-2.0"]),
             f"{coord}: unknown or review required for POM licenses {names}")
-    return {"license": "Apache-2.0", "pom": coord, "pomSha256": digest(files[0])}
+    return {"license": "Apache-2.0", "pom": coord, "pomSha256": digest_sha}
 
 
 def inspect_archive(coord, stream):
