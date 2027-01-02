@@ -60,4 +60,17 @@ describe('旧版舞台偏好兼容', () => {
     expect(getPrefs().dailyGazette).toBe(true);
     expect(getPrefs().voiceCapsule).toBe(true);
   });
+
+  it('B3 留言条与 B4 纪念日轻提醒开关默认开启并可持久化切换', () => {
+    expect(getPrefs().letters).toBe(true);
+    expect(getPrefs().anniversaryReminders).toBe(true);
+
+    setPrefs({ letters: false, anniversaryReminders: false });
+    expect(getPrefs().letters).toBe(false);
+    expect(getPrefs().anniversaryReminders).toBe(false);
+
+    setPrefs({ letters: true, anniversaryReminders: true });
+    expect(getPrefs().letters).toBe(true);
+    expect(getPrefs().anniversaryReminders).toBe(true);
+  });
 });

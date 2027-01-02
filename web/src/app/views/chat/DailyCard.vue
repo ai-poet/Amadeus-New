@@ -3,7 +3,9 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { localDay, useCompanionStore } from '@/app/stores/companion';
 import { archiveState, getMemory, notesModified } from '@/app/services/memory/localMemory';
 import { mayShare } from '@/app/services/memory/modelContext';
-import { subjectGeneration, contactProfile } from '@/app/platform/quoteProjection';
+import { contactProfile, subjectGeneration } from '@/app/platform/quoteProjection';
+import { getPrefs } from '@/app/platform/prefs';
+import { evaluateTodayAnniversaries } from '@/app/services/anniversary/anniversary';
 import { ensureRecentDiary } from '@/app/services/diary/dailyDiary';
 
 const emit = defineEmits<{ start: [kind: string]; openMemoryBook: [] }>();
@@ -46,6 +48,16 @@ const summary = computed(() => {
 const phase = computed(() =>
   now.value.getHours() < 12 ? '晨间小事' : now.value.getHours() < 18 ? '午间调整' : '晚间回顾',
 );
+const todayAnniversary = computed(() => {
+  if (!store.state.revision || store.state.closed || store.state.paused) return null;
+  if (!getPrefs().anniversaryReminders) return null;
+  const list = evaluateTodayAnniversaries({
+    activities: store.state.activities ?? [],
+    now: now.value,
+    enabled: true,
+  });
+  return list.find((m) => !m.isFestival) ?? list[0] ?? null;
+});
 const labels = {
   focus: '专注',
   music: '听歌',
@@ -108,6 +120,9 @@ onUnmounted(() => {
       </template>
       <template v-else>
         <p>{{ summary }}</p>
+        <p v-if="todayAnniversary" class="daily__anniv" data-testid="daily-anniversary-hint">
+          ◆ {{ todayAnniversary.title }}：{{ todayAnniversary.line }}
+        </p>
         <button
           v-for="[key, label] in choices"
           :key="key"
@@ -197,5 +212,14 @@ onUnmounted(() => {
 .daily summary {
   cursor: pointer;
   padding: 8px 0;
+}
+.daily__anniv {
+  margin: 6px 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 215, 0, 0.35);
+  background: rgba(255, 215, 0, 0.08);
+  color: var(--gold);
+  font-size: 12px;
 }
 </style>

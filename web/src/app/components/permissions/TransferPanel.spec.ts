@@ -37,6 +37,8 @@ it('本人确认后显示迁移库回读结果，清除输入，切换主体清�
     await panel.get('input:not([readonly])').setValue('secret');
     await click('检查权限与预览冲突');
     expect(panel.text()).toContain('已有不同内容');
+    expect(panel.find('[data-testid="transfer-alpha8-state"]').text()).toContain('版本冲突');
+    expect(panel.find('[data-testid="alpha8-state-icon"]').exists()).toBe(false);
     expect(calls.apply).not.toHaveBeenCalled();
     await click('确认导入');
     expect(calls.apply).toHaveBeenCalledWith(true);
@@ -44,11 +46,14 @@ it('本人确认后显示迁移库回读结果，清除输入，切换主体清�
     expect(calls.close).toHaveBeenCalledOnce();
     expect(panel.text()).toContain('本代笔记');
     expect(panel.text()).toContain('音乐');
+    expect(panel.find('[data-testid="alpha8-state-icon"]').attributes('src')).toBe('/alpha8/states/h-received.webp');
+    expect(panel.find('[data-testid="transfer-alpha8-state"]').text()).toContain('对方已接收');
     expect(panel.text()).not.toContain('上代笔记');
     expect(panel.find('textarea,input').exists()).toBe(false);
     profileGeneration.value++;
     await flushPromises();
     expect(panel.text()).not.toContain('本代笔记');
+    expect(panel.find('[data-testid="transfer-alpha8-state"]').exists()).toBe(false);
   } finally {
     panel.unmount();
     profilePort.value = undefined;

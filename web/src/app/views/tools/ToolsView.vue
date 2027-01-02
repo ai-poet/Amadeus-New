@@ -238,9 +238,17 @@ function go(route?: string) {
             bare
             chevron
             title="回忆册与日记"
-            desc="她的轻日记、我们的小日报与陪伴时间线"
+            desc="她的轻日记、我们的小日报、留言条与共同回忆"
             class="group__go"
             @click="go('memory-book')"
+          />
+          <AmListRow
+            bare
+            chevron
+            title="离线小游戏"
+            desc="猜梗三题、二十问 / 海龟汤、1v1 小冒险与井字棋猜拳（离线可玩）"
+            class="group__go"
+            @click="go('quiz')"
           />
         </AmCard>
 

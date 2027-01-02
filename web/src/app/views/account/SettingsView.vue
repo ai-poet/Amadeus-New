@@ -628,6 +628,12 @@ function logout() {
               <AmListRow title="我们的小日报" desc="在回忆册展示当日一起做过的小事文字摘要，不另建存储">
                 <AmSwitch :model-value="prefs.dailyGazette" label="我们的小日报" @update:model-value="(v) => save({ dailyGazette: v })" />
               </AmListRow>
+              <AmListRow title="她的信 / 留言条" desc="本机延迟小纸条与留言盒，关闭后不再生成新纸条">
+                <AmSwitch :model-value="prefs.letters" label="她的信 / 留言条" @update:model-value="(v) => save({ letters: v })" />
+              </AmListRow>
+              <AmListRow title="纪念日轻提醒" desc="仅由本机档案推导认识天数与首次记录，不打卡不清零">
+                <AmSwitch :model-value="prefs.anniversaryReminders" label="纪念日轻提醒" @update:model-value="(v) => save({ anniversaryReminders: v })" />
+              </AmListRow>
               <AmListRow title="桌面语音胶囊" desc="开启后在桌面舞台显示可拖动的状态胶囊，原话另需授权">
                 <AmSwitch :model-value="capsuleEnabled(prefs)" label="桌面语音胶囊" @update:model-value="(v) => save({ voiceCapsule: v })" />
               </AmListRow>

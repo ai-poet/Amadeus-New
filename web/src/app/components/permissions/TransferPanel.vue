@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { ref, shallowRef, watch } from 'vue';
+import { computed, ref, shallowRef, watch } from 'vue';
 import sha256 from 'crypto-js/sha256';
 import { AmButton } from '@/app/components/am';
+import Alpha8StateBadge from '@/app/components/alpha8/Alpha8StateBadge.vue';
 import { profileGeneration, profilePort } from '@/app/platform/profile';
 import { getPrefs, stopTransferDelivery } from '@/app/platform/prefs';
 import { usePublicTask } from '@/app/platform/publicTask';
+import { resolveTransferStateAsset } from '@/app/services/alpha8/assetMap';
 import { readTransferred, transferKey, type Scope, type TransferData } from '@/app/services/memory/transfer';
 import { exportLocalTransfer } from '@/app/services/memory/transferSource';
 import { destination, openDestination, reviewImport } from '@/app/services/memory/transferSession';
@@ -17,6 +19,7 @@ const mode = ref<'export'|'import'|'received'>();
 const subject = ref(''), raw = ref(''), secret = ref('');
 const received = shallowRef<Partial<TransferData>>();
 const preview = shallowRef<Awaited<ReturnType<typeof reviewImport>>>();
+const transferAck = ref<'idle'|'pending'|'received'|'conflict'|'failed'>('idle');
 let review: AbortController | undefined;
 let applying = false;
 function reset() {
@@ -27,9 +30,48 @@ function reset() {
   selected.value = [];
   raw.value = secret.value = subject.value = '';
   mode.value = undefined;
+  transferAck.value = 'idle';
 }
 const { run, id, busy, stop, message } = usePublicTask(reset);
 watch(profileGeneration,stop);
+const transferStateBadge = computed(() => {
+  if (transferAck.value === 'idle') return null;
+  if (transferAck.value === 'conflict') {
+    return resolveTransferStateAsset({
+      state: 'conflict',
+      paired: true,
+      consentValid: true,
+      connected: true,
+      hasConflict: true,
+    });
+  }
+  if (transferAck.value === 'failed') {
+    return resolveTransferStateAsset({
+      state: 'failed',
+      paired: true,
+      consentValid: true,
+      connected: true,
+    });
+  }
+  if (transferAck.value === 'received' && mode.value === 'received' && Boolean(received.value)) {
+    return resolveTransferStateAsset({
+      state: 'received',
+      paired: true,
+      consentValid: true,
+      connected: true,
+      targetAckMatched: true,
+    });
+  }
+  if (transferAck.value === 'pending') {
+    return resolveTransferStateAsset({
+      state: 'pending',
+      paired: true,
+      consentValid: true,
+      connected: true,
+    });
+  }
+  return null;
+});
 function receive() {
   mode.value='import';
   void run(async (_,signal)=>{
@@ -65,7 +107,11 @@ function send() {
       if(signal.aborted) return '';
       raw.value=box;
       secret.value=btoa(String.fromCharCode(...key));
+      transferAck.value = 'pending';
       return '主动邀约已关闭。请分开保管密文与解密码，关闭后清除本页副本。';
+    } catch (err) {
+      transferAck.value = 'failed';
+      throw err;
     } finally {key.fill(0);}
   });
 }
@@ -75,6 +121,7 @@ function inspect() {
     const result=await reviewImport(raw.value,secret.value,controller.signal);
     if(signal.aborted){result.close();return '';}
     preview.value=result;
+    transferAck.value = result.conflicts.length ? 'conflict' : 'pending';
     return '请核对范围与冲突。确认后更新本机迁移库。';
   });
 }
@@ -92,9 +139,13 @@ function apply() {
       try {
         current = (await item.readCurrent()).values;
       } catch {
+        transferAck.value = 'failed';
         return '迁移库已切换。请重新核对权限后查看已接收档案。';
       }
       return '已切换本机迁移库。最后检查点为'+checkpoints[current.progress?.checkpoint??'']+'。当前记忆原库保持不变。';
+    } catch (err) {
+      transferAck.value = 'failed';
+      throw err;
     } finally {
       applying=false;
       item.close();
@@ -103,6 +154,7 @@ function apply() {
       if (current && !signal.aborted) {
         mode.value = 'received';
         received.value = current;
+        transferAck.value = 'received';
       }
     }
   });
@@ -143,6 +195,9 @@ function apply() {
     </template>
     <AmButton v-else-if="mode==='import' && subject" size="sm" :disabled="!raw || !secret" :loading="busy" @click="inspect">检查权限与预览冲突</AmButton>
     <AmButton v-if="mode" variant="ghost" size="sm" @click="stop">停止并清除</AmButton>
+    <div v-if="transferStateBadge" class="transfer__state" data-testid="transfer-alpha8-state">
+      <Alpha8StateBadge :state="transferStateBadge" />
+    </div>
     <p role="status"><span v-if="id">任务 {{ id.slice(0,8) }} · </span>{{busy?'正在核验…':message}}</p>
   </div>
 </template>

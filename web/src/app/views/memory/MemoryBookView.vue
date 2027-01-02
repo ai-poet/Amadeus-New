@@ -11,8 +11,11 @@ import {
   AmPageHeader,
   AmStatusBar,
 } from '@/app/components/am';
+import AnniversaryCard from '@/app/components/anniversary/AnniversaryCard.vue';
 import DailyGazetteCard from '@/app/components/diary/DailyGazetteCard.vue';
 import DiaryCard from '@/app/components/diary/DiaryCard.vue';
+import LetterBox from '@/app/components/letters/LetterBox.vue';
+import { ALPHA8_CARD_ASSETS } from '@/app/services/alpha8/assetMap';
 import { getPrefs, onPrefsChange, setPrefs } from '@/app/platform/prefs';
 import { useCompanionStore } from '@/app/stores/companion';
 import { contactProfile, subjectGeneration } from '@/app/platform/quoteProjection';
@@ -159,6 +162,9 @@ function reopenGazette() {
             <AmButton size="sm" variant="outline" @click="reopenGazette">重新显示</AmButton>
           </div>
         </AmCard>
+
+        <AnniversaryCard />
+        <LetterBox />
       </div>
 
       <AmCard class="mb-timeline" data-testid="memory-book-timeline">
@@ -209,7 +215,13 @@ function reopenGazette() {
           <section v-for="group in visibleGroups" :key="group.day" class="mb-group">
             <h3 class="mb-group__day num">◆ {{ group.day }}</h3>
             <ul class="mb-items">
-              <li v-for="item in group.items" :key="item.id" class="mb-item">
+              <li
+                v-for="item in group.items"
+                :key="item.id"
+                class="mb-item"
+                :class="{ 'mb-item--milestone': item.kind === 'milestone' }"
+                :style="item.kind === 'milestone' ? { '--mb-card-bg': `url(${ALPHA8_CARD_ASSETS.commemorative})` } : undefined"
+              >
                 <div class="mb-item__main">
                   <div class="mb-item__head">
                     <AmBadge :tone="kindTone(item.kind)">{{ kindLabel(item.kind) }}</AmBadge>
@@ -329,6 +341,8 @@ function reopenGazette() {
   gap: 8px;
 }
 .mb-item {
+  position: relative;
+  overflow: hidden;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -337,6 +351,12 @@ function reopenGazette() {
   border: 1px solid var(--line);
   border-radius: var(--r-card);
   background: rgba(255, 255, 255, 0.02);
+}
+.mb-item--milestone {
+  border-color: rgba(255, 215, 0, 0.36);
+  background-image: linear-gradient(rgba(16, 13, 22, 0.88), rgba(16, 13, 22, 0.92)), var(--mb-card-bg);
+  background-size: cover;
+  background-position: center;
 }
 .mb-item__main {
   flex: 1;

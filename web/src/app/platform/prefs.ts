@@ -49,6 +49,10 @@ export interface AppPrefs {
   diary: boolean;
   /** C3「我们的小日报」纯文字摘要卡开关（默认开；关闭后隐藏） */
   dailyGazette: boolean;
+  /** B3「她的信 / 留言条」本机留言开关（默认开；关闭后不生成新小纸条） */
+  letters: boolean;
+  /** B4「纪念日与共同回忆」轻提醒开关（默认开；关闭后不提醒） */
+  anniversaryReminders: boolean;
   /** A8 桌面/舞台底部语音胶囊开关（默认开，可关闭零残留） */
   voiceCapsule: boolean;
   /** 12 小时制显示（闹钟列表/编辑消费；默认 24 小时制） */
@@ -97,6 +101,8 @@ const DEFAULTS: AppPrefs = {
   cameraGestures: true,
   diary: true,
   dailyGazette: true,
+  letters: true,
+  anniversaryReminders: true,
   voiceCapsule: true,
   hour12: false,
   alarmRingtone: 'gate-of-steiner',
@@ -118,6 +124,8 @@ export function getPrefs(): AppPrefs {
   return { ...DEFAULTS, ...prefs,
     diary: prefs.diary === undefined || prefs.diary === true,
     dailyGazette: prefs.dailyGazette === undefined || prefs.dailyGazette === true,
+    letters: prefs.letters === undefined || prefs.letters === true,
+    anniversaryReminders: prefs.anniversaryReminders === undefined || prefs.anniversaryReminders === true,
     cameraGestures: prefs.cameraGestures === undefined || prefs.cameraGestures === true,
     voiceCapsule: prefs.voiceCapsule === undefined || prefs.voiceCapsule === true,
     invitations: !!invitationOwner && invitationOwner === contactProfile() };

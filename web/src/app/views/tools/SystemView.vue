@@ -13,6 +13,12 @@ import {
   AmStatusBar,
   AmSwitch,
 } from '@/app/components/am';
+import Alpha8StateBadge from '@/app/components/alpha8/Alpha8StateBadge.vue';
+import Alpha8WidgetPreview from '@/app/components/alpha8/Alpha8WidgetPreview.vue';
+import {
+  resolveGestureStateAsset,
+  resolveScreenShareAsset,
+} from '@/app/services/alpha8/assetMap';
 import { capabilityBroker, statusLabel } from '@/app/platform/capabilityBroker';
 import { toast } from '@/app/platform/feedback';
 import { onAppStateChange } from '@/app/platform/native';
@@ -215,6 +221,42 @@ const petTouchHasProblem = computed(() => {
   if (!snapshot.value?.capabilities.fun?.petTouch?.enabled) return false;
   const st = handTracking.status.value;
   return st === 'denied' || st === 'unavailable' || st === 'error';
+});
+
+const petTouchAlpha8State = computed(() => {
+  if (!snapshot.value?.capabilities.fun?.petTouch?.enabled) return null;
+  const st = handTracking.status.value;
+  if (st === 'denied') {
+    return resolveGestureStateAsset({ state: 'locked', permissionGranted: false, sessionActive: false });
+  }
+  if (st === 'unavailable' || st === 'error') {
+    return resolveGestureStateAsset({ state: 'failed', permissionGranted: true, sessionActive: false });
+  }
+  if (st === 'active' || st === 'starting') {
+    return resolveGestureStateAsset({ state: 'scanning', permissionGranted: true, sessionActive: true });
+  }
+  return null;
+});
+
+const mobileScreenAlpha8State = computed(() => {
+  const st = mobileScreenStatus.value;
+  if (!st || !st.supported) return null;
+  if (st.sessionActive) {
+    if (st.lastResult?.status === 'blocked_sensitive') {
+      return resolveScreenShareAsset({ state: 'restricted', streamActive: true });
+    }
+    return resolveScreenShareAsset({ state: 'sharing', streamActive: true });
+  }
+  if (st.lastResult?.status === 'blocked_sensitive') {
+    return resolveScreenShareAsset({ state: 'restricted', streamActive: false });
+  }
+  if (st.lastResult?.status === 'cancelled') {
+    return resolveScreenShareAsset({ state: 'stopped', streamActive: false, stopConfirmed: true });
+  }
+  if (!mobileScreenEnabled.value) {
+    return resolveScreenShareAsset({ state: 'denied', streamActive: false });
+  }
+  return null;
 });
 
 function hotkeyStateLabel(state: string): string {
@@ -1572,6 +1614,9 @@ onUnmounted(() => {
           <p v-else class="meta-sub" style="margin-bottom: 0" data-testid="pet-touch-status">
             摄像头状态：{{ petTouchStatusText }}
           </p>
+          <div v-if="petTouchAlpha8State" style="margin-top: 6px" data-testid="pet-touch-alpha8-state">
+            <Alpha8StateBadge :state="petTouchAlpha8State" />
+          </div>
           <div v-if="petTouchHasProblem" class="pet-touch-acts">
             <AmButton size="sm" variant="outline" @click="handTracking.retry()">重新检测摄像头</AmButton>
             <AmButton
@@ -1808,6 +1853,7 @@ onUnmounted(() => {
           <p class="meta-sub" data-testid="mobile-widget-today-summary" style="margin-top: 4px; margin-bottom: 8px">
             今日摘要预览（原话权限开启后可显示日记标记或待办数）：{{ widgetTodaySummary.preview }}
           </p>
+          <Alpha8WidgetPreview :phrase="widgetTodaySummary.preview" />
           <div class="screen-capture-acts">
             <AmButton
               v-if="caps.mobileWidgetPin"
@@ -2011,6 +2057,9 @@ onUnmounted(() => {
             <p class="meta-sub" style="margin-top: 2px" data-testid="mobile-screen-look-privacy">
               隐私边界：{{ MOBILE_SCREEN_LOOK_PRIVACY_NOTE }}。
             </p>
+            <div v-if="mobileScreenAlpha8State" style="margin: 6px 0" data-testid="mobile-screen-alpha8-state">
+              <Alpha8StateBadge :state="mobileScreenAlpha8State" />
+            </div>
             <AmListRow
               bare
               stack

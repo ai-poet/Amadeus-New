@@ -8,11 +8,24 @@ import { useEasterEggGallery } from '@/app/composables/useEasterEggGallery';
 import { tapFeedback } from '@/app/platform/feedback';
 import { onBackButton } from '@/app/platform/navigation';
 import { getPrefs, onPrefsChange, setPrefs } from '@/app/platform/prefs';
+import { resolveAlpha8Card } from '@/app/services/alpha8/assetMap';
 
 const { open, unlockedCount, totalCount, entries, closeGallery, replayLine } = useEasterEggGallery();
 
 const { guard, allowed, inCall } = useEasterEggAudio();
 const failed = ref(false);
+const brokenCards = ref<Record<string, boolean>>({});
+function cardArtFor(unlocked: boolean, count: number) {
+  const model = resolveAlpha8Card({
+    scene: 'gallery',
+    status: unlocked ? (count >= 3 ? 'commemorative' : 'normal') : 'locked',
+    assetAvailable: (p) => !brokenCards.value[p],
+  });
+  return model.assetPath;
+}
+function markCardBroken(path: string) {
+  brokenCards.value = { ...brokenCards.value, [path]: true };
+}
 watch(inCall, active => { if (active && open.value) closeGallery(); }, { flush: 'sync' });
 const audioEnabled = ref(getPrefs().easterEggAudio);
 const activeFile = ref('');
@@ -143,6 +156,14 @@ onBeforeUnmount(() => {
               :data-testid="`egg-item-${item.id}`"
               :data-unlocked="String(item.unlocked)"
             >
+              <img
+                v-if="cardArtFor(item.unlocked, item.count)"
+                :src="cardArtFor(item.unlocked, item.count)!"
+                class="egg-item__card-bg"
+                alt=""
+                aria-hidden="true"
+                @error="markCardBroken(cardArtFor(item.unlocked, item.count)!)"
+              />
               <div class="egg-item__head">
                 <span class="egg-item__idx num">#{{ String(item.index).padStart(2, '0') }}</span>
                 <span class="egg-item__title">{{ item.title }}</span>
@@ -281,10 +302,28 @@ onBeforeUnmount(() => {
   gap: 9px;
 }
 .egg-item {
+  position: relative;
+  overflow: hidden;
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 9px;
   background: rgba(255, 255, 255, 0.025);
+}
+.egg-item__card-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.14;
+  pointer-events: none;
+  user-select: none;
+}
+.egg-item__head,
+.egg-item__hint,
+.egg-lines {
+  position: relative;
+  z-index: 1;
 }
 .egg-item--unlocked {
   border-color: rgba(255, 215, 0, 0.34);

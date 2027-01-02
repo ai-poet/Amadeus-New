@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import DailyCard from './DailyCard.vue';
-import { recordActivity } from '@/app/stores/companion';
+import { recordActivity, useCompanionStore } from '@/app/stores/companion';
 import { contactEvent, contactStatus, greetingText, pauseContacts } from '@/app/platform/contacts';
 import { clockOf } from '@/app/platform/format';
 import { answerQuote, requestOutgoingCall, clearQuotes, quote, quoteEnabled, subjectGeneration } from '@/app/platform/quoteProjection';
@@ -20,6 +20,7 @@ import {
   ImageIcon,
   LampDesk,
   Loader2,
+  Mail,
   MessageSquare,
   Mic,
   MicOff,
@@ -49,6 +50,16 @@ import SingingOverlay from '@/app/components/stage/SingingOverlay.vue';
 import StageCanvas from '@/app/components/stage/StageCanvas.vue';
 import StageReceiptBadge, { type StageReceiptDisplay } from '@/app/components/stage/StageReceiptBadge.vue';
 import VoiceCapsule from '@/app/components/stage/VoiceCapsule.vue';
+import Alpha8DeskProps from '@/app/components/alpha8/Alpha8DeskProps.vue';
+import Alpha8StateBadge from '@/app/components/alpha8/Alpha8StateBadge.vue';
+import {
+  resolveGestureStateAsset,
+  resolveScreenShareAsset,
+} from '@/app/services/alpha8/assetMap';
+import {
+  getTodayOnceAnniversaryPrompt,
+  markAnniversarySeen,
+} from '@/app/services/anniversary/anniversary';
 import { askWhatAreYouDoingOnce } from '@/app/services/desk/deskCompanion';
 import { contactProfile } from '@/app/platform/quoteProjection';
 import {
@@ -1454,6 +1465,57 @@ const handCamIndicatorTitle = computed(() => {
   return `${PET_TOUCH_PRIVACY_NOTE}（点击前往系统设置）`;
 });
 
+// Alpha8 D 组（手势状态）与 E 组（看屏分享状态）严格状态映射
+const stageGestureConfirmScene = ref<'R13' | 'R14' | null>(null);
+const stageGestureAlpha8State = computed(() => {
+  if (!caps.value.cameraHandTracking || !handTracking.enabled.value) return null;
+  const st = handTracking.status.value;
+  if (st === 'denied') {
+    return resolveGestureStateAsset({ state: 'locked', permissionGranted: false, sessionActive: false });
+  }
+  if (st === 'unavailable' || st === 'error') {
+    return resolveGestureStateAsset({ state: 'failed', permissionGranted: true, sessionActive: false });
+  }
+  if (stageGestureConfirmScene.value && st === 'active') {
+    return resolveGestureStateAsset({
+      state: 'confirmed',
+      scene: stageGestureConfirmScene.value,
+      permissionGranted: true,
+      sessionActive: true,
+    });
+  }
+  if (st === 'active' || st === 'starting') {
+    return resolveGestureStateAsset({ state: 'scanning', permissionGranted: true, sessionActive: true });
+  }
+  return null;
+});
+
+const stageScreenAlpha8State = computed(() => {
+  if (screenWatchState.value.active || screenLookPhase.value !== 'idle') {
+    return resolveScreenShareAsset({ state: 'sharing', streamActive: true });
+  }
+  return null;
+});
+
+// B4 纪念日轻仪式：当天见面仅轻提示一次，不打卡、不清零、可关闭
+const companionStore = useCompanionStore();
+const anniversaryDismissedDay = ref('');
+const stageAnniversaryNotice = computed(() => {
+  if (isGuest.value || stageCallNotice.value || chat.realtimeCall) return null;
+  const todayPrompt = getTodayOnceAnniversaryPrompt({
+    activities: companionStore.state.activities ?? [],
+    markSeen: false,
+  });
+  if (!todayPrompt || anniversaryDismissedDay.value === todayPrompt.day) return null;
+  return todayPrompt;
+});
+function dismissStageAnniversary() {
+  const cur = stageAnniversaryNotice.value;
+  if (!cur) return;
+  anniversaryDismissedDay.value = cur.day;
+  markAnniversarySeen(cur.day);
+}
+
 // E3 专注陪伴模式：胶囊面板、阶段台词与立绘反馈
 const focusDockEl = ref<HTMLElement | null>(null);
 const focusPanelOpen = ref(false);
@@ -2007,6 +2069,7 @@ onMounted(async () => {
         return;
       }
       if (chat.awaitingReply || focus.isFocusing) return;
+      stageGestureConfirmScene.value = sample.gesture === 'wave' ? 'R13' : 'R14';
       greetStage(sample.gesture === 'wave' ? 'R03' : 'R04');
       return;
     }
@@ -2450,6 +2513,15 @@ function cancelLonerPress(e?: PointerEvent) {
         @error="onStageLoadError"
         @scene-result="onSceneResult"
       />
+      <!-- Alpha8 I 组书桌道具静物叠层：仅书桌且有效状态无冲突时显示，pointer-events: none -->
+      <Alpha8DeskProps
+        :place="scene.place"
+        :time="skin.effectiveSkin === 'christmas' ? 'night' : scene.time"
+        :transitioning="Boolean(pendingScene)"
+        :focus-active="focus.isFocusing"
+        :work-hint-active="lookPanelOpen"
+        :has-conflict="Boolean(chat.realtimeCall || stageCallNotice || focusPanelOpen || skinPickerOpen)"
+      />
       <SingingOverlay :active="singing" :level="chat.speaking ? chat.level : 0" :reduced-motion="reducedMotion" />
       <div class="stage__veil" aria-hidden="true" />
       <div
@@ -2543,6 +2615,11 @@ function cancelLonerPress(e?: PointerEvent) {
           <Camera :size="11" aria-hidden="true" />
           <span>{{ handCamIndicatorText }}</span>
         </button>
+        <Alpha8StateBadge
+          v-if="stageGestureAlpha8State"
+          :state="stageGestureAlpha8State"
+          :icon-size="16"
+        />
         <button
           v-if="caps.localProviders"
           type="button"
@@ -2861,6 +2938,11 @@ function cancelLonerPress(e?: PointerEvent) {
           data-testid="stage-screen-banner"
         >
           <span class="stage__screen-banner-dot" aria-hidden="true" />
+          <Alpha8StateBadge
+            v-if="stageScreenAlpha8State"
+            :state="stageScreenAlpha8State"
+            :icon-size="16"
+          />
           <Search :size="12" class="stage__screen-banner-icon" aria-hidden="true" />
           <span
             v-if="screenWatchState.active"
@@ -3077,6 +3159,17 @@ function cancelLonerPress(e?: PointerEvent) {
       <span class="stage__skin-btn"><Gamepad2 :size="15" aria-hidden="true" />猜梗</span>
     </button>
 
+    <button
+      type="button"
+      class="stage__egg-trigger stage__letter-trigger"
+      title="她的信 / 留言条与共同回忆"
+      aria-label="留言条"
+      data-testid="stage-letter-trigger"
+      @click="isGuest ? promptLogin() : router.push({ name: 'memory-book' })"
+    >
+      <span class="stage__skin-btn"><Mail :size="14" aria-hidden="true" />留言</span>
+    </button>
+
     <div
       class="stage__spacer"
       :tabindex="caps.petRightClickMenu ? 0 : undefined"
@@ -3140,6 +3233,37 @@ function cancelLonerPress(e?: PointerEvent) {
 
     <!-- Alpha8 P0-A 单槽交互回执（右下安全区、24px 图标+短句、pointer-events: none、不跟指尖） -->
     <StageReceiptBadge :receipt="stageReceipt" />
+
+    <!-- B4 当日首次纪念轻仪式提示条（可关闭、不打卡、不抢主布局） -->
+    <div
+      v-if="stageAnniversaryNotice"
+      class="stage__reminder stage__anniversary"
+      role="status"
+      aria-live="polite"
+      data-testid="stage-anniversary-banner"
+    >
+      <div class="stage__reminder-head">
+        <span class="stage__who">◆ {{ stageAnniversaryNotice.moment.title }}</span>
+        <div class="stage__reminder-acts">
+          <button
+            type="button"
+            class="stage__reminder-link"
+            @click="dismissStageAnniversary(); router.push({ name: 'memory-book' })"
+          >
+            回忆册留念
+          </button>
+          <button
+            type="button"
+            class="stage__reminder-close"
+            aria-label="收起纪念日提示"
+            @click="dismissStageAnniversary()"
+          >
+            <X :size="13" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+      <p class="stage__reminder-text">{{ stageAnniversaryNotice.moment.line }}</p>
+    </div>
 
     <div v-if="contactStatus.unread && canShowCallCard && !afterglow.active && !latestMissedCall && greetingText()" class="stage__reminder" role="status">
       <p class="stage__reminder-text">{{ greetingText() }}</p>
@@ -3913,6 +4037,14 @@ function cancelLonerPress(e?: PointerEvent) {
 }
 .stage__quiz-trigger { top: calc(50% - 46px); }
 .stage__quiz-trigger .stage__skin-btn {
+  flex-direction: column;
+  height: 38px;
+  gap: 2px;
+  font-size: 10px;
+  line-height: 1;
+}
+.stage__letter-trigger { top: calc(50% - 94px); }
+.stage__letter-trigger .stage__skin-btn {
   flex-direction: column;
   height: 38px;
   gap: 2px;

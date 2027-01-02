@@ -3,9 +3,12 @@ import { BookMarked, Check, Headphones, Pause, Volume2 } from 'lucide-vue-next';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { AmButton, AmPageHeader, AmStatusBar } from '@/app/components/am';
+import Alpha8GameControls from '@/app/components/alpha8/Alpha8GameControls.vue';
+import MinigameSecondWave from '@/app/components/minigames/MinigameSecondWave.vue';
 import { useEasterEggAudio } from '@/app/composables/useEasterEggAudio';
 import { useEasterEggGallery } from '@/app/composables/useEasterEggGallery';
 import { backOrChat } from '@/app/router/backButton';
+import { ALPHA8_GAME_CONTROLS, type GameUiPhase } from '@/app/services/alpha8/assetMap';
 import { playSfxAudio, stopSfx } from '@/app/services/audio/sfx';
 import { shouldPlayEasterEggAudio } from '@/app/services/easterEgg';
 import { quizQuestion, type QuizAction } from '@/app/services/quiz';
@@ -15,6 +18,8 @@ const router = useRouter();
 const quiz = useQuizStore();
 const gallery = useEasterEggGallery();
 const { allowed, guard } = useEasterEggAudio();
+const activeTab = ref<'quiz' | 'twenty-q' | 'adventure' | 'board'>('quiz');
+const brokenIcons = ref<Record<string, boolean>>({});
 const busy = ref(false);
 const textOnly = ref(false);
 const playing = ref(false);
@@ -22,6 +27,14 @@ const failed = ref(false);
 const game = computed(() => quiz.progress);
 const question = computed(() => game.value && quizQuestion(game.value, allowed.value && !textOnly.value));
 const rewards = computed(() => gallery.entries.value.filter(entry => game.value?.earned.includes(entry.id)));
+const quizPhase = computed<GameUiPhase>(() => {
+  if (!game.value) return 'idle';
+  if (game.value.cursor === 3) return 'settled';
+  return game.value.paused ? 'paused' : 'playing';
+});
+function markIconBroken(id: string) {
+  brokenIcons.value = { ...brokenIcons.value, [id]: true };
+}
 let timeout: ReturnType<typeof setTimeout> | undefined;
 
 function silence() {
@@ -87,36 +100,125 @@ onBeforeUnmount(() => {
           </template>
         </AmPageHeader>
 
-        <section aria-live="polite" aria-atomic="true">
+        <nav class="game-tabs" aria-label="离线小游戏模式" data-testid="offline-minigame-tabs">
+          <button
+            type="button"
+            class="game-tab"
+            :class="{ 'game-tab--active': activeTab === 'quiz' }"
+            :aria-pressed="activeTab === 'quiz'"
+            @click="activeTab = 'quiz'"
+          >
+            猜梗三题
+          </button>
+          <button
+            type="button"
+            class="game-tab"
+            :class="{ 'game-tab--active': activeTab === 'twenty-q' }"
+            :aria-pressed="activeTab === 'twenty-q'"
+            @click="activeTab = 'twenty-q'"
+          >
+            二十问 / 海龟汤
+          </button>
+          <button
+            type="button"
+            class="game-tab"
+            :class="{ 'game-tab--active': activeTab === 'adventure' }"
+            :aria-pressed="activeTab === 'adventure'"
+            @click="activeTab = 'adventure'"
+          >
+            1v1 小冒险
+          </button>
+          <button
+            type="button"
+            class="game-tab"
+            :class="{ 'game-tab--active': activeTab === 'board' }"
+            :aria-pressed="activeTab === 'board'"
+            @click="activeTab = 'board'"
+          >
+            井字棋 / 猜拳
+          </button>
+        </nav>
+
+        <section v-if="activeTab !== 'quiz'" aria-live="polite">
+          <MinigameSecondWave :mode="activeTab" />
+        </section>
+
+        <section v-else aria-live="polite" aria-atomic="true">
           <template v-if="!game">
             <Headphones class="signal" :size="36" aria-hidden="true" />
             <h2>还记得实验室的暗号吗？</h2>
             <p>每局三题，每题选一个答案。答错会给线索，重试不扣分。</p>
             <p>原声要点一下才会播放，也可以全程看文字。</p>
-            <AmButton variant="primary" block :disabled="busy" @click="act({ type: 'start' })">开始游戏</AmButton>
+            <AmButton variant="primary" block :disabled="busy" @click="act({ type: 'start' })">
+              <img
+                v-if="!brokenIcons.start"
+                :src="ALPHA8_GAME_CONTROLS.start.path"
+                class="ctrl-icon"
+                width="20"
+                height="20"
+                alt=""
+                aria-hidden="true"
+                @error="markIconBroken('start')"
+              />开始游戏
+            </AmButton>
           </template>
 
           <template v-else-if="game.cursor === 3">
+            <Alpha8GameControls :phase="quizPhase" :score-text="`${game.answers.length} / 3`" />
             <h2>本局得分 {{ game.answers.length }} / 3</h2>
             <p>答对 {{ game.cursor }} 题 · 已完成 {{ game.completed }} 局</p>
             <p v-if="rewards.length" class="reward">新解锁「{{ rewards.map(entry => entry.title).join('」「') }}」</p>
             <p v-else>本局没有新彩蛋，去图鉴看看剩下的线索吧。</p>
-            <AmButton variant="primary" block :disabled="busy" @click="act({ type: 'start' })">下一局</AmButton>
+            <AmButton variant="primary" block :disabled="busy" @click="act({ type: 'start' })">
+              <img
+                v-if="!brokenIcons.retry"
+                :src="ALPHA8_GAME_CONTROLS.retry.path"
+                class="ctrl-icon"
+                width="20"
+                height="20"
+                alt=""
+                aria-hidden="true"
+                @error="markIconBroken('retry')"
+              />下一局
+            </AmButton>
           </template>
 
           <template v-else-if="game.paused">
+            <Alpha8GameControls :phase="quizPhase" :score-text="`${game.cursor} / 3`" />
             <h2>已暂停</h2>
             <p>答对了 {{ game.cursor }} 题，继续时从第 {{ game.cursor + 1 }} 题开始。</p>
-            <AmButton variant="primary" block :disabled="busy" @click="act({ type: 'resume' })">继续游戏</AmButton>
+            <AmButton variant="primary" block :disabled="busy" @click="act({ type: 'resume' })">
+              <img
+                v-if="!brokenIcons.resume"
+                :src="ALPHA8_GAME_CONTROLS.resume.path"
+                class="ctrl-icon"
+                width="20"
+                height="20"
+                alt=""
+                aria-hidden="true"
+                @error="markIconBroken('resume')"
+              />继续游戏
+            </AmButton>
           </template>
 
           <template v-else-if="question">
             <div class="turn">
               <span>第 {{ game.cursor + 1 }} / 3 题 · {{ question.audio ? '听原声' : '猜梗' }}</span>
               <button type="button" :disabled="busy" @click="act({ type: 'pause' })">
-                <Pause :size="16" aria-hidden="true" />暂停
+                <img
+                  v-if="!brokenIcons.pause"
+                  :src="ALPHA8_GAME_CONTROLS.pause.path"
+                  class="ctrl-icon"
+                  width="18"
+                  height="18"
+                  alt=""
+                  aria-hidden="true"
+                  @error="markIconBroken('pause')"
+                />
+                <Pause v-else :size="16" aria-hidden="true" />暂停
               </button>
             </div>
+            <Alpha8GameControls :phase="quizPhase" :score-text="`${game.cursor} / 3`" />
             <div class="track" aria-hidden="true">
               <i v-for="i in 3" :key="i" :class="{ complete: i <= game.cursor, current: i === game.cursor + 1 }" />
             </div>
@@ -153,7 +255,27 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.quiz { width: min(100%, 520px); margin: 0 auto; color: var(--text); }
+.quiz { width: min(100%, 560px); margin: 0 auto; color: var(--text); }
+.game-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.game-tab {
+  min-height: 38px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-bar);
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.game-tab--active {
+  border-color: var(--gold);
+  color: var(--gold);
+  background: rgba(255, 215, 0, 0.08);
+}
+.ctrl-icon {
+  display: inline-block;
+  flex: none;
+  object-fit: contain;
+}
 section {
   padding: clamp(16px, 4vw, 28px);
   border: 1px solid var(--line-gold);
