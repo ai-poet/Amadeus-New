@@ -54,3 +54,6 @@ android-host/local.properties
 *.p8
 *.mobileprovision
 *.provisionprofile
+
+__pycache__/
+*.pyc
