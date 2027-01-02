@@ -128,6 +128,17 @@ Clarity takes priority over frame rate. In alpha6 the artist's static restored d
 - **Isolation & validation**: christmas has no clips/gaze and never borrows default-skin outfit/clips; `test-only/original_test` and the four unverified `static/` samples stay offline-only. `build-sprites --check` validates static dimensions; `check-variants --check` validates the built-in index and the external dual-entry `release/variants.v1.json` (default paths relative to tier manifests, christmas paths relative to the christmas sub-index root); `verify-delivery.py` verifies all 9 release groups and 1,824 WebPs. `web/scripts/import-release-art.mjs` reproduces the import.
 - **Pending**: restored static assets are not native 2K and artist QA is `humanApproved: false`; real-device checks for fingers/side closed mouth, christmas hat top 1px alpha margin, scarf seams, memory, thermal and package size are still required. `2.0.0-beta-1` continues to use the alpha6 restored 960 base pack and desktop 512/2048 HD pack without changing asset specs or the tradeoffs above; version is 2.0.0-beta-1 / build 206.
 
+## ❤️ Sponsors
+
+This project is sponsored by **[CheapRouter.cc](https://cheaprouter.cc)**, and the AI models used in developing this project are provided by CheapRouter.cc.
+
+<table>
+<tr>
+<td width="150"><a href="https://cheaprouter.cc"><img src="assets/partners/logos/cheaprouter.svg" alt="CheapRouter" width="96"></a></td>
+<td><strong><a href="https://cheaprouter.cc">CheapRouter.cc</a></strong> is an AI model routing service for developers, supporting Claude, GPT, Gemini, and other popular models, and working with AI coding tools such as Claude Code and Codex. Thank you to CheapRouter.cc for sponsoring this open-source project and providing AI model support for its development.</td>
+</tr>
+</table>
+
 ## Credits
 
 Inspired by *Steins;Gate 0*. Thanks to all open-source libraries and contributors.

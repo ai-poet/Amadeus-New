@@ -6,6 +6,17 @@
 
 灵感来自《命运石之门 0》的跨端 AI 伴侣客户端，一份代码同时支持 **macOS、Windows、Linux、iOS 和 Android**。EL PSY CONGROO~
 
+## ❤️ 赞助商
+
+本项目由 **[CheapRouter.cc](https://cheaprouter.cc)** 赞助，项目开发所使用的 AI 模型亦由 CheapRouter.cc 提供支持。
+
+<table>
+<tr>
+<td width="150"><a href="https://cheaprouter.cc"><img src="assets/partners/logos/cheaprouter.svg" alt="CheapRouter" width="96"></a></td>
+<td><strong><a href="https://cheaprouter.cc">CheapRouter.cc</a></strong> 是面向开发者的 AI 模型路由服务，支持 Claude、GPT、Gemini 等主流模型，适配 Claude Code、Codex 等 AI 编程工具。感谢 CheapRouter.cc 对本开源项目的赞助，并为本项目的开发提供 AI 模型支持。</td>
+</tr>
+</table>
+
 ## 主要功能
 
 - **动态立绘与对话**：内置牧濑红莉栖动态立绘，会根据对话内容做出眨眼、口型和表情变化，支持切换场景与换装；既可以在主舞台聊天，也能切换到类似 RINE 的消息记录界面发送文字和图片。
