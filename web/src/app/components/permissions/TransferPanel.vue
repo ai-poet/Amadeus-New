@@ -6,7 +6,7 @@ import Alpha8StateBadge from '@/app/components/alpha8/Alpha8StateBadge.vue';
 import { profileGeneration, profilePort } from '@/app/platform/profile';
 import { getPrefs, stopTransferDelivery } from '@/app/platform/prefs';
 import { usePublicTask } from '@/app/platform/publicTask';
-import { resolveTransferStateAsset } from '@/app/services/alpha8/assetMap';
+import { localTransferBadge, type LocalTransferState } from '@/app/services/alpha8/assetMap';
 import { readTransferred, transferKey, type Scope, type TransferData } from '@/app/services/memory/transfer';
 import { exportLocalTransfer } from '@/app/services/memory/transferSource';
 import { destination, openDestination, reviewImport } from '@/app/services/memory/transferSession';
@@ -19,7 +19,7 @@ const mode = ref<'export'|'import'|'received'>();
 const subject = ref(''), raw = ref(''), secret = ref('');
 const received = shallowRef<Partial<TransferData>>();
 const preview = shallowRef<Awaited<ReturnType<typeof reviewImport>>>();
-const transferAck = ref<'idle'|'pending'|'received'|'conflict'|'failed'>('idle');
+const transferAck = ref<LocalTransferState>('idle');
 let review: AbortController | undefined;
 let applying = false;
 function reset() {
@@ -34,45 +34,9 @@ function reset() {
 }
 const { run, id, busy, stop, message } = usePublicTask(reset);
 watch(profileGeneration,stop);
-const transferStateBadge = computed(() => {
-  if (transferAck.value === 'idle') return null;
-  if (transferAck.value === 'conflict') {
-    return resolveTransferStateAsset({
-      state: 'conflict',
-      paired: true,
-      consentValid: true,
-      connected: true,
-      hasConflict: true,
-    });
-  }
-  if (transferAck.value === 'failed') {
-    return resolveTransferStateAsset({
-      state: 'failed',
-      paired: true,
-      consentValid: true,
-      connected: true,
-    });
-  }
-  if (transferAck.value === 'received' && mode.value === 'received' && Boolean(received.value)) {
-    return resolveTransferStateAsset({
-      state: 'received',
-      paired: true,
-      consentValid: true,
-      connected: true,
-      targetAckMatched: true,
-    });
-  }
-  if (transferAck.value === 'pending') {
-    return resolveTransferStateAsset({
-      state: 'pending',
-      paired: true,
-      consentValid: true,
-      connected: true,
-    });
-  }
-  return null;
-});
+const transferStateBadge = computed(() => localTransferBadge(transferAck.value));
 function receive() {
+  transferAck.value = 'idle';
   mode.value='import';
   void run(async (_,signal)=>{
     const code=await destination(profilePort.value);
@@ -107,10 +71,10 @@ function send() {
       if(signal.aborted) return '';
       raw.value=box;
       secret.value=btoa(String.fromCharCode(...key));
-      transferAck.value = 'pending';
+      transferAck.value = 'exported';
       return '主动邀约已关闭。请分开保管密文与解密码，关闭后清除本页副本。';
     } catch (err) {
-      transferAck.value = 'failed';
+      if (!signal.aborted) transferAck.value = 'failed';
       throw err;
     } finally {key.fill(0);}
   });
@@ -121,7 +85,7 @@ function inspect() {
     const result=await reviewImport(raw.value,secret.value,controller.signal);
     if(signal.aborted){result.close();return '';}
     preview.value=result;
-    transferAck.value = result.conflicts.length ? 'conflict' : 'pending';
+    transferAck.value = result.conflicts.length ? 'conflict' : 'preview';
     return '请核对范围与冲突。确认后更新本机迁移库。';
   });
 }
@@ -135,22 +99,25 @@ function apply() {
     try {
       const result=await execute('profile.transfer',args);
       if(result.outcome!=='verified'||signal.aborted)throw Error('CANCELLED');
-      await item.apply(true);
+      if (!await item.apply(true) || signal.aborted) throw Error('CANCELLED');
       try {
-        current = (await item.readCurrent()).values;
+        const result = await item.readCurrent();
+        if (!result.revision || item.selected.some(scope => result.values[scope] === undefined)) throw Error('UNVERIFIED');
+        current = result.values;
       } catch {
         transferAck.value = 'failed';
         return '迁移库已切换。请重新核对权限后查看已接收档案。';
       }
       return '已切换本机迁移库。最后检查点为'+checkpoints[current.progress?.checkpoint??'']+'。当前记忆原库保持不变。';
     } catch (err) {
-      transferAck.value = 'failed';
+      if (!signal.aborted) transferAck.value = 'failed';
       throw err;
     } finally {
       applying=false;
       item.close();
       preview.value=undefined;
       reset();
+      if (!signal.aborted && !current) transferAck.value = 'failed';
       if (current && !signal.aborted) {
         mode.value = 'received';
         received.value = current;
@@ -164,7 +131,7 @@ function apply() {
   <div class="transfer">
     <p>接收前需核对相机和麦克风权限。仅限配对设备的加密迁移库。不会覆盖正在使用的记忆库，也不转移聊天记录和系统授权。</p>
     <div v-if="!mode" class="buttons">
-      <AmButton size="sm" @click="mode='export'">选择导出范围</AmButton>
+      <AmButton size="sm" @click="transferAck='idle'; mode='export'">选择导出范围</AmButton>
       <AmButton size="sm" @click="receive">在本机接收</AmButton>
     </div>
     <template v-if="mode==='export' && !raw">
@@ -202,6 +169,7 @@ function apply() {
   </div>
 </template>
 <style scoped>
+.transfer :deep(.btn), .transfer label, .transfer summary {min-height:44px}
 .transfer {display:grid; gap:8px; min-width:0; overflow-wrap:anywhere}
 .buttons {display:flex; flex-wrap:wrap; gap:6px}
 label {display:block; min-height:44px}

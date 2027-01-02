@@ -20,6 +20,7 @@ import {
   resolveGestureStateAsset,
   resolvePhoneFrameVariant,
   resolveScreenShareAsset,
+  mobileProjectionBadge,
   resolveTransferStateAsset,
   resolveWidgetBackdrop,
 } from './assetMap';
@@ -154,6 +155,15 @@ describe('Alpha8 A–J 素材落库校验（manifest / 文件存在 / 尺寸 / �
       ALPHA8_FESTIVAL_DECOR.corner.path,
       ALPHA8_FESTIVAL_DECOR.stamp.path,
     ];
+    const statePaths = [
+      ...(['locked', 'scanning', 'confirmed', 'retry'] as const).map(state =>
+        resolveGestureStateAsset({ state, permissionGranted: state !== 'locked', sessionActive: true }).assetPath),
+      ...(['sharing', 'restricted', 'stopped'] as const).map(state =>
+        resolveScreenShareAsset({ state, streamActive: state !== 'stopped', stopConfirmed: state === 'stopped' }).assetPath),
+      ...(['pending', 'received'] as const).map(state =>
+        resolveTransferStateAsset({ state, paired: true, connected: true, consentValid: true, targetAckMatched: true }).assetPath),
+    ];
+    expect([...mappedPaths, ...statePaths].sort()).toEqual(manifest.assets.map(a => a.path).sort());
     for (const webPath of mappedPaths) {
       const rel = webPath.replace(/^\/alpha8\//, '');
       expect(existsSync(resolve(ALPHA8_PUBLIC_ROOT, rel)), `映射路径未落库 ${webPath}`).toBe(true);
@@ -269,6 +279,20 @@ describe('D / E / H 组状态映射与防伪造边界', () => {
     expect(restrictedEnded.mustOfferStop).toBe(false);
   });
 
+  it('系统页只对明确释放的投屏显示已停止，取消、超时和旧会话不作凭据', () => {
+    const st = { supported: true, enabled: true, busy: false, sessionActive: false, keepSession: false,
+      sessionTtlSec: 180, hasPendingFrame: false, lastResult: { status: 'cancelled' as const } };
+    expect(mobileProjectionBadge(st, true)).toBeNull();
+    expect(mobileProjectionBadge({ ...st, released: true }, true)?.assetId).toBe('e-stopped');
+    expect(mobileProjectionBadge({ ...st, released: true, sessionActive: true }, true)?.assetId).toBe('e-sharing');
+    for (const state of [{ stopping: true }, { releaseUnconfirmed: true }]) {
+      const result = mobileProjectionBadge({ ...st, ...state }, true);
+      expect(result?.mustOfferStop).toBe(true);
+      expect(result?.assetId).toBeNull();
+      expect(result?.text).not.toContain('已停止');
+    }
+  });
+
   it('H 组：仅目标端匹配回执才显示已接收，断连/冲突/失败立即撤图改文字', () => {
     const pending = resolveTransferStateAsset({
       state: 'pending',
@@ -364,6 +388,8 @@ describe('F / G / B / C / I / J 组边界规则', () => {
     expect(locked.body).toBe('');
     expect(locked.thumbnail).toBeNull();
     expect(locked.privacyTag).toBe('');
+
+    expect(resolveAlpha8Card({ scene: 'memory', status: 'normal', title: '隐私' }).effectiveStatus).toBe('locked');
 
     // 记忆场景默认收起私人摘要
     const memoryCollapsed = resolveAlpha8Card({

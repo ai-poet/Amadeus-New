@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { Pencil, Trash2 } from 'lucide-vue-next';
 import { computed, onUnmounted, ref, watch } from 'vue';
+import { useRoute } from 'vue-router';
+import { archiveLetterToMemoryAsync, listLetters } from '@/app/services/letters/letterBox';
+import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
+import { useCompanionStore } from '@/app/stores/companion';
 import { agentApi } from '@/app/api';
 import {
   AmButton,
@@ -51,7 +55,46 @@ import { useAmDeviceStore } from '@/app/stores/device';
  */
 const device = useAmDeviceStore();
 
-const tab = ref<'memory' | 'local' | 'persona'>('memory');
+// 只传留言 ID，在当前档案重新读取，先展示原文，用户确认后才进入已有的本机笔记写入流程。
+const letterId = useRoute().query.letter;
+const fromLetter = typeof letterId === 'string';
+const tab = ref<'memory' | 'local' | 'persona'>(fromLetter ? 'local' : 'memory');
+const companion = useCompanionStore();
+const canArchiveLetter = () => getPrefs().letters && (!companion.persistent || companion.ready) && !companion.state.closed && !companion.state.paused;
+const pendingLetter = ref(fromLetter && canArchiveLetter()
+  ? listLetters().find(item => item.id === letterId && !item.archivedToMemory) : undefined);
+watch([subjectGeneration, () => companion.state.closed, () => companion.state.paused],
+  () => { pendingLetter.value = undefined; }, { flush: 'sync' });
+onUnmounted(onPrefsChange(p => { if (!p.letters) pendingLetter.value = undefined; }));
+
+async function archiveLetter() {
+  const item = pendingLetter.value;
+  pendingLetter.value = undefined;
+  if (!item || !canArchiveLetter()) return;
+  const owner = subjectGeneration.value;
+  const latest = listLetters().find(l => l.id === item.id);
+  if (!latest || latest.content !== item.content || latest.createdAt !== item.createdAt) {
+    toast('留言已变更，请重新核对。', 'error');
+    return;
+  }
+  let failure = '';
+  const result = await archiveLetterToMemoryAsync(item.id, {
+    confirmed: true,
+    writeMemory: async content => {
+      try {
+        await addEntry('notes', content);
+        if (archiveState.value === 'legacy' && storageState() === 'volatile') throw Error(storageMessage.volatile);
+      } catch (err) {
+        failure = err instanceof Error ? err.message : '写入失败';
+        throw err;
+      }
+    },
+  });
+  if (subjectGeneration.value !== owner) return;
+  if (result.ok) receipt('已存入本机长期记忆笔记');
+  else if (result.reason === 'archive-flag-failed') toast('已写入笔记，留言标记未保存，请核对。', 'error');
+  else toast(failure || '暂时无法保存这条留言。', 'error');
+}
 const memoryLines = ref<string[]>([]);
 const savedCalls = ref(readSavedCallSummaries());
 const deletingCall = ref(false);
@@ -100,7 +143,12 @@ const { loading, error, load } = useAsyncResource(async () => {
     .split(/\n+/)
     .map((s) => s.replace(/^[-*·\d.、\s]+/, '').trim())
     .filter((s) => s.length > 1);
-});
+}, { immediate: !fromLetter });
+if (fromLetter) {
+  const off = watch(tab, value => {
+    if (value === 'memory') { off(); void load(); }
+  });
+}
 
 async function savePersona() {
   if (personaOver.value > 0) return;
@@ -513,6 +561,9 @@ watch(archiveOwner, () => {
     </div>
     <AmFooterNote>本机档案不会自动跨设备同步</AmFooterNote>
     <AmNavDrawer />
+    <AmDialog :open="!!pendingLetter" title="纳入长期记忆"
+      :message="pendingLetter ? '将这条留言写入本机长期记忆笔记吗？「' + pendingLetter.content + '」' : ''"
+      confirm-text="确认存入" @confirm="archiveLetter" @cancel="pendingLetter = undefined" />
     <AmDialog :open="!!archiveDiff" danger :title="archiveDiff?.title ?? '核对本机档案'"
       confirm-text="确认保存" @confirm="decideArchiveChange(true)" @cancel="decideArchiveChange(false)">
       <div v-if="archiveDiff" class="archive-diff">

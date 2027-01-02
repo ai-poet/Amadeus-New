@@ -30,6 +30,7 @@ export interface TwentyQPuzzle {
   readonly answer: string;
   readonly aliases: readonly string[];
   /** 猜谜候选项（离线无打字压力时可直接选，也支持自由输入） */
+  /** 题库首项是完整答案。展示时每局洗牌一次。 */
   readonly guessChoices: readonly string[];
   /** 温和揭晓说明 */
   readonly reveal: string;
@@ -51,7 +52,7 @@ export const TWENTY_Q_PUZZLES: readonly TwentyQPuzzle[] = Object.freeze([
     title: '桌角的安静伙伴',
     opening: '我想好了一件常放在书桌边、陪人熬过忙碌时段的小物件。你可以问我最多 20 个是/否问题。',
     answer: '保温杯',
-    aliases: ['保温杯', '水杯', '热水杯', '马克杯'],
+    aliases: ['保温杯', '保温水杯', '真空保温杯'],
     guessChoices: ['保温杯', '台灯', '机械键盘', '闹钟'],
     reveal: '谜底是「保温杯」。隔着杯盖也能留住温度，专注久了记得喝口热水哦。',
     yesKeywords: ['喝', '水', '热', '冷', '杯', '圆', '盖', '桌', '日常', '液体', '金属', '带出门', '装'],
@@ -91,7 +92,7 @@ export const TWENTY_Q_PUZZLES: readonly TwentyQPuzzle[] = Object.freeze([
     title: '清晨最准时的家伙',
     opening: '它平时一声不吭待在床头，到了约定的时刻就会立刻叫醒你。你有 20 次提问机会。',
     answer: '闹钟',
-    aliases: ['闹钟', '时钟', '钟表', '小闹钟'],
+    aliases: ['闹钟', '小闹钟'],
     guessChoices: ['闹钟', '耳机', '笔记本', '台灯'],
     reveal: '谜底是「闹钟」。虽然早上偶尔想按掉它，但它确实很守时呢。',
     yesKeywords: ['时间', '响', '声音', '早', '床', '叫醒', '数字', '指针', '电池', '电', '提醒', '准时'],
@@ -111,7 +112,7 @@ export const TWENTY_Q_PUZZLES: readonly TwentyQPuzzle[] = Object.freeze([
     title: '替你记住停顿的地方',
     opening: '它非常轻薄，最喜欢夹在安静的角落里，等你下次翻开时立刻接上上次的进度。',
     answer: '书签',
-    aliases: ['书签', '标签', '夹页书签'],
+    aliases: ['书签', '夹页书签'],
     guessChoices: ['书签', '尺子', '便利贴', '橡皮'],
     reveal: '谜底是「书签」。不用折书角，也能稳稳记住你上次读到的那一页。',
     yesKeywords: ['纸', '薄', '轻', '书', '读', '夹', '页', '记', '学习', '金属', '流苏', '平坦'],
@@ -151,7 +152,7 @@ export const TWENTY_Q_PUZZLES: readonly TwentyQPuzzle[] = Object.freeze([
     title: '深夜亮着的走廊灯',
     opening: '【轻推理海龟汤】研究员明明早早关灯下班了，半夜值班保安却看到实验室内亮着温柔的微光，推门一看没有别人，但保安反而笑着松了口气。请问为什么？',
     answer: '定时小夜灯',
-    aliases: ['小夜灯', '定时灯', '定时小夜灯', '植物补光灯', '补光灯', '保温箱灯', '恒温灯'],
+    aliases: ['定时小夜灯', '植物补光灯', '定时补光小夜灯'],
     guessChoices: ['给绿植设的定时小夜灯', '忘记拔插头的电水壶', '窗外路灯反光', '停电应急灯'],
     reveal: '汤底：桌上那盆快枯掉的小盆栽被研究员设了「定时补光小夜灯」，到点亮半小时就会自动熄灭。保安看清是给小绿植留的光，既安全又可爱，便放心笑了。',
     yesKeywords: ['灯', '定时', '自动', '安全', '植物', '花', '盆栽', '刻意', '小', '暖', '没有危险', '研究员'],
@@ -171,7 +172,7 @@ export const TWENTY_Q_PUZZLES: readonly TwentyQPuzzle[] = Object.freeze([
     title: '消失的黄色便利贴',
     opening: '【轻推理海龟汤】小陈早上把写着重要数字的黄色便利贴贴在显示器上，午饭回来发现便利贴不见了。房间锁着没人进来过，但他在脚边发现了一张空白小纸片后立刻笑了。怎么回事？',
     answer: '便利贴反贴掉地上',
-    aliases: ['掉了', '掉地上', '翻面', '反面', '便利贴掉了', '反贴掉地上', '粘性不够掉了'],
+    aliases: ['便利贴掉了背面朝上', '便利贴掉地上翻面了', '反贴掉地上'],
     guessChoices: ['便利贴掉地上且背面朝上', '风把纸吹出窗外', '同事拿走了便利贴', '墨水遇热消失'],
     reveal: '汤底：便利贴粘性变弱，从显示器边缘飘落到地上时正好「背面朝上」，所以远看像一张空白纸；翻过来字全都在。',
     yesKeywords: ['掉', '地', '翻', '背', '反面', '粘', '风', '字还在', '同一张', '没丢'],
@@ -191,10 +192,10 @@ export const TWENTY_Q_PUZZLES: readonly TwentyQPuzzle[] = Object.freeze([
     title: '晴天湿透的鞋尖',
     opening: '【轻推理海龟汤】今天一整天万里无云、地上干干爽爽，小周从街角公园散步回来，外套和裤腿完全干燥，唯独鞋尖湿漉漉的，还带着一点青草味。发生了什么？',
     answer: '草坪自动洒水器',
-    aliases: ['洒水器', '草坪洒水器', '浇花', '喷灌', '自动洒水', '草坪自动洒水器', '喷水'],
+    aliases: ['洒水器', '草坪洒水器', '喷灌器', '自动洒水器', '草坪自动洒水器'],
     guessChoices: ['路过开启的草坪自动洒水器', '踩进深水坑', '公园突然下局部暴雨', '洗车水溅到'],
     reveal: '汤底：公园草坪的「自动旋转洒水器」刚好到点喷水，小周走过草坪边缘时轻轻闪开了上身，只有鞋尖沾到几滴带着青草香的水珠。',
-    yesKeywords: ['草', '洒水', '喷', '浇', '水', '公园', '边缘', '自动', '低处', '脚'],
+    yesKeywords: ['草坪', '草', '洒水', '喷', '浇', '水', '公园', '边缘', '自动', '低处', '脚'],
     noKeywords: ['下雨', '河流', '游泳', '摔倒', '洗鞋', '打翻饮料', '雪'],
     presetQuestions: [
       { id: 'q1', text: '水是从天上掉下来的雨吗？', answer: 'no', note: '天上万里无云，不是下雨。' },
@@ -216,6 +217,7 @@ export interface TwentyQLogEntry {
 export interface TwentyQState {
   readonly puzzleId: string;
   readonly status: TwentyQStatus;
+  readonly choices: readonly string[];
   readonly questionsAsked: number;
   readonly maxQuestions: number;
   readonly logs: readonly TwentyQLogEntry[];
@@ -244,8 +246,14 @@ export function createTwentyQGame(opts: {
     const r = Math.max(0, Math.min(0.999999, (opts.random ?? Math.random)()));
     puzzle = TWENTY_Q_PUZZLES[Math.floor(r * TWENTY_Q_PUZZLES.length)];
   }
+  const choices = [...puzzle.guessChoices];
+  for (let i = choices.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.max(0, Math.min(0.999999, (opts.random ?? Math.random)())) * (i + 1));
+    [choices[i], choices[j]] = [choices[j], choices[i]];
+  }
   return {
     puzzleId: puzzle.id,
+    choices,
     status: 'playing',
     questionsAsked: 0,
     maxQuestions: TWENTY_Q_MAX_QUESTIONS,
@@ -273,7 +281,7 @@ export function evaluateLocalQuestion(
     return { answer: 'neutral', reply: '先想好一个是非问题再问我吧。' };
   }
 
-  // 先匹配预设问句的高度相似项
+  // 先匹配标点和空白归一化后的预设问句
   for (const preset of puzzle.presetQuestions) {
     if (normalizeText(preset.text) === q) {
       return {
@@ -283,22 +291,32 @@ export function evaluateLocalQuestion(
     }
   }
 
-  let yesHits = 0;
-  let noHits = 0;
-  for (const kw of puzzle.yesKeywords) {
-    if (q.includes(normalizeText(kw))) yesHits += 1;
+  // 不尝试用单字命中率推断否定句或混合条件。
+  const subject = q.replace(/^(它|这件东西|这个东西)?(是不是|是)?/, '').replace(/(吗|么|吧)$/, '');
+  if (puzzle.guessChoices.includes(subject) || puzzle.aliases.includes(subject) || subject === puzzle.answer) {
+    return isAnswer(puzzle, subject)
+      ? { answer: 'yes', reply: '是的！在下面提交这个谜底就好。' }
+      : { answer: 'no', reply: '不是这个，再想想看。' };
   }
-  for (const kw of puzzle.noKeywords) {
-    if (q.includes(normalizeText(kw))) noHits += 1;
+  if (/[不没非无]/.test(subject) || /还是|或者|且/.test(subject)) {
+    return { answer: 'neutral', reply: '请换成一个肯定的条件，或选一条现成的问题。' };
   }
+  // 按完整条件查词。不能因为“水牛”中有“水”就说它是保温杯的特征。
+  const feature = subject
+    .replace(/^(?:通常|一般|经常|主要|可以|可能|需要|用来|用|能|会|发出|具有|有|跟|与|和|为了|因为|要|在|由|来)+/, '')
+    .replace(/(?:有关|相关|制成|做成|做|的|作用|功能)+$/, '');
+  const yesHits = puzzle.yesKeywords.includes(feature) ||
+    (puzzle.id === 'tq-thermos' && /^(装|喝)?[冷热温开白]?水$/.test(feature));
+  const noHits = puzzle.noKeywords.includes(feature) ||
+    (puzzle.noKeywords.includes('插电') && /^(插电发光|电池)$/.test(feature));
 
-  if (yesHits > noHits) {
+  if (yesHits && !noHits) {
     return { answer: 'yes', reply: '是的，这个方向挺贴近的。' };
   }
-  if (noHits > yesHits) {
+  if (noHits && !yesHits) {
     return { answer: 'no', reply: '不是哦，可以换个角度缩小范围。' };
   }
-  if (yesHits > 0 && yesHits === noHits) {
+  if (yesHits && noHits) {
     return { answer: 'neutral', reply: '算是一半贴近、一半不太一样，试着把条件拆细一点问？' };
   }
   return {
@@ -321,7 +339,7 @@ export function askTwentyQQuestion(
 
   if (input.presetId) {
     const preset = puzzle.presetQuestions.find((q) => q.id === input.presetId);
-    if (!preset) return state;
+    if (!preset || nextPresetIds.includes(preset.id)) return state;
     questionText = preset.text;
     evaluated = {
       answer: preset.answer,
@@ -331,6 +349,9 @@ export function askTwentyQQuestion(
   } else {
     if (!questionText) return state;
     evaluated = evaluateLocalQuestion(puzzle, questionText);
+    if (evaluated.answer === 'neutral') {
+      return { ...state, lastReply: evaluated.reply + '（此问不计次数）', lastMotion: null, lastEmotion: 'thinking' };
+    }
   }
 
   const nextAsked = state.questionsAsked + 1;
@@ -367,6 +388,10 @@ export function askTwentyQQuestion(
   };
 }
 
+function isAnswer(puzzle: TwentyQPuzzle, guess: string) {
+  return [puzzle.answer, puzzle.guessChoices[0], ...puzzle.aliases].some(a => normalizeText(a) === guess);
+}
+
 export function guessTwentyQAnswer(
   state: TwentyQState,
   rawGuess: string,
@@ -377,14 +402,7 @@ export function guessTwentyQAnswer(
   if (!guess) return { state, correct: false };
 
   const puzzle = getTwentyQPuzzle(state.puzzleId);
-  const matched =
-    guess === normalizeText(puzzle.answer) ||
-    puzzle.aliases.some((alias) => {
-      const a = normalizeText(alias);
-      return a.length > 0 && (guess === a || guess.includes(a) || a.includes(guess));
-    });
-
-  if (matched) {
+  if (isAnswer(puzzle, guess)) {
     const fastWin = state.questionsAsked <= 5;
     return {
       correct: true,
@@ -434,7 +452,7 @@ export function guessTwentyQAnswer(
       logs: nextLogs,
       lastEmotion: 'thinking',
       lastMotion: 'think',
-      lastReply: '还差一点点，不算失误哦，继续提问或再猜一次吧。',
+      lastReply: '还差一点点，这次猜测算一问。可以继续提问或再猜一次。',
     },
   };
 }

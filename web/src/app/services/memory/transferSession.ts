@@ -61,7 +61,11 @@ export async function reviewImport(raw: string, secret: string, signal: AbortSig
     if(signal.aborted) throw Error('CANCELLED');
     return {
       ...preview,
-      readCurrent: () => readTransferred(target, signal),
+      async readCurrent() {
+        const current = await readTransferred(target, signal);
+        if (!preview.matchesPublished(current)) throw Error('UNVERIFIED');
+        return current;
+      },
       close() { key.fill(0); target.close(); },
     };
   } catch(error) {

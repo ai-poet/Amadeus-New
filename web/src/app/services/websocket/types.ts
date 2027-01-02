@@ -82,6 +82,7 @@ export interface ClientText {
 
 export interface ClientImage {
   type: 'image';
+  screen_look?: boolean;
   /** image_data 优先；两者都空服务端会用 TTS 播报"没有接收到图像数据" */
   image_data?: string;
   image_url?: string;

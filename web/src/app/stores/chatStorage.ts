@@ -5,6 +5,7 @@ import { useAmAuthStore } from '@/app/stores/auth';
 
 export interface SendOptions {
   suppressTts?: boolean;
+  screenLook?: boolean;
 }
 
 export interface ChatMessage {
@@ -17,6 +18,8 @@ export interface ChatMessage {
   sessionId?: string;
   /** 用户附图（dataURL 或 http URL），仅内存展示 */
   image?: string;
+  /** 单帧点评只在当前界面显示，禁止进入历史、记忆或下一轮。 */
+  screenLook?: boolean;
   /** 流式拼接中 */
   pending?: boolean;
   /** 通话分句可能把敏感内容切开，只在完整回复检查后才允许进入历史。 */
@@ -140,7 +143,7 @@ export function persistChatMessages(
   messages: ChatMessage[],
 ): void {
   const snapshot = messages
-    .filter((m) => !m.callDraft && Boolean(m.text.trim()))
+    .filter((m) => !m.screenLook && !m.callDraft && Boolean(m.text.trim()))
     .slice(-MAX_PERSISTED_MESSAGES)
     .map((m) => ({
       id: m.id,

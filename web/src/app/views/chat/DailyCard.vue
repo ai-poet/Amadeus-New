@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { currentHiddenTimelineIds } from '@/app/services/diary/memoryBook';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { localDay, useCompanionStore } from '@/app/stores/companion';
 import { archiveState, getMemory, notesModified } from '@/app/services/memory/localMemory';
 import { mayShare } from '@/app/services/memory/modelContext';
 import { contactProfile, subjectGeneration } from '@/app/platform/quoteProjection';
-import { getPrefs } from '@/app/platform/prefs';
+import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
 import { evaluateTodayAnniversaries } from '@/app/services/anniversary/anniversary';
 import { ensureRecentDiary } from '@/app/services/diary/dailyDiary';
 
@@ -48,15 +49,18 @@ const summary = computed(() => {
 const phase = computed(() =>
   now.value.getHours() < 12 ? '晨间小事' : now.value.getHours() < 18 ? '午间调整' : '晚间回顾',
 );
+const reminders = ref(getPrefs().anniversaryReminders);
+onUnmounted(onPrefsChange(p => { reminders.value = p.anniversaryReminders; }));
 const todayAnniversary = computed(() => {
   if (!store.state.revision || store.state.closed || store.state.paused) return null;
-  if (!getPrefs().anniversaryReminders) return null;
+  if (!reminders.value) return null;
   const list = evaluateTodayAnniversaries({
+    hiddenIds: currentHiddenTimelineIds(),
     activities: store.state.activities ?? [],
     now: now.value,
     enabled: true,
   });
-  return list.find((m) => !m.isFestival) ?? list[0] ?? null;
+  return list.find((m) => !m.isFestival) ?? null;
 });
 const labels = {
   focus: '专注',

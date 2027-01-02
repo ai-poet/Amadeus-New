@@ -718,3 +718,55 @@ func TestIdleAbortBeforePreviousStopWriteCompletion(t *testing.T) {
 		t.Fatal("late callbacks duplicated the abort stop")
 	}
 }
+
+func TestScreenLookIsolatedPerTapAndAbort(t *testing.T) {
+	c := newTestClient(t, 32, false)
+	var sessions []*fakeSession
+	var requests []SessionRequest
+	h, err := NewHandler(Options{SessionStarter: func(_ context.Context, req SessionRequest, out transport.ServerTransport) (Session, error) {
+		requests = append(requests, req)
+		s := newFakeSession(out)
+		sessions = append(sessions, s)
+		return s, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.CloseAll()
+	c.handler = h
+	defer c.closeSession()
+	c.handleHello(wsInbound{SessionID: "timeline"})
+	var look wsInbound
+	if err := json.Unmarshal([]byte(`{"type":"image","image_data":"YQ==","text":"one","screen_look":true}`), &look); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 2; i++ {
+		c.handleClientImage(look)
+		if len(sessions) != i+1 || !requests[i].ScreenLook || requests[i].MCP != nil || !isClosed(sessions[i-1].Done()) {
+			t.Fatalf("tap %d did not rotate into a tool-free session", i)
+		}
+		c.handleVideoFrame("Yg==")
+		c.handleBinary([]byte{1})
+		if s := sessions[i]; len(s.images) != 1 || len(s.audio) != 0 || string(s.images[0]) != "a" {
+			t.Fatal("unexpected media in L1")
+		}
+	}
+	c.handleClientText(wsInbound{Text: "next"})
+	if len(sessions) != 4 || requests[3].ScreenLook || !isClosed(sessions[2].Done()) {
+		t.Fatal("ordinary turn reused L1")
+	}
+	c.releaseWriter = func() {}
+	end := []byte(`{"type":"abort","reason":"screen_look_end"}`)
+	if !c.handleText(end) || c.currentSession() != sessions[3] || isClosed(sessions[3].Done()) {
+		t.Fatal("late stage cleanup closed the next conversation")
+	}
+	c.handleClientImage(look)
+	if !c.handleText(end) || c.currentSession() != nil || !isClosed(sessions[4].Done()) {
+		t.Fatal("completed screen turn was retained")
+	}
+	c.handleClientImage(look)
+	c.handleAbort()
+	if c.currentSession() != nil || !isClosed(sessions[5].Done()) {
+		t.Fatal("abort retained L1")
+	}
+}

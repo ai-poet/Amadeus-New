@@ -49,6 +49,7 @@ var _ Session = (*session.ChatSession)(nil)
 
 // SessionRequest carries connection metadata from the WebSocket hello handshake.
 type SessionRequest struct {
+	ScreenLook bool // L1 uses a separate, tool-free session with no history.
 	DeviceID   string
 	ClientID   string
 	AgentID    string
@@ -249,7 +250,10 @@ func NewHandler(opts Options) (*Handler, error) {
 		sessionOpts := opts.SessionOptions
 		h.starter = func(ctx context.Context, req SessionRequest, output transport.ServerTransport) (Session, error) {
 			curOpts := sessionOpts
-			if req.MCP != nil {
+			if req.ScreenLook {
+				curOpts.DisableHistory = true
+				curOpts.MCP = nil
+			} else if req.MCP != nil {
 				curOpts.MCP = req.MCP
 			}
 			return session.Start(ctx, provider, output, curOpts)
@@ -259,7 +263,10 @@ func NewHandler(opts Options) (*Handler, error) {
 		sessionOpts := opts.SessionOptions
 		h.starter = func(ctx context.Context, req SessionRequest, output transport.ServerTransport) (Session, error) {
 			curOpts := sessionOpts
-			if req.MCP != nil {
+			if req.ScreenLook {
+				curOpts.DisableHistory = true
+				curOpts.MCP = nil
+			} else if req.MCP != nil {
 				curOpts.MCP = req.MCP
 			}
 			return session.Start(ctx, provider, output, curOpts)

@@ -15,6 +15,7 @@ func TestDesktopDistContainsAppAndHandModels(t *testing.T) {
 	}
 	for _, mustExist := range []string{
 		"index.html",
+		"alpha8/manifest.json",
 		"sprites/manifest.json",
 		"models/hand/hand_landmarker.task",
 		"models/hand/vision_wasm_internal.wasm",
@@ -62,6 +63,9 @@ func TestMobileEmbedDirectiveExcludesModelsAndCoversAllOtherDistEntries(t *testi
 		covered[top] = true
 	}
 
+	if !covered["alpha8"] {
+		t.Fatal("mobile embed missing dist/alpha8")
+	}
 	entries, err := os.ReadDir("dist")
 	if err != nil {
 		t.Fatalf("readdir dist: %v", err)

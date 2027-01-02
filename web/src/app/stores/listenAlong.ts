@@ -82,7 +82,7 @@ export const useListenAlongStore = defineStore('am-listen-along', () => {
 
   function startSession(input: Omit<StartListenAlongInput, 'enabled'> & { enabled?: boolean }): boolean {
     const ts = Number.isFinite(input.now) ? Number(input.now) : nowFn();
-    const enabled = input.enabled ?? isPrefEnabled();
+    const enabled = input.enabled !== false && isPrefEnabled();
     clearTimer();
     const next = startListenState(state.value, { ...input, now: ts, enabled });
     state.value = next;
@@ -103,6 +103,7 @@ export const useListenAlongStore = defineStore('am-listen-along', () => {
 
   function pauseSession(reason: ListenAlongPauseReason = 'manual', now = nowFn()): ListenAlongState {
     clearTimer();
+    latestPlan.value = null;
     state.value = pauseListenState(state.value, reason, now);
     return state.value;
   }

@@ -52,6 +52,7 @@ import {
   syncStageState,
 } from '@/app/platform/nsgo';
 import { usePlatformCapabilities } from '@/app/platform/platformCapabilities';
+import { mobileLookStopGeneration } from '@/app/platform/nsgoMobileBridge';
 import { createMobileLookFrameDeduper, runMobileLookFrameInChat } from '@/app/platform/mobileVideoWatch';
 import {
   attachNsgoFileDropBridge,
@@ -254,7 +255,7 @@ watch([diaryRevision, notebookRevision], invalidateTodayWidget);
 // 只同步本轮发生过交谈的信号，时间由宿主记录，避免把历史回填当作刚聊天。
 watch(() => [chat.messages.at(-1), chat.messages.at(-1)?.pending] as const, ([m]) => {
   const stateSubject = projectionSubject();
-  if (!isPetChatBoot && stateSubject && m && !m.hydrated && m.at >= boundAt &&
+  if (!isPetChatBoot && stateSubject && m && !m.screenLook && !m.hydrated && m.at >= boundAt &&
       (m.role === 'user' || m.role === 'assistant')) {
     syncStageState({ stateSubject, chatActivity: true });
   }
@@ -262,7 +263,7 @@ watch(() => [chat.messages.at(-1), chat.messages.at(-1)?.pending] as const, ([m]
 watch(() => [chat.lastAssistant?.id, chat.lastAssistant?.text, chat.lastAssistant?.pending], () => {
   if (isPetChatBoot) return;
   const m = chat.lastAssistant;
-  if (!m || m.hydrated || m.at < boundAt || chat.chatAgentId !== device.activeAgentId) {
+  if (!m || m.screenLook || m.hydrated || m.at < boundAt || chat.chatAgentId !== device.activeAgentId) {
     if (quote.value?.kind === 'subtitle') clearQuotes();
     return;
   }
@@ -514,7 +515,7 @@ onMounted(() => {
           () => chat.speaking,
           () => chat.recording,
           () => chat.connection,
-          () => chat.lastAssistant?.text ?? '',
+          () => chat.lastAssistant?.screenLook ? '' : chat.lastAssistant?.text ?? '',
           () => activeBackendState.profileName,
         ],
         ([routeName, emotion, speaking, recording, connection, sub, backendName]) => {
@@ -636,9 +637,11 @@ onMounted(() => {
         void router.push({ name: 'chat' });
       }
       const generation = ++lookGeneration;
+      const stopToken = mobileLookStopGeneration();
       const owner = subjectGeneration.value;
       void runMobileLookFrameInChat(frame, {
-        isCurrent: () => generation === lookGeneration && owner === subjectGeneration.value,
+        isCurrent: () => generation === lookGeneration && stopToken === mobileLookStopGeneration() &&
+          owner === subjectGeneration.value,
         claimSend: async requestId => (await ackMobileScreenLook({ requestId, status: 'sending' })).ok,
         isLoggedIn: () => auth.isLoggedIn,
         isConnected: () => chat.isConnected,
@@ -646,8 +649,8 @@ onMounted(() => {
         isSpeaking: () => chat.speaking,
         isAwaitingReply: () => chat.awaitingReply,
         abort: () => chat.abort(),
-        sendImage: (dataUrl, prompt) => chat.sendImage(dataUrl, prompt),
-        getLastAssistant: () => chat.lastAssistant,
+        sendImage: (dataUrl, prompt) => chat.sendImage(dataUrl, prompt, { screenLook: true }),
+        getLastAssistant: () => chat.lastAssistant?.screenLook ? chat.lastAssistant : null,
         getEmotion: () => chat.emotion,
         getError: () => chat.error,
         notify: (text, kind, ms) => toast(text, kind, ms),

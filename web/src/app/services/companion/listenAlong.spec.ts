@@ -2,13 +2,11 @@ import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setPrefs } from '@/app/platform/prefs';
 import { removeStorage } from '@/app/platform/storage';
-import type { Emotion } from '@/app/services/websocket/types';
 import { runSessionResets } from '@/app/stores/sessionReset';
 import { useListenAlongStore } from '@/app/stores/listenAlong';
 import {
   computeListenBeatIntervalMs,
   createListenAlongState,
-  createStageListenAlongVisualHandler,
   LISTEN_ALONG_ACTIVE_HINT,
   LISTEN_BEAT_DEFAULT_INTERVAL_MS,
   LISTEN_BEAT_MAX_INTERVAL_MS,
@@ -73,6 +71,14 @@ describe('B1 陪听纯逻辑与状态仓库（listenAlong）', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('无时长不可启动，偏好不能被调用者覆盖', () => {
+    const store = useListenAlongStore();
+    expect(store.startSession({ trackId: 'unknown', trackName: '未知时长' })).toBe(false);
+    setPrefs({ listenAlong: false });
+    expect(store.startSession({ trackId: 'track', trackName: '测试', durationMs: 60000, enabled: true })).toBe(false);
+    expect(store.hasPendingTimer()).toBe(false);
+  });
+
   it('假钟推进：连续两次不重复同动作、台词冷却 ≥50s 不刷屏且不重复同句', () => {
     let seq = 0;
     const deterministicRandom = () => {
@@ -130,7 +136,7 @@ describe('B1 陪听纯逻辑与状态仓库（listenAlong）', () => {
 
   it('正在说话 / 通话 / 录音 / 专注 / 静音时绝不打断；缺失片段与 reducedMotion 回退表情与视线', () => {
     const active = startSession(createListenAlongState(), {
-      trackId: 't2',
+      trackId: 't2', durationMs: 224_000,
       trackName: 'Hacking to the Gate',
       now: 10_000,
     });
@@ -204,7 +210,7 @@ describe('B1 陪听纯逻辑与状态仓库（listenAlong）', () => {
     }
 
     // 3. 切歌 -> 更新 trackId、beatIndex 归零并保持不刷屏
-    expect(store.startSession({ trackId: 'b', trackName: 'Song B', now })).toBe(true);
+    expect(store.startSession({ trackId: 'b', trackName: 'Song B', durationMs: 224_000, now })).toBe(true);
     expect(store.trackId).toBe('b');
     expect(store.beatIndex).toBe(0);
 
@@ -221,7 +227,7 @@ describe('B1 陪听纯逻辑与状态仓库（listenAlong）', () => {
     expect(store.beatIndex).toBe(0);
 
     // 5. 关闭偏好开关 -> 运行中会话自动停止且零 timer
-    expect(store.startSession({ trackId: 'c', trackName: 'Song C', now })).toBe(true);
+    expect(store.startSession({ trackId: 'c', trackName: 'Song C', durationMs: 224_000, now })).toBe(true);
     expect(store.hasPendingTimer()).toBe(true);
     setPrefs({ listenAlong: false });
     expect(store.active).toBe(false);
@@ -231,7 +237,7 @@ describe('B1 陪听纯逻辑与状态仓库（listenAlong）', () => {
 
     // 6. 恢复开关后登出/换号 -> runSessionResets 自动停止并清 timer
     setPrefs({ listenAlong: true });
-    expect(store.startSession({ trackId: 'd', trackName: 'Song D', now })).toBe(true);
+    expect(store.startSession({ trackId: 'd', trackName: 'Song D', durationMs: 224_000, now })).toBe(true);
     runSessionResets();
     expect(store.active).toBe(false);
     expect(store.state.stopReason).toBe('logout');
@@ -239,7 +245,7 @@ describe('B1 陪听纯逻辑与状态仓库（listenAlong）', () => {
     expect(vi.getTimerCount()).toBe(0);
 
     // 纯函数 pause/resume/stop 边界验证
-    const pureActive = startSession(createListenAlongState(), { trackId: 'p', trackName: 'Pure', now: 100 });
+    const pureActive = startSession(createListenAlongState(), { trackId: 'p', trackName: 'Pure', durationMs: 224_000, now: 100 });
     const purePaused = pauseSession(pureActive, 'focus', 200);
     expect(purePaused.paused).toBe(true);
     expect(purePaused.nextBeatAt).toBeNull();
@@ -268,7 +274,7 @@ describe('B1 陪听纯逻辑与状态仓库（listenAlong）', () => {
     const store = useListenAlongStore();
     store.configureClock({ now: () => now, random: () => 0.3 });
 
-    store.startSession({ trackId: 'safe-1', trackName: 'Silent Beat', now });
+    store.startSession({ trackId: 'safe-1', trackName: 'Silent Beat', durationMs: 224_000, now });
     for (let i = 0; i < 8; i += 1) {
       now += 8_000;
       vi.advanceTimersByTime(8_000);
@@ -280,66 +286,5 @@ describe('B1 陪听纯逻辑与状态仓库（listenAlong）', () => {
     expect(getUserMediaSpy).not.toHaveBeenCalled();
     expect(audioContextSpy).not.toHaveBeenCalled();
     expect(speechSpeakSpy).not.toHaveBeenCalled();
-  });
-
-  it('舞台端视觉控制器：有片段播片段、缺片段回退表情/视线、偶发台词仅走字幕且 dispose 清空 timer', async () => {
-    const playClip = vi.fn(async (id: string) => id === 'idle_hum');
-    const playMotion = vi.fn(async () => '');
-    const setAmbientGaze = vi.fn(() => true);
-    let emotion: Emotion = 'neutral';
-    const setEmotion = vi.fn((e: Emotion) => {
-      emotion = e;
-    });
-    const subtitles: Array<{ text: string; fading: boolean }> = [];
-
-    const visual = createStageListenAlongVisualHandler({
-      getEngine: () => ({
-        playClip,
-        playMotion,
-        hasClip: (id) => id === 'idle_hum',
-        isPlayingClip: () => false,
-      }),
-      getGazeController: () => ({ setAmbientGaze }),
-      getEmotion: () => emotion,
-      setEmotion,
-      isSpeaking: () => false,
-      isRecording: () => false,
-      onSubtitle: (text, fading) => subtitles.push({ text, fading }),
-      reducedMotion: () => false,
-      subtitleDurationMs: 4_000,
-    });
-
-    // 1. 片段存在 -> 播放 idle_hum + 字幕淡出
-    visual.applyBeat({
-      due: true,
-      clip: 'idle_hum',
-      fallbackGaze: 'left',
-      emotion: 'normal',
-      line: '这首的节拍挺舒服的。',
-      nextAt: 16_000,
-      intervalMs: 8_000,
-    });
-    expect(playClip).toHaveBeenCalledWith('idle_hum');
-    expect(subtitles.at(-1)).toEqual({ text: '这首的节拍挺舒服的。', fading: false });
-    vi.advanceTimersByTime(4_000);
-    expect(subtitles.at(-1)).toEqual({ text: '', fading: false });
-
-    // 2. winking 片段缺失 -> 回退 playMotion('wink') + 表情 winking + 视线
-    visual.applyBeat({
-      due: true,
-      clip: 'winking',
-      fallbackGaze: 'right',
-      emotion: 'blush',
-      nextAt: 24_000,
-      intervalMs: 8_000,
-    });
-    expect(playMotion).toHaveBeenCalledWith('wink');
-    expect(emotion).toBe('winking');
-    expect(setAmbientGaze).toHaveBeenCalledWith('right');
-
-    // 3. dispose 立刻清掉字幕与恢复原表情，零 timer 残留
-    visual.dispose();
-    expect(emotion).toBe('neutral');
-    expect(vi.getTimerCount()).toBe(0);
   });
 });

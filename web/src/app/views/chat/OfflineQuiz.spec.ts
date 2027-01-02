@@ -21,6 +21,7 @@ import { createQuizRound, quizQuestion } from '@/app/services/quiz';
 import { useAmAuthStore } from '@/app/stores/auth';
 import { useAmChatStore } from '@/app/stores/chat';
 import { useAmDeviceStore } from '@/app/stores/device';
+import { useCompanionStore } from '@/app/stores/companion';
 import { useQuizStore } from '@/app/stores/quiz';
 import OfflineQuiz from './OfflineQuiz.vue';
 
@@ -326,4 +327,39 @@ it('图鉴未知项只显示线索，试听十次不计数，来电停播且关�
   playCallTone();
   page.unmount();
   expect(clips[10].pause).not.toHaveBeenCalled();
+});
+
+it('第二弹实际出题、表情、档案、图鉴点回原题、冒险与五子棋落子全程离线', async () => {
+  const { global } = await enter();
+  const companion = useCompanionStore();
+  await companion.control('resume');
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  modal = mount(EasterEggGalleryModal, { global });
+  await click('二十问 / 海龟汤');
+  await page.get('.mg-picks button').trigger('click');
+  await click('保温杯');
+  expect(page.text()).toContain('猜中谜底');
+  expect(page.get('[data-testid="companion-reaction"]').attributes('src')).toContain('surprised_react');
+  expect(companion.state.activities?.at(-1)?.id).toMatch(/^minigame-twenty-q-solved-/);
+  await click('1v1 小冒险');
+  await page.get('.mg-script').trigger('click');
+  for (let i = 0; i < 4; i++) await page.get('.mg-choice-btn').trigger('click');
+  await flushPromises();
+  expect(page.text()).toContain('最后一骰');
+  openEasterEggGallery();
+  await flushPromises();
+  const replay = document.body.querySelector<HTMLButtonElement>('.egg-replays button')!;
+  expect(replay.textContent).toContain('桌角');
+  replay.click();
+  await flushPromises();
+  expect(page.text()).toContain('书桌边');
+  await click('井字棋 / 五子棋 / 猜拳');
+  await click('五子棋');
+  await click('开一盘');
+  expect(page.findAll('.ttt-cell')).toHaveLength(121);
+  await page.get('.ttt-cell').trigger('click');
+  expect(page.findAll('.ttt-cell:disabled')).toHaveLength(2);
+  expect(companion.state.days.counters.egg).toBe(2);
+  expect(fetch).not.toHaveBeenCalled();
 });

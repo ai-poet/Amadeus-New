@@ -75,6 +75,7 @@ const cursorRef = ref<HandCursorState>({
   confidence: 0,
 });
 const trailRef = ref<HandTrailPoint[]>([]);
+const recognitionRef = ref<'scanning' | 'confirmed' | 'retry'>('scanning');
 const lastGestureRef = ref<{ gesture: HandGesture; x: number; y: number; ts: number } | null>(null);
 
 const stageGestureListeners = new Set<(sample: HandTrackingSample) => void>();
@@ -189,6 +190,7 @@ function stopCameraStream(nextStatus: HandTrackingStatus, nextReason = ''): void
   clearPetCursor();
   stateMachine.reset();
   lastGestureRef.value = null;
+  recognitionRef.value = 'scanning';
   clearCursor();
   statusRef.value = nextStatus;
   reasonRef.value = nextReason;
@@ -237,6 +239,11 @@ function handleSample(sample: HandTrackingSample): void {
       ts: sample.ts,
     };
   }
+
+  // 只用已在处理的本机样本驱动状态图。无手入镜时不催重试。
+  const elapsed = sample.ts - (lastGestureRef.value?.ts ?? -Infinity);
+  recognitionRef.value = elapsed >= 0 && elapsed < 1000 ? 'confirmed'
+    : !sample.visible && sample.confidence > 0 ? 'retry' : 'scanning';
 
   if (surfaceRef.value === 'stage') {
     if (sample.gesture) {
@@ -535,6 +542,7 @@ export interface UseHandTrackingReturn {
   surface: Readonly<Ref<HandTrackingSurface>>;
   cursor: Readonly<Ref<Readonly<HandCursorState>>>;
   trail: Readonly<Ref<readonly Readonly<HandTrailPoint>[]>>;
+  recognition: Readonly<Ref<'scanning' | 'confirmed' | 'retry'>>;
   lastGesture: Readonly<Ref<Readonly<{ gesture: HandGesture; x: number; y: number; ts: number }> | null>>;
   setEnabled: typeof setPetTouchEnabled;
   retry: typeof retryHandTrackingCamera;
@@ -550,6 +558,7 @@ export function useHandTracking(): UseHandTrackingReturn {
     surface: readonly(surfaceRef),
     cursor: readonly(cursorRef),
     trail: readonly(trailRef),
+    recognition: readonly(recognitionRef),
     lastGesture: readonly(lastGestureRef),
     setEnabled: setPetTouchEnabled,
     retry: retryHandTrackingCamera,

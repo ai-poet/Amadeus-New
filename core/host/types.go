@@ -53,15 +53,14 @@ type DeviceStatus struct {
 }
 
 // ForegroundStatus is one on-demand reading for the lightweight screen
-// awareness (2-2 看屏轻量版「你在干嘛」): the frontmost application's name and
-// id, whether it is full screen, and how long the user has been idle.
+// awareness (2-2 看屏轻量版「你在干嘛」): the frontmost application's name,
+// whether it is full screen, and how long the user has been idle.
 // Privacy: only these fields are read — no screenshots, no window titles,
-// no upload; the value is only returned to the local MCP tool / device.status.
+// no upload; the value is only returned to the explicit local screenOnce request.
 type ForegroundStatus struct {
 	Available   bool     `json:"available"`
 	Reason      string   `json:"reason,omitempty"`
 	AppName     string   `json:"appName,omitempty"`
-	AppID       string   `json:"appId,omitempty"`
 	FullScreen  bool     `json:"fullScreen"`
 	IdleSeconds *float64 `json:"idleSeconds,omitempty"`
 	ReadAt      string   `json:"readAt,omitempty"`
@@ -564,9 +563,10 @@ type MobileScreenStatusResult struct {
 
 // MobileScreenLookRequest triggers one L1 single-frame look-and-commentary run.
 type MobileScreenLookRequest struct {
-	Source        string `json:"source,omitempty"` // "overlay" | "system" | "stage"
-	KeepSession   *bool  `json:"keepSession,omitempty"`
-	SessionTTLSec *int   `json:"sessionTtlSec,omitempty"`
+	PreviousLooks []string `json:"previousLooks,omitempty"` // Stage only, two short RAM-only summaries
+	Source        string   `json:"source,omitempty"`        // "overlay" | "system" | "stage"
+	KeepSession   *bool    `json:"keepSession,omitempty"`
+	SessionTTLSec *int     `json:"sessionTtlSec,omitempty"`
 }
 
 // MobileScreenLookAck carries WebView acknowledgement / completion for a screen.lookFrame event.

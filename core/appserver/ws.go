@@ -82,12 +82,13 @@ type wsClient struct {
 	writeDone chan struct{}
 	closeOnce sync.Once
 
-	sessMu    sync.Mutex
-	sess      Session
-	sessionID string
-	agentID   string
-	deviceID  string
-	listen    string
+	sessMu     sync.Mutex
+	sess       Session
+	screenLook bool
+	sessionID  string
+	agentID    string
+	deviceID   string
+	listen     string
 
 	// Per-connection WebView MCP bridge + composite MCP client (DEEP-03).
 	memoryConnection string
@@ -158,6 +159,7 @@ type wsInbound struct {
 	Text        string `json:"text"`
 	Stage       string `json:"stage"`
 	Silent      bool   `json:"silent"`
+	ScreenLook  bool   `json:"screen_look"`
 	SuppressTTS bool   `json:"suppress_tts"`
 	Reason      string `json:"reason"`
 	Image       string `json:"image"`
@@ -513,7 +515,7 @@ func (c *wsClient) readLoop() {
 }
 
 func (c *wsClient) handleBinary(frame []byte) {
-	if len(frame) == 0 {
+	if len(frame) == 0 || c.inScreenLook() {
 		return
 	}
 	sess := c.currentSession()
@@ -560,7 +562,15 @@ func (c *wsClient) handleText(raw []byte) bool {
 	case "image":
 		c.handleClientImage(msg)
 	case "abort":
-		c.handleAbort()
+		// Release a completed one-shot turn without interrupting any newer
+		// regular conversation or emitting a spurious TTS stop.
+		if msg.Reason == "screen_look_end" {
+			if c.inScreenLook() {
+				c.closeSession()
+			}
+		} else {
+			c.handleAbort()
+		}
 	case "video_control":
 		if sess := c.currentSession(); sess != nil && msg.State != "" {
 			sess.HandleVideoControl(msg.State)
@@ -684,7 +694,7 @@ func (c *wsClient) handleListen(msg wsInbound) {
 	case "start":
 		// If the upstream session ended (e.g. idle timeout), revive it on listen:start.
 		sess := c.currentSession()
-		if sess == nil || isClosed(sess.Done()) {
+		if sess == nil || c.inScreenLook() || isClosed(sess.Done()) {
 			if err := c.startFreshSession(); err != nil {
 				_ = c.sendJSON(map[string]any{
 					"type":       "error",
@@ -716,7 +726,7 @@ func (c *wsClient) handleClientText(msg wsInbound) {
 		return
 	}
 	sess := c.currentSession()
-	if sess == nil || isClosed(sess.Done()) {
+	if sess == nil || c.inScreenLook() || isClosed(sess.Done()) {
 		if err := c.startFreshSession(); err != nil {
 			_ = c.sendJSON(map[string]any{
 				"type":       "error",
@@ -762,8 +772,8 @@ func (c *wsClient) handleClientImage(msg wsInbound) {
 		return
 	}
 	sess := c.currentSession()
-	if sess == nil || isClosed(sess.Done()) {
-		if err := c.startFreshSession(); err != nil {
+	if msg.ScreenLook || sess == nil || c.inScreenLook() || isClosed(sess.Done()) {
+		if err := c.startSession(msg.ScreenLook); err != nil {
 			_ = c.sendJSON(map[string]any{
 				"type":       "error",
 				"code":       "session_start_failed",
@@ -822,12 +832,17 @@ func (c *wsClient) handleAbort() {
 	_ = c.emitTTSStopOnceLocked()
 	c.audioMu.Unlock()
 
-	if sess := c.currentSession(); sess != nil {
+	if c.inScreenLook() {
+		c.closeSession()
+	} else if sess := c.currentSession(); sess != nil {
 		_ = sess.Interrupt()
 	}
 }
 
 func (c *wsClient) handleVideoFrame(encoded string) {
+	if c.inScreenLook() {
+		return
+	}
 	sess := c.currentSession()
 	if sess == nil {
 		return
@@ -840,10 +855,17 @@ func (c *wsClient) handleVideoFrame(encoded string) {
 }
 
 func (c *wsClient) startFreshSession() error {
+	return c.startSession(false)
+}
+
+// A screenshot must neither enter the normal conversation nor be sent again
+// with the next image. Rotate the ephemeral session even for consecutive taps.
+func (c *wsClient) startSession(screenLook bool) error {
 	c.closeSession()
 
 	c.sessMu.Lock()
 	req := SessionRequest{
+		ScreenLook: screenLook,
 		DeviceID:   c.deviceID,
 		ClientID:   c.queryClientID,
 		AgentID:    c.agentID,
@@ -852,6 +874,9 @@ func (c *wsClient) startFreshSession() error {
 		MCP:        c.mcpClient,
 	}
 	c.sessMu.Unlock()
+	if screenLook {
+		req.MCP = nil
+	}
 
 	c.audioMu.Lock()
 	epoch := c.sessionEpoch
@@ -871,6 +896,7 @@ func (c *wsClient) startFreshSession() error {
 		return c.ctx.Err()
 	}
 	c.sess = sess
+	c.screenLook = screenLook
 	c.sessMu.Unlock()
 
 	go c.watchSession(sess, epoch)
@@ -921,6 +947,12 @@ func (c *wsClient) currentSession() Session {
 	c.sessMu.Lock()
 	defer c.sessMu.Unlock()
 	return c.sess
+}
+
+func (c *wsClient) inScreenLook() bool {
+	c.sessMu.Lock()
+	defer c.sessMu.Unlock()
+	return c.sess != nil && c.screenLook
 }
 
 func (c *wsClient) currentSessionID() string {

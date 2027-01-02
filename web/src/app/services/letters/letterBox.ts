@@ -1,6 +1,7 @@
 import { ref } from 'vue';
 import { getPrefs } from '@/app/platform/prefs';
-import { contactProfile } from '@/app/platform/quoteProjection';
+import { randomId } from '@/app/platform/uuid';
+import { contactProfile, subjectGeneration } from '@/app/platform/quoteProjection';
 import { localDay, type Activity } from '@/app/stores/companion';
 
 /**
@@ -60,7 +61,7 @@ export const letterBoxRevision = ref(0);
 
 function resolveProfile(profile?: string): string {
   const p = (profile ?? contactProfile() ?? '').trim();
-  return p || 'local';
+  return p;
 }
 
 function storageKey(profile?: string): string {
@@ -68,6 +69,7 @@ function storageKey(profile?: string): string {
 }
 
 function getStore(opts?: LetterBoxOptions): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
+  if (!resolveProfile(opts?.profile)) return null;
   if (opts && 'storage' in opts) return opts.storage ?? null;
   try {
     return globalThis.localStorage ?? null;
@@ -168,7 +170,7 @@ export function leaveLetter(
   const deliverAfterAt = computeNextDeliverAt(nowMs, kind);
   const deliverAfterDay = localDay(new Date(deliverAfterAt));
   const list = readRawList(opts);
-  const id = input.id?.trim() || `letter-${nowMs}-${list.length + 1}`;
+  const id = input.id?.trim() || 'letter-' + randomId();
 
   // 同 ID 幂等去重
   const existing = list.find((item) => item.id === id);
@@ -274,15 +276,12 @@ export function revealDueLetters(
   }
 
   const nowMs = (opts?.now ?? Date.now)();
-  const today = localDay(new Date(nowMs));
   const newlyRevealed: LetterEntry[] = [];
   let changed = false;
 
   const updated = list.map((entry) => {
     if (entry.reply) return entry;
-    const dueByTime = nowMs >= entry.deliverAfterAt;
-    const dueByNextDay = today > entry.createdDay && nowMs >= entry.createdAt + 3_600_000;
-    if (!dueByTime && !dueByNextDay) return entry;
+    if (nowMs < entry.deliverAfterAt) return entry;
 
     const reply = composeLocalReplyNote(entry, { nowMs, activities: context.activities });
     const nextEntry: LetterEntry = { ...entry, reply };
@@ -291,8 +290,8 @@ export function revealDueLetters(
     return nextEntry;
   });
 
-  if (changed) {
-    writeRawList(updated, opts);
+  if (changed && !writeRawList(updated, opts)) {
+    return { letters: list, newlyRevealed: [] };
   }
   return {
     letters: updated.sort((a, b) => b.createdAt - a.createdAt),
@@ -311,7 +310,7 @@ export function archiveLetterToMemory(
   },
   opts?: LetterBoxOptions,
 ): { ok: boolean; reason?: string } {
-  if (!deps.confirmed) {
+  if (deps.confirmed !== true) {
     return { ok: false, reason: 'confirmation-required' };
   }
   const list = readRawList(opts);
@@ -326,13 +325,14 @@ export function archiveLetterToMemory(
 
   const next = [...list];
   next[idx] = { ...target, archivedToMemory: true, archivedAt: (opts?.now ?? Date.now)() };
-  writeRawList(next, opts);
-  return { ok: true };
+  return writeRawList(next, opts) ? { ok: true } : { ok: false, reason: 'archive-flag-failed' };
 }
 
 /**
  * 异步版「纳入长期记忆」（供直接对接异步 localMemory.addEntry 使用，同样要求显式确认）。
  */
+const archiving = new Set<string>();
+
 export async function archiveLetterToMemoryAsync(
   id: string,
   deps: {
@@ -341,7 +341,7 @@ export async function archiveLetterToMemoryAsync(
   },
   opts?: LetterBoxOptions,
 ): Promise<{ ok: boolean; reason?: string }> {
-  if (!deps.confirmed) {
+  if (deps.confirmed !== true) {
     return { ok: false, reason: 'confirmation-required' };
   }
   const list = readRawList(opts);
@@ -351,15 +351,25 @@ export async function archiveLetterToMemoryAsync(
   if (target.archivedToMemory) return { ok: true };
 
   const noteLine = `留言条（${target.createdDay}）：${target.content}`;
+  const owner = subjectGeneration.value;
+  const pinned = { ...opts, profile: resolveProfile(opts?.profile) };
+  const key = JSON.stringify([owner, pinned.profile, id]);
+  if (archiving.has(key)) return { ok: false, reason: 'pending' };
+  archiving.add(key);
   try {
     await deps.writeMemory(noteLine);
+    if (subjectGeneration.value !== owner) return { ok: false, reason: 'owner-changed' };
+    // 确认期间用户仍可清空、删信或写新信。只合并原信的归档标志。
+    const latest = readRawList(pinned);
+    const pos = latest.findIndex(item => item.id === id && item.createdAt === target.createdAt && item.content === target.content);
+    if (pos < 0) return { ok: true };
+    latest[pos] = { ...latest[pos], archivedToMemory: true, archivedAt: (opts?.now ?? Date.now)() };
+    return writeRawList(latest, pinned) ? { ok: true } : { ok: false, reason: 'archive-flag-failed' };
   } catch {
     return { ok: false, reason: 'memory-write-failed' };
+  } finally {
+    archiving.delete(key);
   }
-  const next = [...list];
-  next[idx] = { ...target, archivedToMemory: true, archivedAt: (opts?.now ?? Date.now)() };
-  writeRawList(next, opts);
-  return { ok: true };
 }
 
 export function deleteLetter(id: string, opts?: LetterBoxOptions): boolean {

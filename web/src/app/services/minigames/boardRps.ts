@@ -1,5 +1,5 @@
 /**
- * B2 小游戏第二弹③：本地棋类（井字棋）与猜拳（纯离线规则，零模型调用）。
+ * B2 小游戏第二弹③：本地棋类（井字棋、自由五子棋）与猜拳（纯离线规则，零模型调用）。
  *
  * 规则：
  * - 只在开局与结算各说一句本地台词，对弈中途静默专心下棋/出拳，绝不刷屏不耗 token；
@@ -11,7 +11,7 @@ export type TttCell = '' | 'X' | 'O';
 export type TttStatus = 'playing' | 'paused' | 'player-win' | 'bot-win' | 'draw' | 'cancelled';
 
 export interface TttState {
-  readonly board: readonly TttCell[]; // 长度 9
+  readonly board: readonly TttCell[];
   readonly status: TttStatus;
   readonly moves: number;
   readonly winLine: readonly number[] | null;
@@ -83,13 +83,54 @@ function chooseBotMove(board: readonly TttCell[], random: () => number): number 
   return empty[Math.floor(r * empty.length) % empty.length];
 }
 
-export function playTttMove(
+// 快局自由五子棋，11 路棋盘，横竖斜五连及以上均胜。
+export const GOMOKU_SIZE = 11;
+
+export function createGomokuGame(now: () => number = Date.now): TttState {
+  return { ...createTttGame(now), board: Array<TttCell>(GOMOKU_SIZE ** 2).fill(''),
+    line: '你执黑先行，横、竖或斜线连成五子就赢。' };
+}
+
+function runThrough(board: readonly TttCell[], idx: number, piece: 'X' | 'O') {
+  const size = GOMOKU_SIZE;
+  let best = [idx];
+  for (const [dy, dx] of [[0, 1], [1, 0], [1, 1], [1, -1]]) {
+    const line = [idx];
+    for (const sign of [-1, 1]) {
+      let y = Math.floor(idx / size) + sign * dy;
+      let x = idx % size + sign * dx;
+      while (y >= 0 && y < size && x >= 0 && x < size && board[y * size + x] === piece) {
+        line.push(y * size + x);
+        y += sign * dy;
+        x += sign * dx;
+      }
+    }
+    if (line.length > best.length) best = line;
+  }
+  return best;
+}
+
+function chooseGomokuMove(board: readonly TttCell[], random: () => number) {
+  let score = -1;
+  const best: number[] = [];
+  board.forEach((cell, i) => {
+    if (cell) return;
+    const attack = runThrough(board, i, 'O').length;
+    const defend = runThrough(board, i, 'X').length;
+    const value = attack >= 5 ? 100 : defend >= 5 ? 90 : Math.max(attack, defend) * 10 + attack + defend;
+    if (value > score) { best.length = 0; score = value; }
+    if (value === score) best.push(i);
+  });
+  return best[Math.floor(Math.max(0, Math.min(0.999999, random())) * best.length)] ?? -1;
+}
+
+export function playBoardMove(
   state: TttState,
   index: number,
   deps: { random?: () => number; now?: () => number } = {},
 ): TttState {
   if (state.status !== 'playing') return state;
-  if (!Number.isInteger(index) || index < 0 || index > 8 || state.board[index] !== '') {
+  if (!Number.isInteger(index) || index < 0 || index >= state.board.length || state.board[index] !== '') {
     return state;
   }
 
@@ -99,7 +140,13 @@ export function playTttMove(
   board[index] = 'X';
   let moves = state.moves + 1;
 
-  const afterPlayer = findTttWinner(board);
+  const gomoku = board.length === GOMOKU_SIZE ** 2;
+  function winner(i: number, piece: 'X' | 'O') {
+    if (!gomoku) return findTttWinner(board);
+    const line = runThrough(board, i, piece);
+    return line.length >= 5 ? { line } : null;
+  }
+  const afterPlayer = winner(index, 'X');
   if (afterPlayer) {
     return {
       ...state,
@@ -107,12 +154,12 @@ export function playTttMove(
       moves,
       status: 'player-win',
       winLine: afterPlayer.line,
-      line: '漂亮，这步被你将军了。下一局我可不会手软哦。',
+      line: '漂亮，连成一线了！下一局我可不会手软哦。',
       emotion: 'surprised',
       endedAt: nowFn(),
     };
   }
-  if (moves >= 9) {
+  if (moves >= board.length) {
     return {
       ...state,
       board,
@@ -125,11 +172,11 @@ export function playTttMove(
     };
   }
 
-  const botIdx = chooseBotMove(board, rand);
+  const botIdx = (gomoku ? chooseGomokuMove : chooseBotMove)(board, rand);
   if (botIdx >= 0) {
     board[botIdx] = 'O';
     moves += 1;
-    const afterBot = findTttWinner(board);
+    const afterBot = winner(botIdx, 'O');
     if (afterBot) {
       return {
         ...state,
@@ -142,7 +189,7 @@ export function playTttMove(
         endedAt: nowFn(),
       };
     }
-    if (moves >= 9) {
+    if (moves >= board.length) {
       return {
         ...state,
         board,
@@ -165,6 +212,8 @@ export function playTttMove(
     emotion: 'normal',
   };
 }
+
+export const playTttMove = playBoardMove;
 
 export function pauseTtt(state: TttState): TttState {
   if (state.status !== 'playing') return state;
@@ -245,7 +294,7 @@ export function createRpsGame(opts: { targetWins?: number; now?: () => number } 
     botWins: 0,
     draws: 0,
     rounds: [],
-    line: targetWins === 1 ? '一局定胜负，剪刀石头布，出招吧。' : `三局两胜制，准备好就出拳吧。`,
+    line: targetWins === 1 ? '一局定胜负，剪刀石头布，出招吧。' : '先赢' + targetWins + '轮就获胜，平局重来。',
     emotion: 'normal',
     startedAt: (opts.now ?? Date.now)(),
     endedAt: null,
@@ -291,7 +340,7 @@ export function playRpsRound(
       botWins,
       draws,
       rounds,
-      line: '是我先拿到赛点啦，不过随时欢迎再战一局。',
+      line: '这局我赢啦，不过随时欢迎再战一局。',
       emotion: 'happy',
       endedAt: nowFn(),
     };

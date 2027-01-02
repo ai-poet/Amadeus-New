@@ -41,6 +41,8 @@ export function buildDailyGazette(params: {
   let petN = 0;
   let outfitN = 0;
   let eggN = 0;
+  let games = 0;
+  let correct = 0;
   let answeredN = 0;
   let missedN = 0;
   let videoSec = 0;
@@ -64,7 +66,9 @@ export function buildDailyGazette(params: {
         outfitN += val;
         break;
       case 'egg':
-        eggN += val;
+        if (a.id.startsWith('minigame-')) games += val;
+        else if (a.id.startsWith('quiz-correct-')) correct += val;
+        else eggN += val;
         break;
       case 'answered':
         answeredN++;
@@ -95,6 +99,8 @@ export function buildDailyGazette(params: {
   if (outfitN > 0) {
     bullets.push(`换装小事：今天换过 ${outfitN} 次装扮。`);
   }
+  if (games) bullets.push('一起玩了 ' + games + ' 局离线小游戏。');
+  if (correct) bullets.push('猜梗答对了 ' + correct + ' 道题。');
   if (eggN > 0) {
     bullets.push(`默契彩蛋：一起解锁了 ${eggN} 次隐藏彩蛋。`);
   }

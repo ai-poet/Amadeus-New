@@ -16,13 +16,13 @@ import (
 //
 // Reads exactly three things ONCE per call, on demand (no polling, no
 // background loop):
-//   - the frontmost application's name (and id) via desktop.FrontmostApp;
+//   - the frontmost application's name via desktop.FrontmostApp;
 //   - whether its frontmost window is in full screen (FrontmostAppInfo.FullScreen);
 //   - how long the user has been idle via desktop.IdleTime.
 //
 // It never takes a screenshot, never reads window titles (NSGo's
 // FrontmostAppInfo has none) and never uploads anything: the reading only
-// goes back to the caller of device.status / self.get_device_status.
+// goes back to the local screenOnce caller.
 //
 // Off by default: fun.screenAware.enabled=false does not call any NSGo
 // frontmost/idle API (FrontmostApp is only reachable through
@@ -125,7 +125,6 @@ func (r screenAwareReader) read(cx *core.Scope) (host.ForegroundStatus, <-chan f
 	}
 	out.Available = true
 	out.AppName = strings.TrimSpace(info.Name)
-	out.AppID = strings.TrimSpace(info.ID)
 	out.FullScreen = info.FullScreen
 
 	// Idle seconds are optional: when the platform cannot read them (most
@@ -170,7 +169,7 @@ func waitIdle(ch <-chan float64, timeout time.Duration) (float64, bool) {
 }
 
 // ScreenAwareDeviceStatus is the reading attached to DeviceStatus.Screen for
-// each device.status op call: nil (field omitted) unless the config switch is
+// an explicit screenOnce request: nil (field omitted) unless the config switch is
 // on AND the launch switch is on. Must be called on the engine goroutine; the
 // returned channel (may be nil) yields the idle sample later — the caller
 // waits on it off the engine goroutine (see waitIdle).

@@ -17,7 +17,7 @@ import Alpha8StateBadge from '@/app/components/alpha8/Alpha8StateBadge.vue';
 import Alpha8WidgetPreview from '@/app/components/alpha8/Alpha8WidgetPreview.vue';
 import {
   resolveGestureStateAsset,
-  resolveScreenShareAsset,
+  mobileProjectionBadge,
 } from '@/app/services/alpha8/assetMap';
 import { capabilityBroker, statusLabel } from '@/app/platform/capabilityBroker';
 import { toast } from '@/app/platform/feedback';
@@ -232,31 +232,14 @@ const petTouchAlpha8State = computed(() => {
   if (st === 'unavailable' || st === 'error') {
     return resolveGestureStateAsset({ state: 'failed', permissionGranted: true, sessionActive: false });
   }
-  if (st === 'active' || st === 'starting') {
-    return resolveGestureStateAsset({ state: 'scanning', permissionGranted: true, sessionActive: true });
+  if (st === 'active') {
+    return resolveGestureStateAsset({ state: handTracking.recognition.value, permissionGranted: true, sessionActive: true });
   }
   return null;
 });
 
 const mobileScreenAlpha8State = computed(() => {
-  const st = mobileScreenStatus.value;
-  if (!st || !st.supported) return null;
-  if (st.sessionActive) {
-    if (st.lastResult?.status === 'blocked_sensitive') {
-      return resolveScreenShareAsset({ state: 'restricted', streamActive: true });
-    }
-    return resolveScreenShareAsset({ state: 'sharing', streamActive: true });
-  }
-  if (st.lastResult?.status === 'blocked_sensitive') {
-    return resolveScreenShareAsset({ state: 'restricted', streamActive: false });
-  }
-  if (st.lastResult?.status === 'cancelled') {
-    return resolveScreenShareAsset({ state: 'stopped', streamActive: false, stopConfirmed: true });
-  }
-  if (!mobileScreenEnabled.value) {
-    return resolveScreenShareAsset({ state: 'denied', streamActive: false });
-  }
-  return null;
+  return mobileProjectionBadge(mobileScreenStatus.value, mobileScreenEnabled.value);
 });
 
 function hotkeyStateLabel(state: string): string {
@@ -357,6 +340,8 @@ const screenCaptureGate = computed(() => {
   return { ...gate, canLookOnce:false, badgeText:'已暂停', badgeTone:'neutral' as const, desc, disabledReason:desc };
 });
 
+let screenPageActive = true;
+onUnmounted(() => { screenPageActive = false; });
 async function lookOnceAtScreen() {
   if (!caps.value.desktopScreenCapture || screenCapturing.value) return;
   if (!screenCaptureGate.value.canLookOnce) {
@@ -368,14 +353,16 @@ async function lookOnceAtScreen() {
   screenCapturing.value = true;
   screenCaptureError.value = '';
   try {
+    const owner = subjectGeneration.value;
     await lookAtScreenOnce({
+      isCurrent: () => screenPageActive && !document.hidden && owner === subjectGeneration.value && screenCaptureGate.value.canLookOnce,
       cap: snapshot.value?.capabilities.screenCapture,
       capture: () => captureSystemScreen(),
       chat,
       prompt: SCREEN_CAPTURE_LOOK_PROMPT,
       onSent: async () => {
-        toast('截图已经发给红莉栖了，看看她怎么说吧', 'success');
-        await router.push({ name: 'history' });
+        toast('已发送一帧，点评只在舞台临时显示', 'success');
+        await router.push({ name: 'chat' });
       },
     });
   } catch (e) {
@@ -491,7 +478,9 @@ const mobileScreenSupported = computed(() => {
 });
 
 const mobileScreenEnabled = computed(() =>
-  !screenPaused.value && Boolean(snapshot.value?.capabilities.screenCapture.enabled),
+  !screenPaused.value && Boolean(snapshot.value?.capabilities.screenCapture.enabled) &&
+  Boolean(mobileScreenStatus.value?.enabled) && !mobileScreenStatus.value?.stopping &&
+  !mobileScreenStatus.value?.releaseUnconfirmed,
 );
 
 const mobileScreenOutcome = computed(() =>
@@ -601,8 +590,13 @@ async function stopActiveMobileProjection() {
   if (!caps.value.mobileScreenCaptureL1 || mobileScreenBusy.value) return;
   mobileScreenBusy.value = true;
   try {
-    mobileScreenStatus.value = await stopMobileScreenSession();
-    toast('已结束投屏会话，状态栏录屏指示已关闭', 'success');
+    const state = await stopMobileScreenSession();
+    mobileScreenStatus.value = state;
+    if (state.released === true && !state.sessionActive && !state.stopping && !state.releaseUnconfirmed) {
+      toast('宿主已确认结束投屏会话', 'success');
+    } else {
+      toast(state.reason || '投屏释放尚未确认，请核对系统指示并重试', 'info', 4500);
+    }
   } catch (e) {
     toast(e instanceof Error ? e.message : '停止投屏会话失败', 'error');
   } finally {
@@ -1128,9 +1122,10 @@ onMounted(() => {
   });
   offProjEnded = onMobileScreenSessionEnded(() => {
     if (unmounted) return;
-    if (mobileScreenStatus.value) {
-      mobileScreenStatus.value = { ...mobileScreenStatus.value, sessionActive: false, sessionExpiresAt: '' };
-    }
+    // 旧投屏结束事件可能迟于下一次主动授权到达，重新读状态，不从事件推断。
+    void getMobileScreenStatus().then(st => {
+      if (!unmounted) mobileScreenStatus.value = st;
+    }).catch(() => {});
   });
   offAppState = onAppStateChange((active) => {
     if (active && !unmounted) void handleReturnToForeground();
@@ -1636,7 +1631,7 @@ onUnmounted(() => {
             v-if="snapshot.capabilities.fun?.screenAware"
             bare
             title="看屏轻量版「你在干嘛」"
-            :desc="`${SCREEN_AWARE_PRIVACY_NOTE}。默认关；还需要用 -screen-aware 或 AMADEUS_SCREEN_AWARE=1 启动，开启后在模型调用 device.status 时读一次，不轮询、不上传`"
+            :desc="`${SCREEN_AWARE_PRIVACY_NOTE}。默认关；还需要用 -screen-aware 或 AMADEUS_SCREEN_AWARE=1 启动，仅在你点按轻量看屏或手动单帧看屏时读取一次，不轮询；手动单帧时会作为本次辅助上下文随该帧发给模型`"
           >
             <AmSwitch
               :model-value="snapshot.capabilities.fun.screenAware.enabled"
@@ -2037,6 +2032,8 @@ onUnmounted(() => {
               {{
                 !mobileScreenSupported
                   ? '仅 Android'
+                  : mobileScreenStatus?.releaseUnconfirmed ? '释放未确认'
+                  : mobileScreenStatus?.stopping ? '停止中'
                   : mobileScreenStatus?.sessionActive
                     ? '投屏会话中'
                     : mobileScreenEnabled
@@ -2049,7 +2046,7 @@ onUnmounted(() => {
             按需跨应用单帧截屏（MediaProjection）仅支持 Android 原生宿主安装包（iOS 系统禁止跨应用截屏）。
           </p>
           <template v-else>
-            <AmListRow bare title="看看这条" :desc="screenPaused ? '已暂停' : '每次点击时申请系统投屏，仅向视觉服务分享一帧。'">
+            <AmListRow bare title="看看这条" :desc="screenPaused ? '已暂停' : '需系统投屏授权。每次点击仅向视觉服务分享一帧。'">
               <AmButton v-if="!snapshot.capabilities.screenCapture.enabled" size="sm"
                 :disabled="saving" @click="toggle('screenCapture.enabled', true)">恢复旧版已关闭的看屏</AmButton>
               <AmButton v-else size="sm" variant="ghost" @click="router.push('/settings/abilities')">管理授权</AmButton>
@@ -2064,7 +2061,7 @@ onUnmounted(() => {
               bare
               stack
               title="投屏会话释放策略"
-              desc="Android 14+ 每次新建投屏需系统确认；默认抓完 1 帧立即销毁服务，状态栏录屏图标随即消失"
+              desc="Android 14+ 新建投屏需系统确认。舞台始终单帧释放。这里的短会话仅供设置页和悬浮窗手动再点。"
             >
               <div class="pet-seg" role="group" aria-label="投屏会话策略">
                 <button
@@ -2091,7 +2088,7 @@ onUnmounted(() => {
                 {{ mobileScreenLooking ? '正在查看画面…' : '看看这条' }}
               </AmButton>
               <AmButton
-                v-if="mobileScreenStatus?.sessionActive"
+                v-if="mobileScreenStatus?.sessionActive || mobileScreenAlpha8State?.mustOfferStop || mobileScreenLooking"
                 size="sm"
                 variant="ghost"
                 data-testid="mobile-screen-stop-btn"

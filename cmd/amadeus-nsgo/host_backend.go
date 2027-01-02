@@ -330,6 +330,15 @@ func (h *ScopeHost) KeepAwake(on bool) error {
 // --- DeviceBackend ---
 
 func (h *ScopeHost) DeviceStatus() (host.DeviceStatus, error) {
+	return h.deviceStatus(false)
+}
+
+// DeviceStatusWithForeground is reserved for the explicit local 2-2 action.
+func (h *ScopeHost) DeviceStatusWithForeground() (host.DeviceStatus, error) {
+	return h.deviceStatus(true)
+}
+
+func (h *ScopeHost) deviceStatus(screenOnce bool) (host.DeviceStatus, error) {
 	ops, err := h.getOps()
 	if err != nil {
 		return host.DeviceStatus{}, err
@@ -343,7 +352,7 @@ func (h *ScopeHost) DeviceStatus() (host.DeviceStatus, error) {
 	}
 	ch := make(chan statusResult, 1)
 	if !ops.post(func() {
-		st, idleCh := ops.deviceStatus()
+		st, idleCh := ops.deviceStatus(screenOnce)
 		ch <- statusResult{st: st, idleCh: idleCh}
 	}) {
 		return host.DeviceStatus{}, errors.New("host scope disposed")

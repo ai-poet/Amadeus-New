@@ -1,10 +1,15 @@
 // @vitest-environment happy-dom
-import { mount } from '@vue/test-utils';
+import { defineComponent, ref } from 'vue';
+import { bindQuotes } from '@/app/platform/quoteProjection';
+import { useCompanionStore } from '@/app/stores/companion';
+import { useMeetingAnniversary } from './useMeetingAnniversary';
+import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { setPrefs } from '@/app/platform/prefs';
 import { removeStorage } from '@/app/platform/storage';
 import AnniversaryCard from '@/app/components/anniversary/AnniversaryCard.vue';
+import { buildTimeline } from '@/app/services/diary/memoryBook';
 import type { Activity } from '@/app/stores/companion';
 import {
   buildRoutineGreeting,
@@ -71,8 +76,7 @@ describe('B4「纪念日与共同回忆」纯逻辑模块', () => {
       enabled: true,
       markSeen: true,
     });
-    expect(nextDay).not.toBeNull();
-    expect(nextDay!.moment.isFestival).toBe(true);
+    expect(nextDay).toBeNull(); // 节日只在主动打开卡片时出现
   });
 
   it('无活动数据绝不编造认识天数或首次事件，关闭开关绝不提醒', () => {
@@ -101,7 +105,23 @@ describe('B4「纪念日与共同回忆」纯逻辑模块', () => {
       }),
     ).toHaveLength(0);
 
-    // 开启后精准推导三大首次里程碑，且可转为 A3 回忆册兼容小卡
+    const at = new Date(2027, 2, 10, 12, 0);
+    expect(evaluateTodayAnniversaries({ activities, now: at, enabled: true }).map(h => h.title))
+      .toEqual(['第一次接听来电', '第一次一起听歌']);
+    activities.push({ ...activities[1], id: 'playlist-complete-1' }, { ...activities[2], id: 'quiz-correct-1' });
+    const timeline = buildTimeline({ activities, now: at, diaries: [] });
+    expect(timeline.map(t => t.title)).toEqual(expect.arrayContaining(['第一次猜对题', '第一次一起听完歌单']));
+    expect(buildTimeline({ activities, now: at, diaries: [], hiddenIds: ['activity:quiz-correct-1'] })
+      .some(t => t.title === '第一次猜对题')).toBe(false);
+    const hiddenIds = new Set(['milestone:first-guess', 'activity:playlist-complete-1', 'milestone:first-call']);
+    expect(evaluateTodayAnniversaries({ activities, now: at, enabled: true, hiddenIds }).map(h => h.title))
+      .toEqual(['第一次一起听歌']);
+    expect(evaluateTodayAnniversaries({ activities, now: at, enabled: true, hiddenIds: new Set(['*']) })).toEqual([]);
+    const yearly = evaluateTodayAnniversaries({ activities, now: new Date(2030, 2, 10), enabled: true });
+    expect(yearly.some(h => h.line.includes('去年'))).toBe(false);
+    expect(yearly[0].title).toContain('3 周年');
+    expect(evaluateTodayAnniversaries({ activities: [], now: new Date(2027, 0, 1), enabled: true })).toEqual([]);
+    expect(evaluateTodayAnniversaries({ activities, localDayOverride: '2027-02-30', enabled: true })).toEqual([]);
     const hits = evaluateTodayAnniversaries({
       activities,
       now: new Date(2027, 2, 10, 12, 0),
@@ -109,7 +129,7 @@ describe('B4「纪念日与共同回忆」纯逻辑模块', () => {
       enabled: true,
     });
     expect(hits.map((h) => h.title)).toEqual(
-      expect.arrayContaining(['第一次接听来电', '第一次一起听歌', '第一次猜对题 / 解锁小游戏默契']),
+      expect.arrayContaining(['第一次接听来电', '第一次一起听歌', '第一次猜对题', '第一次一起听完歌单']),
     );
 
     const card = toAnniversaryTimelineCard(hits[0], Date.now());
@@ -124,7 +144,7 @@ describe('B4「纪念日与共同回忆」纯逻辑模块', () => {
       { id: 'n2', kind: 'music', at: new Date(2027, 0, 2, 23, 30).getTime(), result: 300, day: '2027-01-02' },
       { id: 'n3', kind: 'egg', at: new Date(2027, 0, 3, 0, 15).getTime(), result: 1, day: '2027-01-03' },
     ];
-    const nightGreet = buildRoutineGreeting({ activities: nightActivities, localHourOverride: 23 });
+    const nightGreet = buildRoutineGreeting({ activities: nightActivities, now: new Date(2027, 0, 3, 23), localHourOverride: 23 });
     expect(nightGreet.routine).toBe('night-owl');
     expect(nightGreet.greeting).toContain('夜里安静');
 
@@ -166,4 +186,64 @@ describe('B4 AnniversaryCard.vue 组件与 J 组节日纸饰撤饰联动', () =>
     expect(wrapper.find('[data-testid="alpha8-festival-stamp"]').exists()).toBe(false);
     wrapper.unmount();
   });
+});
+
+it('舞台实际挂载时等待空闲，展示即记为已看，停用立即撤下且同日不再出现', async () => {
+  setActivePinia(createPinia());
+  setPrefs({ anniversaryReminders: true });
+  bindQuotes('meeting-test', Date.now() + 60_000);
+  const store = useCompanionStore();
+  await store.control('resume');
+  const at = Date.now();
+  const { recordActivity } = await import('@/app/stores/companion');
+  recordActivity('egg', 'minigame-twenty-q-solved-meeting', 1, at);
+  await flushPromises();
+  const blocked = ref(true);
+  const Meeting = defineComponent({
+    setup: () => useMeetingAnniversary(() => blocked.value),
+    template: '<p v-if="notice">{{ notice.moment.title }}</p>',
+  });
+  const wrapper = mount(Meeting);
+  await flushPromises();
+  expect(wrapper.text()).toBe('');
+  blocked.value = false;
+  await flushPromises();
+  expect(wrapper.text()).toBe('第一次猜对题');
+  setPrefs({ anniversaryReminders: false });
+  await flushPromises();
+  expect(wrapper.text()).toBe('');
+  wrapper.unmount();
+  setPrefs({ anniversaryReminders: true });
+  const second = mount(Meeting);
+  await flushPromises();
+  expect(second.text()).toBe('');
+  second.unmount();
+  bindQuotes('', 0);
+});
+
+it('本次见面没有纪念日时，随后完成的活动要到下次见面才提及', async () => {
+  setActivePinia(createPinia());
+  setPrefs({ anniversaryReminders: true });
+  bindQuotes('meeting-snapshot-test', Date.now() + 60_000);
+  await useCompanionStore().control('resume');
+  const blocked = ref(false);
+  const Meeting = defineComponent({
+    setup: () => useMeetingAnniversary(() => blocked.value),
+    template: '<p v-if="notice">{{ notice.moment.title }}</p>',
+  });
+  const wrapper = mount(Meeting);
+  await flushPromises();
+  blocked.value = true;
+  const { recordActivity } = await import('@/app/stores/companion');
+  recordActivity('answered', 'new-call');
+  await flushPromises();
+  blocked.value = false;
+  await flushPromises();
+  expect(wrapper.text()).toBe('');
+  wrapper.unmount();
+  const next = mount(Meeting);
+  await flushPromises();
+  expect(next.text()).toBe('第一次接听来电');
+  next.unmount();
+  bindQuotes('', 0);
 });

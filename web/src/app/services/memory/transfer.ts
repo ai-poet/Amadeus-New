@@ -237,6 +237,10 @@ export async function previewTransfer(raw: string, key: Uint8Array, target: Tran
     selected,
     conflicts,
     checkpoint: incoming.progress?.checkpoint,
+    matchesPublished(current: { revision: number; values: Partial<TransferData> }) {
+      return current.revision === revision + 1 &&
+        selected.every(k => ordered(current.values[k]) === ordered(incoming[k]));
+    },
     async apply(confirmed: boolean) {
       check(!used);
       used = true;

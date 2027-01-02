@@ -146,13 +146,21 @@ describe('Alpha8 组件层约束与隐私防泄漏测试', () => {
     wrapper.unmount();
   });
 
-  it('Alpha8WidgetPreview 展示 2×2/4×2 底板，锁屏隐藏原话，默认维持常规红手机框', () => {
+  it('Alpha8WidgetPreview 展示 2×2/4×2 底板，锁屏隐藏原话，默认维持常规红手机框', async () => {
     const wrapper = mount(Alpha8WidgetPreview, {
       props: { phrase: '今日专注 25 分钟', progressRatio: 0.5, lockScreen: false },
     });
     expect(wrapper.find('[data-testid="alpha8-widget-small"]').text()).toContain('今日专注 25 分钟');
     expect(wrapper.find('[data-testid="alpha8-widget-medium"]').text()).toContain('今日专注 25 分钟');
     expect(wrapper.get('[data-testid="alpha8-frame-policy"]').text()).toContain('phone_frame.png');
+    await wrapper.setProps({ lockScreen: true });
+    expect(wrapper.text()).not.toContain('今日专注');
+    expect(wrapper.find('.a8-w__progress').exists()).toBe(false);
+    expect(wrapper.find('.frame-preview').exists()).toBe(false);
+    await wrapper.get('.frame-preview-toggle').trigger('click');
+    expect(wrapper.get('.frame-preview').attributes('src')).toBe('/alpha8/widgets/frame-tall.webp');
+    await wrapper.get('.frame-preview').trigger('error');
+    expect(wrapper.text()).toContain('预览图暂不可用');
     wrapper.unmount();
   });
 });

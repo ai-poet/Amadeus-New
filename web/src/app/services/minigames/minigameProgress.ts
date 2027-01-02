@@ -1,4 +1,6 @@
-import { contactProfile } from '@/app/platform/quoteProjection';
+import { ADVENTURE_SCRIPTS } from './miniAdventure';
+import { TWENTY_Q_PUZZLES } from './twentyQuestions';
+import { contactProfile, subjectGeneration } from '@/app/platform/quoteProjection';
 import { recordActivity, type Kind } from '@/app/stores/companion';
 
 /**
@@ -8,7 +10,7 @@ import { recordActivity, type Kind } from '@/app/stores/companion';
  * - 绝不造金币、好感、等级、分数排行、每日签到或断签惩罚。
  */
 
-export type MinigameType = 'twenty-q' | 'adventure' | 'ttt' | 'rps';
+export type MinigameType = 'twenty-q' | 'adventure' | 'ttt' | 'gomoku' | 'rps';
 
 export interface MinigameStats {
   completedRounds: number;
@@ -23,7 +25,7 @@ const STORAGE_PREFIX = 'amadeus.minigames.v1.';
 function emptyStats(): MinigameStats {
   return {
     completedRounds: 0,
-    byGame: { 'twenty-q': 0, adventure: 0, ttt: 0, rps: 0 },
+    byGame: { 'twenty-q': 0, adventure: 0, ttt: 0, gomoku: 0, rps: 0 },
     solvedTwentyQIds: [],
     completedAdventureIds: [],
     lastPlayedAt: null,
@@ -32,17 +34,26 @@ function emptyStats(): MinigameStats {
 
 function resolveKey(profile?: string): string {
   const p = (profile ?? contactProfile() ?? '').trim();
-  return `${STORAGE_PREFIX}${p || 'local'}`;
+  return p ? STORAGE_PREFIX + p : '';
 }
+
+function browserStorage() {
+  try { return globalThis.localStorage; } catch { return null; }
+}
+
+// 未绑定或存储被禁用时仅保留本次会话，切换主体立即失效。
+let temporary: { generation: number; key: string; stats: MinigameStats } | undefined;
 
 export function loadMinigameStats(opts: {
   profile?: string;
   storage?: Pick<Storage, 'getItem'> | null;
 } = {}): MinigameStats {
-  const store = opts.storage === undefined ? globalThis.localStorage : opts.storage;
-  if (!store) return emptyStats();
+  const store = opts.storage === undefined ? browserStorage() : opts.storage;
+  const key = resolveKey(opts.profile);
+  if (temporary?.generation === subjectGeneration.value && temporary.key === key) return temporary.stats;
+  if (!store || !key) return emptyStats();
   try {
-    const raw = store.getItem(resolveKey(opts.profile));
+    const raw = store.getItem(key);
     if (!raw) return emptyStats();
     const parsed = JSON.parse(raw) as Partial<MinigameStats>;
     return {
@@ -53,6 +64,7 @@ export function loadMinigameStats(opts: {
         'twenty-q': Number.isSafeInteger(parsed.byGame?.['twenty-q']) ? parsed.byGame!['twenty-q'] : 0,
         adventure: Number.isSafeInteger(parsed.byGame?.adventure) ? parsed.byGame!.adventure : 0,
         ttt: Number.isSafeInteger(parsed.byGame?.ttt) ? parsed.byGame!.ttt : 0,
+        gomoku: Number.isSafeInteger(parsed.byGame?.gomoku) ? parsed.byGame!.gomoku : 0,
         rps: Number.isSafeInteger(parsed.byGame?.rps) ? parsed.byGame!.rps : 0,
       },
       solvedTwentyQIds: Array.isArray(parsed.solvedTwentyQIds)
@@ -92,16 +104,21 @@ export function settleMinigameRound(input: SettleMinigameInput): {
   activityId: string;
 } {
   const at = (input.now ?? Date.now)();
-  const store = input.storage === undefined ? globalThis.localStorage : input.storage;
+  const store = input.storage === undefined ? browserStorage() : input.storage;
   const prev = loadMinigameStats({ profile: input.profile, storage: store });
-  const firstClear = prev.byGame[input.game] === 0;
+  const solved = input.game === 'twenty-q' && TWENTY_Q_PUZZLES.find(p => p.id === input.unlockedItemId);
+  const completed = input.game === 'adventure' && ADVENTURE_SCRIPTS.find(p => p.id === input.unlockedItemId);
+  const firstClear = input.game === 'twenty-q'
+    ? !!solved && !prev.solvedTwentyQIds.includes(solved.id)
+    : input.game === 'adventure' ? !!completed && !prev.completedAdventureIds.includes(completed.id)
+    : prev.byGame[input.game] === 0;
 
   const solvedTwentyQIds = [...prev.solvedTwentyQIds];
-  if (input.game === 'twenty-q' && input.unlockedItemId && !solvedTwentyQIds.includes(input.unlockedItemId)) {
+  if (solved && input.unlockedItemId && !solvedTwentyQIds.includes(input.unlockedItemId)) {
     solvedTwentyQIds.push(input.unlockedItemId);
   }
   const completedAdventureIds = [...prev.completedAdventureIds];
-  if (input.game === 'adventure' && input.unlockedItemId && !completedAdventureIds.includes(input.unlockedItemId)) {
+  if (completed && input.unlockedItemId && !completedAdventureIds.includes(input.unlockedItemId)) {
     completedAdventureIds.push(input.unlockedItemId);
   }
 
@@ -116,15 +133,40 @@ export function settleMinigameRound(input: SettleMinigameInput): {
     lastPlayedAt: at,
   };
 
+  const key = resolveKey(input.profile);
+  temporary = { key, generation: subjectGeneration.value, stats: next };
   try {
-    store?.setItem(resolveKey(input.profile), JSON.stringify(next));
+    if (key && store) {
+      store.setItem(key, JSON.stringify(next));
+      temporary = undefined;
+    }
   } catch {
-    // 存储不可用时仅在内存完成本次结算
+    // 存储不可用时保留会话内的复玩记录。
   }
 
-  const activityId = `minigame-${input.game}-${input.roundId}`;
+  const activityId = 'minigame-' + input.game + (solved ? '-solved-' : '-') + input.roundId;
   const recorder = input.record ?? recordActivity;
   recorder('egg', activityId, 1, at);
 
   return { stats: next, firstClear, activityId };
+}
+
+export interface Replay {
+  mode: 'twenty-q' | 'adventure' | 'board';
+  id: string;
+  title: string;
+}
+
+export function availableReplays(stats = loadMinigameStats()): Replay[] {
+  const games: Replay[] = [];
+  for (const p of TWENTY_Q_PUZZLES) {
+    if (stats.solvedTwentyQIds.includes(p.id)) games.push({ mode: 'twenty-q', id: p.id, title: p.title });
+  }
+  for (const a of ADVENTURE_SCRIPTS) {
+    if (stats.completedAdventureIds.includes(a.id)) games.push({ mode: 'adventure', id: a.id, title: a.title });
+  }
+  for (const [id, title] of [['ttt', '井字棋'], ['gomoku', '五子棋'], ['rps', '猜拳']] as const) {
+    if (stats.byGame[id] > 0) games.push({ mode: 'board', id, title });
+  }
+  return games;
 }

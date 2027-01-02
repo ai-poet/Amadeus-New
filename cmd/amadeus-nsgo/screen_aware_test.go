@@ -133,7 +133,7 @@ func TestScreenAwareEnabledReturnsReading(t *testing.T) {
 	if got == nil || !got.Available {
 		t.Fatalf("enabled reading = %+v, want available", got)
 	}
-	if got.AppName != "App" || got.AppID != "com.app" || !got.FullScreen {
+	if got.AppName != "App" || !got.FullScreen {
 		t.Fatalf("reading fields = %+v", got)
 	}
 	secs, ok := waitIdle(idleCh, time.Second)
@@ -321,7 +321,7 @@ func TestDeviceStatusCarriesScreenOnlyWhenEnabled(t *testing.T) {
 		return core.View{Children: []core.Node{core.Text{Content: "x"}}}
 	}, nsgotest.Environment(core.Environment{OS: core.OSLinux}), nsgotest.Size(300, 200))
 
-	read := func(sh *ScopeHost) host.DeviceStatus {
+	read := func(sh *ScopeHost, manual bool) host.DeviceStatus {
 		t.Helper()
 		sh.Attach(opsFromScopeFor(live, sh, nil))
 		// Like the bridge handler: called from a plain goroutine, never the
@@ -332,7 +332,11 @@ func TestDeviceStatusCarriesScreenOnlyWhenEnabled(t *testing.T) {
 		}
 		done := make(chan res, 1)
 		go func() {
-			st, err := sh.DeviceStatus()
+			readStatus := sh.DeviceStatus
+			if manual {
+				readStatus = sh.DeviceStatusWithForeground
+			}
+			st, err := readStatus()
 			done <- res{st, err}
 		}()
 		// Advance drives virtual time only. Give the real bridge goroutine a
@@ -355,8 +359,14 @@ func TestDeviceStatusCarriesScreenOnlyWhenEnabled(t *testing.T) {
 		}
 	}
 
+	// Generic device, lifecycle and MCP requests never sample the foreground.
+	initial := spy.totalCalls()
+	if st := read(withCaps(true), false); st.Screen != nil || spy.totalCalls() != initial {
+		t.Fatalf("ordinary status read the foreground: %+v", st.Screen)
+	}
+
 	// Enabled: DeviceStatus.Screen filled and serialized.
-	st := read(withCaps(true))
+	st := read(withCaps(true), true)
 	if st.Screen == nil || !st.Screen.Available || st.Screen.AppName != "Code" || st.Screen.IdleSeconds == nil || *st.Screen.IdleSeconds != 30 {
 		t.Fatalf("enabled DeviceStatus.Screen = %+v", st.Screen)
 	}
@@ -370,7 +380,7 @@ func TestDeviceStatusCarriesScreenOnlyWhenEnabled(t *testing.T) {
 	// Disabled (default): Screen is nil, JSON has no screen key, and no NSGo
 	// frontmost/idle API is called for the whole device.status.
 	before := spy.totalCalls()
-	st2 := read(withCaps(false))
+	st2 := read(withCaps(false), true)
 	if st2.Screen != nil {
 		t.Fatalf("disabled DeviceStatus.Screen = %+v, want nil", st2.Screen)
 	}
@@ -387,7 +397,7 @@ func TestDeviceStatusCarriesScreenOnlyWhenEnabled(t *testing.T) {
 	// Launch switch off with caps on: still nil and no calls.
 	screenAwareLaunchEnabled = false
 	before = spy.totalCalls()
-	if st3 := read(withCaps(true)); st3.Screen != nil || spy.totalCalls() != before {
+	if st3 := read(withCaps(true), true); st3.Screen != nil || spy.totalCalls() != before {
 		t.Fatalf("launch off must not read: screen=%+v calls=%d->%d", st3.Screen, before, spy.totalCalls())
 	}
 }

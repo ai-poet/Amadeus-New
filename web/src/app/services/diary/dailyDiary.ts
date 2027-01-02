@@ -75,6 +75,8 @@ interface DaySummaryStats {
   petCount: number;
   outfitCount: number;
   eggCount: number;
+  gameCount: number;
+  correctCount: number;
   answeredCount: number;
   missedCount: number;
   videoSeconds: number;
@@ -92,6 +94,8 @@ function summarizeDay(activities: readonly Activity[], day: string): DaySummaryS
     petCount: 0,
     outfitCount: 0,
     eggCount: 0,
+    gameCount: 0,
+    correctCount: 0,
     answeredCount: 0,
     missedCount: 0,
     videoSeconds: 0,
@@ -115,7 +119,9 @@ function summarizeDay(activities: readonly Activity[], day: string): DaySummaryS
         stats.outfitCount += val;
         break;
       case 'egg':
-        stats.eggCount += val;
+        if (a.id.startsWith('minigame-')) stats.gameCount += val;
+        else if (a.id.startsWith('quiz-correct-')) stats.correctCount += val;
+        else stats.eggCount += val;
         break;
       case 'answered':
         // 通话小结的 result 可能是分钟数，每条记录只代表一通电话。
@@ -201,6 +207,11 @@ export function composeDiary(input: ComposeDiaryInput): DailyDiaryEntry | null {
     factLines.push(`今天还换了一套新装扮，偶尔换换风格站在你桌边，心情也会跟着亮堂一点。`);
   }
 
+  if (stats.gameCount > 0 || stats.correctCount > 0) {
+    highlight = highlight || '一起玩了小游戏';
+    if (stats.gameCount) factLines.push('今天一起玩了 ' + stats.gameCount + ' 局离线小游戏。');
+    if (stats.correctCount) factLines.push('猜梗时答对了 ' + stats.correctCount + ' 道题。');
+  }
   if (stats.eggCount > 0) {
     highlight = highlight || `一起玩了 ${stats.eggCount} 次彩蛋`;
     factLines.push(`今天一起触发了 ${stats.eggCount} 次小彩蛋，这种默契还真让人忍不住笑。`);
@@ -223,7 +234,7 @@ export function composeDiary(input: ComposeDiaryInput): DailyDiaryEntry | null {
   let mood: DiaryMood = 'calm';
   if (stats.focusSeconds >= 25 * 60 || stats.focusCount >= 2) {
     mood = 'proud';
-  } else if (stats.petCount > 0 || stats.eggCount > 0 || stats.outfitCount > 0 || stats.musicCount > 0 || stats.answeredCount > 0) {
+  } else if (stats.petCount > 0 || stats.eggCount > 0 || stats.gameCount > 0 || stats.correctCount > 0 || stats.outfitCount > 0 || stats.musicCount > 0 || stats.answeredCount > 0) {
     mood = 'happy';
   } else if (stats.missedCount > 0 && stats.focusCount === 0) {
     mood = 'quiet';

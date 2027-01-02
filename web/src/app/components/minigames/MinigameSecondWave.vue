@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import CompanionReaction from '@/app/components/stage/CompanionReaction.vue';
+import { randomId } from '@/app/platform/uuid';
 import { AmButton } from '@/app/components/am';
 import Alpha8Card from '@/app/components/alpha8/Alpha8Card.vue';
 import Alpha8GameControls from '@/app/components/alpha8/Alpha8GameControls.vue';
@@ -17,6 +19,8 @@ import {
   chooseAdventureOption,
   createAdventureGame,
   createRpsGame,
+  createGomokuGame,
+  GOMOKU_SIZE,
   createTttGame,
   createTwentyQGame,
   getAdventureScript,
@@ -28,7 +32,7 @@ import {
   pauseTtt,
   pauseTwentyQ,
   playRpsRound,
-  playTttMove,
+  playBoardMove,
   resumeAdventure,
   resumeRps,
   resumeTtt,
@@ -45,15 +49,16 @@ import {
  * B2 小游戏第二弹 UI（离线、零模型调用、不靠数值）：
  * - 二十问 / 海龟汤（8 道本地题，点选或自由关键词提问，最多 20 问）
  * - 她主持的 1v1 小冒险（2 个原创短剧本，掷骰分支 + 现有表情）
- * - 井字棋 & 猜拳（纯本地规则，仅开局与结算说一句）
+ * - 井字棋 / 五子棋 / 猜拳（纯本地规则，仅开局与结算说一句）
  * - 集成 Alpha8 F 组通用玩法控件与 G 组书桌手札卡面（锁定仅公开条件）
  */
-defineProps<{
+const props = defineProps<{
+  replay?: string;
   mode: 'twenty-q' | 'adventure' | 'board';
 }>();
 
 const stats = ref(loadMinigameStats());
-const settledRoundIds = new Set<string>();
+
 const lastFirstClear = ref(false);
 
 // 二十问状态
@@ -66,7 +71,8 @@ const advScriptId = ref<string>(ADVENTURE_SCRIPTS[0].id);
 const advState = ref<AdventureState | null>(null);
 
 // 井字棋 / 猜拳子模式
-const boardKind = ref<'ttt' | 'rps'>('ttt');
+type BoardKind = 'ttt' | 'gomoku' | 'rps';
+const boardKind = ref<BoardKind>('ttt');
 const tttState = ref<TttState | null>(null);
 const rpsState = ref<RpsState | null>(null);
 
@@ -76,13 +82,13 @@ watch(subjectGeneration, () => {
   advState.value = null;
   tttState.value = null;
   rpsState.value = null;
-  settledRoundIds.clear();
+  tqGuessInput.value = tqQuestionInput.value = '';
+  lastFirstClear.value = false;
 });
 
-function settleOnce(game: 'twenty-q' | 'adventure' | 'ttt' | 'rps', roundKey: string, unlockedItemId?: string) {
-  if (settledRoundIds.has(roundKey)) return;
-  settledRoundIds.add(roundKey);
-  const res = settleMinigameRound({ game, roundId: roundKey, unlockedItemId });
+// 仅在从 playing 进入终局的那次操作结算，同毫秒重开也使用独立的活动 ID。
+function settleOnce(game: 'twenty-q' | 'adventure' | BoardKind, unlockedItemId?: string) {
+  const res = settleMinigameRound({ game, roundId: randomId(), unlockedItemId });
   stats.value = res.stats;
   lastFirstClear.value = res.firstClear;
 }
@@ -105,31 +111,31 @@ function startTwentyQ(puzzleId?: string) {
 }
 
 function askPreset(presetId: string) {
-  if (!tqState.value) return;
+  if (tqState.value?.status !== 'playing') return;
   tqState.value = askTwentyQQuestion(tqState.value, { presetId });
   if (tqState.value.status === 'exhausted') {
-    settleOnce('twenty-q', `tq-${tqState.value.startedAt}`);
+    settleOnce('twenty-q');
   }
 }
 
 function askCustom() {
-  if (!tqState.value || !tqQuestionInput.value.trim()) return;
+  if (tqState.value?.status !== 'playing' || !tqQuestionInput.value.trim()) return;
   tqState.value = askTwentyQQuestion(tqState.value, { text: tqQuestionInput.value });
   tqQuestionInput.value = '';
   if (tqState.value.status === 'exhausted') {
-    settleOnce('twenty-q', `tq-${tqState.value.startedAt}`);
+    settleOnce('twenty-q');
   }
 }
 
 function submitGuess(guessText: string) {
-  if (!tqState.value || !guessText.trim()) return;
+  if (tqState.value?.status !== 'playing' || !guessText.trim()) return;
   const res = guessTwentyQAnswer(tqState.value, guessText);
   tqState.value = res.state;
   tqGuessInput.value = '';
   if (res.state.status === 'won') {
-    settleOnce('twenty-q', `tq-${res.state.startedAt}`, res.state.puzzleId);
+    settleOnce('twenty-q', res.state.puzzleId);
   } else if (res.state.status === 'exhausted') {
-    settleOnce('twenty-q', `tq-${res.state.startedAt}`);
+    settleOnce('twenty-q');
   }
 }
 
@@ -157,14 +163,14 @@ function startAdventure(scriptId = advScriptId.value) {
 }
 
 function pickAdventureChoice(choiceId: string) {
-  if (!advState.value) return;
+  if (advState.value?.status !== 'playing') return;
   advState.value = chooseAdventureOption(advState.value, choiceId);
   if (advState.value.status === 'completed') {
-    settleOnce('adventure', `adv-${advState.value.startedAt}`, advState.value.scriptId);
+    settleOnce('adventure', advState.value.scriptId);
   }
 }
 
-// --- 井字棋与猜拳 ---
+// --- 井字棋、五子棋与猜拳 ---
 const tttPhase = computed<GameUiPhase>(() => {
   const s = tttState.value?.status;
   if (!s) return 'idle';
@@ -183,18 +189,18 @@ const rpsPhase = computed<GameUiPhase>(() => {
 
 function startTtt() {
   lastFirstClear.value = false;
-  tttState.value = createTttGame();
+  tttState.value = boardKind.value === 'gomoku' ? createGomokuGame() : createTttGame();
 }
 
 function tapCell(idx: number) {
-  if (!tttState.value) return;
-  tttState.value = playTttMove(tttState.value, idx);
+  if (tttState.value?.status !== 'playing') return;
+  tttState.value = playBoardMove(tttState.value, idx);
   if (
     tttState.value.status === 'player-win' ||
     tttState.value.status === 'bot-win' ||
     tttState.value.status === 'draw'
   ) {
-    settleOnce('ttt', `ttt-${tttState.value.startedAt}`);
+    settleOnce(boardKind.value);
   }
 }
 
@@ -204,11 +210,25 @@ function startRps() {
 }
 
 function throwHand(hand: RpsHand) {
-  if (!rpsState.value) return;
+  if (rpsState.value?.status !== 'playing') return;
   rpsState.value = playRpsRound(rpsState.value, hand);
   if (rpsState.value.status === 'player-win' || rpsState.value.status === 'bot-win') {
-    settleOnce('rps', `rps-${rpsState.value.startedAt}`);
+    settleOnce('rps');
   }
+}
+
+function selectBoard(kind: BoardKind) {
+  if (kind === boardKind.value) return;
+  boardKind.value = kind;
+  tttState.value = null;
+  rpsState.value = null;
+}
+
+if (props.replay) {
+  if (props.mode === 'twenty-q') startTwentyQ(props.replay);
+  else if (props.mode === 'adventure') startAdventure(props.replay);
+  else if (props.replay === 'rps') { selectBoard('rps'); startRps(); }
+  else { selectBoard(props.replay === 'gomoku' ? 'gomoku' : 'ttt'); startTtt(); }
 }
 
 const EMOTION_TAG: Record<string, string> = {
@@ -229,6 +249,8 @@ const EMOTION_TAG: Record<string, string> = {
         <span class="mg-sub">本地规则判定 · 零网络与模型调用</span>
       </div>
 
+      <CompanionReaction v-if="tqState && tqState.status !== 'paused'" :emotion="tqState.lastEmotion"
+        :clip="tqState.status === 'won' && tqState.lastMotion !== 'think' ? tqState.lastMotion : null" />
       <Alpha8GameControls
         :phase="tqPhase"
         :score-text="tqState ? `${tqState.questionsAsked}/${tqState.maxQuestions}` : ''"
@@ -264,7 +286,8 @@ const EMOTION_TAG: Record<string, string> = {
       </template>
 
       <template v-else-if="tqState.status === 'playing' && tqPuzzle">
-        <p class="mg-reply" data-testid="tq-reply">
+        <p class="mg-desc">{{ tqPuzzle.opening }}</p>
+        <p v-if="tqState.lastReply !== tqPuzzle.opening" class="mg-reply" data-testid="tq-reply">
           <strong>她（{{ EMOTION_TAG[tqState.lastEmotion] }}）：</strong>{{ tqState.lastReply }}
         </p>
 
@@ -297,7 +320,7 @@ const EMOTION_TAG: Record<string, string> = {
           <span class="mg-label">直接猜谜底：</span>
           <div class="mg-presets">
             <button
-              v-for="choice in tqPuzzle.guessChoices"
+              v-for="choice in tqState.choices"
               :key="choice"
               type="button"
               class="mg-chip mg-chip--guess"
@@ -348,6 +371,7 @@ const EMOTION_TAG: Record<string, string> = {
         <span class="mg-sub">每步 3 个选择 · 掷 1d6 骰决定巧合走向 · 约 3–5 分钟</span>
       </div>
 
+      <CompanionReaction v-if="advState && advState.status !== 'paused'" :emotion="advState.lastEmotion" />
       <Alpha8GameControls
         :phase="advPhase"
         :score-text="advState ? `${advState.stepIndex}/${advState.totalSteps}` : ''"
@@ -411,42 +435,27 @@ const EMOTION_TAG: Record<string, string> = {
           :status="advState.status === 'completed' && lastFirstClear ? 'commemorative' : 'normal'"
           compact
           :title="advState.endingTitle || '冒险已收起'"
-          :summary="advState.lastNarrative"
+          :summary="(advState.lastRoll ? '最后一骰 ' + advState.lastRoll + ' 点。' : '') + advState.lastNarrative"
           :privacy-tag="`本机已完成 ${stats.byGame.adventure} 局冒险`"
         />
       </template>
     </template>
 
-    <!-- ③ 本地井字棋与猜拳 -->
+    <!-- ③ 本地井字棋、五子棋与猜拳 -->
     <template v-else>
       <div class="mg-head">
-        <h2>井字棋与猜拳</h2>
-        <div class="mg-subtabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="boardKind === 'ttt'"
-            class="mg-subtab"
-            :class="{ 'mg-subtab--active': boardKind === 'ttt' }"
-            @click="boardKind = 'ttt'"
-          >
-            井字棋
-          </button>
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="boardKind === 'rps'"
-            class="mg-subtab"
-            :class="{ 'mg-subtab--active': boardKind === 'rps' }"
-            @click="boardKind = 'rps'"
-          >
-            猜拳
+        <h2>井字棋、五子棋与猜拳</h2>
+        <div class="mg-subtabs" role="group" aria-label="对局类型">
+          <button v-for="kind in (['ttt', 'gomoku', 'rps'] as const)" :key="kind"
+            type="button" :aria-pressed="boardKind === kind" class="mg-subtab"
+            :class="{ 'mg-subtab--active': boardKind === kind }" @click="selectBoard(kind)">
+            {{ { ttt: '井字棋', gomoku: '五子棋', rps: '猜拳' }[kind] }}
           </button>
         </div>
       </div>
 
       <!-- 井字棋 -->
-      <template v-if="boardKind === 'ttt'">
+      <template v-if="boardKind !== 'rps'">
         <Alpha8GameControls
           :phase="tttPhase"
           :score-text="tttState ? `${tttState.moves}步` : ''"
@@ -460,10 +469,11 @@ const EMOTION_TAG: Record<string, string> = {
           @resume="tttState && (tttState = resumeTtt(tttState))"
           @retry="startTtt()"
         />
-        <p v-if="!tttState" class="mg-desc">3×3 离线井字棋，你执 X、她执 O，只在开局和结算说一句。</p>
+        <p v-if="!tttState" class="mg-desc">{{ boardKind === 'ttt' ? '3×3 井字棋，你执 X、她执 O。' : '11×11 自由五子棋，黑先白后，连成五子或更多即胜。可滑动查看棋盘。' }}</p>
         <template v-else>
           <p v-if="tttState.line" class="mg-reply" data-testid="ttt-line">{{ tttState.line }}</p>
-          <div class="ttt-grid" role="grid" aria-label="井字棋棋盘">
+          <div class="ttt-grid" role="group" :class="{ gomoku: boardKind === 'gomoku' }"
+            :aria-label="boardKind === 'ttt' ? '井字棋棋盘' : '五子棋棋盘'">
             <button
               v-for="(cell, idx) in tttState.board"
               :key="idx"
@@ -471,10 +481,11 @@ const EMOTION_TAG: Record<string, string> = {
               class="ttt-cell num"
               :class="{ 'ttt-cell--win': tttState.winLine?.includes(idx) }"
               :disabled="tttState.status !== 'playing' || cell !== ''"
-              :aria-label="`第 ${idx + 1} 格 ${cell || '空'}`"
+              :aria-label="boardKind === 'ttt' ? '第' + (idx + 1) + '格' + (cell || '空')
+                : (Math.floor(idx / GOMOKU_SIZE) + 1) + '行' + (idx % GOMOKU_SIZE + 1) + '列' + (cell === 'X' ? '黑' : cell === 'O' ? '白' : '空')"
               @click="tapCell(idx)"
             >
-              {{ cell }}
+              {{ boardKind === 'ttt' ? cell : cell === 'X' ? '●' : cell === 'O' ? '○' : '' }}
             </button>
           </div>
           <AmButton
@@ -536,7 +547,7 @@ const EMOTION_TAG: Record<string, string> = {
         compact
         public-unlock-condition="完成任意 1 局第二弹小游戏后点亮战绩卡"
         :title="`离线陪伴局数：${stats.completedRounds} 局`"
-        :summary="`二十问 ${stats.byGame['twenty-q']} 局 · 1v1 冒险 ${stats.byGame.adventure} 局 · 井字棋 ${stats.byGame.ttt} 局 · 猜拳 ${stats.byGame.rps} 局`"
+        :summary="`二十问 ${stats.byGame['twenty-q']} 局 · 1v1 冒险 ${stats.byGame.adventure} 局 · 井字棋 ${stats.byGame.ttt} 局 · 五子棋 ${stats.byGame.gomoku} 局 · 猜拳 ${stats.byGame.rps} 局`"
         privacy-tag="仅存本机 · 无排行无数值"
       />
     </div>
@@ -702,7 +713,7 @@ const EMOTION_TAG: Record<string, string> = {
   gap: 6px;
 }
 .mg-subtab {
-  min-height: 36px;
+  min-height: 44px;
   padding: 4px 12px;
   border-radius: 999px;
   border: 1px solid var(--line);
@@ -733,6 +744,10 @@ const EMOTION_TAG: Record<string, string> = {
   font-weight: 700;
   cursor: pointer;
 }
+.mg :deep(.btn) { min-height: 44px; }
+.gomoku { grid-template-columns: repeat(11, 44px); justify-content: start; gap: 1px; max-height: 54dvh; overflow: auto; }
+.gomoku .ttt-cell { width: 44px; height: 44px; border-radius: 2px; background: #e8c68c; color: #1b1712; }
+.gomoku .ttt-cell--win { background: #fff0b7; }
 .ttt-cell--win {
   border-color: var(--gold);
   background: rgba(255, 215, 0, 0.16);

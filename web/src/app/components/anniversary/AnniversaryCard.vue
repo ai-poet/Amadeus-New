@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { currentHiddenTimelineIds } from '@/app/services/diary/memoryBook';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { AmBadge, AmButton, AmCard } from '@/app/components/am';
 import Alpha8Card from '@/app/components/alpha8/Alpha8Card.vue';
@@ -49,11 +50,14 @@ watch(subjectGeneration, () => {
 });
 
 const sourceActivities = computed(() => props.activities ?? companion.state.activities ?? []);
+const available = computed(() => enabled.value && !companion.state.paused && !companion.state.closed &&
+  (props.activities !== undefined || companion.state.revision > 0));
 const currentNow = computed(() => props.now ?? clock.value);
 
 const moments = computed<AnniversaryMoment[]>(() => {
-  if (!enabled.value) return [];
+  if (!available.value) return [];
   return evaluateTodayAnniversaries({
+    hiddenIds: currentHiddenTimelineIds(),
     activities: sourceActivities.value,
     now: currentNow.value,
     enabled: enabled.value,
@@ -86,7 +90,7 @@ function toggleReminders(next: boolean) {
     <div class="anniv__head">
       <div>
         <h2 class="anniv__title">纪念日与共同回忆</h2>
-        <p class="anniv__greeting">{{ routine.greeting }}</p>
+        <p v-if="available && sourceActivities.length" class="anniv__greeting">{{ routine.greeting }}</p>
       </div>
       <div class="anniv__acts">
         <AmBadge tone="gold">轻仪式 · 不打卡</AmBadge>
@@ -115,6 +119,7 @@ function toggleReminders(next: boolean) {
       纪念日轻提醒已关闭。你的本机陪伴档案仍然保留，不会因为没打开而清零。
     </p>
 
+    <p v-else-if="!available" class="anniv__hint">陪伴档案当前不可用。</p>
     <template v-else>
       <div v-if="regularMoments.length" class="anniv__list">
         <Alpha8Card
@@ -165,6 +170,7 @@ function toggleReminders(next: boolean) {
 </template>
 
 <style scoped>
+.anniv :deep(.btn) { min-height: 44px; }
 .anniv__head {
   display: flex;
   flex-wrap: wrap;

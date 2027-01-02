@@ -27,6 +27,7 @@ const props = withDefaults(
   },
 );
 
+const showTall = ref(props.preferTallFrame);
 const smallBroken = ref(false);
 const mediumBroken = ref(false);
 const tallBroken = ref(false);
@@ -55,7 +56,7 @@ const frameSelection = computed(() =>
   resolvePhoneFrameVariant({
     viewportWidth: 1080,
     viewportHeight: 2340,
-    preferTallEdgeToEdge: props.preferTallFrame,
+    preferTallEdgeToEdge: showTall.value,
     assetAvailable: () => !tallBroken.value,
   }),
 );
@@ -113,19 +114,22 @@ const frameSelection = computed(() =>
       </div>
     </div>
 
+    <button type="button" class="frame-preview-toggle" :aria-pressed="showTall" @click="showTall = !showTall">
+      {{ showTall ? '收起长屏预览' : '预览长屏外框' }}
+    </button>
+    <img v-if="showTall && frameSelection.variant === 'frame-tall' && frameSelection.assetPath"
+      :src="frameSelection.assetPath" :width="ALPHA8_FRAME_TALL.width" :height="ALPHA8_FRAME_TALL.height"
+      class="frame-preview" alt="长屏红色外框预览" @error="tallBroken = true" />
     <p class="a8-widget-note" data-testid="alpha8-frame-policy">
-      外框策略：默认沿用常规红手机框（phone_frame.png / phone_frame_chat.png）；
-      <template v-if="frameSelection.variant === 'frame-tall'">
-        已选长屏满幅候选（{{ ALPHA8_FRAME_TALL.width }}×{{ ALPHA8_FRAME_TALL.height }}，需真机核验安全区与大字）。
-      </template>
-      <template v-else>
-        长屏满幅红框（frame-tall）仅在长屏贴边且安全区合适时按需启用。
-      </template>
+      <span v-if="showTall && tallBroken">预览图暂不可用。</span>
+      默认沿用常规红手机框（phone_frame.png / phone_frame_chat.png）。预览不会更改设备外框。
     </p>
   </div>
 </template>
 
 <style scoped>
+.frame-preview-toggle { min-height: 44px; color: var(--gold); align-self: flex-start; }
+.frame-preview { width: 112px; height: auto; object-fit: contain; }
 .a8-widget-preview {
   display: flex;
   flex-direction: column;

@@ -1,7 +1,8 @@
 import { ref } from 'vue';
 import { validActivities } from './activities';
 import { contactProfile } from '@/app/platform/quoteProjection';
-import { localDay, type Activity, type Kind } from '@/app/stores/companion';
+import { DAY_MILESTONES, FIRST_ACTIVITY_META } from '../anniversary/anniversary';
+import { localDay, type Activity } from '@/app/stores/companion';
 import { DIARY_MOOD_LABEL, type DailyDiaryEntry } from './dailyDiary';
 
 /**
@@ -61,6 +62,12 @@ export function loadHiddenTimelineIds(profile?: string): Set<string> {
   return new Set(['*']);
 }
 
+// 让小卡与舞台使用回忆册同一份隐藏记录，不能把下一条记录补作“首次”。
+export function currentHiddenTimelineIds(profile?: string) {
+  void timelineRevision.value;
+  return loadHiddenTimelineIds(profile);
+}
+
 export function hideTimelineItems(ids: string[], profile?: string): boolean {
   const hidden = loadHiddenTimelineIds(profile);
   if (hidden.has('*')) return false;
@@ -110,6 +117,8 @@ function describeActivity(a: Activity): { title: string; detail?: string } {
         title: '换了一套新装扮',
       };
     case 'egg':
+      if (a.id.startsWith('quiz-correct-')) return { title: '猜对了一道题' };
+      if (a.id.startsWith('minigame-')) return { title: '玩完了一局离线小游戏' };
       return {
         title: '一起触发了彩蛋',
         detail: '记下一次有趣的默契瞬间',
@@ -143,14 +152,11 @@ function addDaysToDayKey(day: string, offsetDays: number): string {
   return localDay(d);
 }
 
-const FIRST_MILESTONES: ReadonlyArray<{ kind: Kind; id: string; title: string; detail: string }> = [
-  { kind: 'answered', id: 'milestone:first-call', title: '第一次接听来电', detail: '第一次接听记录' },
-  { kind: 'music', id: 'milestone:first-music', title: '第一次一起听歌', detail: '第一次听歌记录' },
-  { kind: 'focus', id: 'milestone:first-focus', title: '第一次一起专注', detail: '第一次安静并肩完成专注陪伴' },
-  { kind: 'egg', id: 'milestone:first-egg', title: '第一次触发彩蛋', detail: '解锁了第一份隐藏默契' },
+const FIRST_MILESTONES = [
+  ...FIRST_ACTIVITY_META,
+  { kind: 'egg', id: 'first-egg', title: '第一次触发彩蛋', line: '第一次彩蛋记录',
+    matches: (a: Activity) => !/^(quiz-correct-|minigame-)/.test(a.id) },
 ];
-
-const DAY_MILESTONES = [7, 30, 100, 365] as const;
 
 /**
  * 纯函数：把现有陪伴档案活动 + 本地轻日记 + 真实可推导里程碑整理为按时间倒序的时间线条目。
@@ -185,7 +191,8 @@ export function buildTimeline(input: BuildTimelineInput): TimelineItem[] {
   }
 
   // 2. 陪伴档案活动条目（只读现有活动，绝不二写）
-  const sortedActivities = validActivities(input.activities).filter(a => a.at <= nowMs && !hidden.has(`activity:${a.id}`)).sort((a, b) => a.at - b.at);
+  const sortedActivities = validActivities(input.activities)
+    .filter(a => a.at <= nowMs && a.day <= today).sort((a, b) => a.at - b.at);
   for (const a of sortedActivities) {
     const id = `activity:${a.id}`;
     if (hidden.has(id)) continue;
@@ -204,27 +211,31 @@ export function buildTimeline(input: BuildTimelineInput): TimelineItem[] {
 
   // 3. 仅由真实活动推导出的轻里程碑（无断签清零、无打卡压力）
   for (const def of FIRST_MILESTONES) {
-    if (hidden.has(def.id)) continue;
-    const first = sortedActivities.find((a) => a.kind === def.kind);
-    if (!first) continue;
+    const id = 'milestone:' + def.id;
+    const first = sortedActivities.find(a => a.kind === def.kind && (!def.matches || def.matches(a)));
+    if (!first || hidden.has('activity:' + first.id) || hidden.has(id)) continue;
     items.push({
-      id: def.id,
-      day: first.day,
-      at: first.at + 1,
-      kind: 'milestone',
-      title: def.title,
-      detail: def.detail,
-      removable: true,
+      id, day: first.day, at: first.at + 1, kind: 'milestone',
+      title: def.title, detail: def.line, removable: true, sourceId: first.id,
     });
   }
 
-  if (sortedActivities.length > 0) {
+  if (sortedActivities.length > 0 && !hidden.has('activity:' + sortedActivities[0].id)) {
     const earliestDay = sortedActivities[0].day;
     const earliestStart = parseDayStart(earliestDay);
     const todayStart = parseDayStart(today);
     if (earliestStart > 0 && todayStart >= earliestStart) {
       // 按日历天数差计算认识第 N 天（认识当天为第 1 天），中间缺席也不清零
       const spanDays = Math.round((Date.parse(today) - Date.parse(earliestDay)) / 86_400_000) + 1;
+      const firstYear = Number(earliestDay.slice(0, 4));
+      const lastYear = Number(today.slice(0, 4));
+      for (let year = firstYear + 1; year <= lastYear; year++) {
+        const day = year + earliestDay.slice(4);
+        const id = 'milestone:year-' + year;
+        if (hidden.has(id) || day > today || localDay(new Date(parseDayStart(day))) !== day) continue;
+        items.push({ id, day, at: parseDayStart(day), kind: 'milestone', removable: true,
+          title: '认识满 ' + (year - firstYear) + ' 周年', detail: '第一条记录在 ' + earliestDay });
+      }
       for (const n of DAY_MILESTONES) {
         if (spanDays < n) continue;
         const milestoneId = `milestone:day-${n}`;

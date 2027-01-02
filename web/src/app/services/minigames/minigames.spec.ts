@@ -12,6 +12,10 @@ import {
   createAdventureGame,
   createRpsGame,
   createTttGame,
+  createGomokuGame,
+  playBoardMove,
+  GOMOKU_SIZE,
+  availableReplays,
   createTwentyQGame,
   guessTwentyQAnswer,
   loadMinigameStats,
@@ -85,16 +89,40 @@ describe('B2 小游戏第二弹 · 二十问 / 海龟汤', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it('所有题仅认可完整答案、拒绝片段和否定句，洗牌后海龟汤仍能猜中', () => {
+    for (const puzzle of TWENTY_Q_PUZZLES) {
+      const game = createTwentyQGame({ puzzleId: puzzle.id, random: () => 0 });
+      expect(game.choices[0]).not.toBe(puzzle.guessChoices[0]);
+      for (const choice of game.choices) {
+        expect(guessTwentyQAnswer(game, choice).correct).toBe(choice === puzzle.guessChoices[0]);
+      }
+      expect(guessTwentyQAnswer(game, '不是' + puzzle.answer).correct).toBe(false);
+      for (const preset of puzzle.presetQuestions) {
+        const asked = askTwentyQQuestion(game, { presetId: preset.id });
+        expect(asked.logs[0].answer).toBe(preset.answer);
+        expect(askTwentyQQuestion(asked, { presetId: preset.id })).toBe(asked);
+      }
+    }
+    const game = createTwentyQGame({ puzzleId: 'tq-thermos' });
+    for (const guess of ['保', '杯', '马克杯', '保温杯子旁边']) expect(guessTwentyQAnswer(game, guess).correct).toBe(false);
+    expect(askTwentyQQuestion(game, { text: '它不是用来喝的吗？' }).questionsAsked).toBe(0);
+    expect(askTwentyQQuestion(game, { text: '它是台灯吗？' }).logs[0].answer).toBe('no');
+    expect(askTwentyQQuestion(game, { text: '它是水牛吗？' }).questionsAsked).toBe(0);
+    expect(askTwentyQQuestion(game, { text: '它能装热水吗？' }).logs[0].answer).toBe('yes');
+  });
+
   it('超过 20 问温和揭晓收尾，支持中途取消和随机源注入重开', () => {
     const now = () => 1798848000000;
     let game = createTwentyQGame({ random: () => 0.99, now });
     expect(game.puzzleId).toBe(TWENTY_Q_PUZZLES[TWENTY_Q_PUZZLES.length - 1].id);
 
     for (let i = 0; i < TWENTY_Q_MAX_QUESTIONS; i++) {
-      game = askTwentyQQuestion(game, { text: `无关试探问题 ${i}` }, now);
+      game = askTwentyQQuestion(game, { text: '和草坪有关吗' }, now);
     }
     expect(game.status).toBe('exhausted');
     expect(game.questionsAsked).toBe(20);
+    expect(askTwentyQQuestion(game, { text: '和水有关吗' })).toBe(game);
+    expect(guessTwentyQAnswer(game, '洒水器').correct).toBe(false);
     expect(game.lastReply).toContain('揭晓');
     expect(game.endedAt).toBe(now());
 
@@ -156,16 +184,10 @@ describe('B2 小游戏第二弹 · 井字棋与猜拳', () => {
     expect(playTttMove(g, 1, { random: () => 0.9, now }).moves).toBe(g.moves);
     g = resumeTtt(g);
 
-    // 玩家获胜路径（随机让 AI 不占中心且错开双听）
-    let winGame = createTttGame(now);
-    // 手动让玩家走 0 -> 2 -> 6 -> 8 构造双杀
-    winGame = playTttMove(winGame, 0, { random: () => 0.85, now }); // AI 选角落或空位
-    const steps = [4, 2, 6, 8, 1, 3, 5, 7];
-    for (const pos of steps) {
-      if (winGame.status !== 'playing') break;
-      winGame = playTttMove(winGame, pos, { random: () => 0.99, now });
-    }
-    expect(['player-win', 'bot-win', 'draw']).toContain(winGame.status);
+    const winGame = playTttMove({ ...createTttGame(now), moves: 4,
+      board: ['X', 'X', '', 'O', 'O', '', '', '', ''] }, 2, { now });
+    expect(winGame.status).toBe('player-win');
+    expect(winGame.winLine).toEqual([0, 1, 2]);
     expect(winGame.line.length).toBeGreaterThan(0);
 
     // 显式验证平局棋盘收官
@@ -193,6 +215,33 @@ describe('B2 小游戏第二弹 · 井字棋与猜拳', () => {
     // 取消
     const cancelled = cancelTtt(createTttGame(now), now);
     expect(cancelled.status).toBe('cancelled');
+  });
+
+  it('五子棋四向连线、边界、阻挡、抢胜、平局和重开', () => {
+    const size = GOMOKU_SIZE;
+    const start = createGomokuGame();
+    for (const step of [1, size, size + 1, size - 1]) {
+      const board = [...start.board];
+      for (let i = 0; i < 4; i++) board[4 + i * step] = 'X';
+      const game = { ...start, board, moves: 4 };
+      const win = playBoardMove(game, 4 + 4 * step);
+      expect(win.status).toBe('player-win');
+      expect(playBoardMove(win, 0)).toBe(win);
+      expect(playBoardMove(game, 4)).toBe(game);
+      expect(playBoardMove(pauseTtt(game), 0).moves).toBe(4);
+    }
+    const board = [...start.board];
+    board.fill('X', 0, 4);
+    expect(playBoardMove({ ...start, board, moves: 4 }, 90).board[4]).toBe('O');
+    board.fill('O', size, size + 4);
+    expect(playBoardMove({ ...start, board, moves: 8 }, 90).status).toBe('bot-win');
+    board.fill('');
+    board.fill('X', size - 2, size + 2);
+    expect(playBoardMove({ ...start, board, moves: 4 }, size + 2).status).toBe('playing');
+    const full = board.map((_, i) => ((i % size + 2 * Math.floor(i / size)) % 4 < 2 ? 'X' : 'O') as 'X' | 'O' | '');
+    full[0] = '';
+    expect(playBoardMove({ ...start, board: full, moves: full.length - 1 }, 0).status).toBe('draw');
+    expect(createGomokuGame().board.every(v => !v)).toBe(true);
   });
 
   it('猜拳支持胜/负/平局、随机源注入、仅开局和结算说一句、暂停/取消', () => {
@@ -249,8 +298,9 @@ describe('B2 局结算与陪伴档案（recordActivity kind=egg，无金币/好�
     expect(first.firstClear).toBe(true);
     expect(first.stats.completedRounds).toBe(1);
     expect(first.stats.solvedTwentyQIds).toEqual(['tq-thermos']);
-    expect(recordSpy).toHaveBeenCalledWith('egg', 'minigame-twenty-q-r1', 1, now());
+    expect(recordSpy).toHaveBeenCalledWith('egg', 'minigame-twenty-q-solved-r1', 1, now());
 
+    expect(availableReplays(first.stats).map(game => game.id)).toEqual(['tq-thermos']);
     // 不同 profile 隔离
     expect(loadMinigameStats({ profile: 'user-b', storage }).completedRounds).toBe(0);
 

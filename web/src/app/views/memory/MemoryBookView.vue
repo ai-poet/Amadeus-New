@@ -164,8 +164,8 @@ function reopenGazette() {
         </AmCard>
 
         <AnniversaryCard />
-        <LetterBox />
       </div>
+      <LetterBox v-if="contactProfile()" />
 
       <AmCard class="mb-timeline" data-testid="memory-book-timeline">
         <div class="mb-bar">

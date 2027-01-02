@@ -288,7 +288,24 @@ func (b *Bridge) dispatchDevice(req Request) Response {
 		if !ok {
 			return errResp("unsupported", "device.status unsupported")
 		}
-		st, err := dev.DeviceStatus()
+		var args struct {
+			ScreenOnce bool `json:"screenOnce"`
+		}
+		if err := unmarshalArgs(req.Args, &args); err != nil {
+			return errResp("invalid_args", err.Error())
+		}
+		if args.ScreenOnce && (!req.localUI || req.remote) {
+			return errResp("denied", "请亲自点按本次轻量看屏")
+		}
+		read := dev.DeviceStatus
+		manual, supported := dev.(interface{ DeviceStatusWithForeground() (DeviceStatus, error) })
+		if args.ScreenOnce && supported {
+			read = manual.DeviceStatusWithForeground
+		}
+		st, err := read()
+		if !args.ScreenOnce || !supported {
+			st.Screen = nil
+		}
 		if err != nil {
 			return errResp("failed", err.Error())
 		}

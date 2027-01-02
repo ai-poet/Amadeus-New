@@ -174,13 +174,15 @@ if(ticket)meta.postV2=function(raw){
   if("ticket" in packet||"uiProof" in packet)throw Object.assign(Error("invalid proof"),{code:"DENIED"});
   var local={ticket:ticket};
   var op=packet.op;
-  if(op==="ability.execute"||op==="ability.resolve"||op==="ability.setPolicy"||op==="bridge.writer"||op==="appUpdate.install"||op==="appUpdate.downloadAndInstall"){
+  var screenOnce=op==="device.status"&&packet.payload&&packet.payload.screenOnce===true;
+  if(screenOnce||op==="ability.execute"||op==="ability.resolve"||op==="ability.setPolicy"||op==="bridge.writer"||op==="appUpdate.install"||op==="appUpdate.downloadAndInstall"){
     var route=location.hash.slice(1).split("?")[0]||location.pathname;
     if(document.hidden||!gestureUntil||performance.now()>gestureUntil||(op==="ability.setPolicy"&&route!=="/settings/abilities"&&route!=="/permissions"))throw Object.assign(Error("请在本机页面点击操作"),{code:"DENIED"});
     if(op==="ability.execute"){
       if(route!=="/settings/abilities"||!publicGesture||packet.payload.operation!==publicGesture)throw Object.assign(Error("请核对本次操作"),{code:"DENIED"});
       publicGesture="";
     }
+    if(screenOnce)gestureUntil=0;
     local.uiProof=proof;
   }
   // Keep original keys and number lexemes for the host's strict decoder.
@@ -225,10 +227,11 @@ meta.call=function(op,args){
         packet.ticket=ticket;
         packet.account=localStorage.getItem("CapacitorStorage.userId")||"";
       }
-      if(op==="screen.lookOnce"||op==="ability.resolve"||op==="ability.setPolicy"||op==="videoWatch.lease"){
+      var screenOnce=op==="device.status"&&packet.args.screenOnce===true;
+      if(screenOnce||op==="screen.lookOnce"||op==="ability.resolve"||op==="ability.setPolicy"||op==="videoWatch.lease"){
         var route=location.hash.slice(1).split("?")[0]||location.pathname;
         if(document.hidden||!gestureUntil||performance.now()>gestureUntil||(op==="ability.setPolicy"&&route!=="/settings/abilities"&&route!=="/permissions"))throw new Error("请在本机页面点击操作");
-        if(op==="screen.lookOnce"||op==="videoWatch.lease")gestureUntil=0;
+        if(screenOnce||op==="screen.lookOnce"||op==="videoWatch.lease")gestureUntil=0;
         packet.uiProof=proof;
       }
       window.nsgo.postMessage(JSON.stringify(packet));

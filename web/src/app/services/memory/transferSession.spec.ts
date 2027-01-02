@@ -23,7 +23,11 @@ it('配对到本机身份，重开可读，冲突取消或撤权时保留原代'
   const source={subject:()=>subject,confirmed:true,stopDelivery:async()=>true};
   const incoming=async(notes:string)=>reviewImport(await exportTransfer({notes},['notes'],key,source),secret,signal);
   const first=await incoming('old');
+  await expect(first.readCurrent()).rejects.toThrow('UNVERIFIED');
   await first.apply(true);
+  expect(first.matchesPublished({revision: 1, values: {notes:'other'}})).toBe(false);
+  expect(first.matchesPublished({revision: 2, values: {notes:'old'}})).toBe(false);
+  expect(await first.readCurrent()).toEqual({ revision: 1, values: { notes:'old' } });
   first.close();
   const conflict=await incoming('new');
   expect(conflict.conflicts).toEqual(['notes']);

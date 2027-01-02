@@ -115,9 +115,11 @@ export function createCompanion(client: ProfilePort) {
   const state = shallowRef(initial());
   const pending = shallowRef<Outcome>();
   const error = ref('');
+  const ready = ref(false);
   function adopt(next: Snapshot) {
     if (next.revision !== next.days.revision) throw Error('CORRUPT');
     if (next.revision >= state.value.revision) state.value = next;
+    ready.value = true;
     error.value = '';
   }
   async function refresh() {
@@ -173,7 +175,7 @@ export function createCompanion(client: ProfilePort) {
       error.value = '进度已变更或未保存，请核对后重试。';
     }
   }
-  return { state, pending, error, refresh, control, settle };
+  return { state, ready, pending, error, refresh, control, settle };
 }
 
 let current: ReturnType<typeof createCompanion> | undefined;
@@ -214,6 +216,7 @@ export const useCompanionStore = defineStore('companion', () => {
     pending: computed(() => owner.value.pending.value),
     awaitingConsent: computed(() => !!(owner.value.pending.value || owner.value.state.value.pending)),
     error: computed(() => owner.value.error.value),
+    ready: computed(() => owner.value.ready.value),
     persistent: computed(() => !!profilePort.value),
     control: (action: string, value?: string) => owner.value.control(action, value),
     refresh: () =>

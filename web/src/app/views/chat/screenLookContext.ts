@@ -41,7 +41,7 @@ export function sanitizeLookSummary(
 ): string {
   if (typeof raw !== 'string') return '';
   // 防御性拦截 data:image/... 误入摘要，绝不在上下文里保存任何图片数据
-  if (/^\s*data:image\//i.test(raw)) return '';
+  if (/data:image\//i.test(raw)) return '';
   const cleaned = raw
     .replace(CONTROL_AND_BIDI_RE, ' ')
     .replace(/\s+/g, ' ')

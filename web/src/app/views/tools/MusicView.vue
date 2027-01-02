@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Headphones, Music, Play, Square, Trash2, Upload } from 'lucide-vue-next';
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { formatDuration, formatFileSize, musicApi, type AgentMusic } from '@/app/api';
 import {
@@ -21,11 +21,17 @@ import { unwrapPaged } from '@/app/platform/http';
 import {
   isAudioPickedFile,
   onDroppedFiles,
+  stageCallNotice,
   readDroppedFile,
 } from '@/app/platform/nsgoDesktopBridge';
 import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
 import { LISTEN_ALONG_ACTIVE_HINT, type ListenAlongStopReason } from '@/app/services/companion/listenAlong';
-import { endMusic, musicPlaying } from '@/app/stores/companion';
+import CompanionReaction from '@/app/components/stage/CompanionReaction.vue';
+import { subjectGeneration } from '@/app/platform/quoteProjection';
+import { randomId } from '@/app/platform/uuid';
+import { recordActivity, useCompanionStore } from '@/app/stores/companion';
+import { useAmFocusStore } from '@/app/stores/focus';
+import { useAmChatStore } from '@/app/stores/chat';
 import { useAmDeviceStore } from '@/app/stores/device';
 import { useListenAlongStore } from '@/app/stores/listenAlong';
 
@@ -52,8 +58,47 @@ const deleting = ref(false);
 const playingId = ref('');
 const listenAlongPrefEnabled = ref(getPrefs().listenAlong);
 let audio: HTMLAudioElement | null = null;
-/** 仅记录本页真实起播的音乐活动，避免重复入账或误结束对话唱歌记录 */
-let trackingActivity = false;
+const companion = useCompanionStore();
+const focus = useAmFocusStore();
+const chat = useAmChatStore();
+const busy = computed(() => chat.speaking || chat.muted || chat.realtimeCall || chat.recording ||
+  chat.awaitingReply || Boolean(stageCallNotice.value) || focus.isFocusing);
+const durationMs = ref(0);
+const playing = ref(false);
+const beat = computed(() => listenAlong.latestPlan);
+const completeTracks = new Set<string>();
+let wholeList = false;
+let playStart: number | null = null;
+let playedMs = 0;
+let skipped = false;
+
+function pauseClock() {
+  if (playStart !== null) playedMs += Math.max(0, Date.now() - playStart);
+  playStart = null;
+  playing.value = false;
+}
+
+function syncListening() {
+  if (!listenAlong.active) return;
+  if (document.hidden || !playing.value || busy.value) {
+    listenAlong.pauseSession(document.hidden ? 'lock-screen' : busy.value ? 'speaking' : 'audio-paused');
+  } else if (listenAlong.paused) listenAlong.resumeSession();
+}
+
+watch([playing, busy], syncListening, { flush: 'sync' });
+watch([subjectGeneration, () => device.activeAgentId], () => {
+  completeTracks.clear();
+  stop('logout');
+}, { flush: 'sync' });
+const archivePaused = computed(() => companion.state.paused || companion.state.closed);
+watch(archivePaused, paused => {
+  if (paused) {
+    completeTracks.clear();
+    if (audio) skipped = true;
+    playedMs = 0;
+    playStart = null;
+  } else if (playing.value) playStart = Date.now();
+}, { flush: 'sync' });
 
 const agentId = computed(() => device.activeAgentId);
 const listenAlongActiveForTrack = computed(
@@ -63,28 +108,15 @@ const listenAlongActiveForTrack = computed(
 const { loading, error, load, refresh } = useAsyncResource(async () => {
   await device.ensureAgent();
   const page = await musicApi.list(agentId.value, 1, 100);
-  items.value = unwrapPaged(page);
+  const list = unwrapPaged(page);
+  wholeList = Array.isArray(page) || page.total === list.length;
+  if (list.map(m => m.id).join() !== items.value.map(m => m.id).join()) completeTracks.clear();
+  if (playingId.value && !list.some(m => m.id === playingId.value)) stop();
+  items.value = list;
 });
 
 let offDrop: (() => void) | null = null;
 let offPrefs: (() => void) | null = null;
-
-function onVisibilityChange() {
-  if (typeof document === 'undefined') return;
-  if (document.hidden) {
-    if (listenAlong.active && !listenAlong.paused) {
-      listenAlong.pauseSession('lock-screen');
-    }
-  } else if (
-    listenAlong.active &&
-    listenAlong.paused &&
-    listenAlong.state.pauseReason === 'lock-screen' &&
-    audio &&
-    !audio.paused
-  ) {
-    listenAlong.resumeSession();
-  }
-}
 
 onMounted(() => {
   offPrefs = onPrefsChange((p) => {
@@ -94,7 +126,7 @@ onMounted(() => {
     }
   });
   if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', onVisibilityChange);
+    document.addEventListener('visibilitychange', syncListening);
   }
   offDrop = onDroppedFiles((files) => {
     const audioFiles = files.filter(isAudioPickedFile);
@@ -116,7 +148,7 @@ onUnmounted(() => {
   offDrop?.();
   offPrefs?.();
   if (typeof document !== 'undefined') {
-    document.removeEventListener('visibilitychange', onVisibilityChange);
+    document.removeEventListener('visibilitychange', syncListening);
   }
   stop('leave-page');
 });
@@ -126,11 +158,19 @@ function stop(reason: ListenAlongStopReason = 'manual') {
   const current = audio;
   audio = null;
   current?.pause();
-  playingId.value = '';
-  if (trackingActivity) {
-    trackingActivity = false;
-    endMusic();
+  pauseClock();
+  if (playedMs >= 1000 && reason !== 'logout') {
+    // 只在整张歌单可见且每首都自然播完时标记，切歌、跳进度、暂停档案均不算。
+    if (reason === 'track-ended' && !skipped && wholeList && playingId.value &&
+        !companion.state.paused && !companion.state.closed) completeTracks.add(playingId.value);
+    const completed = items.value.length > 0 && items.value.every(m => completeTracks.has(m.id));
+    if (completed) completeTracks.clear();
+    recordActivity('music', (completed ? 'playlist-complete-' : 'music-') + randomId(),
+      Math.min(86400, Math.floor(playedMs / 1000)));
   }
+  playingId.value = '';
+  durationMs.value = playedMs = 0;
+  skipped = false;
   if (listenAlong.active) {
     listenAlong.stopSession(reason);
   }
@@ -144,25 +184,34 @@ function toggle(m: AgentMusic) {
   stop(playingId.value ? 'track-switch' : 'manual');
   const nextAudio = new Audio(musicApi.streamUrl(agentId.value, m.id));
   audio = nextAudio;
+  skipped = archivePaused.value;
   playingId.value = m.id;
+  function updateDuration() {
+    if (audio !== nextAudio) return;
+    const seconds = m.duration && m.duration > 0 ? m.duration : nextAudio.duration;
+    durationMs.value = Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 1000) : 0;
+  }
+  function resumeClock() {
+    if (audio !== nextAudio || nextAudio.paused) return;
+    updateDuration();
+    if (!archivePaused.value) playStart ??= Date.now();
+    playing.value = true;
+  }
+  nextAudio.addEventListener('durationchange', updateDuration);
+  nextAudio.addEventListener('playing', resumeClock);
+  nextAudio.addEventListener('seeking', () => {
+    if (audio === nextAudio) { skipped = true; pauseClock(); }
+  });
   // 播完自动归位，否则按钮会一直停在「停止」
   nextAudio.addEventListener('ended', () => {
     if (audio !== nextAudio) return;
     stop('track-ended');
   });
-  nextAudio.addEventListener('pause', () => {
-    if (audio !== nextAudio) return;
-    // 播放被外部或系统暂停时同步停表，不残留陪听 timer
-    if (listenAlong.active) {
-      listenAlong.pauseSession('audio-paused');
-    }
-  });
-  nextAudio.addEventListener('play', () => {
-    if (audio !== nextAudio) return;
-    if (listenAlong.active && listenAlong.paused && listenAlong.state.pauseReason === 'audio-paused') {
-      listenAlong.resumeSession();
-    }
-  });
+  for (const event of ['pause', 'waiting']) {
+    nextAudio.addEventListener(event, () => {
+      if (audio === nextAudio) pauseClock();
+    });
+  }
   nextAudio.addEventListener('error', () => {
     if (audio !== nextAudio) return;
     // 服务端已知不一致：列表按角色可见性放行，播放却强制按上传者过滤，
@@ -170,11 +219,7 @@ function toggle(m: AgentMusic) {
     toast('这首放不了 —— 只有上传者本人能播', 'error');
     stop('error');
   });
-  void nextAudio.play().then(() => {
-    if (audio !== nextAudio) return;
-    trackingActivity = true;
-    musicPlaying();
-  }).catch(() => {
+  void nextAudio.play().then(resumeClock).catch(() => {
     if (audio !== nextAudio) return;
     toast('播放失败', 'error');
     stop('error');
@@ -191,14 +236,11 @@ function toggleListenAlong(m: AgentMusic) {
     toast('「一起听一会儿」已在设置中关闭', 'info', 2800);
     return;
   }
-  const durationMs =
-    typeof m.duration === 'number' && Number.isFinite(m.duration) && m.duration > 0
-      ? Math.round(m.duration * 1000)
-      : null;
+  if (!durationMs.value || !playing.value || busy.value || document.hidden) return;
   const started = listenAlong.startSession({
     trackId: m.id,
     trackName: m.songName,
-    durationMs,
+    durationMs: durationMs.value,
   });
   if (started) {
     toast(LISTEN_ALONG_ACTIVE_HINT, 'info', 2800);
@@ -340,13 +382,16 @@ function meta(m: AgentMusic): string {
               class="listen-btn"
               :class="{ 'listen-btn--on': listenAlongActiveForTrack }"
               :aria-pressed="listenAlongActiveForTrack"
-              :disabled="!listenAlongPrefEnabled && !listenAlongActiveForTrack"
+              :disabled="!listenAlongActiveForTrack && (!listenAlongPrefEnabled || !durationMs || !playing || busy)"
               data-testid="music-listen-along-btn"
               @click="toggleListenAlong(m)"
             >
               <Headphones :size="12" aria-hidden="true" />
               <span>{{ listenAlongActiveForTrack ? '陪听中' : '陪我听' }}</span>
             </button>
+            <CompanionReaction v-if="listenAlongActiveForTrack && !listenAlong.paused"
+              :emotion="beat?.clip === 'winking' ? 'winking' : beat?.emotion ?? 'normal'"
+              :clip="beat?.clip === 'winking' ? null : beat?.clip" :sequence="listenAlong.beatSeq" />
             <span class="listen-status" data-testid="music-listen-along-status">
               <template v-if="listenAlongActiveForTrack && listenAlong.paused">
                 陪听已暂停，恢复播放后继续
@@ -357,6 +402,8 @@ function meta(m: AgentMusic): string {
               <template v-else-if="!listenAlongPrefEnabled">
                 陪听开关已关闭（可在设置中重新开启）
               </template>
+              <template v-else-if="!durationMs">等播放器读到曲目时长后可以开启</template>
+              <template v-else-if="busy || !playing">等播放恢复且空闲时可以开启</template>
               <template v-else>
                 开启后她会跟着节拍安静陪听
               </template>
@@ -429,6 +476,7 @@ function meta(m: AgentMusic): string {
 
 .listen-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin-top: 10px;
@@ -437,6 +485,7 @@ function meta(m: AgentMusic): string {
 }
 
 .listen-btn {
+  min-height: 44px;
   position: relative;
   flex: 0 0 auto;
   display: inline-flex;
@@ -447,11 +496,6 @@ function meta(m: AgentMusic): string {
   border-radius: var(--r-badge);
   font-size: 11px;
   color: var(--text-2);
-}
-.listen-btn::before {
-  content: '';
-  position: absolute;
-  inset: -7px -4px;
 }
 .listen-btn--on {
   border-color: var(--line-gold);

@@ -18,7 +18,7 @@ describe('跨端条件渲染统一收敛到 platformCapabilities 能力矩阵', 
     expect(stageSfc).not.toContain('isNsgoDesktop(');
     expect(stageSfc).not.toContain('isNsgoAndroid(');
     expect(stageSfc).toMatch(/v-if="caps\.desktopScreenCapture"[\s\S]{0,120}class="stage__screen-pill"/);
-    expect(stageSfc).toMatch(/v-if="caps\.desktopScreenCapture && \(screenWatchState\.active \|\| screenLookPhase !== 'idle'\)"/);
+    expect(stageSfc).toMatch(/v-if="\(caps\.desktopScreenCapture \|\| caps\.mobileScreenCaptureL1\) && \(screenLookPhase !== 'idle' \|\| mobileLookBusy \|\| screenLookContextCount\)"/);
     expect(stageSfc).toMatch(/v-if="caps\.cameraHandTracking && handTracking\.enabled\.value && handCamIndicatorText"/);
     expect(stageSfc).toMatch(/v-if="caps\.mobileScreenCaptureL1"[\s\S]{0,360}data-testid="stage-mobile-look-btn"/);
     expect(stageSfc).toContain('return caps.value.petRightClickMenu;');

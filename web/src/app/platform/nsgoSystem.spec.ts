@@ -111,6 +111,8 @@ describe('platform/nsgoSystem', () => {
       reason: '未授予屏幕录制权限',
     });
     expect(denied.permissionDenied).toBe(true);
+    expect(denied.canLookOnce).toBe(false);
+    expect(denied.disabledReason).toBe('未授予屏幕录制权限');
     expect(denied.badgeText).toBe('未授权');
   });
 
@@ -157,7 +159,7 @@ describe('platform/nsgoSystem', () => {
     });
     expect(capture).toHaveBeenCalledTimes(1);
     expect(abort).toHaveBeenCalledTimes(1);
-    expect(sendImage).toHaveBeenCalledWith('data:image/jpeg;base64,AAAA', SCREEN_CAPTURE_LOOK_PROMPT);
+    expect(sendImage).toHaveBeenCalledWith('data:image/jpeg;base64,AAAA', SCREEN_CAPTURE_LOOK_PROMPT, { screenLook: true });
     expect(onSent).toHaveBeenCalledTimes(1);
     expect(out.width).toBe(1280);
     expect(out.dataUrl).toBe('data:image/jpeg;base64,AAAA');

@@ -188,7 +188,7 @@ func TestScopeHostPickersLocationAndDeviceOps(t *testing.T) {
 			done(true)
 			return nil
 		},
-		deviceStatus: func() (host.DeviceStatus, <-chan float64) {
+		deviceStatus: func(bool) (host.DeviceStatus, <-chan float64) {
 			b := 75
 			c := false
 			return host.DeviceStatus{Platform: "ios", Model: "iPhone16", Battery: &b, Charging: &c, Connected: true, Network: "wifi", Foreground: true}, nil
@@ -801,6 +801,15 @@ assert.equal(packets[2].uiProof,"gesture");
 hooks.message({data:{id:packets[2].id,ok:true,result:{}}});
 assert.rejects(diagnostic("export"));
 assert.equal(packets.length,3);
+const readScreen = () => api.postV2(JSON.stringify({v:2,kind:"request",op:"device.status",payload:{screenOnce:true}}));
+assert.throws(readScreen, {code:"DENIED"});
+hooks.click({isTrusted:true});readScreen();
+assert.equal(packets[3].uiProof,"gesture");
+assert.throws(readScreen, {code:"DENIED"});
+assert.rejects(api.call("device.status",{screenOnce:true}));
+hooks.click({isTrusted:true});api.call("device.status",{screenOnce:true});
+assert.equal(packets[4].uiProof,"gesture");
+hooks.message({data:{id:packets[4].id,ok:true,result:{}}});
 `
 	if out, err := exec.Command(node, "-e", test).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)

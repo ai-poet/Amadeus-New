@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { routerKey } from 'vue-router';
+import { inject, computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { AmBadge, AmButton, AmCard, AmDialog, AmEmpty } from '@/app/components/am';
 import { toast } from '@/app/platform/feedback';
 import { getPrefs, onPrefsChange, setPrefs } from '@/app/platform/prefs';
 import { subjectGeneration } from '@/app/platform/quoteProjection';
-import { addEntry } from '@/app/services/memory/localMemory';
+import CompanionReaction from '@/app/components/stage/CompanionReaction.vue';
 import {
-  archiveLetterToMemoryAsync,
   clearAllLetters,
   deleteLetter,
   leaveLetter,
@@ -15,6 +15,9 @@ import {
   type LetterEntry,
   type LetterKind,
 } from '@/app/services/letters/letterBox';
+import { useAmFocusStore } from '@/app/stores/focus';
+import { useAmChatStore } from '@/app/stores/chat';
+import { stageCallNotice } from '@/app/platform/nsgoDesktopBridge';
 import { useCompanionStore } from '@/app/stores/companion';
 
 /**
@@ -34,23 +37,30 @@ const props = withDefaults(
 
 const companion = useCompanionStore();
 const enabled = ref(getPrefs().letters);
+const chat = useAmChatStore();
+const focus = useAmFocusStore();
+const stopped = computed(() => (companion.persistent && !companion.ready) || companion.state.closed || companion.state.paused);
+const busy = computed(() => focus.isFocusing || chat.realtimeCall || chat.recording ||
+  chat.speaking || chat.awaitingReply || Boolean(stageCallNotice.value));
 const draft = ref('');
 const kind = ref<LetterKind>('user-letter');
 const entries = ref<LetterEntry[]>([]);
 const confirmClearOpen = ref(false);
-const pendingArchive = ref<LetterEntry | null>(null);
+const router = inject(routerKey, null);
 
 function refresh() {
   enabled.value = getPrefs().letters;
   const res = revealDueLetters(
     { activities: companion.state.activities ?? [] },
-    { profile: props.profile, enabled: enabled.value },
+    { profile: props.profile, enabled: enabled.value && !stopped.value && !busy.value && !document.hidden },
   );
   entries.value = res.letters;
 }
 
 let offPrefs: (() => void) | null = null;
 onMounted(() => {
+  window.addEventListener('focus', refresh);
+  document.addEventListener('visibilitychange', refresh);
   refresh();
   offPrefs = onPrefsChange((p) => {
     enabled.value = p.letters;
@@ -59,20 +69,23 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener('focus', refresh);
+  document.removeEventListener('visibilitychange', refresh);
   offPrefs?.();
   offPrefs = null;
 });
 
-watch([subjectGeneration, () => props.profile, letterBoxRevision], () => {
-  pendingArchive.value = null;
+watch([subjectGeneration, () => props.profile, stopped, enabled], () => {
+  draft.value = '';
+  entries.value = [];
   confirmClearOpen.value = false;
-  refresh();
-});
+}, { flush: 'sync' });
+watch([subjectGeneration, () => props.profile, letterBoxRevision, stopped, busy, enabled], refresh);
 
 const revealedCount = computed(() => entries.value.filter((e) => Boolean(e.reply)).length);
 
 function submitLetter(overrideKind?: LetterKind) {
-  if (!enabled.value) return;
+  if (!getPrefs().letters || stopped.value) return;
   const text = draft.value.trim();
   if (!text) return;
   const created = leaveLetter(
@@ -94,34 +107,20 @@ function submitLetter(overrideKind?: LetterKind) {
 }
 
 function removeOne(id: string) {
-  deleteLetter(id, { profile: props.profile });
+  if (!deleteLetter(id, { profile: props.profile })) toast('未能删除，请检查本机存储。', 'error');
   refresh();
 }
 
 function confirmClearAll() {
   confirmClearOpen.value = false;
-  clearAllLetters({ profile: props.profile });
+  if (!clearAllLetters({ profile: props.profile })) toast('未能清空，请检查本机存储。', 'error');
   refresh();
 }
 
-async function confirmArchiveToMemory() {
-  const item = pendingArchive.value;
-  pendingArchive.value = null;
-  if (!item) return;
-  const res = await archiveLetterToMemoryAsync(
-    item.id,
-    {
-      confirmed: true,
-      writeMemory: (content) => addEntry('notes', content),
-    },
-    { profile: props.profile },
-  );
-  if (res.ok) {
-    toast('已把这条留言收进本机长期记忆笔记。', 'success');
-    refresh();
-  } else {
-    toast('暂时无法写入长期记忆，原留言仍保留在留言盒里。', 'error');
-  }
+// 写档案和核对修改都在受宿主保护的记忆页完成，路由只携带本机条目 ID。
+function reviewLetter(item: LetterEntry) {
+  if (!enabled.value || stopped.value || !router) return;
+  void router.push({ name: 'memory', query: { letter: item.id } });
 }
 
 function toggleEnabled(next: boolean) {
@@ -143,6 +142,15 @@ function toggleEnabled(next: boolean) {
       </div>
       <div class="lbox__head-acts">
         <AmBadge tone="neutral">仅存本机</AmBadge>
+        <AmButton
+          v-if="entries.length"
+          size="sm"
+          variant="danger"
+          data-testid="letter-clear-btn"
+          @click="confirmClearOpen = true"
+        >
+          一键清空
+        </AmButton>
         <AmButton
           v-if="enabled"
           size="sm"
@@ -168,6 +176,7 @@ function toggleEnabled(next: boolean) {
       留言条功能已关闭，不会生成新的小纸条。已有本机留言仍可随时删除或清空。
     </p>
 
+    <p v-else-if="stopped" class="lbox__off">陪伴档案已暂停或关闭，留言只可查看、删除和清空。</p>
     <div v-else class="lbox__composer">
       <textarea
         v-model="draft"
@@ -197,15 +206,6 @@ function toggleEnabled(next: boolean) {
         >
           先记下，我晚点看
         </AmButton>
-        <AmButton
-          v-if="entries.length"
-          size="sm"
-          variant="danger"
-          data-testid="letter-clear-btn"
-          @click="confirmClearOpen = true"
-        >
-          一键清空
-        </AmButton>
       </div>
     </div>
 
@@ -228,19 +228,20 @@ function toggleEnabled(next: boolean) {
         <p class="lbox__user-text">{{ item.content }}</p>
 
         <div v-if="item.reply" class="lbox__reply" data-testid="letter-reply-note">
+          <CompanionReaction v-if="enabled && !stopped" :emotion="item.reply.emotion" />
           <p v-for="(line, idx) in item.reply.lines" :key="idx">{{ line }}</p>
         </div>
         <p v-else class="lbox__pending">
-          已替你收好，等合适的时候（不催促）再展露她的小纸条。
+          留言已保存在本机。
         </p>
 
         <div class="lbox__item-acts">
           <AmButton
-            v-if="!item.archivedToMemory"
+            v-if="enabled && !stopped && !item.archivedToMemory"
             size="sm"
             variant="ghost"
             data-testid="letter-archive-btn"
-            @click="pendingArchive = item"
+            @click="reviewLetter(item)"
           >
             存入长期记忆
           </AmButton>
@@ -265,19 +266,11 @@ function toggleEnabled(next: boolean) {
       @confirm="confirmClearAll"
       @cancel="confirmClearOpen = false"
     />
-
-    <AmDialog
-      :open="Boolean(pendingArchive)"
-      title="纳入长期记忆"
-      :message="pendingArchive ? `确认将这条留言「${pendingArchive.content.slice(0, 60)}」写入本机长期记忆笔记吗？` : ''"
-      confirm-text="确认存入"
-      @confirm="confirmArchiveToMemory"
-      @cancel="pendingArchive = null"
-    />
   </AmCard>
 </template>
 
 <style scoped>
+.lbox :deep(.btn) { min-height: 44px; }
 .lbox__head {
   display: flex;
   flex-wrap: wrap;

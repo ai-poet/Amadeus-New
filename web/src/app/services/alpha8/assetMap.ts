@@ -1,3 +1,4 @@
+import type { NsgoMobileScreenStatus } from '@/app/platform/nsgoTypes';
 import {
   RECEIPT_MAP,
   resolveConditionalReuseIcon,
@@ -400,6 +401,46 @@ export function resolveScreenShareAsset(input: ScreenShareAssetInput): Alpha8Sta
   return { visible: true, assetId: null, assetPath: null, text, ariaLabel: text, tone: 'neutral', textOnly: true };
 }
 
+// 投屏授权仍在不代表连续采集。只把宿主明确的释放回执映射到“已停止”。
+export function mobileProjectionBadge(st: NsgoMobileScreenStatus | null, enabled: boolean) {
+  if (!st?.supported) return null;
+  if (st.releaseUnconfirmed) {
+    const text = '投屏释放未确认，请再次停止';
+    return { ...resolveScreenShareAsset({ state: 'error', streamActive: true }), text, ariaLabel: text };
+  }
+  if (st.stopping) return resolveScreenShareAsset({ state: 'stopping', streamActive: true });
+  if (st.released === true && !st.sessionActive) {
+    return resolveScreenShareAsset({ state: 'stopped', streamActive: false, stopConfirmed: true });
+  }
+  if (st.lastResult?.status === 'blocked_sensitive') {
+    return resolveScreenShareAsset({ state: 'restricted', streamActive: st.sessionActive });
+  }
+  if (st.sessionActive) {
+    const text = '投屏会话有效，仅点击时取一帧';
+    return { ...resolveScreenShareAsset({ state: 'sharing', streamActive: true }), text, ariaLabel: text };
+  }
+  return enabled ? null : resolveScreenShareAsset({ state: 'denied', streamActive: false });
+}
+
+// 本机迁移库的确认结果没有远端回执，不能复用跨设备发送成功的文案。
+export type LocalTransferState = 'idle' | 'exported' | 'preview' | 'received' | 'conflict' | 'failed';
+
+export function localTransferBadge(state: LocalTransferState): Alpha8StateDisplay | null {
+  if (state === 'idle') return null;
+  const text = {
+    exported: '已导出，尚未确认对方接收',
+    preview: '待确认导入本机',
+    conflict: '版本冲突，待确认是否替换',
+    failed: '无法确认本机迁移结果',
+    received: '本机已接收并回读迁移库',
+  }[state];
+  const assetId = state === 'received' ? 'h-received'
+    : state === 'exported' || state === 'preview' ? 'h-pending' : null;
+  return { visible: true, assetId, text, ariaLabel: text, textOnly: !assetId,
+    assetPath: assetId ? ALPHA8_BASE + '/states/' + assetId + '.webp' : null,
+    tone: !assetId ? 'amber' : state === 'received' ? 'success' : 'neutral' };
+}
+
 export type TransferUiState =
   | 'idle'
   | 'not-paired'
@@ -626,7 +667,7 @@ export function resolveAlpha8Card(input: Alpha8CardInput): SafeAlpha8CardModel {
   const locked =
     input.status === 'locked' ||
     input.status === 'unknown' ||
-    (input.scene === 'memory' && input.authorized === false);
+    (input.scene === 'memory' && input.authorized !== true);
 
   if (locked) {
     const path = ALPHA8_CARD_ASSETS.locked;

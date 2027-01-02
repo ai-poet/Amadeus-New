@@ -35,7 +35,7 @@ describe('self.get_device_status 的 2-2 screen 字段', () => {
     expect('screen' in out).toBe(false);
   });
 
-  it('开启（Go 侧带 screen）时，返回前台应用名 + 是否全屏 + 空闲秒数', async () => {
+  it('旧宿主返回 screen 也不把前台应用、全屏或空闲数据发给模型', async () => {
     (globalThis as Record<string, unknown>).__AMADEUS_NATIVE__ = {
       version: 1,
       host: 'nsgo',
@@ -60,16 +60,10 @@ describe('self.get_device_status 的 2-2 screen 字段', () => {
     const out = JSON.parse(await deviceStatusTool().handler({})) as {
       screen?: { available: boolean; appName: string | null; fullScreen: boolean; idleSeconds: number | null };
     };
-    expect(out.screen).toEqual({
-      available: true,
-      appName: 'Visual Studio Code',
-      fullScreen: false,
-      idleSeconds: 42,
-      readAt: '2026-12-28T10:00:00Z',
-    });
+    expect(out).not.toHaveProperty('screen');
   });
 
-  it('平台不可读（available:false）时，把 reason 透给模型而不报错', async () => {
+  it('宿主的前台读取失败原因也只留在本机', async () => {
     (globalThis as Record<string, unknown>).__AMADEUS_NATIVE__ = {
       version: 1,
       host: 'nsgo',
@@ -87,10 +81,7 @@ describe('self.get_device_status 的 2-2 screen 字段', () => {
     const out = JSON.parse(await deviceStatusTool().handler({})) as {
       screen?: { available: boolean; reason?: string };
     };
-    expect(out.screen).toEqual({
-      available: false,
-      reason: 'frontmost app not readable on this platform/session',
-    });
+    expect(out).not.toHaveProperty('screen');
   });
 
   it('device.status 调用失败时不抛错、不带 screen（静默降级）', async () => {

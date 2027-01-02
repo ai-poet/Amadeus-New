@@ -156,7 +156,7 @@ describe('手机端功能与权限入口前置（StageView / ProfileView / Setti
     expect(dockBlock).not.toContain('v-if="caps.isMobile"');
     const watchStart = stageSfc.indexOf('() => screenLookPhase.value,');
     expect(watchStart).toBeGreaterThan(stageSfc.indexOf('const screenLookPhase = ref'));
-    expect(watchStart).toBeGreaterThan(stageSfc.indexOf('const screenWatchState = ref'));
+    expect(stageSfc).not.toContain('createScreenWatchSession');
     // 用户要求：手机权限控制按钮不要放在首页，统一放到设置/我的里。
     expect(stageSfc).not.toContain('data-testid="stage-mobile-features-btn"');
     expect(stageSfc).not.toContain('手机功能与权限');

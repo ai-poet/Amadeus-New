@@ -852,7 +852,7 @@ export const useAmChatStore = defineStore('am-chat', {
             this.clearRetoneState();
             this.pushAssistant('', true);
             const pending = this.messages.at(-1);
-            replayMessageId = !this.realtimeCall && !isSingingEmotion(this.emotion) && pending?.pending ? pending.id : '';
+            replayMessageId = !this.realtimeCall && !isSingingEmotion(this.emotion) && !pending?.screenLook && pending?.pending ? pending.id : '';
             if (replayMessageId) player?.beginReplayTurn?.();
             else player?.clearReplayCache?.();
           } else if (tts.state === 'sentence_start' && tts.text) {
@@ -1092,7 +1092,7 @@ export const useAmChatStore = defineStore('am-chat', {
       if (this.messages.length > MAX_MESSAGES) {
         this.messages.splice(0, this.messages.length - MAX_MESSAGES);
       }
-      if (msg.text.trim()) this.persist();
+      if (!msg.screenLook && msg.text.trim()) this.persist();
     },
 
     /**
@@ -1126,6 +1126,7 @@ export const useAmChatStore = defineStore('am-chat', {
         at: this.nextTimestamp(),
         ...(this.sessionId ? { sessionId: this.sessionId } : {}),
         pending,
+        ...(last?.screenLook ? { screenLook: true } : {}),
         ...(pending && this.realtimeCall ? { callDraft: true } : {}),
       });
     },
@@ -1141,7 +1142,7 @@ export const useAmChatStore = defineStore('am-chat', {
           }
         }
         last.text += sentence;
-        if (!last.callDraft && last.text.trim()) this.persist();
+        if (!last.screenLook && !last.callDraft && last.text.trim()) this.persist();
       } else if (last?.role === 'assistant' && !last.pending && last.text === sentence) {
         return;
       } else {
@@ -1158,6 +1159,7 @@ export const useAmChatStore = defineStore('am-chat', {
         delete last.callDraft;
       }
       last.pending = false;
+      if (last.screenLook) return;
       // 她的完整回复进本地缓存与会话库（hermes 第二层），供冷启动恢复与 search_sessions 查原文
       if (last.text.trim()) {
         this.persist();
@@ -1282,7 +1284,7 @@ export const useAmChatStore = defineStore('am-chat', {
     // ---------------------------------------------------------------- 自我审查
 
     canStartReview(): boolean {
-      if (!getPrefs().selfReview) return false;
+      if (!getPrefs().selfReview || this.messages.at(-1)?.screenLook) return false;
       if (this.userTurnsSinceReview < REVIEW_TURNS) return false;
       if (Date.now() - this.lastReviewAt < REVIEW_COOLDOWN_MS) return false;
       if (
@@ -1475,6 +1477,19 @@ export const useAmChatStore = defineStore('am-chat', {
     sendImage(dataUrl: string, prompt: string, options?: SendOptions): void {
       if (!this.isConnected) return;
       const payload = buildImagePayload(dataUrl, prompt);
+      if (options?.screenLook) {
+        this.setReviewing(false);
+        this.setAborted(false);
+        this.stopLoner();
+        cancelScheduledReview();
+        this.clearLocalPresentation();
+        // 不把帧、附言和摘要放进消息数组。占位标志只用于隔离本轮流式回复。
+        this.messages = this.messages.filter(m => !m.screenLook);
+        this.pushMessage({ id: nextId('look'), role: 'user', text: '看看这条', at: this.nextTimestamp(), screenLook: true });
+        const frame = { ...payload, screen_look: true };
+        this.sendUserTurn(frame, options);
+        return;
+      }
       const text = prompt.trim();
       const at = this.nextTimestamp();
       this.setReviewing(false);
@@ -1601,6 +1616,7 @@ export const useAmChatStore = defineStore('am-chat', {
         this.error = '她还在回复中，稍后再试';
         return false;
       }
+      if (this.messages.at(-1)?.screenLook) return false;
       const plan = planRegenerate(this.messages);
       if (!plan.ok) {
         this.error = plan.reason ?? '无法重新生成';
@@ -1810,6 +1826,20 @@ export const useAmChatStore = defineStore('am-chat', {
             this.aborted = false;
           }, ABORT_GUARD_MS)
         : null;
+    },
+
+    stopScreenLook() {
+      const last = this.messages.at(-1);
+      if (last?.screenLook) {
+        if (this.isConnected && (this.awaitingReply || last.pending)) this.abort();
+        else {
+          // 已收到 TTS stop 时只清本地播放尾音，避免吞掉下一轮的首句。
+          this.stopPlayback();
+          if (this.isConnected) wsManager.send({ type: 'abort', reason: 'screen_look_end' });
+        }
+        player?.clearReplayCache?.();
+      }
+      if (this.messages.some(m => m.screenLook)) this.messages = this.messages.filter(m => !m.screenLook);
     },
 
     abort() {

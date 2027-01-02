@@ -22,7 +22,7 @@ export const VIDEO_WATCH_PRIVACY_NOTE =
 
 /** M2 L1 移动端「看看这条」按需单帧截屏点评的隐私说明。 */
 export const MOBILE_SCREEN_LOOK_PRIVACY_NOTE =
-  '仅在你主动点击「看看这条」时通过系统 MediaProjection 截取单帧画面（绝不使用无障碍服务，不做连续录屏或代操作），压缩至 ≤190KiB 仅用于当前轮点评、不落盘持久化；自动屏蔽微信/支付宝/银行/密码管理器/短信/系统设置等敏感页面';
+  '仅在你主动点击「看看这条」时通过系统 MediaProjection 截取单帧画面（绝不使用无障碍服务，不做连续录屏或代操作），压缩至 ≤190KiB 后发往当前视觉服务，舞台连点还会带上最近两次短摘要。本机不落盘。自动屏蔽微信/支付宝/银行/密码管理器/短信/系统设置等敏感页面';
 
 /** E2 摄像头摸立绘的隐私说明（设置页与指示器复用）。 */
 export const PET_TOUCH_PRIVACY_NOTE =
@@ -93,11 +93,11 @@ export function getScreenCaptureGateState(cap?: ScreenCaptureCapLike | null): Sc
     const reason = cap.reason?.trim() || '未授予系统「屏幕录制」权限，请先在系统设置中授权';
     return {
       canToggleOn: true,
-      canLookOnce: true,
+      canLookOnce: false,
       badgeText: '未授权',
       badgeTone: 'danger',
       desc: reason,
-      disabledReason: '',
+      disabledReason: reason,
       permissionDenied: true,
     };
   }
@@ -132,9 +132,10 @@ export interface LookAtScreenOnceDeps {
     awaitingReply: boolean;
     ensureSession?: () => Promise<void>;
     abort: () => void;
-    sendImage: (dataUrl: string, prompt: string) => void;
+    sendImage: (dataUrl: string, prompt: string, options: { screenLook: true }) => void;
   };
   prompt?: string;
+  isCurrent?: () => boolean;
   onSent?: () => void | Promise<void>;
 }
 
@@ -152,7 +153,12 @@ export async function lookAtScreenOnce(deps: LookAtScreenOnceDeps): Promise<{
   if (!gate.canLookOnce) {
     throw new Error(gate.disabledReason || '当前无法截屏');
   }
+  function checkCurrent() {
+    if (deps.isCurrent && !deps.isCurrent()) throw new Error('已取消看屏');
+  }
+  checkCurrent();
   const res = await deps.capture();
+  checkCurrent();
   const base64 = res?.imageBase64?.trim() ?? '';
   if (!base64) {
     throw new Error('截屏返回的图片数据为空，请重试');
@@ -162,6 +168,7 @@ export async function lookAtScreenOnce(deps: LookAtScreenOnceDeps): Promise<{
 
   if (!deps.chat.isConnected && typeof deps.chat.ensureSession === 'function') {
     await deps.chat.ensureSession();
+    checkCurrent();
   }
   if (!deps.chat.isConnected) {
     throw new Error('聊天会话尚未连接，请先回到对话页连接后再让她看屏');
@@ -169,7 +176,8 @@ export async function lookAtScreenOnce(deps: LookAtScreenOnceDeps): Promise<{
   if (deps.chat.speaking || deps.chat.awaitingReply) {
     deps.chat.abort();
   }
-  deps.chat.sendImage(dataUrl, deps.prompt?.trim() || SCREEN_CAPTURE_LOOK_PROMPT);
+  checkCurrent();
+  deps.chat.sendImage(dataUrl, deps.prompt?.trim() || SCREEN_CAPTURE_LOOK_PROMPT, { screenLook: true });
   if (deps.onSent) {
     await deps.onSent();
   }

@@ -47,7 +47,8 @@ it('本人确认后显示迁移库回读结果，清除输入，切换主体清�
     expect(panel.text()).toContain('本代笔记');
     expect(panel.text()).toContain('音乐');
     expect(panel.find('[data-testid="alpha8-state-icon"]').attributes('src')).toBe('/alpha8/states/h-received.webp');
-    expect(panel.find('[data-testid="transfer-alpha8-state"]').text()).toContain('对方已接收');
+    expect(panel.find('[data-testid="transfer-alpha8-state"]').text()).toContain('本机已接收并回读迁移库');
+    expect(panel.text()).not.toContain('对方已接收');
     expect(panel.text()).not.toContain('上代笔记');
     expect(panel.find('textarea,input').exists()).toBe(false);
     profileGeneration.value++;

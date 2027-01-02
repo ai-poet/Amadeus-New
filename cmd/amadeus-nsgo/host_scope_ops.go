@@ -36,7 +36,7 @@ type scopeOps struct {
 	// deviceStatus returns the status plus an optional channel that yields
 	// the 2-2 idle sample later (desktop.IdleTime answers asynchronously
 	// through the engine loop, so DeviceStatus waits on it off the engine).
-	deviceStatus           func() (host.DeviceStatus, <-chan float64)
+	deviceStatus           func(screenOnce bool) (host.DeviceStatus, <-chan float64)
 	setStatusBar           func(mode string, immersive *bool)
 	playHaptic             func(style string)
 	dismissKeyboard        func()
@@ -139,13 +139,13 @@ func opsFromScopeFor(cx *core.Scope, scopeHost *ScopeHost, trayVisible func() bo
 		},
 		trayVisible: trayVisible,
 
-		deviceStatus: func() (host.DeviceStatus, <-chan float64) {
+		deviceStatus: func(screenOnce bool) (host.DeviceStatus, <-chan float64) {
 			env := cx.Env()
 			// 2-2 看屏轻量版：只有 fun.screenAware.enabled 且启动开关都开时才
 			// 读一次前台应用/空闲时长；否则为 nil（不调用任何 NSGo API）。
 			var screen *host.ForegroundStatus
 			var idleCh <-chan float64
-			if scopeHost != nil {
+			if screenOnce && scopeHost != nil {
 				screen, idleCh = scopeHost.ScreenAwareDeviceStatus(cx)
 			}
 			bat := env.Battery()

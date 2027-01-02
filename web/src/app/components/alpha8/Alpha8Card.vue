@@ -44,7 +44,7 @@ const props = withDefaults(
     body: '',
     thumbnail: '',
     privacyTag: '',
-    authorized: true,
+    authorized: false,
     summaryExpanded: false,
     eventActive: true,
     festivalDecorEnabled: false,

@@ -1,13 +1,10 @@
-import type { Emotion } from '@/app/services/websocket/types';
-import { isSingingEmotion, prefersReducedMotion } from '@/app/stage';
-
 /**
  * B1「一起听一会儿」陪听纯逻辑模块。
  *
  * 设计边界：
  * - 不抓系统音频、不使用 Web Audio 分析 / 麦克风 / 录屏 API；
  * - 不写聊天记录（chat.messages）、不调用 TTS、不新增网络请求、不新增美术素材；
- * - 按曲目已知时长或固定低速间隔（6–10 秒一拍）规划现有动作/表情与偶发短台词；
+ * - 按曲目已知时长（6–10 秒一拍）规划现有动作/表情与偶发短台词；
  * - 台词最多约 45–60 秒一句（默认 50 秒冷却），绝不刷屏、不重复同句、不连续重复同动作；
  * - 正在说话 / 通话 / 录音 / 专注 / 静音 / 开关关闭时让路或静默；缺失片段回退现有表情/视线。
  */
@@ -104,7 +101,7 @@ export interface ListenAlongState {
 export interface StartListenAlongInput {
   trackId: string;
   trackName: string;
-  /** 曲目已知时长（毫秒）；缺省或无效时采用固定低速间隔 */
+  /** 曲目已知时长（毫秒）；缺省或无效时不启动 */
   durationMs?: number | null;
   /** 可注入当前时间戳（毫秒） */
   now?: number;
@@ -184,7 +181,7 @@ function normalizeDurationMs(durationMs?: number | null): number | null {
 /**
  * 计算陪听节拍间隔（毫秒）：
  * - 有已知曲目时长时按时长温和映射到 [6000, 10000] ms（长曲更舒缓，短曲稍轻快）；
- * - 无时长元数据时采用固定低速间隔 8000 ms。
+ * - 无时长元数据时不启动陪听。
  */
 export function computeListenBeatIntervalMs(
   durationMs?: number | null,
@@ -242,6 +239,7 @@ export function startSession(
   }
 
   const durationMs = normalizeDurationMs(input.durationMs);
+  if (!durationMs) return state.active ? stopSession(state, 'error', now) : createListenAlongState();
   const intervalMs = computeListenBeatIntervalMs(durationMs);
   // 切歌或短时间重开时保留近期台词冷却与上一句，避免通过切歌刷屏台词
   const keepLineCooldown =
@@ -373,6 +371,9 @@ export function planListenBeat(
   }
 
   // 防连播冷却：距离上一拍不足 intervalMs 时等待到既定下一拍
+  if (state.nextBeatAt !== null && ts < state.nextBeatAt) {
+    return { due: false, blockedBy: 'cooldown', clip: null, emotion: 'normal', nextAt: state.nextBeatAt, intervalMs };
+  }
   if (state.lastBeatAt !== null) {
     const elapsed = ts - state.lastBeatAt;
     if (elapsed >= 0 && elapsed < intervalMs) {
@@ -473,218 +474,4 @@ export function markBeat(
     nextBeatAt: plan.nextAt,
   };
   return { state: nextState, plan };
-}
-
-/** 把陪听表情映射为舞台现有 Emotion（零新增素材） */
-export function mapListenEmotionToStageEmotion(
-  emotion: ListenBeatEmotion,
-  clip?: ListenBeatClip | null,
-): Emotion {
-  if (clip === 'winking') return 'winking';
-  if (emotion === 'happy') return 'happy';
-  if (emotion === 'blush') return 'embarrassed';
-  return 'listen_song';
-}
-
-export interface StageListenAlongEngineLike {
-  playMotion?: (action: string) => unknown;
-  playClip?: (id: string, opts?: { ignoreCooldown?: boolean; ignoreReducedMotion?: boolean }) => unknown;
-  isPlayingClip?: () => boolean;
-  hasClip?: (id: string) => boolean;
-  resetIdleTimer?: () => void;
-}
-
-export interface StageListenAlongGazeLike {
-  setAmbientGaze?: (dir: ListenFallbackGaze) => boolean;
-}
-
-export interface StageListenAlongVisualOptions {
-  getEngine?: () => StageListenAlongEngineLike | null | undefined;
-  getGazeController?: () => StageListenAlongGazeLike | null | undefined;
-  getEmotion: () => Emotion;
-  setEmotion: (emotion: Emotion) => void;
-  isSpeaking: () => boolean;
-  isRecording: () => boolean;
-  isInCall?: () => boolean;
-  isFocusing?: () => boolean;
-  isMuted?: () => boolean;
-  isHidden?: () => boolean;
-  onSubtitle: (text: string, fading: boolean) => void;
-  reducedMotion?: () => boolean;
-  subtitleDurationMs?: number;
-}
-
-export interface StageListenAlongVisualHandler {
-  applyBeat(plan: ListenBeatPlan): boolean;
-  clear(): void;
-  dispose(): void;
-}
-
-const DEFAULT_SUBTITLE_MS = 4_200;
-const SUBTITLE_FADE_TAIL_MS = 450;
-
-/**
- * 舞台端陪听反馈控制器：
- * - 复用现有 playClip / playMotion / setEmotion / setAmbientGaze；
- * - 缺失片段或 reducedMotion 自动回退表情/视线；
- * - 偶发台词仅走舞台字幕条，绝不写聊天历史、绝不朗读、绝不发网络请求；
- * - 停止/清理时立即撤销所有 timer。
- */
-export function createStageListenAlongVisualHandler(
-  opts: StageListenAlongVisualOptions,
-): StageListenAlongVisualHandler {
-  const durationMs = Math.max(1_000, opts.subtitleDurationMs ?? DEFAULT_SUBTITLE_MS);
-  const checkReduced = opts.reducedMotion ?? prefersReducedMotion;
-
-  let fadeTimer: ReturnType<typeof setTimeout> | null = null;
-  let clearTimer: ReturnType<typeof setTimeout> | null = null;
-  let restoreTimer: ReturnType<typeof setTimeout> | null = null;
-  let restoreEmotion: Emotion | null = null;
-  let appliedEmotion: Emotion | null = null;
-  let seq = 0;
-
-  function clearTimers() {
-    if (fadeTimer !== null) {
-      clearTimeout(fadeTimer);
-      fadeTimer = null;
-    }
-    if (clearTimer !== null) {
-      clearTimeout(clearTimer);
-      clearTimer = null;
-    }
-    if (restoreTimer !== null) {
-      clearTimeout(restoreTimer);
-      restoreTimer = null;
-    }
-  }
-
-  function restoreStageEmotionIfOwned() {
-    if (
-      restoreEmotion !== null &&
-      appliedEmotion !== null &&
-      opts.getEmotion() === appliedEmotion &&
-      !opts.isSpeaking() &&
-      !isSingingEmotion(opts.getEmotion())
-    ) {
-      opts.setEmotion(restoreEmotion);
-    }
-    restoreEmotion = null;
-    appliedEmotion = null;
-  }
-
-  function applyFallbackVisual(plan: ListenBeatPlan) {
-    const cur = opts.getEmotion();
-    if (!opts.isSpeaking() && !isSingingEmotion(cur)) {
-      const target = mapListenEmotionToStageEmotion(plan.emotion, plan.clip);
-      if (restoreEmotion === null) restoreEmotion = cur;
-      appliedEmotion = target;
-      opts.setEmotion(target);
-      if (restoreTimer !== null) clearTimeout(restoreTimer);
-      restoreTimer = setTimeout(() => {
-        restoreTimer = null;
-        restoreStageEmotionIfOwned();
-      }, durationMs);
-    }
-    if (plan.fallbackGaze) {
-      try {
-        opts.getGazeController?.()?.setAmbientGaze?.(plan.fallbackGaze);
-      } catch {
-        // ignore gaze errors
-      }
-    }
-  }
-
-  function applyBeat(plan: ListenBeatPlan): boolean {
-    if (!plan.due) return false;
-    if (
-      opts.isHidden?.() ||
-      opts.isSpeaking() ||
-      opts.isRecording() ||
-      opts.isInCall?.() ||
-      opts.isFocusing?.() ||
-      opts.isMuted?.() ||
-      isSingingEmotion(opts.getEmotion())
-    ) {
-      return false;
-    }
-
-    const run = ++seq;
-    const engine = opts.getEngine?.() ?? null;
-    const reduced = checkReduced();
-    let clipStarted = false;
-
-    if (engine && !reduced && plan.clip && !engine.isPlayingClip?.()) {
-      const canClip =
-        typeof engine.playClip === 'function' &&
-        (typeof engine.hasClip !== 'function' || engine.hasClip(plan.clip));
-      if (canClip) {
-        clipStarted = true;
-        try {
-          void Promise.resolve(engine.playClip!(plan.clip))
-            .then((played) => {
-              if (run !== seq) return;
-              if (played === false) {
-                if (plan.clip === 'winking' && typeof engine.playMotion === 'function') {
-                  void Promise.resolve(engine.playMotion('wink')).catch(() => {});
-                }
-                applyFallbackVisual(plan);
-              }
-            })
-            .catch(() => {
-              if (run !== seq) return;
-              applyFallbackVisual(plan);
-            });
-        } catch {
-          clipStarted = false;
-        }
-      } else if (plan.clip === 'winking' && typeof engine.playMotion === 'function') {
-        try {
-          void Promise.resolve(engine.playMotion('wink')).catch(() => {});
-        } catch {
-          // ignore
-        }
-      }
-    }
-
-    if (!clipStarted) {
-      applyFallbackVisual(plan);
-    }
-
-    if (plan.line) {
-      if (fadeTimer !== null) {
-        clearTimeout(fadeTimer);
-        fadeTimer = null;
-      }
-      if (clearTimer !== null) {
-        clearTimeout(clearTimer);
-        clearTimer = null;
-      }
-      const lineText = plan.line;
-      opts.onSubtitle(lineText, false);
-      const fadeAt = Math.max(0, durationMs - SUBTITLE_FADE_TAIL_MS);
-      fadeTimer = setTimeout(() => {
-        fadeTimer = null;
-        if (run === seq) opts.onSubtitle(lineText, true);
-      }, fadeAt);
-      clearTimer = setTimeout(() => {
-        clearTimer = null;
-        if (run === seq) opts.onSubtitle('', false);
-      }, durationMs);
-    }
-
-    return true;
-  }
-
-  function clear() {
-    seq += 1;
-    clearTimers();
-    opts.onSubtitle('', false);
-    restoreStageEmotionIfOwned();
-  }
-
-  function dispose() {
-    clear();
-  }
-
-  return { applyBeat, clear, dispose };
 }

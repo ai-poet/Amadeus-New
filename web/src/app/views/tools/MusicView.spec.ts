@@ -90,6 +90,7 @@ describe('MusicView 陪听入口与音乐活动入账', () => {
     setActivePinia(createPinia());
     installAudioMock();
     listMock.mockResolvedValue({
+      total: 2,
       list: [
         { id: 'm1', songName: 'Gate of Steiner', duration: 210, fileSize: 4_200_000 },
         { id: 'm2', songName: 'Believe Me', duration: 185, fileSize: 3_600_000 },
@@ -211,6 +212,72 @@ describe('MusicView 陪听入口与音乐活动入账', () => {
     wrapper.unmount();
     await flushPromises();
     expect(companion.state.days.counters.music).toBe(7);
+  });
+
+  it('播放页实际渲染节拍，暂停不计时，关掉立即撤下表情和台词', async () => {
+    const { wrapper, companion, listenAlong } = await mountMusic();
+    listenAlong.configureClock({ random: () => 0 });
+    await wrapper.get('.row__play').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-testid="music-listen-along-btn"]').trigger('click');
+    await vi.advanceTimersByTimeAsync(listenAlong.state.nextBeatAt! - Date.now());
+    const image = () => wrapper.get('[data-testid="companion-reaction"]');
+    expect(image().attributes('src')).toContain('/clips/idle_hum/f00.webp');
+    await vi.advanceTimersByTimeAsync(125);
+    expect(image().attributes('src')).toContain('f01.webp');
+    await image().trigger('error');
+    expect(image().attributes('src')).toContain('/sprites/sprites/');
+    const elapsed = Math.floor((Date.now() - listenAlong.state.startedAt!) / 1000);
+    audioInstances[0].emit('waiting');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(wrapper.find('[data-testid="companion-reaction"]').exists()).toBe(false);
+    audioInstances[0].emit('playing');
+    await flushPromises();
+    setPrefs({ listenAlong: false });
+    await flushPromises();
+    expect(listenAlong.active).toBe(false);
+    expect(wrapper.find('[data-testid="companion-reaction"]').exists()).toBe(false);
+    expect(listenAlong.hasPendingTimer()).toBe(false);
+    wrapper.unmount();
+    await flushPromises();
+    expect(companion.state.days.counters.music).toBe(elapsed);
+  });
+
+  it('每首都主动点播且自然结束才生成听完歌单的证据，不自动续播', async () => {
+    const { wrapper, companion } = await mountMusic();
+    for (const [i, button] of wrapper.findAll('.row__play').entries()) {
+      await button.trigger('click');
+      await flushPromises();
+      vi.advanceTimersByTime([210, 185][i] * 1000);
+      audioInstances[i].emit('ended');
+      await flushPromises();
+      expect(audioInstances).toHaveLength(i + 1);
+      expect(companion.state.activities?.filter(a => a.id.startsWith('playlist-complete-'))).toHaveLength(i);
+    }
+    wrapper.unmount();
+  });
+
+  it('跳进度或暂停过档案的曲目不算听完，暂停期间不记时', async () => {
+    const { wrapper, companion } = await mountMusic();
+    const [first, second] = wrapper.findAll('.row__play');
+    for (const [i, button] of [first, second, first].entries()) {
+      await button.trigger('click');
+      await flushPromises();
+      if (i === 0) {
+        audioInstances[i].emit('seeking');
+        audioInstances[i].emit('playing');
+      } else if (i === 2) {
+        await companion.control('pause');
+        vi.advanceTimersByTime(60_000);
+        await companion.control('resume');
+      }
+      vi.advanceTimersByTime(2000);
+      audioInstances[i].emit('ended');
+      await flushPromises();
+    }
+    expect(companion.state.days.counters.music).toBe(6);
+    expect(companion.state.activities?.some(a => a.id.startsWith('playlist-complete-'))).toBe(false);
+    wrapper.unmount();
   });
 
   it('偏好关闭 listenAlong 时，点「陪我听」不启动会话且保持安静', async () => {

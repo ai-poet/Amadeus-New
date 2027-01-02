@@ -1,5 +1,9 @@
 // @vitest-environment happy-dom
-import { mount } from '@vue/test-utils';
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router';
+import { bindQuotes, contactProfile } from '@/app/platform/quoteProjection';
+import MemoryView from '@/app/views/memory/MemoryView.vue';
+import * as localMemory from '@/app/services/memory/localMemory';
+import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { setPrefs } from '@/app/platform/prefs';
@@ -7,6 +11,7 @@ import { removeStorage } from '@/app/platform/storage';
 import LetterBox from '@/app/components/letters/LetterBox.vue';
 import {
   archiveLetterToMemory,
+  archiveLetterToMemoryAsync,
   clearAllLetters,
   deleteLetter,
   leaveLetter,
@@ -128,6 +133,80 @@ describe('B3 LetterBox.vue 组件交互（可写/可读/确认入记忆/清空�
     setPrefs({ letters: true });
   });
 
+  it('跨午夜仍遵守最早展露时间，档案暂停不生成，回到前台后才可见', async () => {
+    const profile = 'after-midnight';
+    const at = new Date(2027, 0, 1, 23, 30).getTime();
+    const entry = leaveLetter({ content: '下次继续' }, { profile, now: () => at })!;
+    expect(revealDueLetters({}, { profile, now: () => at + 7200000 }).newlyRevealed).toHaveLength(0);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(entry.deliverAfterAt - 1);
+    const wrapper = mount(LetterBox, { props: { profile } });
+    const { useCompanionStore } = await import('@/app/stores/companion');
+    const owner = useCompanionStore();
+    await owner.control('pause');
+    clock.mockReturnValue(entry.deliverAfterAt);
+    window.dispatchEvent(new Event('focus'));
+    expect(listLetters({ profile })[0].reply).toBeNull();
+    await owner.control('resume');
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-testid="letter-reply-note"]').text()).toContain('下次继续');
+    wrapper.unmount();
+    clock.mockRestore();
+  });
+
+  it('确认才写入记忆，异步完成时不复活已清空的信，也不覆盖后来新写的信', async () => {
+    const opts = { profile: 'archive', storage: createMemoryStorage() };
+    const entry = leaveLetter({ content: '今天的笔记' }, opts)!;
+    const writeMemory = vi.fn(async () => {});
+    expect((await archiveLetterToMemoryAsync(entry.id, { confirmed: false, writeMemory }, opts)).ok).toBe(false);
+    expect(writeMemory).not.toHaveBeenCalled();
+    const saved = archiveLetterToMemoryAsync(entry.id, { confirmed: true, writeMemory }, opts);
+    clearAllLetters(opts);
+    leaveLetter({ content: '新的信' }, opts);
+    expect((await saved).ok).toBe(true);
+    expect(writeMemory).toHaveBeenCalledOnce();
+    expect(listLetters(opts).map(l => l.content)).toEqual(['新的信']);
+  });
+
+  it('实际点击到记忆页，只带 ID，不读服务器，取消不写，确认后才写笔记', async () => {
+    bindQuotes('letter-ui', Date.now() + 60_000);
+    expect(contactProfile()).toBeTruthy();
+    const entry = leaveLetter({ content: '核对后才会保存的文字' })!;
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/memory-book', component: LetterBox }, { path: '/memory', name: 'memory', component: MemoryView },
+    ] });
+    const global = { plugins: [router], stubs: { AmStatusBar: true, AmNavDrawer: true } };
+    await router.push('/memory-book');
+    const box = mount(RouterView, { global });
+    await flushPromises();
+    const write = vi.spyOn(localMemory, 'addEntry').mockResolvedValue();
+    const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(Error('offline'));
+    const xhr = vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(() => { throw Error('offline'); });
+    await box.get('[data-testid="letter-archive-btn"]').trigger('click');
+    await flushPromises();
+    expect(router.currentRoute.value.query).toEqual({ letter: entry.id });
+    const btn = (label: string) => Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.trim() === label)!;
+    await flushPromises();
+    expect(document.body.textContent).toContain(entry.content);
+    btn('取消').click();
+    await flushPromises();
+    expect(write).not.toHaveBeenCalled();
+    await router.push('/memory-book');
+    await flushPromises();
+    await box.get('[data-testid="letter-archive-btn"]').trigger('click');
+    await flushPromises();
+    btn('确认存入').click();
+    await flushPromises();
+    expect(write).toHaveBeenCalledWith('notes', expect.stringContaining(entry.content));
+    expect(listLetters()[0].archivedToMemory).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(xhr).not.toHaveBeenCalled();
+    box.unmount();
+    xhr.mockRestore();
+    write.mockRestore();
+    fetch.mockRestore();
+    bindQuotes('', 0);
+  });
+
   it('支持写入留言、展示空态、一键清空二次确认', async () => {
     const wrapper = mount(LetterBox, { props: { profile: 'ui-test' } });
     expect(wrapper.text()).toContain('留言盒还空着');
@@ -136,6 +215,13 @@ describe('B3 LetterBox.vue 组件交互（可写/可读/确认入记忆/清空�
     await wrapper.get('[data-testid="letter-submit-btn"]').trigger('click');
     expect(wrapper.text()).toContain('今天把实验笔记收尾了');
 
+    await wrapper.get('[data-testid="letter-draft-input"]').setValue('未发送');
+    await wrapper.setProps({ profile: 'ui-other' });
+    expect(wrapper.text()).not.toContain('今天把实验笔记收尾了');
+    expect((wrapper.get('textarea').element as HTMLTextAreaElement).value).toBe('');
+    await wrapper.setProps({ profile: 'ui-test' });
+    await wrapper.get('[data-testid="letter-disable-btn"]').trigger('click');
+    expect(wrapper.find('textarea').exists()).toBe(false);
     await wrapper.get('[data-testid="letter-clear-btn"]').trigger('click');
     // 二次确认前数据仍在
     expect(listLetters({ profile: 'ui-test' })).toHaveLength(1);

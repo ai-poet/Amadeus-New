@@ -198,6 +198,6 @@ export async function sendDesktopPetHand(req: NsgoPetHandRequest): Promise<NsgoP
 /** 仅由用户点击读取，返回本次宿主状态，无画面、无轮询。 */
 export async function readScreenAwareContextOnce(): Promise<NsgoForegroundStatus | null> {
   if (!isNsgoHost()) return null;
-  return (await nsgoCall<NsgoDeviceStatus>('device.status'))?.screen ?? null;
+  return (await nsgoCall<NsgoDeviceStatus>('device.status', { screenOnce: true }))?.screen ?? null;
 }
 

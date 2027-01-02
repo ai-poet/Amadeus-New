@@ -151,7 +151,6 @@ export interface NsgoForegroundStatus {
   available: boolean;
   reason?: string;
   appName?: string;
-  appId?: string;
   fullScreen?: boolean;
   idleSeconds?: number;
   readAt?: string;
@@ -329,6 +328,11 @@ export interface NsgoMobileLookLastResult {
 }
 
 export interface NsgoMobileScreenStatus {
+  stopping?: boolean;
+  releaseUnconfirmed?: boolean;
+  stopReason?: string;
+  released?: boolean;
+  epoch?: number;
   supported: boolean;
   enabled: boolean;
   busy: boolean;

@@ -126,7 +126,7 @@ func TestMobileScreenCommentaryStateMachineDirectGoAndCloudFallback(t *testing.T
 	if res.Status != "ok" || res.Mode != "direct-go" || !res.TTSPlayed || res.AppName != "抖音" {
 		t.Fatalf("direct-go look = %+v", res)
 	}
-	if !strings.Contains(directPrompt, mobileLookUntrustedNotice) {
+	if !strings.Contains(directPrompt, mobileLookUntrustedNotice) || strings.Contains(directPrompt, res.AppName) {
 		t.Fatalf("direct prompt missing anti-injection notice: %q", directPrompt)
 	}
 	if syncedSub != res.Commentary || len(wavPlayed) != 1 {
@@ -135,6 +135,10 @@ func TestMobileScreenCommentaryStateMachineDirectGoAndCloudFallback(t *testing.T
 
 	// 4. Cloud mode with backgrounded/frozen WebView degrades honestly to pending_foreground (RAM only).
 	localMode = false
+	res = ctrl.TriggerLookOnce(host.MobileScreenLookRequest{Source: "stage"})
+	if res.Status != "cancelled" || ctrl.ConsumePendingLook().Pending || ctrl.snapshot().LastResult != nil {
+		t.Fatalf("backgrounded stage retained a frame or result: %+v", res)
+	}
 	res = ctrl.TriggerLookOnce(host.MobileScreenLookRequest{Source: "overlay"})
 	if res.Status != "pending_foreground" || res.Mode != "webview" {
 		t.Fatalf("expected pending_foreground degradation, got %+v", res)
@@ -163,6 +167,12 @@ func TestMobileScreenCommentaryStateMachineDirectGoAndCloudFallback(t *testing.T
 	res = ctrl.TriggerLookOnce(host.MobileScreenLookRequest{Source: "overlay"})
 	if res.Status != "ok" || res.Mode != "webview" || res.Commentary != "云端看到啦，很有趣呢。" || emittedFrame.RequestID == "" {
 		t.Fatalf("active webview look = %+v", res)
+	}
+
+	keep := true
+	res = ctrl.TriggerLookOnce(host.MobileScreenLookRequest{Source: "stage", KeepSession: &keep, PreviousLooks: []string{"上一帧摘要"}})
+	if res.Status != "ok" || ctrl.snapshot().SessionActive || ctrl.snapshot().LastResult != nil || !strings.Contains(emittedFrame.Prompt, "上一帧摘要") || strings.Contains(emittedFrame.Prompt, "抖音") {
+		t.Fatalf("stage retained projection, replayed commentary or lost summary: %+v", res)
 	}
 
 	// 6. Short-session prefs & StopSession call Kotlin screen.stopSession.
@@ -926,5 +936,22 @@ func TestL0UnifiedMuteSemanticsAndLateReplyIdempotencyAndN1ToctouGoGuard(t *test
 		if _, err := decodeAndVerifyMobileCapture(raw, host.ScreenCaptureRequest{}); !errors.As(err, &scErr) || scErr.Code != host.ScreenCaptureErrBlockedSensitive {
 			t.Fatalf("N1 Go defense-in-depth: live pkg %q err = %v, want blocked_sensitive", pkg, err)
 		}
+	}
+}
+
+func TestStageLookOnlyCarriesTwoShortSummaries(t *testing.T) {
+	req := host.MobileScreenLookRequest{Source: "stage", PreviousLooks: []string{"old", "  next\nline ", strings.Repeat("看", 100)}}
+	got := stageLookPrompt("base", req)
+	if strings.Contains(got, "old") || !strings.Contains(got, "next line") || !strings.HasSuffix(got, strings.Repeat("看", 80)) || strings.Contains(got, strings.Repeat("看", 81)) {
+		t.Fatalf("unexpected prompt %q", got)
+	}
+	req.Source = "system"
+	if stageLookPrompt("base", req) != "base" {
+		t.Fatal("cross-surface context leak")
+	}
+	req.Source = "stage"
+	req.PreviousLooks = []string{"secret DATA:IMAGE/png;base64,abc"}
+	if stageLookPrompt("base", req) != "base" {
+		t.Fatal("image in text memory")
 	}
 }

@@ -72,7 +72,7 @@ export async function askWhatAreYouDoingOnce(deps?: AskDeskStatusDeps): Promise<
   }
 
   const reader =
-    deps?.readDeviceStatus ?? (() => nsgoCall<NsgoDeviceStatus>('device.status'));
+    deps?.readDeviceStatus ?? (() => nsgoCall<NsgoDeviceStatus>('device.status', { screenOnce: true }));
 
   let dev: Pick<NsgoDeviceStatus, 'screen'> | null;
   try {

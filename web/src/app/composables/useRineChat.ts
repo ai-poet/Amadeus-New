@@ -355,8 +355,11 @@ export function useRineChat(options: UseRineChatOptions = {}) {
     }
   }
 
+  // 单帧点评是临时舞台字幕，不能混入历史页、时间线或重生成入口。
+  const historyMessages = computed(() => chat.messages.filter(m => !m.screenLook));
+
   function currentSessionStoreEntries(sessionId: string): SessionLogEntry[] {
-    return mergeTimelineEntries([], chat.messages, { sessionId });
+    return mergeTimelineEntries([], historyMessages.value, { sessionId });
   }
 
   async function loadInitial() {
@@ -372,8 +375,8 @@ export function useRineChat(options: UseRineChatOptions = {}) {
     const agentId = await prepareHistory().catch(() => '');
     if (unmounted || initialVersion !== timelineVersion || sessionId !== chat.sessionId || switching.value) return;
     const legacy = isLegacySession(sessionId);
-    if (!legacy && chat.messages.some((m) => m.id.startsWith('h-') && !m.hydrated)) {
-      resetEntries(toSessionEntries(chat.messages, sessionId), true);
+    if (!legacy && historyMessages.value.some((m) => m.id.startsWith('h-') && !m.hydrated)) {
+      resetEntries(toSessionEntries(historyMessages.value, sessionId), true);
     } else {
       const version = ++timelineVersion;
       loadingTimeline.value = true;
@@ -390,8 +393,8 @@ export function useRineChat(options: UseRineChatOptions = {}) {
         if (unmounted || version !== timelineVersion || sessionId !== chat.sessionId) return;
         const earliestAt = source.length && !noEarlier.value ? source[0].at : undefined;
         const merged = mergeTimelineEntries(
-          restoreSessionImages(source, chat.messages),
-          chat.messages,
+          restoreSessionImages(source, historyMessages.value),
+          historyMessages.value,
           {
             sessionId,
             minStoreAt: earliestAt !== undefined ? earliestAt - 120_000 : undefined,
@@ -427,7 +430,7 @@ export function useRineChat(options: UseRineChatOptions = {}) {
       if (!older.length) return;
       const el = scroller.value;
       const beforeH = el?.scrollHeight ?? 0;
-      const fresh = restoreSessionImages(older, chat.messages, oldest).filter((e) => !seen.has(keyOf(e)));
+      const fresh = restoreSessionImages(older, historyMessages.value, oldest).filter((e) => !seen.has(keyOf(e)));
       fresh.forEach((e) => seen.add(keyOf(e)));
       entries.value = [...fresh, ...entries.value];
       await nextTick();
@@ -438,7 +441,7 @@ export function useRineChat(options: UseRineChatOptions = {}) {
   }
 
   const typing = computed(() => {
-    const last = chat.messages[chat.messages.length - 1];
+    const last = historyMessages.value[historyMessages.value.length - 1];
     return last?.role === 'assistant' && last.pending && last.text ? last : null;
   });
 
@@ -507,9 +510,9 @@ export function useRineChat(options: UseRineChatOptions = {}) {
 
   watch(
     () => {
-      const last = chat.messages[chat.messages.length - 1];
+      const last = historyMessages.value[historyMessages.value.length - 1];
       return [
-        chat.messages.length,
+        historyMessages.value.length,
         last?.id,
         last?.text.length ?? 0,
         last?.pending ? 1 : 0,
@@ -522,7 +525,7 @@ export function useRineChat(options: UseRineChatOptions = {}) {
       const earliestAt = entries.value.length && !noEarlier.value ? entries.value[0].at : undefined;
       const tailAt = entries.value[entries.value.length - 1]?.at ?? 0;
       const minAt = earliestAt !== undefined ? Math.min(earliestAt, tailAt) - 120_000 : tailAt - 120_000;
-      for (const m of chat.messages) {
+      for (const m of historyMessages.value) {
         if (m.pending || (!m.text && !m.image)) continue;
         if (chat.sessionId && m.sessionId && m.sessionId !== chat.sessionId) continue;
         if (tailAt > 0 && m.at < minAt) continue;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref } from 'vue';
 import {
   GAME_SCORE_SAFE_ZONE,
   resolveGameControlAsset,
@@ -51,13 +51,6 @@ const broken = ref<Record<string, boolean>>({});
 function markBroken(id: string) {
   broken.value = { ...broken.value, [id]: true };
 }
-
-watch(
-  () => props.phase,
-  () => {
-    // 阶段切换不影响已确认坏图状态，仅在重挂时重置
-  },
-);
 
 const isAvailable = (id: string) => () => !broken.value[id];
 

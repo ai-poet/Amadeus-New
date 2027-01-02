@@ -1,5 +1,6 @@
 import { getPrefs } from '@/app/platform/prefs';
 import { contactProfile } from '@/app/platform/quoteProjection';
+import { validDay, validActivities } from '@/app/services/diary/activities';
 import type { TimelineItem } from '@/app/services/diary/memoryBook';
 import { localDay, type Activity, type Kind } from '@/app/stores/companion';
 
@@ -41,6 +42,7 @@ export interface FestivalEventInfo {
 
 export interface AnniversaryQueryOptions {
   activities: readonly Activity[];
+  hiddenIds?: ReadonlySet<string>;
   now?: Date | number;
   /** 可显式传入本地日字符串 YYYY-MM-DD（便于时区/跨天假钟测试） */
   localDayOverride?: string;
@@ -53,10 +55,11 @@ export interface AnniversaryQueryOptions {
 }
 
 const SEEN_STORAGE_PREFIX = 'amadeus.anniversary.seen.v1.';
-const DAY_MILESTONES = [7, 30, 100, 200, 365, 500, 730, 1000] as const;
+export const DAY_MILESTONES = [7, 30, 100, 200, 365, 500, 730, 1000] as const;
 
-const FIRST_ACTIVITY_META: ReadonlyArray<{
+export const FIRST_ACTIVITY_META: ReadonlyArray<{
   kind: Kind;
+  matches?: (activity: Activity) => boolean;
   id: string;
   title: string;
   annivTitle: string;
@@ -69,8 +72,27 @@ const FIRST_ACTIVITY_META: ReadonlyArray<{
     id: 'first-call',
     title: '第一次接听来电',
     annivTitle: '第一次接听来电纪念日',
-    line: '今天是我们第一次接通电话的日子，真高兴听见你的声音。',
-    annivLine: '翻看档案发现，去年的今天我们第一次接通了电话呢。',
+    line: '今天是我们第一次接通电话的日子，想留个纪念。',
+    annivLine: '翻看档案发现，那一天我们第一次接通了电话呢。',
+    emotion: 'happy',
+  },
+  {
+    kind: 'missed',
+    id: 'first-missed',
+    title: '第一次未接来电',
+    annivTitle: '第一次未接来电纪念日',
+    line: '今天留下一通未接来电，见面聊也很好。',
+    annivLine: '这一页记着一通未接来电，很高兴今天能见到你。',
+    emotion: 'normal',
+  },
+  {
+    kind: 'music',
+    matches: a => a.id.startsWith('playlist-complete-'),
+    id: 'first-playlist',
+    title: '第一次一起听完歌单',
+    annivTitle: '第一次一起听完歌单纪念日',
+    line: '最后一首也听完了，这是我们第一次一起听完整张歌单。',
+    annivLine: '还记得那次一起听到歌单最后一首吗？',
     emotion: 'happy',
   },
   {
@@ -78,17 +100,18 @@ const FIRST_ACTIVITY_META: ReadonlyArray<{
     id: 'first-music',
     title: '第一次一起听歌',
     annivTitle: '第一次一起听歌纪念日',
-    line: '今天第一次一起把歌单听了一段，旋律留在这台设备里啦。',
-    annivLine: '去年的今天我们第一次一起听歌，今天要不要也放一首？',
+    line: '今天第一次一起听歌，留个纪念吧。',
+    annivLine: '那一天我们第一次一起听歌，今天要不要也放一首？',
     emotion: 'blush',
   },
   {
     kind: 'egg',
-    id: 'first-egg',
-    title: '第一次猜对题 / 解锁小游戏默契',
+    matches: a => /^(quiz-correct-|minigame-twenty-q-solved-).+/.test(a.id),
+    id: 'first-guess',
+    title: '第一次猜对题',
     annivTitle: '第一次默契猜题纪念日',
-    line: '今天拿下了第一次默契猜题记录，挺厉害的嘛，助手。',
-    annivLine: '去年的今天我们一起解开了第一份默契彩蛋，随时可以再玩一局。',
+    line: '今天第一次猜对题了，推理得很漂亮。',
+    annivLine: '那天我们第一次猜对了题。',
     emotion: 'surprised',
   },
   {
@@ -97,7 +120,7 @@ const FIRST_ACTIVITY_META: ReadonlyArray<{
     title: '第一次一起专注',
     annivTitle: '第一次一起专注纪念日',
     line: '今天第一次安静并肩完成了一段专注陪伴，节奏很稳。',
-    annivLine: '去年的今天我们第一次一起专注，中间隔几天也没关系，随时继续就好。',
+    annivLine: '那一天我们第一次一起专注，中间隔几天也没关系，随时继续就好。',
     emotion: 'happy',
   },
   {
@@ -106,7 +129,7 @@ const FIRST_ACTIVITY_META: ReadonlyArray<{
     title: '第一次换装留念',
     annivTitle: '第一次换装纪念日',
     line: '今天第一次试着换了装扮，留一张小小纪念卡吧。',
-    annivLine: '去年的今天第一次一起换装，想换随时挑。',
+    annivLine: '那一天第一次一起换装，想换随时挑。',
     emotion: 'blush',
   },
 ];
@@ -132,6 +155,7 @@ function getStore(
 }
 
 function parseYmd(day: string): { year: number; month: number; date: number } | null {
+  if (!validDay(day)) return null;
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day.trim());
   if (!m) return null;
   const year = Number(m[1]);
@@ -201,7 +225,7 @@ export function buildRoutineGreeting(params: {
       ? params.localHourOverride
       : nowDate.getHours();
 
-  const valid = params.activities.filter((a) => Number.isFinite(a.at) && a.at > 0);
+  const valid = validActivities(params.activities).filter(a => a.at <= nowDate.getTime());
   let routine: 'early-bird' | 'night-owl' | 'balanced' | 'default' = 'default';
   if (valid.length >= 3) {
     let early = 0;
@@ -252,10 +276,12 @@ export function evaluateTodayAnniversaries(opts: AnniversaryQueryOptions): Anniv
   const parsedToday = parseYmd(today);
   if (!parsedToday) return [];
 
-  const sorted = opts.activities
-    .filter((a) => Boolean(a) && typeof a.day === 'string' && parseYmd(a.day) !== null && a.at <= nowMs)
+  const sorted = validActivities(opts.activities)
+    .filter(a => a.at <= nowMs && a.day <= today)
     .sort((a, b) => a.at - b.at);
 
+  const hidden = opts.hiddenIds;
+  if (!sorted.length || hidden?.has('*')) return [];
   const hits: AnniversaryMoment[] = [];
 
   if (sorted.length > 0) {
@@ -271,7 +297,8 @@ export function evaluateTodayAnniversaries(opts: AnniversaryQueryOptions): Anniv
         parsedToday.month === earliestParsed.month &&
         parsedToday.date === earliestParsed.date;
 
-      if (isYearAnniv) {
+      const firstHidden = hidden?.has('activity:' + sorted[0].id);
+      if (isYearAnniv && !firstHidden && !hidden?.has('milestone:year-' + parsedToday.year)) {
         hits.push({
           id: `anniv:year-${years}:${today}`,
           category: 'days-known',
@@ -281,7 +308,7 @@ export function evaluateTodayAnniversaries(opts: AnniversaryQueryOptions): Anniv
           emotion: 'happy',
           isFestival: false,
         });
-      } else if (isNamedDay) {
+      } else if (isNamedDay && !firstHidden && !hidden?.has('milestone:day-' + spanDays)) {
         hits.push({
           id: `anniv:day-${spanDays}:${today}`,
           category: 'days-known',
@@ -296,8 +323,8 @@ export function evaluateTodayAnniversaries(opts: AnniversaryQueryOptions): Anniv
 
     // 首次活动当日或满整年纪念
     for (const def of FIRST_ACTIVITY_META) {
-      const first = sorted.find((a) => a.kind === def.kind);
-      if (!first) continue;
+      const first = sorted.find((a) => a.kind === def.kind && (!def.matches || def.matches(a)));
+      if (!first || hidden?.has('activity:' + first.id) || hidden?.has('milestone:' + def.id)) continue;
       if (first.day === today) {
         hits.push({
           id: `anniv:${def.id}:${today}`,
@@ -322,7 +349,7 @@ export function evaluateTodayAnniversaries(opts: AnniversaryQueryOptions): Anniv
             category: 'milestone-anniversary',
             day: today,
             title: def.annivTitle,
-            line: def.annivLine,
+            line: first.day + ' · ' + def.annivLine,
             emotion: def.emotion,
             isFestival: false,
             sourceActivityId: first.id,
@@ -375,7 +402,7 @@ export function markAnniversarySeen(
 }
 
 /**
- * 当天见面仅提示一次的原子查询：
+ * 当天见面提示查询：
  * - 关闭提醒 → 返回 null；
  * - 今天无命中纪念日 → 返回 null；
  * - 今天已提示过（lastSeenDay === today）→ 返回 null（同天绝不重复）；
@@ -399,7 +426,8 @@ export function getTodayOnceAnniversaryPrompt(
   const lastSeen = getLastSeenAnniversaryDay(opts);
   if (lastSeen === today) return null;
 
-  const hits = evaluateTodayAnniversaries({ ...opts, localDayOverride: today, enabled: true });
+  const hits = evaluateTodayAnniversaries({ ...opts, localDayOverride: today, enabled: true })
+    .filter(moment => !moment.isFestival);
   if (hits.length === 0) return null;
 
   if (opts.markSeen) {

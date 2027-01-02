@@ -12,6 +12,7 @@ import { ALPHA8_GAME_CONTROLS, type GameUiPhase } from '@/app/services/alpha8/as
 import { playSfxAudio, stopSfx } from '@/app/services/audio/sfx';
 import { shouldPlayEasterEggAudio } from '@/app/services/easterEgg';
 import { quizQuestion, type QuizAction } from '@/app/services/quiz';
+import { availableReplays } from '@/app/services/minigames';
 import { useQuizStore } from '@/app/stores/quiz';
 
 const router = useRouter();
@@ -19,6 +20,20 @@ const quiz = useQuizStore();
 const gallery = useEasterEggGallery();
 const { allowed, guard } = useEasterEggAudio();
 const activeTab = ref<'quiz' | 'twenty-q' | 'adventure' | 'board'>('quiz');
+const replay = ref<ReturnType<typeof availableReplays>[number]>();
+const replaySeq = ref(0);
+watch(() => router.currentRoute.value.query.replay, id => {
+  const game = availableReplays().find(item => item.id === id);
+  if (!game) return;
+  activeTab.value = game.mode;
+  replay.value = game;
+  replaySeq.value++;
+  void router.replace({ name: 'quiz' });
+}, { immediate: true });
+watch(activeTab, tab => {
+  silence();
+  if (replay.value?.mode !== tab) replay.value = undefined;
+});
 const brokenIcons = ref<Record<string, boolean>>({});
 const busy = ref(false);
 const textOnly = ref(false);
@@ -135,12 +150,12 @@ onBeforeUnmount(() => {
             :aria-pressed="activeTab === 'board'"
             @click="activeTab = 'board'"
           >
-            井字棋 / 猜拳
+            井字棋 / 五子棋 / 猜拳
           </button>
         </nav>
 
         <section v-if="activeTab !== 'quiz'" aria-live="polite">
-          <MinigameSecondWave :mode="activeTab" />
+          <MinigameSecondWave :key="activeTab + replaySeq" :mode="activeTab" :replay="replay?.mode === activeTab ? replay.id : undefined" />
         </section>
 
         <section v-else aria-live="polite" aria-atomic="true">
@@ -244,8 +259,9 @@ onBeforeUnmount(() => {
 
         <p v-if="failed" role="alert">这一步没能保存，请再试一次。</p>
         <footer>
-          <span>{{ quiz.persistent ? '进度仅保存在本机' : '仅本次可用，未保存到本机' }}</span>
-          <button v-if="!game || game.paused || game.cursor === 3" type="button" @click="gallery.openGallery">
+          <span v-if="activeTab !== 'quiz'">复玩记录仅在本机可用，无法保存时只保留本次会话</span>
+          <span v-else>{{ quiz.persistent ? '进度仅保存在本机' : '仅本次可用，未保存到本机' }}</span>
+          <button v-if="activeTab !== 'quiz' || !game || game.paused || game.cursor === 3" type="button" @click="gallery.openGallery">
             <BookMarked :size="16" aria-hidden="true" />彩蛋图鉴
           </button>
         </footer>
@@ -258,7 +274,7 @@ onBeforeUnmount(() => {
 .quiz { width: min(100%, 560px); margin: 0 auto; color: var(--text); }
 .game-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 .game-tab {
-  min-height: 38px;
+  min-height: 44px;
   padding: 6px 12px;
   border-radius: 999px;
   border: 1px solid var(--line);

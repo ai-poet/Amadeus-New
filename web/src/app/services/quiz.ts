@@ -143,6 +143,7 @@ interface QuizOptions {
   random?: () => number;
   gallery?: () => EasterEggGalleryStore;
   isActive?: () => boolean;
+  onCorrect?: (round: QuizProgress) => void;
 }
 
 // 缺 Web Locks 的旧 WebView 用同一空表的读写事务串行化临界区。
@@ -223,6 +224,7 @@ export function createQuizSession(options: QuizOptions) {
         try { storage?.setItem(key, JSON.stringify(next)); }
         catch { storage = null; }
         current = next;
+        if (prev && action.type === 'answer' && next.cursor === prev.cursor + 1) options.onCorrect?.(next);
       }
       return current;
     };

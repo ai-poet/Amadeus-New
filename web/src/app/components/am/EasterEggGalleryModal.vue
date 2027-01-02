@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { BookMarked, Lock, Volume2, X } from 'lucide-vue-next';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
+import { availableReplays, type Replay } from '@/app/services/minigames';
+import { subjectGeneration } from '@/app/platform/quoteProjection';
 import { AmSwitch } from '@/app/components/am';
 import { useEasterEggAudio } from '@/app/composables/useEasterEggAudio';
 import type { EasterEggId } from '@/app/services/easterEgg';
@@ -11,6 +14,15 @@ import { getPrefs, onPrefsChange, setPrefs } from '@/app/platform/prefs';
 import { resolveAlpha8Card } from '@/app/services/alpha8/assetMap';
 
 const { open, unlockedCount, totalCount, entries, closeGallery, replayLine } = useEasterEggGallery();
+
+const router = useRouter();
+const replays = ref<Replay[]>([]);
+watch([open, subjectGeneration], () => { replays.value = open.value ? availableReplays() : []; }, { immediate: true });
+
+function replayGame(id: string) {
+  closeGallery();
+  void router.push({ name: 'quiz', query: { replay: id } });
+}
 
 const { guard, allowed, inCall } = useEasterEggAudio();
 const failed = ref(false);
@@ -148,6 +160,11 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="egg-list">
+            <section v-if="replays.length" aria-label="小游戏复玩" class="egg-replays">
+              <button v-for="game in replays" :key="game.id" type="button" @click="replayGame(game.id)">
+                复玩 · {{ game.title }}
+              </button>
+            </section>
             <article
               v-for="item in entries"
               :key="item.id"
@@ -291,6 +308,8 @@ onBeforeUnmount(() => {
   font-size: 11px;
   color: var(--text-2);
 }
+.egg-replays { display: flex; flex-wrap: wrap; gap: 6px; }
+.egg-replays button { min-height: 44px; padding: 6px 10px; color: var(--text-hi); border: 1px solid var(--line-gold); border-radius: 8px; }
 .egg-list {
   flex: 1;
   min-height: 0;

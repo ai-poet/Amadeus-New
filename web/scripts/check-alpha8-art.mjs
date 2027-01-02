@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Alpha8 P0-A 美术交付落库校验脚本（五枚触摸回执图标 + R01–R12 交接映射）。
+ * Alpha8 A–J 美术交付校验，含 public/dist、回执图标和 R01–R12 交接映射。
  *
  * 用法：
  *   node web/scripts/check-alpha8-art.mjs --check
@@ -8,7 +8,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readWebpDimensions } from './build-sprites.mjs';
@@ -32,8 +32,80 @@ function mapPackageIconPathToReceiptFile(relPath, receiptDir) {
   return path.join(receiptDir, match[1]);
 }
 
+const packages = {
+  A: ['icons', EXPECTED_ICON_IDS],
+  B: ['widgets', ['frame-tall']],
+  C: ['widgets', ['widget-small', 'widget-medium']],
+  D: ['states', ['d-locked', 'd-scanning', 'd-confirmed', 'd-retry']],
+  E: ['states', ['e-sharing', 'e-stopped', 'e-restricted']],
+  F: ['quiz', ['start', 'pause', 'resume', 'retry', 'score', 'result']],
+  G: ['cards', ['card-normal', 'card-locked', 'card-commemorative']],
+  H: ['states', ['h-pending', 'h-received']],
+  I: ['desk', ['book', 'cup', 'lamp', 'keyboard']],
+  J: ['festival', ['corner', 'stamp']],
+};
+
+function files(root, prefix = '') {
+  return readdirSync(path.join(root, prefix), { withFileTypes: true }).flatMap(entry => {
+    const name = prefix + entry.name;
+    if (entry.isDirectory()) return files(root, name + '/');
+    if (!entry.isFile()) throw Error('不是普通文件 ' + name);
+    return [name];
+  });
+}
+
+export function checkAlpha8Bundle(webDir) {
+  const src = path.join(webDir, 'public', 'alpha8');
+  const dist = path.join(webDir, 'dist', 'alpha8');
+  const manifest = JSON.parse(readFileSync(path.join(src, 'manifest.json'), 'utf8'));
+  const expected = new Set(['manifest.json']);
+  if (manifest.schemaVersion !== 1 || manifest.release !== 'alpha8' || manifest.project !== 'Amadeus' ||
+      Object.keys(manifest.groups).sort().join('') !== 'ABCDEFGHIJ') throw Error('alpha8 清单标头或分组不完整');
+  let bytes = 0;
+  for (const [group, [folder, ids]] of Object.entries(packages)) {
+    let groupBytes = 0;
+    for (const id of ids) {
+      const asset = manifest.assets.find(a => a.id === id);
+      const file = folder + '/' + id + '.webp';
+      if (!asset || asset.group !== group || asset.relativePath !== file || asset.path !== '/alpha8/' + file ||
+          ![asset.sourcePackage, asset.stateName, asset.phrase, asset.fallbackText].every(v => typeof v === 'string' && v.trim())) {
+        throw Error('alpha8 条目或映射缺失 ' + file);
+      }
+      expected.add(file);
+      const buf = readFileSync(path.join(src, file));
+      const dims = readWebpDimensions(buf);
+      if (!dims || dims.width !== asset.width || dims.height !== asset.height || asset.bytes !== buf.length ||
+          !Number.isInteger(asset.maxBytes) || buf.length > Math.min(102400, asset.maxBytes) ||
+          sha256Hex(buf) !== asset.sha256) throw Error('alpha8 尺寸、预算或摘要错误 ' + file);
+      if (group === 'A' && !buf.equals(readFileSync(path.join(webDir, 'public/stickers/receipt', id + '.webp')))) {
+        throw Error('回执图标与 A 组不一致 ' + id);
+      }
+      groupBytes += buf.length;
+    }
+    const info = manifest.groups[group];
+    if (info.count !== ids.length || info.bytes !== groupBytes || !Number.isInteger(info.maxBytes) ||
+        groupBytes > info.maxBytes) throw Error('alpha8 分组预算或数量错误 ' + group);
+    bytes += groupBytes;
+  }
+  if (manifest.assets.length !== expected.size - 1 || manifest.totalAssets !== expected.size - 1 ||
+      manifest.totalBytes !== bytes) throw Error('alpha8 资产重复或总数、字节不符');
+  for (const base of [src, dist]) {
+    const actual = files(base);
+    if (actual.length !== expected.size || actual.some(f => !expected.has(f))) throw Error('文件清单不一致 ' + base);
+  }
+  for (const file of expected) {
+    if (!readFileSync(path.join(src, file)).equals(readFileSync(path.join(dist, file)))) {
+      throw Error('public/dist 内容不一致 ' + file);
+    }
+  }
+  return { count: manifest.totalAssets, bytes };
+}
+
 export function checkAlpha8Art(repoRoot) {
   const errors = [];
+  let bundle;
+  try { bundle = checkAlpha8Bundle(path.join(repoRoot, 'web')); }
+  catch (err) { errors.push(err.message); }
   const artDocsDir = path.join(repoRoot, 'docs', 'art', 'alpha8-p0-a');
   const mappingDir = path.join(artDocsDir, 'mapping');
   const receiptDir = path.join(repoRoot, 'web', 'public', 'stickers', 'receipt');
@@ -251,6 +323,7 @@ export function checkAlpha8Art(repoRoot) {
     ok: errors.length === 0,
     errors,
     summary: {
+      bundle,
       iconCount: verifiedIcons.size,
       totalBytes,
       interactionCount,
@@ -273,6 +346,8 @@ function main() {
       }
       process.exit(1);
     }
+    const { bundle } = result.summary;
+    console.log('[check-alpha8-art] A-J public/dist OK', bundle.count, 'WebP,', bundle.bytes, 'bytes + manifest');
     const { iconCount, totalBytes, interactionCount, iconBoundCount } = result.summary;
     console.log(
       `[check-alpha8-art] OK: ${iconCount}/5 icons verified (96x96 WebP, ${totalBytes} B, sha256 match); ` +

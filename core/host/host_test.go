@@ -349,6 +349,9 @@ func (f *fullFakeBackend) DeviceStatus() (DeviceStatus, error) {
 	c := true
 	return DeviceStatus{Platform: "ios", Model: "iPhone", Battery: &b, Charging: &c, Connected: true, Network: "wifi", Foreground: true}, nil
 }
+func (f *fullFakeBackend) DeviceStatusWithForeground() (DeviceStatus, error) {
+	return DeviceStatus{Screen: &ForegroundStatus{Available: true, AppName: "local"}}, nil
+}
 func (f *fullFakeBackend) SetStatusBar(mode string, _ *bool) error { f.lastBarMode = mode; return nil }
 func (f *fullFakeBackend) PlayHaptic(style string) error           { f.lastHaptic = style; return nil }
 func (f *fullFakeBackend) HideKeyboard() error                     { f.hidKeyboard = true; return nil }
@@ -423,7 +426,8 @@ func TestBridgeExtendedMobileAndMediaOps(t *testing.T) {
 	}
 	var events []Response
 	b := NewBridge(BridgeOptions{
-		Host: fb,
+		UIProof: "local-test",
+		Host:    fb,
 		Send: func(msg []byte) {
 			var r Response
 			if json.Unmarshal(msg, &r) == nil && r.Event != "" {
@@ -446,6 +450,14 @@ func TestBridgeExtendedMobileAndMediaOps(t *testing.T) {
 
 	if r := call(`{"id":"1","op":"device.status"}`); !r.OK {
 		t.Fatalf("device.status failed: %+v", r)
+	} else if _, ok := r.Result.(map[string]any)["screen"]; ok {
+		t.Fatal("generic device.status exposed screen")
+	}
+	if r := call(`{"id":"withoutProof","op":"device.status","args":{"screenOnce":true}}`); r.OK {
+		t.Fatal("missing click proof allowed foreground sampling")
+	}
+	if r := call(`{"id":"manual","op":"device.status","uiProof":"local-test","args":{"screenOnce":true}}`); !r.OK || r.Result.(map[string]any)["screen"] == nil {
+		t.Fatalf("manual request lost foreground status: %+v", r)
 	}
 	if r := call(`{"id":"2","op":"statusBar.set","args":{"mode":"dark-surface"}}`); !r.OK || fb.lastBarMode != "dark-surface" {
 		t.Fatalf("statusBar.set failed: %+v", r)

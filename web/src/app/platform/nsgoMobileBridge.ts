@@ -181,6 +181,7 @@ export async function getMobileScreenStatus(): Promise<NsgoMobileScreenStatus> {
 /** Triggers Android L1 on-demand single-frame capture & Kurisu commentary. */
 export async function triggerMobileLookOnce(req?: {
   source?: 'overlay' | 'system' | 'stage';
+  previousLooks?: string[];
   keepSession?: boolean;
   sessionTtlSec?: number;
 }): Promise<NsgoMobileLookLastResult> {
@@ -197,8 +198,14 @@ export async function triggerMobileLookOnce(req?: {
   return result;
 }
 
+// Invalidate pending WebView sends immediately, including when the host has
+// not yet acknowledged release of MediaProjection.
+let stopGeneration = 0;
+export const mobileLookStopGeneration = () => stopGeneration;
+
 /** Stops any active Android MediaProjection short session and destroys its foreground service. */
 export async function stopMobileScreenSession(): Promise<NsgoMobileScreenStatus> {
+  stopGeneration++;
   if (!isNsgoHost()) {
     return {
       supported: false,
