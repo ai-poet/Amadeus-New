@@ -24,8 +24,15 @@ import { isLegacySession, migrateLegacyChat } from '@/app/services/chat/legacyCh
 import { loadHistory as loadLocalHistory } from '@/app/services/chat/localHistory';
 import { innerOsBus } from '@/app/services/chat/innerOs';
 import { mergeSessionRows, type SessionRow } from '@/app/services/chat/sessionList';
+import {
+  detectCompletion,
+  detectPromiseCandidates,
+  usePromiseBook,
+  type CompletionProposal,
+  type PromiseCandidate,
+} from '@/app/services/notebook/promiseBook';
 import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
-import { quote } from '@/app/platform/quoteProjection';
+import { contactProfile, quote, subjectGeneration } from '@/app/platform/quoteProjection';
 import { clearRecallSources, latestAttachedRecall } from '@/app/services/memory/recallSources';
 import { useAmFocusStore } from '@/app/stores/focus';
 import {
@@ -136,6 +143,48 @@ export function useRineChat(options: UseRineChatOptions = {}) {
   const previewSrc = ref('');
   const draft = ref('');
   const pendingImage = ref('');
+  const promiseBook = usePromiseBook();
+  const promiseProposal = ref<PromiseCandidate | null>(null);
+  const completionProposal = ref<CompletionProposal | null>(null);
+
+  async function confirmPromiseProposal(cand: PromiseCandidate) {
+    if (promiseProposal.value !== cand || !contactProfile()) return;
+    promiseProposal.value = null;
+    const owner = subjectGeneration.value;
+    try {
+      const saved = await promiseBook.confirmProposal(cand);
+      if (owner === subjectGeneration.value) toast(saved.reminderNote || '已记进她的小本本（仅本机）',
+        saved.reminderStatus === 'failed' ? 'info' : 'success');
+    } catch (error) {
+      if (owner === subjectGeneration.value) toast((error as Error).message, 'error');
+    }
+  }
+
+  async function confirmCompletionProposal(prop: CompletionProposal) {
+    if (completionProposal.value !== prop || !contactProfile()) return;
+    completionProposal.value = null;
+    const owner = subjectGeneration.value;
+    try {
+      const item = promiseBook.items.value.find(i => i.id === prop.item.id);
+      if (!item || item.text !== prop.item.text || item.dueAt !== prop.item.dueAt) throw new Error('待办已变更，请重新核对。');
+      await promiseBook.complete(item.id);
+      if (owner === subjectGeneration.value) toast('已勾选完成，辛苦了', 'success');
+    } catch (error) {
+      if (owner === subjectGeneration.value) toast((error as Error).message, 'error');
+    }
+  }
+
+  function dismissPromiseProposal() {
+    promiseProposal.value = null;
+  }
+
+  function dismissCompletionProposal() {
+    completionProposal.value = null;
+  }
+  watch([subjectGeneration, () => chat.sessionId], () => {
+    dismissPromiseProposal();
+    dismissCompletionProposal();
+  }, { flush: 'sync' });
   watch(() => chat.sessionId, (_, previous) => {
     if (previous) {
       draft.value = '';
@@ -532,6 +581,15 @@ export function useRineChat(options: UseRineChatOptions = {}) {
       stickToBottom.value = true;
       if (pendingImage.value) chat.sendImage(pendingImage.value, t, { suppressTts: true });
       else chat.sendText(t, { suppressTts: true });
+      // A2 仅根据本次发送的文字提议，换会话或发图也不能留下旧提议。
+      dismissPromiseProposal();
+      dismissCompletionProposal();
+      if (t && contactProfile()) {
+        promiseProposal.value = detectPromiseCandidates(t)[0] ?? null;
+        if (!promiseProposal.value) {
+          completionProposal.value = detectCompletion(t, promiseBook.items.value)[0] ?? null;
+        }
+      }
       pendingImage.value = '';
       draft.value = '';
     } catch (error) {
@@ -665,6 +723,12 @@ export function useRineChat(options: UseRineChatOptions = {}) {
     recallSourcesFor,
     memorySourcesEnabled,
     innerOsText,
+    promiseProposal,
+    completionProposal,
+    confirmPromiseProposal,
+    dismissPromiseProposal,
+    confirmCompletionProposal,
+    dismissCompletionProposal,
     confirmClear,
     clearing,
     clearAll,

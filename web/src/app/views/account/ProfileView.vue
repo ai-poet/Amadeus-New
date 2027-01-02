@@ -89,6 +89,8 @@ const { loading } = useAsyncResource(async () => {
       <div class="am-grid-2 profile-groups">
         <AmCard class="page__group">
           <AmListRow title="对话记录" chevron @click="router.push({ name: 'history' })" />
+          <AmListRow title="回忆册与日记" chevron @click="router.push({ name: 'memory-book' })" />
+          <AmListRow title="她的小本本" chevron @click="router.push({ name: 'notebook' })" />
           <AmListRow title="闹钟" chevron @click="router.push({ name: 'alarms' })" />
           <AmListRow title="她在哪里" chevron @click="router.push({ name: 'devices' })" />
           <AmListRow title="舞台设置" chevron @click="router.push({ name: 'stage-settings' })" />

@@ -241,7 +241,12 @@ func bootEmbeddedRuntime(
 
 	reminderHost := host.NewReminderHost(scopeHost)
 	bubbleHost := newReminderBubbleHost(reminderHost, stageHub)
-	scopeHost.contacts = &contactLedger{now: time.Now, busy: scopeHost.contactBusy}
+	scopeHost.contacts = &contactLedger{
+		now:          time.Now,
+		busy:         scopeHost.contactBusy,
+		attention:    evaluateAttention,
+		attentionCtx: scopeHost.contactAttentionContext,
+	}
 	if dir := hostStateDir(dataRoot); dir != "" {
 		scopeHost.contacts.path = filepath.Join(dir, "contacts.v1.json")
 	}

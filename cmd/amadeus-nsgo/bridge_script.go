@@ -202,7 +202,7 @@ meta.call=function(op,args){
     pending[id]={resolve:resolve,reject:reject,timer:timer};
     try{
       var packet={id:id,op:op,args:args||{}};
-      if(op==="quote.sync"||(op==="stage.syncState"&&args&&args.contact)||(op==="alarm.sync"&&args&&args.appointment))packet.uiProof=proof;
+      if(op==="quote.sync"||(op==="stage.syncState"&&args&&(args.contact||args.stateSubject))||(op==="alarm.sync"&&args&&args.appointment))packet.uiProof=proof;
       if(op==="diagnostics.local"){
         packet.args=JSON.parse(JSON.stringify(packet.args));
         if((location.hash.slice(1).split("?")[0]||location.pathname)!=="/settings")throw new Error("请在本机设置中操作");

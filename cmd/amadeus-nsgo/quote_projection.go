@@ -113,6 +113,10 @@ func (h *StageStateHub) syncQuote(in QuoteProjection) QuoteProjection {
 	h.quotes.input = in.Revision
 	switch in.Kind {
 	case "bind":
+		if h.quotes.profile != in.Profile {
+			h.snap.LastChatAt = time.Time{}
+		}
+		h.snap.TodayCard = false
 		h.snap.Subject = in.Subject
 		h.quotes.profile = in.Profile
 		h.quotes.redacted = in.Redacted
@@ -123,12 +127,14 @@ func (h *StageStateHub) syncQuote(in QuoteProjection) QuoteProjection {
 		}
 		h.quotes.authUntil = in.ExpiresAt
 		h.snap.Subtitle, h.snap.ReminderText = "", ""
+		h.snap.clearDaily()
 		h.snap.Focus = false
 		h.snap.FocusSessions, h.snap.FocusMinutes, h.snap.FocusPhase = 0, 0, ""
 		h.projectLocked(QuoteProjection{}, "")
 		h.quotes.retired = map[string]bool{}
 	case "clear":
 		h.snap.Subtitle, h.snap.ReminderText = "", ""
+		h.snap.clearDaily()
 		h.projectLocked(QuoteProjection{}, "")
 	case "subtitle":
 		if h.quotes.redacted || (h.snap.Quote.Kind == "call" && h.snap.validQuote(h.now())) {
@@ -247,7 +253,9 @@ func (h *ScopeHost) revokeQuotes() {
 	hub.mu.Lock()
 	prev := hub.snap.Subject
 	hub.snap.Subject = ""
+	hub.snap.LastChatAt = time.Time{}
 	hub.snap.Subtitle, hub.snap.ReminderText = "", ""
+	hub.snap.clearDaily()
 	hub.projectLocked(QuoteProjection{}, "")
 	hub.quotes.bindingRevision = hub.snap.Quote.Revision
 	q := hub.quoteChangedLocked()

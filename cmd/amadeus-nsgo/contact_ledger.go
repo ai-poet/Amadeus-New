@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,17 +37,21 @@ type contactBook struct {
 	Cooldown   int64
 }
 type contactLedger struct {
-	path           string
-	now            func() time.Time
-	busy           func() bool
-	bound          func(string) bool
-	mu             sync.Mutex // protects live policy and scheduling leases
-	subject, owner string
-	prefs          host.ContactPrefs
-	wake           *time.Timer
-	stopBubble     context.CancelFunc
-	reload         func()
-	revoke         func(kind string)
+	path            string
+	now             func() time.Time
+	busy            func() bool
+	bound           func(string) bool
+	attention       func(attentionInput) attentionDecision
+	attentionCtx    func() attentionContext
+	mu              sync.Mutex // protects live policy and scheduling leases
+	subject, owner  string
+	prefs           host.ContactPrefs
+	wake            *time.Timer
+	stopBubble      context.CancelFunc
+	reload          func()
+	revoke          func(kind string)
+	nextAttentionAt int64
+	lastDecision    attentionDecision
 }
 
 func contactKey(parts ...string) string {
@@ -207,16 +212,94 @@ func (l *contactLedger) isBusy() bool {
 	return l != nil && l.busy != nil && l.busy()
 }
 
+func (l *contactLedger) nextAttentionEvalAt() int64 {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.nextAttentionAt
+}
+
+func (l *contactLedger) lastAttentionDecision() attentionDecision {
+	if l == nil {
+		return attentionDecision{}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.lastDecision
+}
+
+// buildAttentionInputLocked 汇总账本记录与当前宿主忙闲快照，构建 A1 判断输入。
+func (l *contactLedger) buildAttentionInputLocked(b *contactBook, t time.Time) attentionInput {
+	now := t.UnixMilli()
+	loc := t.Location()
+	todayKey := t.In(loc).Format("2006-01-02")
+	in := attentionInput{
+		Now:      t,
+		Location: loc,
+		Mode:     l.prefs.Mode,
+		Meeting:  b.Meeting || l.prefs.Meeting,
+	}
+	if l.attentionCtx != nil {
+		ctx := l.attentionCtx()
+		in.InCall = ctx.InCall
+		in.Recording = ctx.Recording
+		in.Focus = ctx.Focus
+		in.FocusMinutes = ctx.FocusMinutes
+		in.LastChatAt = ctx.LastChatAt
+		in.IdleMinutes = ctx.IdleMinutes
+		in.UserBusyHint = ctx.UserBusyHint
+	}
+	var latestAt int64
+	hasPendingProactive := false
+	for _, old := range b.Rows {
+		if old.Kind == "reminder" || old.State == "skipped" || (old.State == "cancelled" && old.Posted == 0) {
+			continue
+		}
+		if old.At > latestAt {
+			latestAt = old.At
+		}
+		if time.UnixMilli(old.At).In(loc).Format("2006-01-02") == todayKey {
+			in.TodayProactive++
+		}
+		if (old.Kind == "greeting" || old.Kind == "call") && (old.State == "posted" || old.State == "shown") && now < old.Expires {
+			hasPendingProactive = true
+		}
+	}
+	if latestAt > 0 {
+		in.LastProactiveAt = time.UnixMilli(latestAt).In(loc)
+	}
+	// 与现有 D10/D19 冷却机制保持一致：两次未回应或仍处于冷却/待回应期时视为未回应暂停。
+	if b.Unanswered >= 2 || hasPendingProactive || (b.Unanswered > 0 && now < b.Cooldown) {
+		in.LastProactiveUnanswered = true
+	}
+	return in
+}
+
+func (l *contactLedger) decide(in attentionInput) attentionDecision {
+	eval := l.attention
+	if eval == nil {
+		eval = evaluateAttention
+	}
+	dec := eval(in)
+	// 专注中的护眼提示只作候选，绝不绕过账本的专注静默。
+	if dec.Allow && (in.Focus || dec.Kind == "" || dec.Kind == "none" || strings.TrimSpace(dec.Reason) == "") {
+		return attentionDecision{Kind: "none"}
+	}
+	return dec
+}
+
 func (l *contactLedger) reserveChecked(kind, key, surface string, busy bool) (contactRecord, bool) {
 	if l == nil {
 		return contactRecord{}, true
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	t := l.now()
 	r := contactRecord{ContactIDs: contactIDs(kind, key), Owner: l.owner, Kind: kind, Surface: surface, State: "reserved"}
 	ok := false
 	err := l.change(func(b *contactBook, now int64) {
+		t := time.UnixMilli(now).In(l.now().Location())
 		for _, old := range b.Rows {
 			if old.OccurrenceID == r.OccurrenceID {
 				return
@@ -236,7 +319,20 @@ func (l *contactLedger) reserveChecked(kind, key, surface string, busy bool) (co
 		if kind == "greeting" {
 			r.Expires = now + day.Milliseconds()
 		}
-		if busy || b.Meeting || l.prefs.Meeting || kind != "reminder" && (b.Policy != l.policyKey() || l.subject == "" || l.bound != nil && !l.bound(l.subject) || !b.allowed(l.prefs, kind, surface, t)) {
+		// 主动气泡也走 A1。显式提醒仍只走原有规则。
+		attentionBlocked := false
+		if kind == "greeting" || kind == "call" || kind == "bubble" {
+			dec := l.decide(l.buildAttentionInputLocked(b, t))
+			l.lastDecision = dec
+			l.nextAttentionAt = 0
+			if !dec.Allow {
+				attentionBlocked = true
+				if dec.DeferUntil > 0 {
+					l.nextAttentionAt = now + dec.DeferUntil.Milliseconds()
+				}
+			}
+		}
+		if attentionBlocked || busy || b.Meeting || l.prefs.Meeting || kind != "reminder" && (b.Policy != l.policyKey() || l.subject == "" || l.bound != nil && !l.bound(l.subject) || !b.allowed(l.prefs, kind, surface, t)) {
 			r.State = "skipped"
 		} else {
 			ok = true
@@ -268,7 +364,13 @@ func (l *contactLedger) mark(ids host.ContactIDs, state string) bool {
 				if r.State != "reserved" || now >= r.Expires {
 					return
 				}
-				if b.Meeting || r.Kind != "reminder" && (b.Policy != l.policyKey() || !permits(l.prefs, r.Kind, l.now()) || l.bound != nil && !l.bound(l.subject)) {
+				// 排队期间可能跨过静默边界或开始聊天。忽略本次预留，重新核验其余账本。
+				t := time.UnixMilli(now).In(l.now().Location())
+				before := *b
+				before.Rows = append(append([]contactRecord(nil), b.Rows[:i]...), b.Rows[i+1:]...)
+				if b.Meeting || r.Kind != "reminder" && (b.Policy != l.policyKey() ||
+					l.bound != nil && !l.bound(l.subject) || !before.allowed(l.prefs, r.Kind, r.Surface, t) ||
+					!l.decide(l.buildAttentionInputLocked(&before, t)).Allow) {
 					r.State = "skipped"
 					return
 				}
@@ -313,6 +415,10 @@ func (l *contactLedger) configure(subject, profile string, p host.ContactPrefs, 
 	}
 	l.mu.Lock()
 	prev := l.subject
+	if prev != subject {
+		l.lastDecision = attentionDecision{}
+		l.nextAttentionAt = 0
+	}
 	l.subject = subject
 	l.owner = contactKey(profile)
 	l.prefs = p
@@ -388,6 +494,20 @@ func (l *contactLedger) status() (out host.ContactStatus, err error) {
 		}
 	})
 	return
+}
+
+func (h *ScopeHost) contactAttentionContext() attentionContext {
+	if h == nil {
+		return attentionContext{}
+	}
+	snap := h.quoteHub().Snapshot()
+	return attentionContext{
+		InCall:       snap.InCall,
+		Recording:    snap.Recording,
+		Focus:        snap.Focus,
+		LastChatAt:   snap.LastChatAt,
+		UserBusyHint: snap.Speaking || snap.StageBusy || snap.PetBusy || h.dialogs.Load() > 0,
+	}
 }
 
 func (h *ScopeHost) contactBusy() bool {

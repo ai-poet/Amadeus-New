@@ -322,7 +322,9 @@ func (h *ScopeHost) SyncStageState(payload host.StageStatePayload) error {
 	h.mu.RUnlock()
 	if hub != nil {
 		before := hub.Snapshot()
-		hub.ApplyPatch(payload)
+		if !hub.applyPatch(payload) {
+			return errContact
+		}
 		if payload.Focus != nil && *payload.Focus != before.Focus || payload.Recording != nil && *payload.Recording != before.Recording || payload.InCall != nil && *payload.InCall != before.InCall {
 			h.syncContactBusy()
 		}

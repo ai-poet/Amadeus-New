@@ -11,22 +11,32 @@ import (
 // in Kurisu's voice and emits pet.quickAction{action:"gesture"} so the main
 // window can, when the stage is mounted, play a matching motion.
 const (
-	petGesturePet  = "pet"
-	petGesturePoke = "poke"
+	petGesturePet      = "pet"
+	petGesturePoke     = "poke"
+	petGestureWave     = "wave"
+	petGestureHeart    = "heart"
+	petGesturePalmStop = "palm_stop"
 
 	// petGestureBubbleDuration is how long a gesture bubble stays on screen.
 	petGestureBubbleDuration = 4 * time.Second
 
 	// Sprite expressions reused from the manifest emotionMap (pet_sprite.go
 	// ResolveFrame maps emotion -> expression per skin; christmas gets xmas_*).
-	petGesturePetExpression  = "happy"
-	petGesturePokeExpression = "angry"
+	petGesturePetExpression      = "happy"
+	petGesturePokeExpression     = "angry"
+	petGestureWaveExpression     = "happy"
+	petGestureHeartExpression    = "embarrassed"
+	petGesturePalmStopExpression = "silly"
 
 	// Pre-rendered AI clips played by the desktop pet on gestures (default skin).
 	petGesturePetClip        = "pet_react"
 	petGesturePokeClip       = "poke_react"
 	petGesturePokeRepeatClip = "arms_crossed"
 	petGesturePokeAngryClip  = "angry_react"
+	petGestureWaveClip       = "wave_hello"
+	petGestureHappyClip      = "happy_react"
+	petGestureHeartClip      = "shy_react"
+	petGesturePalmStopClip   = "arms_crossed"
 
 	// petPokeStreakWindow matches the main stage's 20s consecutive poke window.
 	petPokeStreakWindow = 20 * time.Second
@@ -149,6 +159,21 @@ var builtinPetGestureQuotes = map[string][]string{
 		"啊——你这个人，好歹先打声招呼吧！",
 		"戳一下就想让我理你？…算了，算你赢。",
 	},
+	petGestureWave: {
+		"哟，回来啦？实验可还没等你呢。",
+		"嗯？挥什么手啦，我一直都在这里啊。",
+		"哟，精神看起来不错嘛，助手。",
+	},
+	petGestureHeart: {
+		"喂、喂！突然比什么心啊…真是拿你没办法。",
+		"突、突然来这一套太犯规了吧！",
+		"笨蛋…才、才没有因为这个脸红呢！",
+	},
+	petGesturePalmStop: {
+		"好，我安静会儿。",
+		"明白，先停下来，不打扰你了。",
+		"行行行，我安静待着就是了。",
+	},
 }
 
 // petGestureExpression returns the sprite expression for a gesture, or "" when
@@ -159,6 +184,12 @@ func petGestureExpression(gesture string) string {
 		return petGesturePetExpression
 	case petGesturePoke:
 		return petGesturePokeExpression
+	case petGestureWave:
+		return petGestureWaveExpression
+	case petGestureHeart:
+		return petGestureHeartExpression
+	case petGesturePalmStop:
+		return petGesturePalmStopExpression
 	default:
 		return ""
 	}
@@ -184,6 +215,12 @@ func petGestureClipForStreak(gesture string, pokeStreak int) string {
 			return petGesturePokeRepeatClip
 		}
 		return petGesturePokeClip
+	case petGestureWave:
+		return petGestureWaveClip
+	case petGestureHeart:
+		return petGestureHeartClip
+	case petGesturePalmStop:
+		return petGesturePalmStopClip
 	default:
 		return ""
 	}
@@ -204,6 +241,12 @@ func petGestureClipCandidates(gesture string, pokeStreak int) []string {
 			return []string{petGesturePokeRepeatClip, petGesturePokeClip}
 		}
 		return []string{petGesturePokeClip}
+	case petGestureWave:
+		return []string{petGestureWaveClip, petGestureHappyClip}
+	case petGestureHeart:
+		return []string{petGestureHeartClip}
+	case petGesturePalmStop:
+		return []string{petGesturePalmStopClip}
 	default:
 		return nil
 	}

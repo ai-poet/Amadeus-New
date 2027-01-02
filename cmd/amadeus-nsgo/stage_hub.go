@@ -13,38 +13,44 @@ import (
 // StageSnapshot is the shared real-time state synchronized between the main
 // WebView window and the native desktop pet window via NSGo Signals.
 type StageSnapshot struct {
-	CompanionRevision uint64          `json:"-"`
-	CompanionStep     string          `json:"-"`
-	Subject           string          `json:"-"`
-	Quote             QuoteProjection `json:"-"`
-	webAuthored       bool
-	Owner             string       `json:"owner"`
-	OwnerEpoch        uint64       `json:"ownerEpoch"`
-	Cue               host.PlayCue `json:"cue"`
-	StageBusy         bool         `json:"stageBusy"`
-	LowPower          bool         `json:"lowPower"`
-	PetBusy           bool         `json:"petBusy"`
-	Skin              string       `json:"skin"`       // "default" | "christmas"
-	Expression        string       `json:"expression"` // "normal" | "happy" | "blush" | ...
-	Pose              string       `json:"pose"`       // optional pose key
-	Clip              string       `json:"clip"`       // active pre-rendered clip id ("" when idle)
-	ClipSeq           uint64       `json:"clipSeq,omitempty"`
-	Speaking          bool         `json:"speaking"`
-	Recording         bool         `json:"recording"`
-	InCall            bool         `json:"inCall"`
-	Focus             bool         `json:"focus"`
-	FocusMinutes      int          `json:"focusMinutes,omitempty"`
-	FocusSessions     int          `json:"focusSessions,omitempty"`
-	FocusPhase        string       `json:"focusPhase,omitempty"` // "idle" | "focus" | "break" | "paused"
-	MouthLevel        float32      `json:"mouthLevel"`           // 0.0 ~ 1.0
-	Subtitle          string       `json:"subtitle"`             // current spoken line for pet bubble
-	SubtitleAt        time.Time    `json:"subtitleAt"`
-	ReminderText      string       `json:"reminderText"`
-	ReminderAt        time.Time    `json:"reminderAt"`
-	Connection        string       `json:"connection"`  // "connected" | "connecting" | "offline"
-	BackendName       string       `json:"backendName"` // active Provider name
-	ScenePlace        string       `json:"scenePlace"`  // "desk" | "lounge"
-	SceneTime         string       `json:"sceneTime"`   // "noon" | "night"
+	CompanionRevision   uint64          `json:"-"`
+	CompanionStep       string          `json:"-"`
+	Subject             string          `json:"-"`
+	Quote               QuoteProjection `json:"-"`
+	LastChatAt          time.Time       `json:"-"`
+	DailySummary        string          `json:"-"`
+	TodayCard           bool            `json:"-"`
+	DailySummarySubject string          `json:"-"`
+	DailySummaryExpires int64           `json:"-"`
+	TodoCount           int             `json:"-"`
+	webAuthored         bool
+	Owner               string       `json:"owner"`
+	OwnerEpoch          uint64       `json:"ownerEpoch"`
+	Cue                 host.PlayCue `json:"cue"`
+	StageBusy           bool         `json:"stageBusy"`
+	LowPower            bool         `json:"lowPower"`
+	PetBusy             bool         `json:"petBusy"`
+	Skin                string       `json:"skin"`       // "default" | "christmas"
+	Expression          string       `json:"expression"` // "normal" | "happy" | "blush" | ...
+	Pose                string       `json:"pose"`       // optional pose key
+	Clip                string       `json:"clip"`       // active pre-rendered clip id ("" when idle)
+	ClipSeq             uint64       `json:"clipSeq,omitempty"`
+	Speaking            bool         `json:"speaking"`
+	Recording           bool         `json:"recording"`
+	InCall              bool         `json:"inCall"`
+	Focus               bool         `json:"focus"`
+	FocusMinutes        int          `json:"focusMinutes,omitempty"`
+	FocusSessions       int          `json:"focusSessions,omitempty"`
+	FocusPhase          string       `json:"focusPhase,omitempty"` // "idle" | "focus" | "break" | "paused"
+	MouthLevel          float32      `json:"mouthLevel"`           // 0.0 ~ 1.0
+	Subtitle            string       `json:"subtitle"`             // current spoken line for pet bubble
+	SubtitleAt          time.Time    `json:"subtitleAt"`
+	ReminderText        string       `json:"reminderText"`
+	ReminderAt          time.Time    `json:"reminderAt"`
+	Connection          string       `json:"connection"`  // "connected" | "connecting" | "offline"
+	BackendName         string       `json:"backendName"` // active Provider name
+	ScenePlace          string       `json:"scenePlace"`  // "desk" | "lounge"
+	SceneTime           string       `json:"sceneTime"`   // "noon" | "night"
 }
 
 // IsBusyForProactive reports whether proactive desktop pet interruptions
@@ -117,8 +123,11 @@ func (h *StageStateHub) Snapshot() StageSnapshot {
 	if h == nil {
 		return StageSnapshot{}
 	}
-	h.mu.RLock()
-	defer h.mu.RUnlock()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.snap.DailySummaryExpires > 0 && h.now().UnixMilli() >= h.snap.DailySummaryExpires {
+		h.snap.clearDaily()
+	}
 	return h.progressLocked()
 }
 
@@ -169,10 +178,27 @@ func (h *StageStateHub) snapshotListenersLocked() []stageListenerEntry {
 
 // ApplyPatch merges a frontend stage.syncState update into the hub.
 func (h *StageStateHub) ApplyPatch(p host.StageStatePayload) {
+	h.applyPatch(p)
+}
+
+func (s *StageSnapshot) clearDaily() {
+	s.DailySummary, s.DailySummarySubject, s.DailySummaryExpires, s.TodoCount = "", "", 0, 0
+}
+
+func (h *StageStateHub) applyPatch(p host.StageStatePayload) bool {
 	if h == nil {
-		return
+		return false
 	}
 	h.mu.Lock()
+	now := h.now()
+	if p.StateSubject != "" && (p.StateSubject != h.snap.Subject || h.quotes.authUntil <= now.UnixMilli() ||
+		(p.DailySummary != nil || p.TodoCount != nil) && p.SummaryDay != now.Format("2006-01-02")) {
+		h.mu.Unlock()
+		return false
+	}
+	if p.ChatActivity && p.StateSubject != "" {
+		h.snap.LastChatAt = now
+	}
 	prev := h.snap
 	if skin := strings.TrimSpace(p.Skin); skin == "default" || skin == "christmas" {
 		h.snap.Skin = skin
@@ -242,6 +268,27 @@ func (h *StageStateHub) ApplyPatch(p host.StageStatePayload) {
 	if tm := strings.ToLower(strings.TrimSpace(p.SceneTime)); tm == "noon" || tm == "night" {
 		h.snap.SceneTime = tm
 	}
+	// 一次替换整张卡，禁止只更新计数时续期旧文本。
+	if p.DailySummary != nil || p.TodoCount != nil {
+		h.snap.clearDaily()
+		// An empty/expired card must not fall back to the previous conversation.
+		if p.StateSubject != "" {
+			h.snap.TodayCard = true
+		}
+		if h.snap.Subject != "" && now.UnixMilli() < h.quotes.authUntil {
+			if p.DailySummary != nil && !h.quotes.redacted {
+				h.snap.DailySummary = sanitizeWidgetDailySummary(*p.DailySummary)
+			}
+			if p.TodoCount != nil {
+				h.snap.TodoCount = min(999, max(0, *p.TodoCount))
+			}
+			if h.snap.DailySummary != "" || h.snap.TodoCount > 0 {
+				h.snap.DailySummarySubject = h.snap.Subject
+				tomorrow := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, now.Location())
+				h.snap.DailySummaryExpires = min(tomorrow.UnixMilli(), now.Add(12*time.Hour).UnixMilli(), h.quotes.authUntil)
+			}
+		}
+	}
 	h.applyCueLocked(p)
 	next := h.snap
 	listeners := h.snapshotListenersLocked()
@@ -250,6 +297,7 @@ func (h *StageStateHub) ApplyPatch(p host.StageStatePayload) {
 	if p.Pull || prev.ClipSeq != next.ClipSeq || prev.OwnerEpoch != next.OwnerEpoch || prev.Skin != next.Skin {
 		h.pushCue()
 	}
+	return true
 }
 
 // SetSkin updates the active skin across windows.

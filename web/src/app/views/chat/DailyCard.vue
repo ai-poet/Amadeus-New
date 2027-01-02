@@ -3,8 +3,10 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { localDay, useCompanionStore } from '@/app/stores/companion';
 import { archiveState, getMemory, notesModified } from '@/app/services/memory/localMemory';
 import { mayShare } from '@/app/services/memory/modelContext';
+import { subjectGeneration, contactProfile } from '@/app/platform/quoteProjection';
+import { ensureRecentDiary } from '@/app/services/diary/dailyDiary';
 
-const emit = defineEmits<{ start: [kind: string] }>();
+const emit = defineEmits<{ start: [kind: string]; openMemoryBook: [] }>();
 const store = useCompanionStore();
 const open = ref(false);
 const now = ref(new Date());
@@ -55,9 +57,16 @@ const labels = {
   missed: '未接来电',
 };
 let timer: ReturnType<typeof setInterval>;
-function refresh() {
+let refreshId = 0;
+async function refresh() {
+  const request = ++refreshId;
+  const generation = subjectGeneration.value;
   now.value = new Date();
-  void store.refresh();
+  await store.refresh();
+  if (request !== refreshId || generation !== subjectGeneration.value || !contactProfile() || store.error) return;
+  if (store.state.revision > 0 && !store.state.closed && !store.state.paused && store.state.activities?.length) {
+    ensureRecentDiary({ activities: store.state.activities, now: now.value });
+  }
 }
 onMounted(() => {
   refresh();
@@ -65,6 +74,7 @@ onMounted(() => {
   timer = setInterval(refresh, 60000);
 });
 onUnmounted(() => {
+  refreshId++;
   window.removeEventListener('focus', refresh);
   clearInterval(timer);
 });
@@ -132,6 +142,15 @@ onUnmounted(() => {
         "
       >
         关闭接续
+      </button>
+      <button
+        type="button"
+        @click="
+          emit('openMemoryBook');
+          open = false;
+        "
+      >
+        回忆册与日记
       </button>
       <button @click="open = false">收起</button>
     </section>

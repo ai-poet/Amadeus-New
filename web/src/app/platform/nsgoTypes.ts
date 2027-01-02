@@ -68,6 +68,11 @@ export interface NsgoStageSyncPayload {
   backendName?: string;
   scenePlace?: string;
   sceneTime?: string;
+  stateSubject?: string;
+  chatActivity?: boolean;
+  summaryDay?: string;
+  dailySummary?: string;
+  todoCount?: number;
 }
 
 
@@ -110,8 +115,10 @@ export interface NsgoPipStatus {
 export interface NsgoPetHandRequest {
   x: number;
   y: number;
-  gesture: 'pet' | 'poke' | 'stroke' | '';
+  gesture: 'pet' | 'poke' | 'stroke' | 'wave' | 'heart' | 'palm_stop' | 'look_point' | '';
   inside?: boolean;
+  /** 手部是否仍在摄像头视野内（false 用于立刻复位桌宠视线与光点） */
+  visible?: boolean;
   confidence?: number;
   ts?: number;
 }
@@ -185,6 +192,7 @@ export interface NsgoSystemEnvelope<T> {
 export type ReminderRepeat = 'once' | 'daily' | 'weekly';
 
 export interface SystemReminder {
+  lastClientReqId?: string;
   id: string;
   title: string;
   body: string;

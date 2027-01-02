@@ -38,6 +38,8 @@ export const appRoutes: RouteRecordRaw[] = [
   { path: '/vision', name: 'vision', component: () => import('@/app/views/chat/VisionView.vue') },
   { path: '/alarms', name: 'alarms', component: () => import('@/app/views/tools/AlarmsView.vue') },
   { path: '/reminders', name: 'reminders', component: () => import('@/app/views/tools/RemindersView.vue') },
+  { path: '/notebook', name: 'notebook', component: () => import('@/app/views/tools/NotebookView.vue') },
+  { path: '/memory-book', name: 'memory-book', component: () => import('@/app/views/memory/MemoryBookView.vue') },
   { path: '/system', name: 'system', component: () => import('@/app/views/tools/SystemView.vue') },
 
   { path: '/credits', name: 'credits', component: () => import('@/app/views/account/CreditsView.vue') },

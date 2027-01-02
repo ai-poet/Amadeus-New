@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io/fs"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -107,14 +108,55 @@ func widgetEffectiveExpression(snap StageSnapshot, slot petBubbleSlot) string {
 	return widgetSlotDefaults(slot).Expression
 }
 
-func widgetEffectiveQuote(snap StageSnapshot, slot petBubbleSlot, now time.Time) string {
+// 今日卡只接收固定本地模板。不依赖敏感词黑名单来判断任意文本是否安全。
+var widgetFocusSummary = regexp.MustCompile(`^我今天陪你稳稳专注了 [1-9][0-9]{0,2} 分钟，真不错。$`)
+
+func sanitizeWidgetDailySummary(raw string) string {
+	switch raw {
+	case "今天有一篇本机日记。", "我今天陪你听完了一段歌。":
+		return raw
+	}
+	if widgetFocusSummary.MatchString(raw) {
+		return raw
+	}
+	return ""
+}
+
+func (s StageSnapshot) validDailySummary(now time.Time) bool {
+	return s.Subject != "" &&
+		s.DailySummarySubject == s.Subject &&
+		s.DailySummary != "" &&
+		s.DailySummaryExpires > now.UnixMilli()
+}
+
+func (s StageSnapshot) validTodoCount(now time.Time) bool {
+	return s.Subject != "" &&
+		s.DailySummarySubject == s.Subject &&
+		s.TodoCount > 0 &&
+		s.DailySummaryExpires > now.UnixMilli()
+}
+
+// widgetTodaySummary 生成 A8 手机今日状态卡的「今日一句」最小摘要（日记一句 / 当前状态 / 待办计数）。
+func widgetTodaySummary(snap StageSnapshot, slot petBubbleSlot, now time.Time) string {
 	if snap.Focus || strings.EqualFold(snap.FocusPhase, "focus") {
 		return "我会安静在旁边陪你的，专心推进手头的实验吧。"
 	}
-	if snap.validQuote(now) {
-		return truncateRunes(snap.Quote.Text, 40)
+	if snap.validDailySummary(now) {
+		return sanitizeWidgetDailySummary(snap.DailySummary)
+	}
+	if snap.validTodoCount(now) {
+		return fmt.Sprintf("今日小本本还有 %d 件待办。", snap.TodoCount)
 	}
 	return widgetSlotDefaults(slot).Quote
+}
+
+func widgetEffectiveQuote(snap StageSnapshot, slot petBubbleSlot, now time.Time) string {
+	// 保留原有 D15 投影，今日状态卡有独立优先级，绝不把聊天文本当作摘要。
+	if !snap.TodayCard && !snap.validDailySummary(now) && !snap.validTodoCount(now) && !snap.Focus &&
+		!strings.EqualFold(snap.FocusPhase, "focus") && snap.validQuote(now) {
+		return truncateRunes(snap.Quote.Text, 40)
+	}
+	return widgetTodaySummary(snap, slot, now)
 }
 
 func buildWidgetPhonePortrait(sprites *petSpriteLibrary, skin, expr, scenePlace, sceneTime string, frameW, frameH core.Points) widget.View {
@@ -230,6 +272,13 @@ func buildCompanionWidgetEntry(sprites *petSpriteLibrary, snap StageSnapshot, at
 
 	expr := widgetEffectiveExpression(snap, slot)
 	quote := widgetEffectiveQuote(snap, slot, at)
+	if snap.validTodoCount(at) && !snap.Focus && !strings.EqualFold(snap.FocusPhase, "focus") {
+		if footer == "点击进入对话 · Amadeus" {
+			footer = fmt.Sprintf("今日待办 %d 项 · 点击进入对话", snap.TodoCount)
+		} else {
+			footer = fmt.Sprintf("%s · 待办 %d 项", footer, snap.TodoCount)
+		}
+	}
 
 	skin := snap.Skin
 	if skin != "christmas" {
@@ -432,6 +481,11 @@ func buildCompanionWidgetTimeline(sprites *petSpriteLibrary, snap StageSnapshot,
 	if snap.validQuote(now) {
 		upcoming = append(upcoming, time.UnixMilli(snap.Quote.ExpiresAt).In(loc))
 	}
+	if snap.validDailySummary(now) || snap.validTodoCount(now) {
+		if exp := time.UnixMilli(snap.DailySummaryExpires).In(loc); exp.After(now) && exp.Sub(now) <= 24*time.Hour {
+			upcoming = append(upcoming, exp)
+		}
+	}
 	for dayOff := 0; dayOff <= 1; dayOff++ {
 		for _, h := range boundaryHours {
 			cand := time.Date(y, m, d+dayOff, h, 0, 0, 0, loc)
@@ -454,10 +508,10 @@ func buildCompanionWidgetTimeline(sprites *petSpriteLibrary, snap StageSnapshot,
 	}
 	sort.Slice(upcoming, func(i, j int) bool { return upcoming[i].Before(upcoming[j]) })
 
-	// Deduplicate entries closer than 1 minute apart.
+	// Keep exact expiry boundaries, even within one minute of another entry.
 	deduped := make([]time.Time, 0, len(upcoming))
 	for _, ts := range upcoming {
-		if len(deduped) > 0 && ts.Sub(deduped[len(deduped)-1]) < time.Minute {
+		if len(deduped) > 0 && ts.Equal(deduped[len(deduped)-1]) {
 			continue
 		}
 		deduped = append(deduped, ts)
@@ -466,6 +520,8 @@ func buildCompanionWidgetTimeline(sprites *petSpriteLibrary, snap StageSnapshot,
 	// Future ambient entries keep skin & today's focus counts while clearing transient
 	// subtitles/focus-active flags so stale dialogue doesn't stick for hours.
 	ambient := StageSnapshot{
+		Subject: snap.Subject, DailySummarySubject: snap.DailySummarySubject,
+		DailySummary: snap.DailySummary, TodoCount: snap.TodoCount, DailySummaryExpires: snap.DailySummaryExpires,
 		Skin:          snap.Skin,
 		ScenePlace:    snap.ScenePlace,
 		FocusMinutes:  snap.FocusMinutes,
@@ -484,6 +540,9 @@ func buildCompanionWidgetTimeline(sprites *petSpriteLibrary, snap StageSnapshot,
 type widgetDigest struct {
 	companionRevision uint64
 	projection        QuoteProjection
+	summaryExpires    int64
+	dailySummary      string
+	todoCount         int
 	skin              string
 	expr              string
 	scenePlace        string
@@ -500,6 +559,9 @@ func digestForWidget(snap StageSnapshot) widgetDigest {
 	return widgetDigest{
 		companionRevision: snap.CompanionRevision,
 		projection:        snap.Quote,
+		summaryExpires:    snap.DailySummaryExpires,
+		dailySummary:      snap.DailySummary,
+		todoCount:         snap.TodoCount,
 		skin:              snap.Skin,
 		expr:              snap.Expression,
 		scenePlace:        snap.ScenePlace,
@@ -548,6 +610,7 @@ type mobileWidgetController struct {
 	lastUpdatedAt time.Time
 	lastError     string
 	debounceTimer *time.Timer
+	retryDelay    time.Duration
 	unsubHub      func()
 }
 
@@ -634,7 +697,10 @@ func (c *mobileWidgetController) onStageChanged(snap StageSnapshot) {
 		return
 	}
 	delay := widgetDebounceWindow
-	if (snap.Quote.Kind == "clear" && c.lastDigest.projection.Text != "") || c.lastDigest.projection.Subject != snap.Subject {
+	if (snap.Quote.Kind == "clear" && c.lastDigest.projection.Text != "") ||
+		(c.lastDigest.dailySummary != "" && snap.DailySummary == "") ||
+		(c.lastDigest.todoCount > 0 && snap.TodoCount == 0) ||
+		c.lastDigest.projection.Subject != snap.Subject {
 		delay = 0
 	}
 	if c.debounceTimer != nil {
@@ -655,6 +721,15 @@ func widgetSnapshot(s StageSnapshot, now time.Time) StageSnapshot {
 	if !s.validQuote(now) {
 		s.Quote.Text = ""
 	}
+	if s.TodayCard || s.validDailySummary(now) || s.validTodoCount(now) {
+		s.Quote.Text = ""
+	}
+	if !s.validDailySummary(now) {
+		s.DailySummary = ""
+	}
+	if !s.validTodoCount(now) {
+		s.TodoCount = 0
+	}
 	return s
 }
 
@@ -674,6 +749,12 @@ func (c *mobileWidgetController) RefreshNow() host.WidgetRefreshResult {
 
 	c.publishMu.Lock()
 	defer c.publishMu.Unlock()
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		return host.WidgetRefreshResult{Kind: amadeusWidgetKind}
+	}
 	var snap StageSnapshot
 	if c.hub != nil {
 		snap = c.hub.Snapshot()
@@ -684,12 +765,17 @@ func (c *mobileWidgetController) RefreshNow() host.WidgetRefreshResult {
 	err := c.updateFn(amadeusWidgetKind, entries...)
 
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return host.WidgetRefreshResult{Kind: amadeusWidgetKind}
+	}
 	if err != nil {
-		if !c.closed && snap.Quote.Kind == "clear" {
+		if snap.Quote.Kind == "clear" || c.lastDigest.summaryExpires != 0 || snap.DailySummaryExpires != 0 {
 			if c.debounceTimer != nil {
 				c.debounceTimer.Stop()
 			}
-			c.debounceTimer = time.AfterFunc(widgetDebounceWindow, func() { _ = c.RefreshNow() })
+			c.retryDelay = min(time.Minute, max(widgetDebounceWindow, c.retryDelay*2))
+			c.debounceTimer = time.AfterFunc(c.retryDelay, func() { _ = c.RefreshNow() })
 		}
 		c.lastError = err.Error()
 		c.mu.Unlock()
@@ -702,6 +788,11 @@ func (c *mobileWidgetController) RefreshNow() host.WidgetRefreshResult {
 		}
 	}
 	if c.hub == nil || digestForWidget(widgetSnapshot(c.hub.Snapshot(), c.nowFn())) == digestForWidget(snap) {
+		if c.debounceTimer != nil {
+			c.debounceTimer.Stop()
+			c.debounceTimer = nil
+		}
+		c.retryDelay = 0
 		c.lastDigest = digestForWidget(snap)
 		c.hasDigest = true
 		c.lastUpdatedAt = now

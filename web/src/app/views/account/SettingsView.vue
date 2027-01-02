@@ -28,7 +28,7 @@ import {
 import { usePlatformCapabilities } from '@/app/platform/platformCapabilities';
 import { subjectGeneration } from '@/app/platform/quoteProjection';
 import { contactStatus, pauseContacts, localTopics, saveLocalTopics, refreshContactStatus } from '@/app/platform/contacts';
-import { getPrefs, nextSwitchValue, setPrefs, type AppPrefs } from '@/app/platform/prefs';
+import { capsuleEnabled, getPrefs, nextSwitchValue, setPrefs, type AppPrefs } from '@/app/platform/prefs';
 import { setStorage } from '@/app/platform/storage';
 import { playSfx, RINGTONES, stopSfx } from '@/app/services/audio/sfx';
 import { wsManager } from '@/app/services/websocket';
@@ -621,6 +621,15 @@ function logout() {
               </AmListRow>
               <AmListRow title="显示记忆来源提示" desc="在她的回复下方展示「她想起了…」记忆来源与纠错入口">
                 <AmSwitch :model-value="prefs.memorySources" label="显示记忆来源提示" @update:model-value="(v) => save({ memorySources: v })" />
+              </AmListRow>
+              <AmListRow title="她的轻日记" desc="按本机陪伴档案每天最多写一篇 3–4 句轻日记，不引用聊天原文">
+                <AmSwitch :model-value="prefs.diary" label="她的轻日记" @update:model-value="(v) => save({ diary: v })" />
+              </AmListRow>
+              <AmListRow title="我们的小日报" desc="在回忆册展示当日一起做过的小事文字摘要，不另建存储">
+                <AmSwitch :model-value="prefs.dailyGazette" label="我们的小日报" @update:model-value="(v) => save({ dailyGazette: v })" />
+              </AmListRow>
+              <AmListRow title="桌面语音胶囊" desc="开启后在桌面舞台显示可拖动的状态胶囊，原话另需授权">
+                <AmSwitch :model-value="capsuleEnabled(prefs)" label="桌面语音胶囊" @update:model-value="(v) => save({ voiceCapsule: v })" />
               </AmListRow>
               <AmListRow title="12 小时制" desc="闹钟时间以上午/下午显示" @click="updateHour12()">
                 <AmSwitch :model-value="prefs.hour12" label="12 小时制" @click.stop @update:model-value="updateHour12" />

@@ -483,6 +483,81 @@ func (l *petSpriteLibrary) ResolveFrame(skin, emotionOrExpr string, blinking boo
 	}
 }
 
+// HasGaze reports whether skin's manifest defines at least one directional gaze frame.
+// Never falls back across skins so outfit consistency is preserved.
+func (l *petSpriteLibrary) HasGaze(skin string) bool {
+	if l == nil {
+		return false
+	}
+	skin = strings.ToLower(strings.TrimSpace(skin))
+	if skin != "christmas" {
+		skin = "default"
+	}
+	l.mu.RLock()
+	pack := l.packs[skin]
+	l.mu.RUnlock()
+	if pack == nil {
+		return false
+	}
+	g := pack.manifest.Gaze
+	return strings.TrimSpace(g.Left) != "" ||
+		strings.TrimSpace(g.Center) != "" ||
+		strings.TrimSpace(g.Right) != "" ||
+		strings.TrimSpace(g.Up) != "" ||
+		strings.TrimSpace(g.Down) != ""
+}
+
+// GazeFrame resolves one of the 5 gaze frames ("left"|"center"|"right"|"up"|"down")
+// from the skin pack's manifest.gaze (preferring the active HD gaze variant when ready).
+// Returns an empty ImageSource when the skin does not define gaze frames or the frame is absent.
+func (l *petSpriteLibrary) GazeFrame(skin, dir string) core.ImageSource {
+	if l == nil {
+		return core.ImageSource{}
+	}
+	skin = strings.ToLower(strings.TrimSpace(skin))
+	if skin != "christmas" {
+		skin = "default"
+	}
+	l.mu.RLock()
+	pack := l.packs[skin]
+	group := l.selected["gaze"]
+	l.mu.RUnlock()
+	if pack == nil {
+		return core.ImageSource{}
+	}
+
+	g := pack.manifest.Gaze
+	files, baseDir := l.webFS, pack.baseDir
+	tier := petTier{Skin: skin, Group: "gaze", PackWidth: g.PackWidth, AssetRevision: "v3"}
+	if group != nil && group.tier.Skin == skin {
+		g = group.manifest.Gaze
+		files, baseDir, tier = group.media, "", group.tier
+	}
+
+	var file string
+	switch strings.ToLower(strings.TrimSpace(dir)) {
+	case "left":
+		file = g.Left
+	case "center":
+		file = g.Center
+	case "right":
+		file = g.Right
+	case "up":
+		file = g.Up
+	case "down":
+		file = g.Down
+	default:
+		return core.ImageSource{}
+	}
+	file = strings.TrimSpace(file)
+	if file == "" {
+		return core.ImageSource{}
+	}
+	rel := path.Join(baseDir, strings.TrimLeft(file, "/"))
+	src, _ := l.texture(files, &l.cache, &l.staticJobs, tier.key(rel), rel)
+	return src
+}
+
 // ClearClipCache releases cached frames for the previously played clip so
 // clip memory stays bounded to a single active clip.
 func (l *petSpriteLibrary) ClearClipCache() {

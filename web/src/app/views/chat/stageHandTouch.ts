@@ -11,12 +11,17 @@ import {
   STAGE_PET_TOUCH_SFX,
   type HandGesture,
   type HandTrackingSample,
+  type StageTouchMotion,
 } from '@/app/composables/useHandTracking';
 
 export const STAGE_PET_TOUCH_CLIP: Readonly<Record<HandGesture, string>> = {
   pet: 'pet_react',
   poke: 'poke_react',
   stroke: 'shy_react',
+  wave: 'wave_hello',
+  heart: 'shy_react',
+  palm_stop: 'arms_crossed',
+  look_point: '',
 };
 
 /** 连续被戳（20s 窗口内第 2 次）触发抱臂傲娇片段 */
@@ -30,6 +35,7 @@ export const STAGE_STROKE_SHY_COOLDOWN_MS = 20_000;
 export interface StageHandTouchEngine {
   playMotion: (action: string) => unknown;
   playClip?: (id: string, opts?: { ignoreCooldown?: boolean; ignoreReducedMotion?: boolean }) => unknown;
+  stopClip?: () => void;
   isPlayingClip?: () => boolean;
   hasClip?: (id: string) => boolean;
   resetIdleTimer?: () => void;
@@ -37,7 +43,7 @@ export interface StageHandTouchEngine {
 
 export interface StageHandTouchResult {
   gesture: HandGesture;
-  motion: 'cheer' | 'surprise';
+  motion: StageTouchMotion;
   emotion: Emotion;
   text: string;
   sfx: string;
@@ -158,6 +164,15 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
       }
       return { clipIds: [STAGE_PET_TOUCH_CLIP.stroke], isShy: true };
     }
+    if (gesture === 'wave') {
+      return { clipIds: ['wave_hello', 'happy_react'], isShy: false };
+    }
+    if (gesture === 'heart') {
+      return { clipIds: ['shy_react'], isShy: false };
+    }
+    if (gesture === 'palm_stop') {
+      return { clipIds: ['arms_crossed'], isShy: false };
+    }
     const primary = STAGE_PET_TOUCH_CLIP[gesture];
     return { clipIds: primary ? [primary] : [], isShy: false };
   }
@@ -210,6 +225,20 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
     let deferEmotionToFallback = false;
 
     if (engine) {
+      // palm_stop：停止当前非必要舞台表演片段（不打断正在说话或录音），随后切 arms_crossed / annoyed
+      if (
+        gesture === 'palm_stop' &&
+        !opts.isSpeaking() &&
+        !opts.isRecording() &&
+        engine.isPlayingClip?.() &&
+        typeof engine.stopClip === 'function'
+      ) {
+        try {
+          engine.stopClip();
+        } catch {
+          // ignore stopClip errors
+        }
+      }
       let clipAttempted = false;
       const availableClips =
         typeof engine.hasClip === 'function'

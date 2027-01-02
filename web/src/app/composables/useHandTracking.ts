@@ -1,8 +1,8 @@
+import { gesturesEnabled, onPrefsChange } from '@/app/platform/prefs';
 import { WebMediaLease } from '@/app/platform/mediaLease';
 import { readonly, ref, type Ref } from 'vue';
 import { getMediaDevices } from '@/app/platform/media';
 import {
-  controlDesktopPet,
   fetchSystemCapabilities,
   isNsgoPetWindow,
   onNsgoEvent,
@@ -18,8 +18,7 @@ import { getPlatformCapabilities } from '@/app/platform/platformCapabilities';
  *
  * 单摄像头调度：主 WebView 同一时刻最多打开一路摄像头：
  *   - 舞台路由（chat）且主窗可见 → 驱动 StageView 指尖光点与舞台动作
- *   - 非舞台路由或主窗隐藏，且桌宠可见且未展开对话态 → 通过桥 `pet.hand` 转发给桌宠
- *   - 设置页（system）开启开关时做可用性探测，立即呈现「摄像头已开 / 不可用原因」
+ *   - 仅可见舞台可使用摄像头，桌宠只接收归一化视线坐标
  *   - 视频/通话路由（vision/voice/call）与桌宠对话小窗自动避让，不争抢设备
  */
 
@@ -29,7 +28,6 @@ import {
   HAND_MODEL_ASSET_PATH,
   HAND_MODEL_UNAVAILABLE_REASON,
   HAND_MODEL_WASM_ROOT,
-  PET_SPRITE_BBOX,
   STAGE_SPRITE_BBOX,
   type HandCursorState,
   type HandGesture,
@@ -48,8 +46,13 @@ export * from './handGestureMachine';
 const CAMERA_CONFLICT_ROUTES = new Set(['vision', 'voice', 'call', 'pet-chat']);
 const FRAME_INTERVAL_MS = 75; // ~13 fps，平衡流畅与 CPU 占用
 const PET_CURSOR_THROTTLE_MS = 120;
-const PET_STATUS_POLL_MS = 3000;
+
 const TRAIL_MAX_POINTS = 4;
+
+/** 当前路由是否与摄像头冲突（视频/语音/通话/桌宠对话小窗自动避让，不抢占设备） */
+export function isCameraConflictRoute(routeName: string): boolean {
+  return CAMERA_CONFLICT_ROUTES.has(routeName);
+}
 
 interface HandLandmarkerLike {
   detectForVideo(video: HTMLVideoElement, timestampMs: number): {
@@ -82,12 +85,16 @@ let mediaStream: MediaStream | null = null;
 let videoEl: HTMLVideoElement | null = null;
 let landmarker: HandLandmarkerLike | null = null;
 let frameTimer: ReturnType<typeof setTimeout> | null = null;
-let petPollTimer: ReturnType<typeof setInterval> | null = null;
+let appInactive = false;
+let callBusy = false;
+let expressiveEnabled = false;
+let capabilityRequest = 0;
 let lastVideoTime = -1;
 let lastSentPetCursorAt = 0;
+let petHandWasVisible = false;
 let currentRouteName = '';
 let documentHidden = typeof document !== 'undefined' ? document.hidden : false;
-let petReadyForHand = false;
+
 
 const stateMachine = createHandGestureStateMachine({ bbox: STAGE_SPRITE_BBOX });
 
@@ -113,25 +120,38 @@ async function loadHandLandmarker(): Promise<HandLandmarkerLike> {
   if (landmarker) return landmarker;
   const { FilesetResolver, HandLandmarker } = await import('@mediapipe/tasks-vision');
   const vision = await FilesetResolver.forVisionTasks(HAND_MODEL_WASM_ROOT);
+  // 摄像头手势 2.0：仅跑本机离线模型（/models/hand/），numHands=2 支持双手比心，
+  // 低分辨 320×240 + ~13fps 节流保流畅；不做人脸识别/情绪推断，移动端仍保持剥离降级。
   const opts = {
     runningMode: 'VIDEO' as const,
-    numHands: 1,
+    numHands: 2,
     minHandDetectionConfidence: 0.45,
     minHandPresenceConfidence: 0.45,
     minTrackingConfidence: 0.45,
   };
+  let detector: HandLandmarkerLike;
   try {
-    landmarker = (await HandLandmarker.createFromOptions(vision, {
+    detector = (await HandLandmarker.createFromOptions(vision, {
       baseOptions: { modelAssetPath: HAND_MODEL_ASSET_PATH, delegate: 'GPU' },
       ...opts,
     })) as unknown as HandLandmarkerLike;
   } catch {
-    landmarker = (await HandLandmarker.createFromOptions(vision, {
+    detector = (await HandLandmarker.createFromOptions(vision, {
       baseOptions: { modelAssetPath: HAND_MODEL_ASSET_PATH, delegate: 'CPU' },
       ...opts,
     })) as unknown as HandLandmarkerLike;
   }
-  return landmarker;
+  return detector;
+}
+
+function clearPetCursor() {
+  if (!petHandWasVisible) return;
+  petHandWasVisible = false;
+  lastSentPetCursorAt = 0;
+  void sendDesktopPetHand({
+    x: 0.5, y: 0.5, inside: false, gesture: '', visible: false,
+    confidence: 0, ts: Date.now(),
+  }).catch(() => {});
 }
 
 function clearCursor(): void {
@@ -166,7 +186,9 @@ function stopCameraStream(nextStatus: HandTrackingStatus, nextReason = ''): void
     videoEl = null;
   }
   lastVideoTime = -1;
+  clearPetCursor();
   stateMachine.reset();
+  lastGestureRef.value = null;
   clearCursor();
   statusRef.value = nextStatus;
   reasonRef.value = nextReason;
@@ -176,10 +198,8 @@ function computeDesiredSurface(): HandTrackingSurface {
   if (!enabledRef.value) return 'off';
   const caps = getPlatformCapabilities();
   if (isNsgoPetWindow() || !caps.cameraHandTracking) return 'off';
-  if (CAMERA_CONFLICT_ROUTES.has(currentRouteName)) return 'paused';
-  if (currentRouteName === 'chat' && !documentHidden) return 'stage';
-  if (petReadyForHand) return 'pet';
-  if (currentRouteName === 'system' && !documentHidden) return 'probe';
+  if (callBusy || documentHidden || appInactive || isCameraConflictRoute(currentRouteName)) return 'paused';
+  if (currentRouteName === 'chat') return 'stage';
   return 'idle';
 }
 
@@ -228,31 +248,17 @@ function handleSample(sample: HandTrackingSample): void {
         }
       }
     }
-    return;
   }
 
-  if (surfaceRef.value === 'pet') {
-    if (sample.gesture) {
-      lastSentPetCursorAt = sample.ts;
-      void sendDesktopPetHand({
-        x: sample.x,
-        y: sample.y,
-        gesture: sample.gesture,
-        inside: sample.inside,
-        confidence: sample.confidence,
-        ts: Math.round(sample.ts),
-      }).catch(() => {});
-    } else if (sample.visible && sample.inside && sample.ts - lastSentPetCursorAt >= PET_CURSOR_THROTTLE_MS) {
-      lastSentPetCursorAt = sample.ts;
-      void sendDesktopPetHand({
-        x: sample.x,
-        y: sample.y,
-        gesture: '',
-        inside: true,
-        confidence: sample.confidence,
-        ts: Math.round(sample.ts),
-      }).catch(() => {});
-    }
+  // 桌宠绝不独立唤起相机，不转发手势以免同一触摸响应两次。
+  if (expressiveEnabled && surfaceRef.value === 'stage' && getPlatformCapabilities().desktopPetWindow &&
+      (sample.visible ? sample.ts - lastSentPetCursorAt >= PET_CURSOR_THROTTLE_MS : petHandWasVisible)) {
+    petHandWasVisible = sample.visible;
+    lastSentPetCursorAt = sample.ts;
+    void sendDesktopPetHand({
+      x: sample.x, y: sample.y, inside: false, gesture: '', visible: sample.visible,
+      confidence: sample.confidence, ts: Math.round(sample.ts),
+    }).catch(() => {});
   }
 }
 
@@ -278,9 +284,12 @@ function runFrame(seq: number): void {
   try {
     const res = landmarker.detectForVideo(videoEl, now);
     const firstHand = res?.landmarks?.[0] ?? null;
+    const secondHand = res?.landmarks?.[1] ?? null;
     const score = res?.handednesses?.[0]?.[0]?.score ?? (firstHand ? 0.9 : 0);
     const sample = stateMachine.update({
+      expressiveEnabled,
       landmarks: firstHand,
+      secondaryLandmarks: secondHand,
       confidence: score,
       ts: now,
     });
@@ -313,7 +322,7 @@ async function ensureCameraStarted(forceRetry = false): Promise<void> {
 
   let stream: MediaStream;
   try {
-    cameraLease = new WebMediaLease('camera', () => stopCameraStream('idle'));
+    cameraLease = new WebMediaLease('camera', () => stopCameraStream('idle'), true);
     stream = await cameraLease.open(() => md.getUserMedia({
       video: { width: { ideal: 320 }, height: { ideal: 240 }, facingMode: 'user' },
       audio: false,
@@ -345,8 +354,10 @@ async function ensureCameraStarted(forceRetry = false): Promise<void> {
   }
 
   if (seq !== runtimeStartSeq) {
+    if (landmarker !== detector) detector.close?.();
     return;
   }
+  landmarker = detector;
 
   if (typeof document === 'undefined') {
     stopCameraStream('unavailable', '当前运行环境无视频渲染容器');
@@ -359,11 +370,18 @@ async function ensureCameraStarted(forceRetry = false): Promise<void> {
   video.autoplay = true;
   video.width = 320;
   video.height = 240;
+  videoEl = video;
   video.srcObject = stream;
+  for (const track of stream.getTracks()) {
+    track.addEventListener('ended', () => {
+      if (seq === runtimeStartSeq) stopCameraStream('unavailable', '摄像头已停止');
+    }, { once: true });
+  }
   try {
     await video.play();
   } catch {
-    // 某些 WebView 无需显式 play 或会自动播放，继续尝试读帧
+    if (seq === runtimeStartSeq) stopCameraStream('unavailable', '摄像头没有提供画面');
+    return;
   }
 
   if (seq !== runtimeStartSeq) {
@@ -389,13 +407,6 @@ function reconcileRuntime(forceRetry = false): void {
     stateMachine.setBbox(STAGE_SPRITE_BBOX);
     if (prevSurface !== 'stage') stateMachine.reset();
     void ensureCameraStarted(forceRetry);
-  } else if (nextSurface === 'pet') {
-    stateMachine.setBbox(PET_SPRITE_BBOX);
-    if (prevSurface !== 'pet') stateMachine.reset();
-    void ensureCameraStarted(forceRetry);
-  } else if (nextSurface === 'probe') {
-    stateMachine.setBbox(STAGE_SPRITE_BBOX);
-    void ensureCameraStarted(forceRetry);
   } else if (nextSurface === 'off') {
     stopCameraStream('off', '');
   } else if (nextSurface === 'paused') {
@@ -405,61 +416,27 @@ function reconcileRuntime(forceRetry = false): void {
   }
 }
 
-async function refreshDesktopPetAvailability(): Promise<void> {
-  if (!enabledRef.value || !getPlatformCapabilities().desktopPetWindow || isNsgoPetWindow()) {
-    petReadyForHand = false;
-    return;
-  }
-  try {
-    const st = await controlDesktopPet({ action: 'status' });
-    petReadyForHand = Boolean(st?.supported && st?.visible && !st?.chatOpen);
-  } catch {
-    petReadyForHand = false;
-  }
+export function setHandTrackingBusy(busy: boolean) {
+  if (busy === callBusy) return;
+  callBusy = busy;
   reconcileRuntime();
 }
 
-function syncPetPolling(): void {
-  const needPoll =
-    enabledRef.value &&
-    getPlatformCapabilities().desktopPetWindow &&
-    !isNsgoPetWindow() &&
-    (currentRouteName !== 'chat' || documentHidden) &&
-    !CAMERA_CONFLICT_ROUTES.has(currentRouteName);
-
-  if (needPoll) {
-    void refreshDesktopPetAvailability();
-    if (petPollTimer === null) {
-      petPollTimer = setInterval(() => {
-        void refreshDesktopPetAvailability();
-      }, PET_STATUS_POLL_MS);
-    }
-  } else {
-    if (petPollTimer !== null) {
-      clearInterval(petPollTimer);
-      petPollTimer = null;
-    }
-    petReadyForHand = false;
-  }
-}
-
 export function setPetTouchEnabled(enabled: boolean): void {
-  const next = Boolean(enabled);
+  capabilityRequest++;
+  const next = enabled === true;
   const changed = enabledRef.value !== next;
   enabledRef.value = next;
-  syncPetPolling();
   reconcileRuntime(changed && next);
 }
 
 export function setHandTrackingRoute(routeName: string): void {
   currentRouteName = routeName || '';
-  syncPetPolling();
   reconcileRuntime();
 }
 
 export function retryHandTrackingCamera(): void {
   if (!enabledRef.value) return;
-  syncPetPolling();
   reconcileRuntime(true);
 }
 
@@ -478,7 +455,7 @@ export function onStageHandGesture(listener: (sample: HandTrackingSample) => voi
 
 /**
  * 在 AppShell 挂载一次：同步 `fun.petTouch.enabled` 开关、监听路由/可见性变化，
- * 并在非舞台路由且桌宠可见时经桥 `pet.hand` 转发手势。
+ * 离开舞台、后台或通话时立即释放。
  */
 export function attachHandTrackingCoordinator(initialRouteName = ''): () => void {
   if (isNsgoPetWindow()) return () => {};
@@ -486,12 +463,20 @@ export function attachHandTrackingCoordinator(initialRouteName = ''): () => void
   documentHidden = typeof document !== 'undefined' ? document.hidden : false;
 
   let disposed = false;
+  appInactive = false;
+  expressiveEnabled = gesturesEnabled();
+  const offPrefs = onPrefsChange(p => {
+    if (expressiveEnabled !== gesturesEnabled(p)) stateMachine.reset();
+    expressiveEnabled = gesturesEnabled(p);
+    if (!expressiveEnabled) clearPetCursor();
+  });
   const pullEnabled = async () => {
     if (!getPlatformCapabilities().cameraHandTracking || disposed) return;
     try {
+      const request = ++capabilityRequest;
       const snap = await fetchSystemCapabilities();
-      if (disposed) return;
-      setPetTouchEnabled(Boolean(snap?.capabilities?.fun?.petTouch?.enabled));
+      if (disposed || request !== capabilityRequest) return;
+      setPetTouchEnabled(snap?.capabilities?.fun?.petTouch?.enabled === true);
     } catch {
       // ignore startup capability fetch errors
     }
@@ -501,21 +486,20 @@ export function attachHandTrackingCoordinator(initialRouteName = ''): () => void
 
   const offCaps = getPlatformCapabilities().cameraHandTracking
     ? onNsgoEvent('system.capabilities', () => {
+        setPetTouchEnabled(false);
         void pullEnabled();
       })
     : () => {};
 
   const onVisibility = () => {
     documentHidden = typeof document !== 'undefined' ? document.hidden : false;
-    syncPetPolling();
     reconcileRuntime();
   };
 
   const onAppState = (e: Event) => {
     const active = (e as CustomEvent<{ active?: boolean }>).detail?.active;
     if (typeof active === 'boolean') {
-      documentHidden = !active;
-      syncPetPolling();
+      appInactive = !active;
       reconcileRuntime();
     }
   };
@@ -529,16 +513,16 @@ export function attachHandTrackingCoordinator(initialRouteName = ''): () => void
 
   return () => {
     disposed = true;
+    enabledRef.value = false;
+    offPrefs();
+    landmarker?.close?.();
+    landmarker = null;
     offCaps();
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', onVisibility);
     }
     if (typeof window !== 'undefined') {
       window.removeEventListener('amadeus:appstate', onAppState);
-    }
-    if (petPollTimer !== null) {
-      clearInterval(petPollTimer);
-      petPollTimer = null;
     }
     stopCameraStream('off', '');
   };

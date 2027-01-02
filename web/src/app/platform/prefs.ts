@@ -40,6 +40,17 @@ export interface AppPrefs {
   innerOs: boolean;
   /** 聊天回复下方「她想起了…」记忆来源提示开关（默认开） */
   memorySources: boolean;
+  /** 摄像头手势互动开关（挥手/比心/手掌停下/指向看屏；受 fun.petTouch.enabled 总开关约束，默认开） */
+  cameraGestures: boolean;
+  /** 旧偏好会整份落盘。只有用户实际操作过开关才能启用这两个新增入口。 */
+  cameraGesturesConfigured?: boolean;
+  voiceCapsuleConfigured?: boolean;
+  /** A3「她的今天」本机轻日记开关（默认开；关闭后不生成新日记并隐藏日记入口） */
+  diary: boolean;
+  /** C3「我们的小日报」纯文字摘要卡开关（默认开；关闭后隐藏） */
+  dailyGazette: boolean;
+  /** A8 桌面/舞台底部语音胶囊开关（默认开，可关闭零残留） */
+  voiceCapsule: boolean;
   /** 12 小时制显示（闹钟列表/编辑消费；默认 24 小时制） */
   hour12: boolean;
   /** 闹钟铃声 id（sfx.ts 的 RINGTONES；来电屏 source=alarm 时播放） */
@@ -83,6 +94,10 @@ const DEFAULTS: AppPrefs = {
   showSubtitles: true,
   innerOs: true,
   memorySources: true,
+  cameraGestures: true,
+  diary: true,
+  dailyGazette: true,
+  voiceCapsule: true,
   hour12: false,
   alarmRingtone: 'gate-of-steiner',
   selfReview: true,
@@ -98,9 +113,22 @@ const listeners = new Set<(p: AppPrefs) => void>();
 export function getPrefs(): AppPrefs {
   // 与默认值合并：老版本存的 JSON 缺新字段时回落默认，而不是 undefined
   const stored = getStorageJson<Partial<AppPrefs> & { invitationOwner?: string }>(KEY, {});
-  const { invitationOwner, ...prefs } = stored;
+  const { invitationOwner, ...prefs } = stored ?? {};
   // Only the profile that explicitly opted in may initiate on this device.
-  return { ...DEFAULTS, ...prefs, invitations: !!invitationOwner && invitationOwner === contactProfile() };
+  return { ...DEFAULTS, ...prefs,
+    diary: prefs.diary === undefined || prefs.diary === true,
+    dailyGazette: prefs.dailyGazette === undefined || prefs.dailyGazette === true,
+    cameraGestures: prefs.cameraGestures === undefined || prefs.cameraGestures === true,
+    voiceCapsule: prefs.voiceCapsule === undefined || prefs.voiceCapsule === true,
+    invitations: !!invitationOwner && invitationOwner === contactProfile() };
+}
+
+export function gesturesEnabled(p = getPrefs()) {
+  return p.cameraGesturesConfigured === true && p.cameraGestures === true;
+}
+
+export function capsuleEnabled(p = getPrefs()) {
+  return p.voiceCapsuleConfigured === true && p.voiceCapsule === true;
 }
 
 export async function stopTransferDelivery() {
@@ -112,9 +140,11 @@ export async function stopTransferDelivery() {
 
 export function setPrefs(patch: Partial<AppPrefs>): AppPrefs {
   const stored = getStorageJson<{ invitationOwner?: string }>(KEY, {});
-  const invitationOwner = patch.invitations === undefined ? stored.invitationOwner :
+  const invitationOwner = patch.invitations === undefined ? stored?.invitationOwner :
     patch.invitations ? contactProfile() : '';
   const next = { ...getPrefs(), ...patch, invitations: !!invitationOwner && invitationOwner === contactProfile() };
+  if (typeof patch.cameraGestures === 'boolean') next.cameraGesturesConfigured = true;
+  if (typeof patch.voiceCapsule === 'boolean') next.voiceCapsuleConfigured = true;
   setStorageJson(KEY, { ...next, invitationOwner });
   for (const fn of listeners) fn(next);
   return next;

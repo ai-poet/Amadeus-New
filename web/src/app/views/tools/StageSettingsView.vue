@@ -4,7 +4,8 @@ import { useRouter } from 'vue-router';
 import { AmCard, AmListRow, AmNavDrawer, AmPageHeader, AmStatusBar, AmSwitch } from '@/app/components/am';
 import StageCanvas from '@/app/components/stage/StageCanvas.vue';
 import { SCENE_PLACES, SCENE_TIMES, toggleAutoTime, useStageScene } from '@/app/composables/useStageScene';
-import { getPrefs, onPrefsChange, setPrefs } from '@/app/platform/prefs';
+import { usePlatformCapabilities } from '@/app/platform/platformCapabilities';
+import { gesturesEnabled, getPrefs, onPrefsChange, setPrefs } from '@/app/platform/prefs';
 import {
   closedEyesEnabled,
   effectiveSupportsBlink,
@@ -25,6 +26,7 @@ import { useAmSkinStore } from '@/app/stores/skin';
  */
 const router = useRouter();
 const skin = useAmSkinStore();
+const caps = usePlatformCapabilities();
 const manifest = ref<SpriteManifest | null>(null);
 const scene = useStageScene();
 const expression = ref(resolveExpressionName('normal'));
@@ -51,12 +53,18 @@ const lipSync = ref(stageBus.display.lipSync);
 const idleAmbient = ref(stageBus.display.idleAmbient);
 const tapTouch = ref(stageBus.display.tapTouch);
 const innerOs = ref(getPrefs().innerOs);
+const cameraGestures = ref(gesturesEnabled());
 const error = ref('');
 let offPrefs: (() => void) | null = null;
 
 function onInnerOsChange(v: boolean) {
   innerOs.value = v;
   setPrefs({ innerOs: v });
+}
+
+function onCameraGesturesChange(v: boolean) {
+  cameraGestures.value = v;
+  setPrefs({ cameraGestures: v });
 }
 
 function saveDisplay() {
@@ -87,6 +95,7 @@ async function refreshManifest() {
 onMounted(async () => {
   offPrefs = onPrefsChange((p) => {
     innerOs.value = p.innerOs;
+    cameraGestures.value = gesturesEnabled(p);
   });
   await skin.waitInFlight();
   await refreshManifest();
@@ -200,6 +209,13 @@ function pick(name: string) {
         </AmListRow>
         <AmListRow title="内心 OS 小气泡" desc="互动或闲置时偶尔在角落浮现一句她的心里话（不朗读、不进记录）">
           <AmSwitch :model-value="innerOs" label="内心 OS 小气泡" @update:model-value="onInnerOsChange" />
+        </AmListRow>
+        <AmListRow
+          v-if="caps.cameraHandTracking"
+          title="摄像头手势互动"
+          desc="挥手打招呼、比心害羞、手掌向前停下与指向打开轻量读取面板（总开关在系统能力 → 摄像头摸立绘）"
+        >
+          <AmSwitch :model-value="cameraGestures" label="摄像头手势互动" @update:model-value="onCameraGesturesChange" />
         </AmListRow>
       </AmCard>
     </div>

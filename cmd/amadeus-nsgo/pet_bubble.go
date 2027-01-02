@@ -799,7 +799,12 @@ func (s *petBubbleScheduler) onTimer(gen uint64) {
 			emitSlot = slot
 			emitText = pickPetBubbleQuote(slot, s.state.LastText[string(slot)], s.intN)
 			emitEmotion = petBubbleEmotionForSlot(slot)
-			if emitText != "" {
+			if emitText == "" || s.showWithSlotFn == nil && s.showFn == nil {
+				s.ledger.mark(ticket.ContactIDs, "skipped")
+				emitText = ""
+			} else if !s.ledger.mark(ticket.ContactIDs, "posted") {
+				emitText = ""
+			} else {
 				if isFixedPetBubbleSlot(slot) {
 					s.state.LastFired[string(slot)] = slotDate
 				}
@@ -817,9 +822,6 @@ func (s *petBubbleScheduler) onTimer(gen uint64) {
 		return
 	}
 	receipt := s.ledger.bubbleReceipt(ticket)
-	if !s.ledger.mark(ticket.ContactIDs, "posted") {
-		return
-	}
 	if showWithSlotFn != nil {
 		showWithSlotFn(emitSlot, emitText, emitEmotion, petBubbleShowDuration, receipt)
 	} else if showFn != nil {

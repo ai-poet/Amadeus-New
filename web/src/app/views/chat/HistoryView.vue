@@ -9,6 +9,7 @@ import ImageLightbox from '@/app/components/chat/ImageLightbox.vue';
 import MemorySourcesCard from '@/app/components/chat/MemorySourcesCard.vue';
 import RineBubble from '@/app/components/chat/RineBubble.vue';
 import SessionSheet from '@/app/components/chat/SessionSheet.vue';
+import PromiseProposalBar from '@/app/components/notebook/PromiseProposalBar.vue';
 import InnerOsBubble from '@/app/components/stage/InnerOsBubble.vue';
 import { useRineChat } from '@/app/composables/useRineChat';
 import { clockOf, dayOf } from '@/app/platform/format';
@@ -58,6 +59,12 @@ const {
   recallSourcesFor,
   memorySourcesEnabled,
   innerOsText,
+  promiseProposal,
+  completionProposal,
+  confirmPromiseProposal,
+  dismissPromiseProposal,
+  confirmCompletionProposal,
+  dismissCompletionProposal,
   confirmClear,
   clearing,
   clearAll,
@@ -192,6 +199,15 @@ function onInputStripPointerDown(e: PointerEvent) {
     <div v-if="innerOsText" class="rine__inner-os">
       <InnerOsBubble :text="innerOsText" compact />
     </div>
+
+    <PromiseProposalBar
+      :candidate="promiseProposal"
+      :completion="completionProposal"
+      @confirm="confirmPromiseProposal"
+      @dismiss="dismissPromiseProposal"
+      @complete="confirmCompletionProposal"
+      @dismiss-completion="dismissCompletionProposal"
+    />
 
     <!-- 输入条：与舞台屏同一条会话续聊 -->
     <div v-if="pendingImage" class="rine__pending">

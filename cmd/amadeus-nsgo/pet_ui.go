@@ -185,6 +185,8 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 							c.handDotExpireSig.Set(time.Time{})
 						}
 					}
+					// 摄像头手部离开或久无更新时复位桌宠视线
+					c.expireHandGazeOnEngine(c.handTimeNow())
 				}
 				scheduleTick()
 			})
@@ -202,6 +204,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 		c.undockPeekOnEngine()
 		c.liftedSig.Set(false)
 		c.dragDeltaXSig.Set(0)
+		c.clearHandGazeOnEngine()
 		c.sprites.ClearClipCache()
 	})
 
@@ -225,9 +228,19 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 			skin = "default"
 		}
 		expr := snap.Expression
+		hasLocalEmo := false
 		if localEmo := strings.TrimSpace(c.localEmotionSig.Get()); localEmo != "" && !snap.Speaking {
 			if until := c.bubbleExpireSig.Get(); until.IsZero() || !time.Now().After(until) {
 				expr = localEmo
+				hasLocalEmo = true
+			}
+		}
+		// 无 gaze 整图的皮肤（如圣诞皮肤）用现有侧视表情近似跟随手部视线，绝不跨皮回退。
+		if !hasLocalEmo && !snap.Speaking && c.handGazeSig != nil && !c.sprites.HasGaze(skin) {
+			if gazeDir := c.handGazeSig.Get(); gazeDir != "" {
+				if approx := petGazeFallbackExpression(gazeDir); approx != "" {
+					expr = approx
+				}
 			}
 		}
 		if hovered.Get() && !snap.Speaking && (expr == "" || expr == "neutral" || expr == "normal") {
@@ -242,6 +255,37 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 			}
 		}
 		return anim.staticFrame(skin, expr, lvl)
+	}, nil)
+
+	activeGazeImage := core.NewMemoFunc(petScope, func() core.ImageSource {
+		anim.staticRev.Get()
+		if c.handGazeSig == nil || anim.clipActiveSig.Get() {
+			return core.ImageSource{}
+		}
+		gazeDir := strings.TrimSpace(c.handGazeSig.Get())
+		if gazeDir == "" {
+			return core.ImageSource{}
+		}
+		var snap StageSnapshot
+		if c.hub != nil && c.hub.Signal() != nil {
+			snap = c.hub.Signal().Get()
+		}
+		if snap.Speaking {
+			return core.ImageSource{}
+		}
+		if localEmo := strings.TrimSpace(c.localEmotionSig.Get()); localEmo != "" {
+			if until := c.bubbleExpireSig.Get(); until.IsZero() || !time.Now().After(until) {
+				return core.ImageSource{}
+			}
+		}
+		skin := c.skinOverrideSig.Get()
+		if skin == "" {
+			skin = snap.Skin
+		}
+		if skin == "" {
+			skin = "default"
+		}
+		return c.sprites.GazeFrame(skin, gazeDir)
 	}, nil)
 
 	bgKey := core.NewMemo(petScope, func() petBackgroundKey {
@@ -673,7 +717,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 										},
 										Children: []core.Node{
 											core.Show{
-												When: func() bool { return !anim.clipActiveSig.Get() },
+												When: func() bool { return !anim.clipActiveSig.Get() && activeGazeImage.Get().Empty() },
 												Then: func(*core.Scope) core.Node {
 													return core.View{
 														TestID: "pet-layered-sprite",
@@ -704,6 +748,24 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 																	}
 																},
 															),
+														},
+													}
+												},
+											},
+											core.Show{
+												When: func() bool { return !anim.clipActiveSig.Get() && !activeGazeImage.Get().Empty() },
+												Then: func(*core.Scope) core.Node {
+													return core.Image{
+														TestID:       "pet-gaze-layer",
+														SourceFunc:   activeGazeImage.Get,
+														ResizeMode:   core.Contain,
+														HitTestAlpha: 0.08,
+														Style: core.Style{
+															Position: core.Absolute,
+															Top:      core.Pt(0),
+															Left:     core.Pt(0),
+															Width:    core.Pct(100),
+															Height:   core.Pct(100),
 														},
 													}
 												},

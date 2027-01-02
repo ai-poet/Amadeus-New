@@ -1,3 +1,4 @@
+import { projectionSubject, quoteEnabled, subjectGeneration } from './quoteProjection';
 import { bridgeGeneration } from './bridgeV2';
 import { isNsgoHost, nsgoCall, onNsgoEvent } from './nsgoCore';
 import type {
@@ -53,6 +54,42 @@ export async function refreshAppWidget(): Promise<NsgoWidgetRefreshResult> {
     return { ok: false, updated: false, kind: 'companion', reason: '非原生客户端环境' };
   }
   return nsgoCall<NsgoWidgetRefreshResult>('widget.refresh', {});
+}
+
+interface TodayWidgetInput {
+  quoteAllowed: boolean;
+  hasDiary?: boolean;
+  todoCount?: number;
+}
+
+// Never pass free-form diary lines, reminders or messages across the bridge.
+export function buildTodayWidgetSummary(input: TodayWidgetInput) {
+  const count = input.todoCount ?? 0;
+  const todoCount = input.quoteAllowed && Number.isFinite(count)
+    ? Math.max(0, Math.min(999, Math.trunc(count))) : 0;
+  const dailySummary = input.quoteAllowed && input.hasDiary ? '今天有一篇本机日记。' : '';
+  const preview = dailySummary || (todoCount ? `今日小本本还有 ${todoCount} 件待办。` : '使用当前状态或时段问候');
+  return { dailySummary, todoCount, preview };
+}
+
+export async function syncWidgetTodaySummary(input: TodayWidgetInput, summaryDay: string) {
+  const stateSubject = projectionSubject();
+  const owner = subjectGeneration.value;
+  const current = () => owner === subjectGeneration.value && stateSubject === projectionSubject();
+  if (!stateSubject || !isNsgoHost()) return false;
+  const { dailySummary, todoCount } = buildTodayWidgetSummary({
+    ...input, quoteAllowed: input.quoteAllowed && quoteEnabled.value,
+  });
+  try {
+    const ack = await nsgoCall<{ ok: boolean }>('stage.syncState', {
+      stateSubject, summaryDay, dailySummary, todoCount,
+    });
+    if (!current() || !ack?.ok) return false;
+    const res = await refreshAppWidget();
+    return current() && !!res?.ok && !!res.updated;
+  } catch {
+    return false;
+  }
 }
 
 /** Requests Android launcher to pin the Amadeus Home Screen App Widget. */

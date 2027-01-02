@@ -349,6 +349,11 @@ type StageStatePayload struct {
 	BackendName   string          `json:"backendName,omitempty"`
 	ScenePlace    string          `json:"scenePlace,omitempty"`
 	SceneTime     string          `json:"sceneTime,omitempty"`
+	StateSubject  string          `json:"stateSubject,omitempty"`
+	ChatActivity  bool            `json:"chatActivity,omitempty"`
+	SummaryDay    string          `json:"summaryDay,omitempty"`
+	DailySummary  *string         `json:"dailySummary,omitempty"`
+	TodoCount     *int            `json:"todoCount,omitempty"`
 }
 
 // StageSyncBackend is an optional Backend extension for syncing main-window
@@ -609,13 +614,15 @@ type PetControlBackend interface {
 	ControlPet(req PetControlRequest) (PetStatus, error)
 }
 
-// PetHandRequest carries a normalized hand-to-pet gesture from the WebView
-// hand tracker to the native desktop pet window (E2 摄像头摸立绘).
+// PetHandRequest carries a normalized hand-to-pet gesture or fingertip gaze
+// coordinate from the WebView hand tracker to the native desktop pet window
+// (E2 摄像头摸立绘 + 摄像头手势 2.0 视线跟随).
 type PetHandRequest struct {
 	X          float64 `json:"x"`
 	Y          float64 `json:"y"`
-	Gesture    string  `json:"gesture"` // "pet" | "poke" | "stroke"
+	Gesture    string  `json:"gesture"` // "pet" | "poke" | "stroke" | "wave" | "heart" | "palm_stop" | "look_point" | ""
 	Inside     bool    `json:"inside,omitempty"`
+	Visible    *bool   `json:"visible,omitempty"`
 	Confidence float64 `json:"confidence,omitempty"`
 	TS         int64   `json:"ts,omitempty"`
 }

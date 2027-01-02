@@ -11,6 +11,7 @@ import {
   Check,
   ChevronDown,
   CircleStop,
+  ClipboardPaste,
   Cpu,
   Eye,
   EyeOff,
@@ -26,6 +27,7 @@ import {
   Pause,
   Phone,
   Play,
+  ScanEye,
   Search,
   SendHorizontal,
   Shirt,
@@ -41,9 +43,20 @@ import MemorySourcesCard from '@/app/components/chat/MemorySourcesCard.vue';
 import { latestAttachedRecall } from '@/app/services/memory/recallSources';
 import ChatMarkdown from '@/app/components/chat/ChatMarkdown.vue';
 import ImageLightbox from '@/app/components/chat/ImageLightbox.vue';
+import PromiseProposalBar from '@/app/components/notebook/PromiseProposalBar.vue';
 import InnerOsBubble from '@/app/components/stage/InnerOsBubble.vue';
 import SingingOverlay from '@/app/components/stage/SingingOverlay.vue';
 import StageCanvas from '@/app/components/stage/StageCanvas.vue';
+import VoiceCapsule from '@/app/components/stage/VoiceCapsule.vue';
+import { askWhatAreYouDoingOnce } from '@/app/services/desk/deskCompanion';
+import { contactProfile } from '@/app/platform/quoteProjection';
+import {
+  detectCompletion,
+  detectPromiseCandidates,
+  usePromiseBook,
+  type CompletionProposal,
+  type PromiseCandidate,
+} from '@/app/services/notebook/promiseBook';
 import {
   buildCallReasonCard,
   callAfterglow,
@@ -90,6 +103,7 @@ import {
   fetchSystemScreenStatus,
   getMobileScreenStatus,
   onNsgoEvent,
+  readScreenAwareContextOnce,
   showDesktopPetBubble,
   triggerMobileLookOnce,
   type SystemScreenStatus,
@@ -107,7 +121,7 @@ import {
   stageReminderNotice,
 } from '@/app/platform/nsgoDesktopBridge';
 import { activeBackendState } from '@/app/platform/nsgoProviders';
-import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
+import { gesturesEnabled, capsuleEnabled, getPrefs, onPrefsChange, setPrefs } from '@/app/platform/prefs';
 import { useAmAuthStore } from '@/app/stores/auth';
 import { useAmChatStore } from '@/app/stores/chat';
 import { useAmDeviceStore } from '@/app/stores/device';
@@ -151,6 +165,10 @@ import {
   type ScreenWatchState,
   type StageLookPhase,
 } from './stageScreenPlay';
+import {
+  extractDroppedStagePayload,
+  isSensitiveClipboardText,
+} from './stageClipboardDrop';
 
 const route = useRoute();
 const router = useRouter();
@@ -668,6 +686,58 @@ const deviceLabel = computed(() => {
 const showSubtitles = ref(getPrefs().showSubtitles);
 const innerOsEnabled = ref(getPrefs().innerOs);
 const memorySourcesEnabled = ref(getPrefs().memorySources);
+const cameraGesturesEnabled = ref(gesturesEnabled());
+const voiceCapsuleEnabled = ref(capsuleEnabled());
+const promiseBook = usePromiseBook();
+const stagePromiseProposal = ref<PromiseCandidate | null>(null);
+const stageCompletionProposal = ref<CompletionProposal | null>(null);
+const deskAskBusy = ref(false);
+
+async function confirmStagePromise(cand: PromiseCandidate) {
+  if (stagePromiseProposal.value !== cand || !contactProfile()) return;
+  stagePromiseProposal.value = null;
+  const owner = subjectGeneration.value;
+  try {
+    const saved = await promiseBook.confirmProposal(cand);
+    if (owner === subjectGeneration.value) toast(saved.reminderNote || '已记进她的小本本（仅本机）',
+      saved.reminderStatus === 'failed' ? 'info' : 'success');
+  } catch (error) {
+    if (owner === subjectGeneration.value) toast((error as Error).message, 'error');
+  }
+}
+
+async function confirmStageCompletion(prop: CompletionProposal) {
+  if (stageCompletionProposal.value !== prop || !contactProfile()) return;
+  stageCompletionProposal.value = null;
+  const owner = subjectGeneration.value;
+  try {
+    const item = promiseBook.items.value.find(i => i.id === prop.item.id);
+    if (!item || item.text !== prop.item.text || item.dueAt !== prop.item.dueAt) throw new Error('待办已变更，请重新核对。');
+    await promiseBook.complete(item.id);
+    if (owner === subjectGeneration.value) toast('已勾选完成，辛苦了', 'success');
+  } catch (error) {
+    if (owner === subjectGeneration.value) toast((error as Error).message, 'error');
+  }
+}
+
+function closeVoiceCapsule() {
+  voiceCapsuleEnabled.value = false;
+  setPrefs({ voiceCapsule: false });
+}
+
+async function askDeskWhatImDoing() {
+  closeStageContextMenu();
+  if (deskAskBusy.value) return;
+  deskAskBusy.value = true;
+  try {
+    const generation = subjectGeneration.value;
+    const res = await askWhatAreYouDoingOnce({ readScreen: readScreenAwareContextOnce });
+    if (alive && generation === subjectGeneration.value && !document.hidden)
+      toast(res.reply, res.status === 'ok' ? 'info' : 'error', 4200);
+  } finally {
+    deskAskBusy.value = false;
+  }
+}
 const innerOsText = computed(() =>
   innerOsEnabled.value && !chat.realtimeCall && !focus.isFocusing && !chat.recording &&
     !chat.muted && !chat.speaking && !stageCallNotice.value
@@ -902,6 +972,7 @@ const voicePresence = createStageVoicePresenceController({
 
 // watch() 在注册时就会读取这些值，必须先于闲时调度器初始化。
 const screenLookPhase = ref<StageLookPhase>('idle');
+const lookPanelOpen = ref(false);
 const screenWatchState = ref<ScreenWatchState>({
   active: false,
   capturing: false,
@@ -939,7 +1010,7 @@ const idleAmbient = createStageIdleAmbientController({
   isLoner: () => chat.loner,
   hasTransientSubtitle: () =>
     Boolean(petTouchSubtitle.value || focusSubtitle.value || screenPlaySubtitle.value),
-  isOverlayOpen: () => guestLoginOpen.value || skinPickerOpen.value || eggGallery.open.value,
+  isOverlayOpen: () => guestLoginOpen.value || skinPickerOpen.value || eggGallery.open.value || lookPanelOpen.value,
   getPlace: () => scene.value.place,
   onEmotionRelax: () => {
     const expr = skin.effectiveSkin === 'christmas' ? 'xmas_normal' : 'normal';
@@ -1145,6 +1216,7 @@ watch(
     () => guestLoginOpen.value,
     () => skinPickerOpen.value,
     () => eggGallery.open.value,
+    () => lookPanelOpen.value,
   ],
   () => {
     stageSync.pushImmediate({
@@ -1439,6 +1511,57 @@ async function triggerLookAtScreen() {
   }
 }
 
+// 指向只打开本机轻量读取入口。没有离线视觉分析器时不启动拍摄、投屏或模型请求。
+const lookDialog = ref<HTMLDialogElement>();
+const clipboardDropBusy = ref(false);
+let alive = true;
+let lastPoint = -Infinity;
+function openLookPanel() {
+  if (isGuest.value || lookPanelOpen.value || !caps.value.desktopScreenCapture) return;
+  if (typeof lookDialog.value?.showModal !== 'function') {
+    toast('请在系统能力里使用看屏轻量版', 'info');
+    return;
+  }
+  lookDialog.value.showModal();
+  lookPanelOpen.value = true;
+}
+function closeLookPanel() {
+  lookDialog.value?.close();
+  lookPanelOpen.value = false;
+}
+
+function fillSelection(text: string) {
+  text = text.trim();
+  if (!text) return toast('没有读到文字，可手动粘贴。', 'info');
+  if (isSensitiveClipboardText(text)) return toast('可能含敏感信息，请手动核对。', 'info');
+  if (draft.value.length + text.length > 4000) return toast('文字太长，请分段粘贴。', 'info');
+  draft.value += text;
+  void focusStageInput();
+}
+
+async function triggerClipboardDrop() {
+  if (clipboardDropBusy.value || isGuest.value) return;
+  clipboardDropBusy.value = true;
+  const generation = subjectGeneration.value;
+  const session = chat.sessionId;
+  try {
+    const text = window.getSelection()?.toString().trim() || await navigator.clipboard.readText();
+    if (alive && generation === subjectGeneration.value && session === chat.sessionId && !document.hidden)
+      fillSelection(text);
+  } catch {
+    if (alive && generation === subjectGeneration.value) toast('无法读取剪贴板，请手动粘贴。', 'info');
+  } finally {
+    clipboardDropBusy.value = false;
+  }
+}
+
+function onStageDrop(e: DragEvent) {
+  if (isGuest.value || !caps.value.isDesktop) return;
+  const payload = extractDroppedStagePayload(e.dataTransfer);
+  if (payload.kind === 'text' && payload.text) fillSelection(payload.text);
+  else if (payload.kind === 'image') toast('请使用输入框旁的图片按钮选择要发送的图片。', 'info');
+}
+
 async function startScreenWatchSession() {
   if (screenLookPhase.value === 'capturing' || screenWatchState.value.active) return;
   if (isGuest.value) {
@@ -1627,6 +1750,8 @@ onMounted(async () => {
     showSubtitles.value = p.showSubtitles;
     innerOsEnabled.value = p.innerOs;
     memorySourcesEnabled.value = p.memorySources;
+    cameraGesturesEnabled.value = gesturesEnabled(p);
+    voiceCapsuleEnabled.value = capsuleEnabled(p);
     if (!p.innerOs) innerOsBus.dismiss();
   });
 
@@ -1637,6 +1762,43 @@ onMounted(async () => {
         gesture: sample.gesture, zone: sample.gesture === 'pet' ? 'head' : 'cheek',
         x: sample.x, y: sample.y, pointerType: 'hand',
       });
+      return;
+    }
+    // 摄像头手势 2.0：受 prefs.cameraGestures 开关约束（摄像头总开关由 fun.petTouch.enabled 管控）
+    if (
+      sample.gesture === 'wave' ||
+      sample.gesture === 'heart' ||
+      sample.gesture === 'palm_stop' ||
+      sample.gesture === 'look_point'
+    ) {
+      if (!cameraGesturesEnabled.value) return;
+      if (chat.realtimeCall || chat.recording || stageCallNotice.value) return;
+      if (sample.gesture === 'palm_stop') {
+        // 手掌向前=停下：打断当前非必要表演，但绝不打断用户正在说话/通话/录音或回复语音
+        if (chat.speaking) return;
+        idleAmbient.recordInteraction({ interrupt: true });
+        innerOsBus.dismiss();
+        chat.clearRetoneState();
+        if (chat.loner) chat.stopLoner();
+        handTouchHandler.trigger(sample);
+        void tapFeedback();
+        return;
+      }
+      if (sample.gesture === 'look_point') {
+        if (busy.value || focus.isFocusing) return;
+        idleAmbient.recordInteraction({ interrupt: true });
+        clipTriggers.recordActivity();
+        if (sample.ts - lastPoint >= 3200) {
+          lastPoint = sample.ts;
+          openLookPanel();
+        }
+        return;
+      }
+      if (busy.value || focus.isFocusing) return;
+      idleAmbient.recordInteraction({ interrupt: true });
+      clipTriggers.recordActivity();
+      handTouchHandler.trigger(sample);
+      void tapFeedback();
       return;
     }
     if (busy.value || chat.realtimeCall || chat.recording || stageCallNotice.value || focus.isFocusing) return;
@@ -1730,6 +1892,8 @@ onBeforeUnmount(() => {
     window.removeEventListener('pointerdown', onFocusOutsidePointerDown, true);
   }
   focusPanelOpen.value = false;
+  alive = false;
+  closeLookPanel();
   if (rippleTimer !== null) {
     clearTimeout(rippleTimer);
     rippleTimer = null;
@@ -1768,6 +1932,15 @@ function send() {
   if (afterglow.value.active) callAfterglow.resume();
   if (chat.speaking || chat.awaitingReply) chat.abort();
   chat.sendText(t);
+  // A2 承诺/完成本地提议（不修改 chat.messages、不调模型、不自动入本）
+  stagePromiseProposal.value = null;
+  stageCompletionProposal.value = null;
+  if (contactProfile()) {
+    stagePromiseProposal.value = detectPromiseCandidates(t)[0] ?? null;
+    if (!stagePromiseProposal.value) {
+      stageCompletionProposal.value = detectCompletion(t, promiseBook.items.value)[0] ?? null;
+    }
+  }
   draft.value = '';
   idleAmbient.recordInteraction({ interrupt: true });
   clipTriggers.recordActivity();
@@ -1946,7 +2119,8 @@ const stageTapTouch = createStageTapTouchController({
       skinPickerOpen.value ||
       eggGallery.open.value ||
       guestLoginOpen.value ||
-      focusPanelOpen.value,
+      focusPanelOpen.value ||
+      lookPanelOpen.value,
     ),
   onHotzoneHit: (hit) => {
     idleAmbient.recordInteraction({ interrupt: true });
@@ -1967,6 +2141,12 @@ const stageTapTouch = createStageTapTouchController({
   },
 });
 
+watch([subjectGeneration, () => chat.sessionId], () => {
+  closeLookPanel();
+  stagePromiseProposal.value = null;
+  stageCompletionProposal.value = null;
+  draft.value = '';
+}, { flush: 'sync' });
 watch(subjectGeneration, () => {
   stageTapTouch.reset();
   handTouchHandler.dispose();
@@ -1999,6 +2179,8 @@ function cancelLonerPress(e?: PointerEvent) {
     ref="rootEl"
     class="stage"
     @paste="onStagePaste"
+    @dragover.prevent
+    @drop.prevent="onStageDrop"
     @pointermove="onStagePointerMove"
     @pointerleave="onStagePointerLeave"
   >
@@ -2186,6 +2368,21 @@ function cancelLonerPress(e?: PointerEvent) {
           >
             <component :is="scene.place === 'desk' ? LampDesk : Armchair" :size="12" aria-hidden="true" />
             <span>{{ sceneToggleLabel }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="stage__scene-pill"
+            :class="{ 'stage__scene-pill--active': lookPanelOpen }"
+            v-if="caps.desktopScreenCapture && !isGuest"
+            title="看这个（仅在本机读取前台应用状态）"
+            aria-label="看这个"
+            :aria-expanded="lookPanelOpen"
+            data-testid="stage-look-this-btn"
+            @click="openLookPanel()"
+          >
+            <ScanEye :size="12" aria-hidden="true" />
+            <span>看这个</span>
           </button>
 
         </div>
@@ -2578,7 +2775,8 @@ function cancelLonerPress(e?: PointerEvent) {
     </div>
 
     <DailyCard v-if="!isGuest && !stageCallNotice && !chat.realtimeCall && !focusPanelOpen"
-      @start="continueDaily" />
+      @start="continueDaily"
+      @open-memory-book="router.push({ name: 'memory-book' })" />
     <!-- 右侧边换装入口与 S;G 彩蛋图鉴入口：贴屏幕右边中段，不遮挡立绘与输入框 -->
     <button
       ref="skinTriggerEl"
@@ -2878,6 +3076,17 @@ function cancelLonerPress(e?: PointerEvent) {
       />
     </div>
 
+    <PromiseProposalBar
+      v-if="!isGuest"
+      class="stage__proposal"
+      :candidate="stagePromiseProposal"
+      :completion="stageCompletionProposal"
+      @confirm="confirmStagePromise"
+      @dismiss="stagePromiseProposal = null"
+      @complete="confirmStageCompletion"
+      @dismiss-completion="stageCompletionProposal = null"
+    />
+
     <!-- 输入区：舞台单屏常显。整条（含输入框边框/圆角）按下都聚焦输入框：
          WebKitGTK 把圆角/上沿的命中报成容器本身，几何解析后聚焦内部 textarea -->
     <div class="stage__input" :class="{ 'stage__input--guest': isGuest }" @pointerdown="onInputStripPointerDown">
@@ -2903,6 +3112,18 @@ function cancelLonerPress(e?: PointerEvent) {
         aria-label="选择图片"
         @change="selectImage"
       />
+      <button
+        v-if="caps.isDesktop && !isGuest"
+        type="button"
+        class="stage__icon"
+        title="将选中文字或剪贴板文字放入输入框，核对后再发送"
+        :aria-label="clipboardDropBusy ? '正在读取剪贴板' : '粘贴到输入框'"
+        :disabled="!chat.isConnected || clipboardDropBusy"
+        data-testid="stage-clipboard-drop-btn"
+        @click="triggerClipboardDrop"
+      >
+        <ClipboardPaste :size="16" aria-hidden="true" />
+      </button>
       <button
         type="button"
         class="stage__icon"
@@ -2959,7 +3180,28 @@ function cancelLonerPress(e?: PointerEvent) {
     <!-- 电平条：录音时是麦克风，播放时是 TTS 包络（M2 拿它驱动口型） -->
     <div class="stage__level" :style="{ transform: `scaleX(${chat.level})` }" />
 
+    <VoiceCapsule
+      v-if="caps.isDesktop && !isGuest && voiceCapsuleEnabled && !draft && !chat.realtimeCall && !stageCallNotice && !stagePromiseProposal && !stageCompletionProposal"
+      :speaking="chat.speaking"
+      :recording="chat.recording"
+      :focusing="focus.isFocusing"
+      :status-label="chat.isConnected ? '在线待命' : '未连接'"
+      @open-chat="focusStageInput"
+      @close="closeVoiceCapsule"
+    />
     <AmNavDrawer />
+    <Teleport to="body">
+      <dialog ref="lookDialog" class="look-pop__panel" aria-label="看这个"
+        data-testid="stage-multimodal-panel" @close="lookPanelOpen = false">
+        <h2>看这个</h2>
+        <p>只在本机读取一次前台应用名、全屏状态和空闲时间。不会截图、拍照或发送给模型。</p>
+        <button class="look-pop__sec" autofocus @click="closeLookPanel">取消</button>
+        <button class="look-pop__cta" data-testid="multimodal-confirm-btn" :disabled="deskAskBusy"
+          @click="closeLookPanel(); askDeskWhatImDoing()">读取一次</button>
+        <button class="look-pop__sec" data-testid="multimodal-confirm-step2-btn"
+          @click="closeLookPanel(); router.push({ name: 'system' })">查看权限设置</button>
+      </dialog>
+    </Teleport>
     <ImageLightbox :open="!!previewSrc" :src="previewSrc" @close="previewSrc = ''" />
     <AmDialog
       :open="guestLoginOpen"
@@ -2996,6 +3238,16 @@ function cancelLonerPress(e?: PointerEvent) {
           @click="triggerStageMenuGesture('poke')"
         >
           戳一下
+        </button>
+        <button
+          v-if="caps.desktopScreenCapture"
+          type="button"
+          class="stage-ctx__item"
+          role="menuitem"
+          data-testid="stage-menu-desk-check"
+          @click="askDeskWhatImDoing"
+        >
+          问我在干嘛
         </button>
       </div>
     </Teleport>
@@ -4489,6 +4741,14 @@ function cancelLonerPress(e?: PointerEvent) {
   .stage__caret { animation: none; }
 }
 
+.stage__proposal {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  max-height: 25vh;
+  overflow-y: auto;
+}
+
 .stage__input {
   position: relative;
   z-index: 1;
@@ -4756,5 +5016,42 @@ function cancelLonerPress(e?: PointerEvent) {
 }
 .stage-ctx__item:active {
   filter: brightness(0.88);
+}
+.look-pop__panel {
+  margin: auto;
+  width: min(400px, 94vw);
+  padding: 20px;
+  border: 1px solid var(--line-gold);
+  border-radius: 14px;
+  background: var(--bg-bar, #121019);
+  color: var(--text);
+}
+.look-pop__panel::backdrop { background: rgb(0 0 0 / 55%); }
+.look-pop__panel button { margin: 8px 4px 0 0; min-height: 44px; }
+.look-pop__cta {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--gold);
+  border-radius: 9px;
+  background: var(--gold);
+  color: var(--bg-bar, #0b090e);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.look-pop__cta:disabled,
+.look-pop__sec:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.look-pop__sec {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  cursor: pointer;
 }
 </style>

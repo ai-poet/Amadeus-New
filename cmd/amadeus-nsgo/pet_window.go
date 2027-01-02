@@ -87,11 +87,14 @@ type desktopPetController struct {
 	lastLiftQuote string
 	// handCooldown / handNow / lastHandAt gate E2 camera hand-to-pet gestures
 	// on the engine goroutine so rapid bridge events cannot bypass cooldown.
-	handCooldown     time.Duration
-	handNow          func() time.Time
-	lastHandAt       time.Time
-	handDotSig       *core.Signal[petHandDot]
-	handDotExpireSig *core.Signal[time.Time]
+	handCooldown      time.Duration
+	handNow           func() time.Time
+	lastHandAt        time.Time
+	handDotSig        *core.Signal[petHandDot]
+	handDotExpireSig  *core.Signal[time.Time]
+	handGaze          *petHandGazeTracker
+	handGazeSig       *core.Signal[string]
+	handGazeExpireSig *core.Signal[time.Time]
 
 	quickInputSig   *core.Signal[bool]
 	skinOverrideSig *core.Signal[string]
@@ -140,31 +143,34 @@ func newDesktopPetController(
 	}
 	prefs := loadPetPrefs(cx)
 	c := &desktopPetController{
-		cx:               cx,
-		sprites:          newPetSpriteLibrary(webFS),
-		hub:              hub,
-		showMain:         showMain,
-		navigateTo:       navigateTo,
-		emitEvent:        emitEvent,
-		prefs:            prefs,
-		quickInputSig:    core.NewSignal(cx, false),
-		skinOverrideSig:  core.NewSignal(cx, prefs.Skin),
-		scaleSig:         core.NewSignal(cx, normalizePetScale(prefs.Scale)),
-		chatOpenSig:      core.NewSignal(cx, false),
-		chatVisibleSig:   core.NewSignal(cx, false),
-		localBubbleSig:   core.NewSignal(cx, ""),
-		localEmotionSig:  core.NewSignal(cx, ""),
-		localBubbleAt:    core.NewSignal(cx, time.Time{}),
-		bubbleExpireSig:  core.NewSignal(cx, time.Time{}),
-		gestureLastText:  make(map[string]string),
-		gestureAgg:       newPetGestureAggregator(),
-		liftedSig:        core.NewSignal(cx, false),
-		dragDeltaXSig:    core.NewSignal(cx, core.Points(0)),
-		dockSideSig:      core.NewSignal(cx, edgeDockNone),
-		dockPeekSig:      core.NewSignal(cx, false),
-		handCooldown:     petHandCooldown,
-		handDotSig:       core.NewSignal(cx, petHandDot{}),
-		handDotExpireSig: core.NewSignal(cx, time.Time{}),
+		cx:                cx,
+		sprites:           newPetSpriteLibrary(webFS),
+		hub:               hub,
+		showMain:          showMain,
+		navigateTo:        navigateTo,
+		emitEvent:         emitEvent,
+		prefs:             prefs,
+		quickInputSig:     core.NewSignal(cx, false),
+		skinOverrideSig:   core.NewSignal(cx, prefs.Skin),
+		scaleSig:          core.NewSignal(cx, normalizePetScale(prefs.Scale)),
+		chatOpenSig:       core.NewSignal(cx, false),
+		chatVisibleSig:    core.NewSignal(cx, false),
+		localBubbleSig:    core.NewSignal(cx, ""),
+		localEmotionSig:   core.NewSignal(cx, ""),
+		localBubbleAt:     core.NewSignal(cx, time.Time{}),
+		bubbleExpireSig:   core.NewSignal(cx, time.Time{}),
+		gestureLastText:   make(map[string]string),
+		gestureAgg:        newPetGestureAggregator(),
+		liftedSig:         core.NewSignal(cx, false),
+		dragDeltaXSig:     core.NewSignal(cx, core.Points(0)),
+		dockSideSig:       core.NewSignal(cx, edgeDockNone),
+		dockPeekSig:       core.NewSignal(cx, false),
+		handCooldown:      petHandCooldown,
+		handDotSig:        core.NewSignal(cx, petHandDot{}),
+		handDotExpireSig:  core.NewSignal(cx, time.Time{}),
+		handGaze:          newPetHandGazeTracker(),
+		handGazeSig:       core.NewSignal(cx, ""),
+		handGazeExpireSig: core.NewSignal(cx, time.Time{}),
 	}
 	// The main stage publishes the effective outfit. Keep the phone frame,
 	// its gesture lookup and the next desktop toggle on that same skin.
@@ -970,6 +976,12 @@ func mapHandGesture(gesture string) string {
 		return petGesturePet
 	case petGesturePoke:
 		return petGesturePoke
+	case petGestureWave:
+		return petGestureWave
+	case petGestureHeart:
+		return petGestureHeart
+	case petGesturePalmStop:
+		return petGesturePalmStop
 	default:
 		return ""
 	}
@@ -1007,14 +1019,62 @@ func (c *desktopPetController) handleHandOnEngine(gesture string) (bool, string)
 		return false, "桌宠处于对话态"
 	}
 	now := c.handTimeNow()
-	if !c.lastHandAt.IsZero() && now.Sub(c.lastHandAt) < c.handCooldownDuration() {
+	if c.handCooldownDuration() > 0 && !c.lastHandAt.IsZero() && now.Sub(c.lastHandAt) < c.handCooldownDuration() {
 		return false, "冷却中"
+	}
+	if mapped == petGesturePalmStop && c.hub != nil {
+		snap := c.hub.Snapshot()
+		if !snap.Speaking && !snap.Recording && !snap.InCall && snap.Clip != "" {
+			c.hub.ClearClip()
+		}
 	}
 	if c.triggerGestureOnEngine(mapped) == "" {
 		return false, "手势未触发"
 	}
 	c.lastHandAt = now
 	return true, ""
+}
+
+func (c *desktopPetController) updateHandGazeOnEngine(x, y float64, visible bool) {
+	if c == nil || c.handGazeSig == nil || c.handGazeExpireSig == nil {
+		return
+	}
+	if c.handGaze == nil {
+		c.handGaze = newPetHandGazeTracker()
+	}
+	now := c.handTimeNow()
+	dir, changed, expireAt := c.handGaze.Update(x, y, visible, true, now)
+	if changed || c.handGazeSig.GetUntracked() != dir {
+		c.handGazeSig.Set(dir)
+	}
+	c.handGazeExpireSig.Set(expireAt)
+}
+
+func (c *desktopPetController) clearHandGazeOnEngine() {
+	if c == nil {
+		return
+	}
+	if c.handGaze != nil {
+		c.handGaze.Clear()
+	}
+	if c.handGazeSig != nil && c.handGazeSig.GetUntracked() != "" {
+		c.handGazeSig.Set("")
+	}
+	if c.handGazeExpireSig != nil && !c.handGazeExpireSig.GetUntracked().IsZero() {
+		c.handGazeExpireSig.Set(time.Time{})
+	}
+}
+
+func (c *desktopPetController) expireHandGazeOnEngine(now time.Time) {
+	if c == nil || c.handGaze == nil || c.handGazeSig == nil {
+		return
+	}
+	if c.handGaze.Expire(now) {
+		c.handGazeSig.Set("")
+		if c.handGazeExpireSig != nil {
+			c.handGazeExpireSig.Set(time.Time{})
+		}
+	}
 }
 
 func (c *desktopPetController) updateHandDotOnEngine(x, y float64, inside bool, gesture string) {
@@ -1051,32 +1111,60 @@ func (c *desktopPetController) HandleHandRequest(req host.PetHandRequest) (host.
 		return host.PetHandResult{Accepted: false, Reason: "透明桌宠不可用"}, nil
 	}
 	ch := make(chan host.PetHandResult, 1)
+	deadline := time.Now().Add(2 * time.Second)
 	c.cx.Post(func() {
+		if !time.Now().Before(deadline) {
+			return
+		}
 		if c.cx.Disposed() {
 			ch <- host.PetHandResult{Accepted: false, Reason: "应用已退出"}
 			return
 		}
 		if c.funCaps != nil && !c.funCaps().PetTouch.Enabled {
 			c.updateHandDotOnEngine(0, 0, false, "")
+			c.clearHandGazeOnEngine()
 			ch <- host.PetHandResult{Accepted: false, Reason: "摄像头摸立绘未开启"}
 			return
 		}
 		if c.chatExpanded() {
 			c.updateHandDotOnEngine(0, 0, false, "")
+			c.clearHandGazeOnEngine()
 			ch <- host.PetHandResult{Accepted: false, Reason: "桌宠处于对话态"}
 			return
 		}
-		if req.Inside {
-			c.updateHandDotOnEngine(req.X, req.Y, true, req.Gesture)
+		gesture := strings.TrimSpace(req.Gesture)
+		visible := req.Inside || gesture != ""
+		if req.Visible != nil {
+			visible = *req.Visible
 		}
-		if strings.TrimSpace(req.Gesture) == "" {
+		c.updateHandGazeOnEngine(req.X, req.Y, visible)
+		if req.Inside && visible {
+			c.updateHandDotOnEngine(req.X, req.Y, true, gesture)
+		} else {
+			c.updateHandDotOnEngine(0, 0, false, "")
+		}
+		if !visible && gesture != "" {
+			ch <- host.PetHandResult{Reason: "手已离开"}
+			return
+		}
+		if gesture == "" {
 			ch <- host.PetHandResult{Accepted: true}
 			return
 		}
-		ok, reason := c.handleHandOnEngine(req.Gesture)
+		if strings.EqualFold(gesture, "look_point") {
+			// 单帧看屏由主舞台显式门控处理，桌宠不绕开权限静默截屏
+			ch <- host.PetHandResult{Accepted: false, Reason: "请在主窗口舞台确认读取一次前台状态"}
+			return
+		}
+		ok, reason := c.handleHandOnEngine(gesture)
 		ch <- host.PetHandResult{Accepted: ok, Reason: reason}
 	})
-	return <-ch, nil
+	select {
+	case result := <-ch:
+		return result, nil
+	case <-time.After(2 * time.Second):
+		return host.PetHandResult{Reason: "桌宠未响应"}, nil
+	}
 }
 
 func (c *desktopPetController) ToggleAlwaysOnTop() {

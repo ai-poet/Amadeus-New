@@ -223,6 +223,27 @@ function go(route?: string) {
       </p>
 
       <div class="group-list am-grid-2">
+        <AmCard data-testid="tools-companion-card">
+          <h2 class="group__title">陪伴本机小记</h2>
+          <p class="group__desc">她替你记着的承诺待办、每日轻日记、我们的小日报与回忆册，全都在本机保存。</p>
+          <AmListRow
+            bare
+            chevron
+            title="她的小本本"
+            desc="承诺与待办小本本（到期轻问一次，可改可删）"
+            class="group__go"
+            @click="go('notebook')"
+          />
+          <AmListRow
+            bare
+            chevron
+            title="回忆册与日记"
+            desc="她的轻日记、我们的小日报与陪伴时间线"
+            class="group__go"
+            @click="go('memory-book')"
+          />
+        </AmCard>
+
         <AmCard v-for="g in groups" :key="g.id">
           <h2 class="group__title">{{ g.title }}</h2>
           <p class="group__desc">{{ g.desc }}</p>

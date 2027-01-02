@@ -562,6 +562,9 @@ func (b *Bridge) dispatchStageAndPet(req Request) Response {
 		if err := unmarshalArgs(req.Args, &args); err != nil {
 			return errResp("invalid_args", err.Error())
 		}
+		if (args.DailySummary != nil || args.TodoCount != nil || args.ChatActivity) && (req.remote || !req.localUI || args.StateSubject == "") {
+			return errResp("denied", "local state required")
+		}
 		if args.Contact != nil {
 			contacts, ok := b.host.(interface {
 				Contact(ContactCommand) (ContactStatus, error)

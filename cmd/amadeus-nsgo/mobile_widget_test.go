@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -220,5 +222,183 @@ func TestMobileWidgetControllerPublishesWithNsgoTest(t *testing.T) {
 	pinRes, err := ctrl.Pin("")
 	if err != nil || !pinRes.Supported || !pinRes.Requested || pinRes.Kind != amadeusWidgetKind {
 		t.Fatalf("Pin() = %+v, err=%v", pinRes, err)
+	}
+}
+
+func TestWidgetTodaySummarySanitizationRevokeAndRetry(t *testing.T) {
+	now := time.Date(2027, 1, 2, 15, 0, 0, 0, time.FixedZone("UTC+8", 8*3600))
+
+	// 1. 脱敏与清洗：敏感内容（验证码/密码/链接/长数字）必须过滤为空，普通日记一句正常保留。
+	for _, sensitive := range []string{
+		"你的验证码是 482910 请勿泄露",
+		"登录密码是 Abc12345",
+		"https://example.com/secret",
+		"联系邮箱 alice@example.com",
+		"卡号 1234567890123456",
+	} {
+		if got := sanitizeWidgetDailySummary(sensitive); got != "" {
+			t.Fatalf("sensitive input %q leaked into widget summary: %q", sensitive, got)
+		}
+	}
+	if got := sanitizeWidgetDailySummary("我今天陪你稳稳专注了 25 分钟，真不错。"); !strings.Contains(got, "专注") {
+		t.Fatalf("clean diary summary rejected: %q", got)
+	}
+
+	// 2. D15 脱敏与换号/撤权/过期即清。
+	hub := newStageStateHub(nil)
+	hub.now = func() time.Time { return now }
+	h := newScopeHost(nil)
+	h.SetStageHub(hub)
+
+	// 默认脱敏（Redacted=true）时不写入今日日记一句，仅可显示待办计数
+	h.SyncQuote(QuoteProjection{
+		Subject:   "sub-a",
+		Profile:   "alice",
+		Kind:      "bind",
+		Revision:  1,
+		Redacted:  true,
+		ExpiresAt: now.Add(2 * time.Hour).UnixMilli(),
+	})
+	line := "我今天陪你听完了一段歌。"
+	todo := 2
+	hub.ApplyPatch(host.StageStatePayload{DailySummary: &line, TodoCount: &todo})
+	if snap := hub.Snapshot(); snap.DailySummary != "" || snap.TodoCount != 2 {
+		t.Fatalf("redacted bind should suppress diary line while keeping todo count: %+v", snap)
+	}
+	if q := widgetTodaySummary(hub.Snapshot(), petSlotDay, now); !strings.Contains(q, "2 件待办") {
+		t.Fatalf("expected todo count fallback when redacted, got %q", q)
+	}
+
+	// 授权开启（Redacted=false）后可写入最小今日摘要
+	h.SyncQuote(QuoteProjection{
+		Subject:   "sub-a",
+		Profile:   "alice",
+		Kind:      "bind",
+		Revision:  2,
+		Redacted:  false,
+		ExpiresAt: now.Add(2 * time.Hour).UnixMilli(),
+	})
+	hub.ApplyPatch(host.StageStatePayload{DailySummary: &line, TodoCount: &todo})
+	if q := widgetTodaySummary(hub.Snapshot(), petSlotDay, now); q != line {
+		t.Fatalf("unredacted summary = %q, want %q", q, line)
+	}
+
+	// 过期后立即失效回落默认状态
+	if q := widgetTodaySummary(hub.Snapshot(), petSlotDay, now.Add(3*time.Hour)); q == line {
+		t.Fatalf("expired daily summary still displayed: %q", q)
+	}
+
+	// 换号即清
+	h.SyncQuote(QuoteProjection{
+		Subject:   "sub-b",
+		Profile:   "bob",
+		Kind:      "bind",
+		Revision:  3,
+		Redacted:  false,
+		ExpiresAt: now.Add(2 * time.Hour).UnixMilli(),
+	})
+	if snap := hub.Snapshot(); snap.DailySummary != "" || snap.TodoCount != 0 {
+		t.Fatalf("account switch must clear daily summary & todo count: %+v", snap)
+	}
+
+	// 撤权即清
+	hub.ApplyPatch(host.StageStatePayload{DailySummary: &line, TodoCount: &todo})
+	h.revokeQuotes()
+	if snap := hub.Snapshot(); snap.DailySummary != "" || snap.TodoCount != 0 {
+		t.Fatalf("revokeQuotes must clear daily summary & todo count: %+v", snap)
+	}
+
+	// 3. 组件刷新成功才更新 digest：失败不推进 lastDigest，重试成功才更新。
+	h.SyncQuote(QuoteProjection{
+		Subject:   "sub-c",
+		Profile:   "carol",
+		Kind:      "bind",
+		Revision:  4,
+		Redacted:  false,
+		ExpiresAt: now.Add(2 * time.Hour).UnixMilli(),
+	})
+	hub.ApplyPatch(host.StageStatePayload{DailySummary: &line})
+	attempts := 0
+	var shouldFail atomic.Bool
+	shouldFail.Store(true)
+	ctrl := newMobileWidgetController(mobileWidgetControllerOptions{
+		Hub:         hub,
+		Now:         func() time.Time { return now },
+		AvailableFn: func() bool { return true },
+		UpdateFn: func(kind string, entries ...widget.Entry) error {
+			attempts++
+			if shouldFail.Load() {
+				return errors.New("launcher busy")
+			}
+			return nil
+		},
+	})
+	defer ctrl.Close()
+
+	// 等待初始化异步 Refresh 完成后再做确定性同步断言
+	resFail := ctrl.RefreshNow()
+	if resFail.OK || resFail.Updated {
+		t.Fatalf("failed refresh must report OK=false Updated=false: %+v", resFail)
+	}
+	ctrl.mu.Lock()
+	hasDigestAfterFail := ctrl.hasDigest
+	ctrl.mu.Unlock()
+	if hasDigestAfterFail {
+		t.Fatal("failed refresh must not advance lastDigest")
+	}
+
+	shouldFail.Store(false)
+	resOK := ctrl.RefreshNow()
+	if !resOK.OK || !resOK.Updated {
+		t.Fatalf("retry refresh after recovery must succeed: %+v", resOK)
+	}
+	ctrl.mu.Lock()
+	gotDigest := ctrl.lastDigest
+	hasDigestAfterOK := ctrl.hasDigest
+	ctrl.mu.Unlock()
+	if !hasDigestAfterOK || gotDigest.dailySummary != line {
+		t.Fatalf("successful refresh should persist digest with dailySummary: has=%v digest=%+v", hasDigestAfterOK, gotDigest)
+	}
+}
+
+func TestWidgetBoundDayAndChatActivity(t *testing.T) {
+	now := time.Date(2027, 1, 2, 23, 59, 59, 0, attentionDefaultZone)
+	hub := newStageStateHub(nil)
+	hub.now = func() time.Time { return now }
+	h := newScopeHost(nil)
+	h.SetStageHub(hub)
+	h.SyncQuote(QuoteProjection{Subject: "sub-a", Profile: "alice", Kind: "bind", Revision: 1, ExpiresAt: now.Add(24 * time.Hour).UnixMilli()})
+	count, private := 3, "周三去小林家开会"
+	p := host.StageStatePayload{StateSubject: "old", SummaryDay: "2027-01-02", TodoCount: &count, DailySummary: &private, ChatActivity: true}
+	if hub.applyPatch(p) || !hub.Snapshot().LastChatAt.IsZero() {
+		t.Fatal("accepted retired subject")
+	}
+	p.StateSubject = "sub-a"
+	if !hub.applyPatch(p) {
+		t.Fatal("rejected current day")
+	}
+	s := hub.Snapshot()
+	if s.DailySummary != "" || !s.LastChatAt.Equal(now) || s.TodoCount != 3 || s.DailySummaryExpires != now.Add(time.Second).UnixMilli() {
+		t.Fatalf("unsafe card or wrong deadline: %+v", s)
+	}
+	s.Quote = QuoteProjection{Subject: "sub-a", Kind: "subtitle", OccurrenceID: "message", Revision: 2, Text: private, ExpiresAt: now.Add(time.Hour).UnixMilli()}
+	if !s.validQuote(now) {
+		t.Fatal("test needs a live D15 quote")
+	}
+	empty := s
+	empty.clearDaily()
+	if widgetSnapshot(empty, now).Quote.Text != "" || widgetEffectiveQuote(empty, petSlotDay, now) == private {
+		t.Fatal("empty card fell back to a message")
+	}
+	if widgetSnapshot(s, now).Quote.Text != "" || strings.Contains(widgetTodaySummary(s, petSlotDay, now), private) {
+		t.Fatal("subtitle copied into card")
+	}
+	now = now.Add(time.Second)
+	if hub.applyPatch(p) || hub.Snapshot().TodoCount != 0 {
+		t.Fatal("stale day accepted")
+	}
+	now = now.Add(-time.Second)
+	if hub.Snapshot().TodoCount != 0 {
+		t.Fatal("expired count restored on clock rollback")
 	}
 }

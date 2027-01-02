@@ -14,7 +14,7 @@ import { archiveOwner, connectArchive, refreshArchive } from '@/app/services/mem
 import { resetMemoryPolicy } from '@/app/services/memory/modelContext';
 import { recordActivity, useCompanionStore } from '@/app/stores/companion';
 import { callAfterglow, normalizeCallSource, recordMissedCall, missedCalls } from '@/app/services/call/callExperience';
-import { requestOutgoingCall, cancelCallEntry, matchesCall, revokeProjection, acceptProjection, answerQuote, bindQuotes, clearQuotes, publishSubtitle, quote, subjectGeneration, type QuoteProjection } from '@/app/platform/quoteProjection';
+import { projectionSubject, requestOutgoingCall, cancelCallEntry, matchesCall, revokeProjection, acceptProjection, answerQuote, bindQuotes, clearQuotes, publishSubtitle, quote, subjectGeneration, type QuoteProjection } from '@/app/platform/quoteProjection';
 import { stopWebMedia } from '@/app/platform/mediaLease';
 import { syncStandbyService } from '@/app/platform/audioBackground';
 import { attachContacts, contactEvent, contactConnected } from '@/app/platform/contacts';
@@ -30,6 +30,9 @@ import {
   wasNativeVersionNotified,
   type NativeVersion,
 } from '@/app/platform/ota';
+import { diaryRevision } from '@/app/services/diary/dailyDiary';
+import { notebookRevision } from '@/app/services/notebook/promiseBook';
+import { localDay } from '@/app/stores/companion';
 import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
 import { setEasterEggCallActive } from '@/app/services/easterEgg';
 import { stageBus } from '@/app/stage/bus';
@@ -79,6 +82,7 @@ import { useAmSkinStore } from '@/app/stores/skin';
 import {
   attachHandTrackingCoordinator,
   setHandTrackingRoute,
+  setHandTrackingBusy,
 } from '@/app/composables/useHandTracking';
 import { attachFocusCompanionCoordinator } from '@/app/views/chat/stageFocus';
 import { markBootLogoActive, markFreshLoginEntry } from '@/app/views/chat/stageClipTriggers';
@@ -238,6 +242,23 @@ watch([account, () => auth.expireAt], ([id, expires], old) => {
   bindQuotes(id, expires);
 }, { immediate: true, flush: 'sync' });
 
+// 记录变化先清掉旧卡片。新摘要只在手动刷新时发送。
+function invalidateTodayWidget() {
+  const stateSubject = projectionSubject();
+  if (caps.value.mobileHomeWidget && stateSubject) {
+    syncStageState({ stateSubject, summaryDay: localDay(new Date()), dailySummary: '', todoCount: 0 });
+  }
+}
+watch([diaryRevision, notebookRevision], invalidateTodayWidget);
+
+// 只同步本轮发生过交谈的信号，时间由宿主记录，避免把历史回填当作刚聊天。
+watch(() => [chat.messages.at(-1), chat.messages.at(-1)?.pending] as const, ([m]) => {
+  const stateSubject = projectionSubject();
+  if (!isPetChatBoot && stateSubject && m && !m.hydrated && m.at >= boundAt &&
+      (m.role === 'user' || m.role === 'assistant')) {
+    syncStageState({ stateSubject, chatActivity: true });
+  }
+});
 watch(() => [chat.lastAssistant?.id, chat.lastAssistant?.text, chat.lastAssistant?.pending], () => {
   if (isPetChatBoot) return;
   const m = chat.lastAssistant;
@@ -672,6 +693,9 @@ onMounted(() => {
 
   // E2 摄像头摸立绘：仅桌面端挂载主 WebView 单路摄像头协调器
   if (caps.value.cameraHandTracking) {
+    cleanups.push(watch(() => !!(pendingCalls.value || stageCallNotice.value || quote.value?.kind === 'call' ||
+      chat.realtimeCall || chat.recording || chat.capturePending || !account.value),
+      setHandTrackingBusy, { immediate: true, flush: 'sync' }));
     cleanups.push(attachHandTrackingCoordinator(String(route.name ?? '')));
   }
 
@@ -683,7 +707,10 @@ onMounted(() => {
 
   if (auth.isLoggedIn) void skin.load();
   let keepAlive = getPrefs().keepAlive;
+  let diaryEnabled = getPrefs().diary;
   cleanups.push(onPrefsChange((prefs) => {
+    if (diaryEnabled && !prefs.diary) invalidateTodayWidget();
+    diaryEnabled = prefs.diary;
     if (!prefs.memorySources) clearRecallSources();
     if (!prefs.innerOs) innerOsBus.dismiss();
     if (prefs.keepAlive === keepAlive) return;

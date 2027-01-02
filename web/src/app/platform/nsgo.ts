@@ -4,6 +4,8 @@ export * from './nsgoMobileBridge';
 
 import { isNsgoHost, nsgoCall, nsgoNative, nsgoSystemFetch } from './nsgoCore';
 import type {
+  NsgoDeviceStatus,
+  NsgoForegroundStatus,
   NsgoPetHandRequest,
   NsgoPetHandResult,
   NsgoStageSyncPayload,
@@ -97,10 +99,12 @@ export async function listReminders(): Promise<SystemReminder[]> {
     'GET',
     '/api/system/reminders',
   );
-  return Array.isArray(res?.items) ? res.items : [];
+  if (!Array.isArray(res?.items)) throw new Error('未能核对系统提醒。');
+  return res.items;
 }
 
 export async function createReminder(input: {
+  client_request_id?: string;
   title?: string;
   body: string;
   at?: string;
@@ -124,10 +128,11 @@ export async function updateReminder(
 }
 
 export async function deleteReminder(id: string): Promise<void> {
-  await nsgoSystemFetch<{ ok: boolean }>(
+  const result = await nsgoSystemFetch<{ ok: boolean }>(
     'DELETE',
     `/api/system/reminders/${encodeURIComponent(id)}`,
   );
+  if (result?.ok !== true) throw new Error('未能确认系统提醒已删除。');
 }
 
 
@@ -188,5 +193,11 @@ export async function sendDesktopPetHand(req: NsgoPetHandRequest): Promise<NsgoP
     return { accepted: false, reason: '仅桌面端支持透明桌宠' };
   }
   return nsgoCall<NsgoPetHandResult>('pet.hand', req as unknown as Record<string, unknown>);
+}
+
+/** 仅由用户点击读取，返回本次宿主状态，无画面、无轮询。 */
+export async function readScreenAwareContextOnce(): Promise<NsgoForegroundStatus | null> {
+  if (!isNsgoHost()) return null;
+  return (await nsgoCall<NsgoDeviceStatus>('device.status'))?.screen ?? null;
 }
 

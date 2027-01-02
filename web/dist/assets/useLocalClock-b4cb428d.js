@@ -1,0 +1,1 @@
+import{d as e,o as n,r as t}from"./index-f5c4b15f.js";function i(){const i=t(new Date),r=()=>{i.value=new Date};let s;return e(()=>{s=setInterval(r,6e4),window.addEventListener("focus",r),document.addEventListener("visibilitychange",r)}),n(()=>{clearInterval(s),window.removeEventListener("focus",r),document.removeEventListener("visibilitychange",r)}),i}export{i as u};

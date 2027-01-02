@@ -8,6 +8,8 @@ export const GAZE_DEADZONE_Y_HALF = 0.14;
 export const GAZE_HORIZONTAL_PRIORITY = 1.25;
 export const GAZE_POINTER_PRIORITY_MS = 1000;
 export const GAZE_IDLE_RETURN_MS = 3000;
+/** 摄像头手部坐标指数移动平均系数（(0, 1]；越小越平滑，首帧直通零延迟） */
+export const GAZE_HAND_SMOOTH_ALPHA = 0.45;
 
 export interface ClassifyGazeOptions {
   /** 角色中心归一化横坐标 [0, 1]，默认 0.5 */
@@ -47,6 +49,8 @@ export interface GazeControllerOptions {
   horizontalPriority?: number;
   /** 指针优先窗口（ms）：最近移动过指针时忽略摄像头指尖输入，默认 1000ms */
   pointerPriorityMs?: number;
+  /** 摄像头指尖坐标平滑系数（(0, 1]，默认 0.45；传 1 关闭平滑） */
+  handSmoothAlpha?: number;
   /** 无移动后自动回中时长（ms），传 0 禁用自动回中，默认 3000ms */
   idleReturnMs?: number;
   /** 实际方向变化回调 */
@@ -161,6 +165,8 @@ export function createGazeController(opts: GazeControllerOptions): GazeControlle
   const deadzoneY = Math.max(0, opts.deadzoneY ?? GAZE_DEADZONE_Y_HALF);
   const horizontalPriority = Math.max(1, opts.horizontalPriority ?? GAZE_HORIZONTAL_PRIORITY);
   const pointerPriorityMs = Math.max(0, opts.pointerPriorityMs ?? GAZE_POINTER_PRIORITY_MS);
+  const rawAlpha = opts.handSmoothAlpha ?? GAZE_HAND_SMOOTH_ALPHA;
+  const handSmoothAlpha = Number.isFinite(rawAlpha) ? Math.min(1, Math.max(0.05, rawAlpha)) : GAZE_HAND_SMOOTH_ALPHA;
   const idleReturnMs = Math.max(0, opts.idleReturnMs ?? GAZE_IDLE_RETURN_MS);
   const nowFn = opts.now ?? (() => Date.now());
 
@@ -175,6 +181,8 @@ export function createGazeController(opts: GazeControllerOptions): GazeControlle
   let trailingSample: { x: number; y?: number } | null = null;
   let lastPointerAt = -Infinity;
   let handActive = false;
+  let handSmoothX: number | null = null;
+  let handSmoothY: number | null = null;
   let ambientActive = false;
   let disposed = false;
 
@@ -294,6 +302,9 @@ export function createGazeController(opts: GazeControllerOptions): GazeControlle
     onPointerMove(normX: number, normY?: number): void {
       if (disposed || !Number.isFinite(normX)) return;
       ambientActive = false;
+      handActive = false;
+      handSmoothX = null;
+      handSmoothY = null;
       lastPointerAt = nowFn();
       feedThrottled(normX, normY);
     },
@@ -309,20 +320,46 @@ export function createGazeController(opts: GazeControllerOptions): GazeControlle
     onHandCursor(normX: number, visible: boolean, normY?: number): void {
       if (disposed) return;
       const pointerRecent = nowFn() - lastPointerAt < pointerPriorityMs;
-      if (pointerRecent) return;
       if (!visible) {
-        if (handActive) {
-          handActive = false;
+        handSmoothX = null;
+        handSmoothY = null;
+        const wasHand = handActive;
+        handActive = false;
+        if (wasHand && !pointerRecent) {
           clearThrottle();
           clearIdle();
           scheduleTarget('center');
         }
         return;
       }
+      if (pointerRecent) {
+        handSmoothX = null;
+        handSmoothY = null;
+        return;
+      }
       if (!Number.isFinite(normX)) return;
+      const clampedX = Math.max(0, Math.min(1, normX));
+      const smoothX =
+        handSmoothX === null
+          ? clampedX
+          : handSmoothX + handSmoothAlpha * (clampedX - handSmoothX);
+      handSmoothX = smoothX;
+
+      let smoothY: number | undefined;
+      if (typeof normY === 'number' && Number.isFinite(normY)) {
+        const clampedY = Math.max(0, Math.min(1, normY));
+        smoothY =
+          handSmoothY === null
+            ? clampedY
+            : handSmoothY + handSmoothAlpha * (clampedY - handSmoothY);
+        handSmoothY = smoothY;
+      } else {
+        handSmoothY = null;
+      }
+
       ambientActive = false;
       handActive = true;
-      feedThrottled(normX, normY);
+      feedThrottled(smoothX, smoothY);
     },
 
     setAmbientGaze(dir: GazeDirection | null, ambientOpts?: AmbientGazeOptions): boolean {
@@ -377,6 +414,8 @@ export function createGazeController(opts: GazeControllerOptions): GazeControlle
       clearHysteresis();
       clearIdle();
       handActive = false;
+      handSmoothX = null;
+      handSmoothY = null;
       ambientActive = false;
       lastSampleAt = -Infinity;
       if (current !== 'center') {
@@ -387,6 +426,9 @@ export function createGazeController(opts: GazeControllerOptions): GazeControlle
 
     dispose(): void {
       disposed = true;
+      handActive = false;
+      handSmoothX = null;
+      handSmoothY = null;
       ambientActive = false;
       clearThrottle();
       clearHysteresis();

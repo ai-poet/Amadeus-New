@@ -43,4 +43,21 @@ describe('旧版舞台偏好兼容', () => {
     expect(getPrefs().innerOs).toBe(true);
     expect(getPrefs().memorySources).toBe(true);
   });
+
+  it('A3 日记、C3 小日报与 A8 语音胶囊开关默认开启并可持久化切换', () => {
+    expect(getPrefs().diary).toBe(true);
+    expect(getPrefs().dailyGazette).toBe(true);
+    expect(getPrefs().voiceCapsule).toBe(true);
+
+    setPrefs({ diary: false, dailyGazette: false, voiceCapsule: false });
+    expect(getPrefs().diary).toBe(false);
+    expect(getPrefs().dailyGazette).toBe(false);
+    expect(getPrefs().voiceCapsule).toBe(false);
+    expect(getPrefs().showSubtitles).toBe(true);
+
+    setPrefs({ diary: true, dailyGazette: true, voiceCapsule: true });
+    expect(getPrefs().diary).toBe(true);
+    expect(getPrefs().dailyGazette).toBe(true);
+    expect(getPrefs().voiceCapsule).toBe(true);
+  });
 });

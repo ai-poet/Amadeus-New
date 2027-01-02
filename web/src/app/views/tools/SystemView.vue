@@ -19,6 +19,7 @@ import { onAppStateChange } from '@/app/platform/native';
 import { NativeAlarm, type AlarmCapabilities } from '@/app/platform/nativeAlarm';
 import { notifyPetRestricted } from '@/app/platform/petFeedback';
 import {
+  buildTodayWidgetSummary,
   captureSystemScreen,
   controlDesktopPet,
   fetchSystemCapabilities,
@@ -36,7 +37,7 @@ import {
   openOverlaySettings,
   openUsageStatsSettings,
   pinAppWidget,
-  refreshAppWidget,
+  syncWidgetTodaySummary,
   setCallPipState,
   setMobileScreenSessionPrefs,
   stopMobileScreenSession,
@@ -53,8 +54,14 @@ import {
   type SystemCapabilitiesSnapshot,
   updateSystemCapabilities,
 } from '@/app/platform/nsgo';
+import { localDay } from "@/app/stores/companion";
+import { useLocalClock } from "@/app/services/diary/useLocalClock";
+import { projectionSubject, subjectGeneration, quoteEnabled } from '@/app/platform/quoteProjection';
+import { askWhatAreYouDoingOnce } from '@/app/services/desk/deskCompanion';
+import { diaryRevision, listDiaries } from '@/app/services/diary/dailyDiary';
+import { notebookRevision, loadPromises } from '@/app/services/notebook/promiseBook';
 import { usePlatformCapabilities } from '@/app/platform/platformCapabilities';
-import { getPrefs, setPrefs } from '@/app/platform/prefs';
+import { gesturesEnabled, getPrefs, onPrefsChange, setPrefs } from '@/app/platform/prefs';
 import {
   getScreenCaptureGateState,
   lookAtScreenOnce,
@@ -100,6 +107,12 @@ const widgetStatus = ref<NsgoWidgetStatus | null>(null);
 const widgetBusy = ref(false);
 const pipStatus = ref<NsgoPipStatus | null>(null);
 const callPipEnabled = ref(getPrefs().callPip);
+const cameraGesturesEnabled = ref(gesturesEnabled());
+
+function toggleCameraGestures(enabled: boolean) {
+  cameraGesturesEnabled.value = enabled;
+  setPrefs({ cameraGestures: enabled });
+}
 const videoWatchStatus = ref<NsgoVideoWatchStatus | null>(null);
 const videoWatchThresholdsInput = ref('5, 15, 30');
 const videoWatchSaving = ref(false);
@@ -194,7 +207,7 @@ const petTouchStatusText = computed(() => {
     case 'error':
       return handTracking.reason.value || '摄像头当前不可用，请检查设备连接与系统权限。';
     default:
-      return '已开启，切到舞台或显示透明桌宠时自动开启摄像头识别。';
+      return '已开启，仅在主舞台可见时使用摄像头。';
   }
 });
 
@@ -242,6 +255,56 @@ const hasSharedHotKey = computed(() =>
 const screenAwareLaunchMissing = computed(() => {
   const sa = snapshot.value?.capabilities.fun?.screenAware;
   return Boolean(sa) && sa?.launchEnabled !== true;
+});
+
+const deskCheckBusy = ref(false);
+const deskCheckReply = ref('');
+
+let deskGeneration = 0;
+let deskTimer: ReturnType<typeof setTimeout>;
+function clearDeskReply() {
+  deskGeneration++;
+  clearTimeout(deskTimer);
+  deskCheckReply.value = '';
+  deskCheckBusy.value = false;
+}
+watch([subjectGeneration, () => snapshot.value?.capabilities.fun?.screenAware?.enabled],
+  clearDeskReply, { flush: 'sync' });
+onUnmounted(clearDeskReply);
+
+async function runDeskWhatAreYouDoing() {
+  if (deskCheckBusy.value) return;
+  clearDeskReply();
+  const generation = deskGeneration;
+  deskCheckBusy.value = true;
+  try {
+    const res = await askWhatAreYouDoingOnce();
+    if (generation !== deskGeneration) return;
+    deskCheckReply.value = res.reply;
+    deskTimer = setTimeout(clearDeskReply, 15000);
+  } finally {
+    if (generation === deskGeneration) deskCheckBusy.value = false;
+  }
+}
+
+const widgetClock = useLocalClock();
+const diaryEnabled = ref(getPrefs().diary);
+onUnmounted(onPrefsChange(p => {
+  diaryEnabled.value = p.diary;
+  cameraGesturesEnabled.value = gesturesEnabled(p);
+}));
+function widgetInput(day: string) {
+  const quoteAllowed = quoteEnabled.value && !!projectionSubject();
+  const hasDiary = quoteAllowed && diaryEnabled.value && listDiaries().some(d => d.day === day);
+  const todoCount = quoteAllowed ? loadPromises().filter(p => !p.done && p.confirmation === 'confirmed'
+    && p.dueAt && localDay(new Date(p.dueAt)) === day).length : 0;
+  return { quoteAllowed, hasDiary, todoCount };
+}
+const widgetTodaySummary = computed(() => {
+  void subjectGeneration.value;
+  void diaryRevision.value;
+  void notebookRevision.value;
+  return buildTodayWidgetSummary(widgetInput(localDay(widgetClock.value)));
 });
 
 const screenPaused = computed(() => capabilityBroker.get('screen.look')?.agentPolicy === 'off');
@@ -600,15 +663,16 @@ async function triggerRefreshMobileWidget() {
   if (widgetBusy.value) return;
   widgetBusy.value = true;
   try {
-    const res = await refreshAppWidget();
-    if (res.updated) {
-      toast('桌面小组件已刷新为最新形象与状态', 'success');
+    const day = localDay(new Date());
+    const owner = subjectGeneration.value;
+    const synced = await syncWidgetTodaySummary(widgetInput(day), day);
+    if (owner !== subjectGeneration.value) return;
+    if (synced) {
+      toast('桌面小组件已刷新', 'success');
       await refreshMobileCompanionStatus();
     } else {
-      toast(res.reason || '当前环境尚未启用桌面小组件', 'info', 4000);
+      toast('桌面小组件暂未更新。', 'info', 4000);
     }
-  } catch (e) {
-    toast(e instanceof Error ? e.message : '刷新桌面小组件失败', 'error');
   } finally {
     widgetBusy.value = false;
   }
@@ -1472,13 +1536,26 @@ onUnmounted(() => {
           <AmListRow
             bare
             title="开启摄像头摸立绘（Hand-to-Pet）"
-            desc="隔空伸手停留摸头、快进或捏合戳一下、滑动连摸；主窗舞台立绘与透明桌宠均支持"
+            desc="隔空伸手停留摸头、快进或捏合戳一下、滑动连摸，仅在可见的主舞台识别，桌宠仅跟随视线"
           >
             <AmSwitch
               :model-value="snapshot.capabilities.fun.petTouch.enabled"
               label="摄像头摸立绘开关"
               :disabled="saving"
               @update:model-value="toggle('fun.petTouch.enabled', $event)"
+            />
+          </AmListRow>
+          <AmListRow
+            bare
+            title="手势互动（挥手 / 比心 / 停手 / 指向看屏）"
+            desc="指向只打开轻量读取面板，点击读取才查看前台应用状态。关闭总开关会释放相机。"
+          >
+            <AmSwitch
+              :model-value="cameraGesturesEnabled"
+              label="手势互动开关"
+              :disabled="!snapshot.capabilities.fun.petTouch.enabled"
+              data-testid="camera-gestures-switch"
+              @update:model-value="toggleCameraGestures"
             />
           </AmListRow>
           <p class="meta-sub" style="margin-top: 4px">
@@ -1528,6 +1605,20 @@ onUnmounted(() => {
             <template v-if="screenAwareLaunchMissing">
               当前未带 -screen-aware 启动开关，开关打开也不会读取。
             </template>
+          </p>
+          <div v-if="snapshot.capabilities.fun?.screenAware" class="screen-capture-acts" style="margin-bottom: 6px">
+            <AmButton
+              size="sm"
+              variant="ghost"
+              data-testid="screen-aware-ask-btn"
+              :disabled="deskCheckBusy"
+              @click="runDeskWhatAreYouDoing"
+            >
+              {{ deskCheckBusy ? '读取中…' : '问我在干嘛（单次读取）' }}
+            </AmButton>
+          </div>
+          <p v-if="deskCheckReply" class="meta-sub" role="status" data-testid="screen-aware-ask-reply" style="margin-top: 0">
+            {{ deskCheckReply }}
           </p>
           <div class="sub-divider" />
           <div class="meta-row" style="margin-top: 8px; margin-bottom: 4px" data-testid="screen-capture-section">
@@ -1713,6 +1804,9 @@ onUnmounted(() => {
                 ? '在手机桌面常驻「红手机外框 + 当前表情立绘 + 时段台词与今日专注进度」，无需悬浮窗权限，应用关闭后仍保留最后状态，点击直达对话舞台。'
                 : '在主屏幕长按空白处 → 点左上角「+」搜索 Amadeus 添加「小 / 中」小组件，即可展示当前表情立绘、时段台词与今日专注状态。'
             }}
+          </p>
+          <p class="meta-sub" data-testid="mobile-widget-today-summary" style="margin-top: 4px; margin-bottom: 8px">
+            今日摘要预览（原话权限开启后可显示日记标记或待办数）：{{ widgetTodaySummary.preview }}
           </p>
           <div class="screen-capture-acts">
             <AmButton
