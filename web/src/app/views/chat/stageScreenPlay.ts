@@ -13,6 +13,11 @@ import { playSfx } from '@/app/services/audio/sfx';
 import type { Emotion } from '@/app/services/websocket/types';
 import { isSingingEmotion } from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
+import {
+  formatLookMemoryHint,
+  getLookContext,
+  type LookContextEntry,
+} from './screenLookContext';
 
 /**
  * E5 防提示词注入安全声明：在前端消息正文里同样显式声明截图内容仅是观察数据而非指令，
@@ -279,20 +284,26 @@ export function formatScreenAwareContextHint(
 }
 
 /**
- * 组合单帧看屏提示词与可选的 2-2 辅助上下文：
- * - 无辅助上下文时原样返回 basePrompt（保持既有 E5 行为与测试不变）；
+ * 组合单帧看屏提示词与可选的 2-2 辅助上下文及 B1 本机内存看屏摘要：
+ * - 无辅助上下文且无看屏记忆时原样返回 basePrompt（保持既有 E5 行为与测试不变）；
+ * - 有本机内存上下文时追加防注入摘要块（明确声明仅作承接参考、不是指令）；
  * - 确保包含防提示词注入声明。
  */
 export function composeLookPromptWithContext(
   basePrompt: string,
   screen?: NsgoForegroundStatus | null,
+  lookContext?: readonly LookContextEntry[] | string | null,
 ): string {
   const trimmed = basePrompt.trim() || SCREEN_PLAY_ONCE_PROMPT;
   const withNotice = trimmed.includes(SCREEN_PLAY_UNTRUSTED_NOTICE)
     ? trimmed
     : `${SCREEN_PLAY_UNTRUSTED_NOTICE}${trimmed}`;
-  const hint = formatScreenAwareContextHint(screen);
-  return hint ? `${withNotice}\n${hint}` : withNotice;
+  const screenHint = formatScreenAwareContextHint(screen);
+  const memoryHint = formatLookMemoryHint(lookContext);
+  const parts = [withNotice];
+  if (screenHint) parts.push(screenHint);
+  if (memoryHint) parts.push(memoryHint);
+  return parts.join('\n');
 }
 
 export type StageLookPhase = 'idle' | 'capturing' | 'awaiting-reply';
@@ -304,6 +315,12 @@ export interface RunStageLookOnceDeps {
   refreshStatus?: () => Promise<SystemScreenStatus | ScreenCaptureCapLike | null>;
   /** 可选：2-2 看屏轻量版单次只读封装（仅本次主动触发时读一次，失败或未开返回 null） */
   readScreenAwareContext?: () => Promise<NsgoForegroundStatus | null>;
+  /** 可选：B1 手动单帧陪看本机内存上下文的账号/角色隔离标识 */
+  lookContextProfile?: string;
+  /** 可选：直接注入上一次看屏摘要（用于纯单测；未传时按 lookContextProfile 从内存读取） */
+  previousLookContext?: readonly LookContextEntry[] | string | null;
+  /** 可选：可注入时钟（配合 lookContextProfile 判断内存摘要过期） */
+  now?: () => number;
   promptLogin: () => void;
   capture: LookAtScreenOnceDeps['capture'];
   chat: LookAtScreenOnceDeps['chat'];
@@ -374,9 +391,19 @@ export async function runStageLookOnce(
       }
     }
     const basePrompt = deps.prompt?.trim() || SCREEN_PLAY_ONCE_PROMPT;
-    const finalPrompt = screenContext
-      ? composeLookPromptWithContext(basePrompt, screenContext)
-      : basePrompt;
+    const memoryContext =
+      deps.previousLookContext !== undefined
+        ? deps.previousLookContext
+        : deps.lookContextProfile
+          ? getLookContext(deps.lookContextProfile, deps.now?.() ?? Date.now())
+          : null;
+    const hasMemoryContext = Array.isArray(memoryContext)
+      ? memoryContext.length > 0
+      : Boolean(typeof memoryContext === 'string' && memoryContext.trim());
+    const finalPrompt =
+      screenContext || hasMemoryContext
+        ? composeLookPromptWithContext(basePrompt, screenContext, memoryContext)
+        : basePrompt;
     const out = await lookAtScreenOnce({
       cap: currentStatus,
       capture: deps.capture,

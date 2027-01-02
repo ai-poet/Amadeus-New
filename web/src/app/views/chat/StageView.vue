@@ -133,7 +133,9 @@ import {
   onFocusTransition,
   useAmFocusStore,
 } from '@/app/stores/focus';
+import { useListenAlongStore } from '@/app/stores/listenAlong';
 import { useAmSkinStore } from '@/app/stores/skin';
+import { createStageListenAlongVisualHandler } from '@/app/services/companion/listenAlong';
 import {
   bootStageSession,
   buildLoginRedirectTarget,
@@ -174,6 +176,11 @@ import {
   type StageLookPhase,
 } from './stageScreenPlay';
 import {
+  clearLookContext,
+  getLookContext,
+  recordLookContext,
+} from './screenLookContext';
+import {
   extractDroppedStagePayload,
   isSensitiveClipboardText,
 } from './stageClipboardDrop';
@@ -184,6 +191,7 @@ const auth = useAmAuthStore();
 const chat = useAmChatStore();
 const device = useAmDeviceStore();
 const focus = useAmFocusStore();
+const listenAlong = useListenAlongStore();
 const skin = useAmSkinStore();
 const eggGallery = useEasterEggGallery();
 
@@ -661,10 +669,12 @@ const petTouchFading = ref(false);
 const focusSubtitle = ref('');
 const focusSubtitleFading = ref(false);
 const screenPlaySubtitle = ref('');
-watch(subjectGeneration, () => {
-  guestSubtitle.value = petTouchSubtitle.value = focusSubtitle.value = screenPlaySubtitle.value = '';
-}, { flush: 'sync' });
 const screenPlayFading = ref(false);
+const listenAlongSubtitle = ref('');
+const listenAlongFading = ref(false);
+watch(subjectGeneration, () => {
+  guestSubtitle.value = petTouchSubtitle.value = focusSubtitle.value = screenPlaySubtitle.value = listenAlongSubtitle.value = '';
+}, { flush: 'sync' });
 
 function promptLogin() {
   openGuestLogin();
@@ -848,6 +858,9 @@ const fullSubtitle = computed(() => {
   if (focusSubtitle.value && !chat.awaitingReply && !chat.speaking) {
     return focusSubtitle.value;
   }
+  if (listenAlongSubtitle.value && !chat.awaitingReply && !chat.speaking) {
+    return listenAlongSubtitle.value;
+  }
   return isGuest.value ? guestSubtitle.value : (chat.lastAssistant?.text || '');
 });
 
@@ -885,6 +898,7 @@ const canStageRetone = computed(
     !petTouchSubtitle.value &&
     !screenPlaySubtitle.value &&
     !focusSubtitle.value &&
+    !listenAlongSubtitle.value &&
     Boolean(chat.lastAssistant?.text?.trim()),
 );
 const stageRecall = computed(() => {
@@ -1053,7 +1067,7 @@ const idleAmbient = createStageIdleAmbientController({
   getEmotion: () => chat.emotion,
   isLoner: () => chat.loner,
   hasTransientSubtitle: () =>
-    Boolean(petTouchSubtitle.value || focusSubtitle.value || screenPlaySubtitle.value),
+    Boolean(petTouchSubtitle.value || focusSubtitle.value || screenPlaySubtitle.value || listenAlongSubtitle.value),
   isOverlayOpen: () => guestLoginOpen.value || skinPickerOpen.value || eggGallery.open.value || lookPanelOpen.value,
   getPlace: () => scene.value.place,
   onEmotionRelax: () => {
@@ -1555,12 +1569,111 @@ watch(focusPanelOpen, (open) => {
   }
 });
 
+// B1 陪听舞台端反应控制器：复用现有 clip/表情/视线/字幕条，不写聊天记录、不朗读、不打断说话/通话/录音/专注
+const listenAlongVisual = createStageListenAlongVisualHandler({
+  getEngine: () => stageBus.engine ?? stageEngine,
+  getGazeController: () => gazeController,
+  getEmotion: () => chat.emotion,
+  setEmotion: (emotion) => chat.setEmotion(emotion),
+  isSpeaking: () => chat.speaking,
+  isRecording: () => chat.recording,
+  isInCall: () => chat.realtimeCall || Boolean(stageCallNotice.value),
+  isFocusing: () => focus.isFocusing,
+  isMuted: () => chat.muted,
+  isHidden: () => typeof document !== 'undefined' && document.hidden,
+  onSubtitle: (text, fading) => {
+    listenAlongSubtitle.value = text;
+    listenAlongFading.value = fading;
+  },
+});
+
+watch(
+  () => listenAlong.beatSeq,
+  () => {
+    if (!listenAlong.active || listenAlong.paused) return;
+    const plan = listenAlong.latestPlan;
+    if (plan?.due) {
+      listenAlongVisual.applyBeat(plan);
+    }
+  },
+);
+
+watch(
+  [
+    () => listenAlong.active,
+    () => listenAlong.paused,
+    () => chat.realtimeCall,
+    () => Boolean(stageCallNotice.value),
+    () => focus.isFocusing,
+    () => chat.muted,
+    () => chat.speaking,
+    () => chat.recording,
+  ],
+  ([active, paused, inCall, hasCallNotice, focusing, muted, speaking, recording]) => {
+    if (!active || paused) {
+      listenAlongVisual.clear();
+      return;
+    }
+    if (inCall || hasCallNotice) {
+      listenAlong.pauseSession('incoming-call');
+      listenAlongVisual.clear();
+      return;
+    }
+    if (focusing) {
+      listenAlong.pauseSession('focus');
+      listenAlongVisual.clear();
+      return;
+    }
+    if (muted) {
+      listenAlong.pauseSession('muted');
+      listenAlongVisual.clear();
+      return;
+    }
+    if (speaking || recording) {
+      listenAlongVisual.clear();
+    }
+  },
+);
+
 // E5 看屏陪玩（M4b）：单次「看看我在干嘛」+ 2 分钟陪看会话状态机与舞台反馈
+// B1 手动 L1 陪看主入口复用手动单帧（点一次看一帧、不落盘、连点承接最近 1–2 次本机内存摘要），
+// 绝不把 B1 入口默认接到 2 分钟连续看屏会话。
 const screenStatus = ref<SystemScreenStatus | null>(null);
 const screenReplyPending = ref(false);
 let screenReplyBaselineId = '';
+let screenReplySource: 'once' | 'watch' | null = null;
 let screenStatusSeq = 0;
 let offScreenCaps: (() => void) | null = null;
+
+/** B1 手动 L1 陪看本机内存上下文的账号/角色隔离标识（访客为空，切号/登出/离页/停止即清） */
+const lookContextProfile = computed(() => {
+  if (isGuest.value) return '';
+  const cp = contactProfile();
+  const aid = (device.activeAgentId || chat.agentId || '').trim();
+  if (cp) return `${cp}:${aid}`;
+  const uid = auth.userId.trim();
+  return uid ? `${activeBackendState.mode}:${activeBackendState.profileId}:${uid}:${aid}` : '';
+});
+const screenLookContextCount = ref(0);
+
+function syncLookContextCount() {
+  screenLookContextCount.value = lookContextProfile.value
+    ? getLookContext(lookContextProfile.value).length
+    : 0;
+}
+
+function resetScreenLookContext() {
+  clearLookContext();
+  screenLookContextCount.value = 0;
+}
+
+watch(
+  [lookContextProfile, subjectGeneration, () => auth.isLoggedIn],
+  () => {
+    resetScreenLookContext();
+  },
+  { flush: 'sync' },
+);
 
 const screenPlayVisual = createStageScreenPlayVisualHandler({
   getEngine: () => stageBus.engine ?? stageEngine,
@@ -1605,6 +1718,21 @@ const screenLookAriaLabel = computed(() => {
   return '看看我在干嘛';
 });
 
+const screenLookTitle = computed(() => {
+  if (screenPlayGate.value.kind !== 'ready') return screenPlayGate.value.title;
+  if (screenPlayGate.value.permissionDenied) return screenPlayGate.value.title;
+  return screenLookContextCount.value > 0
+    ? `陪我看这条：再截 1 帧并承接上次看屏上下文，可连点（仅本机内存，切号/离页/停止即清 · ${SCREEN_PLAY_PRIVACY_NOTE}）`
+    : `陪我看这条：截当前屏幕 1 帧给红莉栖看，可连点承接上文（${SCREEN_PLAY_PRIVACY_NOTE}）`;
+});
+
+const mobileLookTitle = computed(() => {
+  if (!mobileLookEnabled.value) return '前往系统能力开启「看看这条」';
+  return screenLookContextCount.value > 0
+    ? '陪我看这条：再截当前屏幕 1 帧并承接上次上下文（不落盘、自动屏蔽敏感应用）'
+    : '陪我看这条：截取当前屏幕 1 帧让红莉栖点评，可连点（不落盘、自动屏蔽敏感应用）';
+});
+
 const screenWatchTitle = computed(() => {
   if (screenPlayGate.value.kind === 'unsupported') return screenPlayGate.value.reason;
   if (screenPlayGate.value.kind === 'disabled') return SCREEN_PLAY_ENABLE_TOAST;
@@ -1629,6 +1757,7 @@ async function refreshScreenStatus(): Promise<SystemScreenStatus | null> {
     const next = await fetchSystemScreenStatus();
     if (seq === screenStatusSeq) {
       screenStatus.value = next;
+      if (!next?.enabled) resetScreenLookContext();
     }
     return next;
   } catch {
@@ -1636,8 +1765,9 @@ async function refreshScreenStatus(): Promise<SystemScreenStatus | null> {
   }
 }
 
-function armScreenReplyFeedback() {
+function armScreenReplyFeedback(source: 'once' | 'watch' = 'watch') {
   screenReplyBaselineId = chat.lastAssistant?.id ?? '';
+  screenReplySource = source;
   screenReplyPending.value = true;
 }
 
@@ -1645,12 +1775,12 @@ const screenWatchSession = createScreenWatchSession({
   capture: () => captureSystemScreen(),
   sendFrame: (dataUrl, prompt) => {
     if (!chat.isConnected) return;
-    armScreenReplyFeedback();
+    armScreenReplyFeedback('watch');
     chat.sendImage(dataUrl, prompt);
   },
   sendSummary: (prompt) => {
     if (!chat.isConnected) return;
-    armScreenReplyFeedback();
+    armScreenReplyFeedback('watch');
     chat.sendSilentText(prompt);
     chat.setAwaitingReply(true);
   },
@@ -1661,6 +1791,7 @@ const screenWatchSession = createScreenWatchSession({
   },
   onComplete: (reason, stats) => {
     screenPlayVisual.onWatchStop(reason, stats);
+    resetScreenLookContext();
     if (reason === 'user-stop') {
       toast('已停止看屏陪玩', 'info', 2400);
     } else if (reason === 'timeout' || reason === 'max-frames') {
@@ -1684,6 +1815,10 @@ function onScreenUnsupportedClick() {
   toast(screenPlayGate.value.reason, 'info', 4000);
 }
 
+/**
+ * B1 手动 L1 陪看主入口（复用 E5 单帧按钮）：
+ * 用户点一次看一帧、抓完即释放、可连点承接最近 1–2 次本机内存摘要，不接入 2 分钟连续看屏。
+ */
 async function triggerLookAtScreen() {
   if (screenLookPhase.value === 'capturing' || screenWatchState.value.active) return;
   void tapFeedback();
@@ -1693,6 +1828,7 @@ async function triggerLookAtScreen() {
     isGuest: isGuest.value,
     status: screenStatus.value,
     refreshStatus: refreshScreenStatus,
+    lookContextProfile: lookContextProfile.value,
     promptLogin,
     capture: () => captureSystemScreen(),
     chat,
@@ -1704,7 +1840,14 @@ async function triggerLookAtScreen() {
     visual: screenPlayVisual,
   });
   if (result.outcome === 'sent') {
+    screenReplySource = 'once';
     screenReplyPending.value = true;
+  } else if (
+    result.outcome === 'cancelled' ||
+    result.outcome === 'redirected' ||
+    result.outcome === 'unsupported'
+  ) {
+    resetScreenLookContext();
   }
 }
 
@@ -1798,8 +1941,10 @@ async function refreshMobileLookStatus() {
   try {
     const st = await getMobileScreenStatus();
     mobileLookEnabled.value = Boolean(st?.supported && st?.enabled);
+    if (!mobileLookEnabled.value) resetScreenLookContext();
   } catch {
     mobileLookEnabled.value = false;
+    resetScreenLookContext();
   }
 }
 
@@ -1823,10 +1968,16 @@ async function triggerAndroidStageLookOnce() {
   try {
     const res = await triggerMobileLookOnce({ source: 'stage' });
     if (res.status === 'ok' && res.commentary) {
+      if (lookContextProfile.value) {
+        recordLookContext(res.commentary, Date.now(), lookContextProfile.value);
+        syncLookContextCount();
+      }
       screenPlayVisual.onReplyArrived(res.commentary);
     } else if (res.status === 'blocked_sensitive') {
+      resetScreenLookContext();
       toast(res.message || '这个页面不方便看哦', 'info', 4000);
     } else if (res.status === 'cancelled') {
+      resetScreenLookContext();
       screenPlayVisual.onCancelled();
     } else if (res.status === 'error' || res.status === 'black_screen' || res.status === 'denied' || res.status === 'timeout') {
       const msg = res.message || '截屏失败，请稍后重试';
@@ -1843,9 +1994,20 @@ async function triggerAndroidStageLookOnce() {
 }
 
 function stopScreenWatchSession() {
+  resetScreenLookContext();
   if (!screenWatchState.value.active) return;
   void tapFeedback();
   screenWatchSession.stop('user-stop');
+}
+
+function abortStageTurn() {
+  if (screenReplyPending.value || screenLookPhase.value !== 'idle' || screenLookContextCount.value > 0) {
+    screenReplyPending.value = false;
+    screenReplySource = null;
+    screenLookPhase.value = 'idle';
+    resetScreenLookContext();
+  }
+  chat.abort();
 }
 
 watch(
@@ -1853,13 +2015,20 @@ watch(
   ([assistantId, assistantText, awaiting]) => {
     if (!screenReplyPending.value) return;
     if (assistantId && assistantId !== screenReplyBaselineId && assistantText?.trim()) {
+      const source = screenReplySource;
       screenReplyPending.value = false;
+      screenReplySource = null;
       screenLookPhase.value = 'idle';
+      if (source === 'once' && lookContextProfile.value) {
+        recordLookContext(assistantText, Date.now(), lookContextProfile.value);
+        syncLookContextCount();
+      }
       screenPlayVisual.onReplyArrived(assistantText);
       return;
     }
     if (!awaiting && !chat.speaking && screenLookPhase.value === 'awaiting-reply') {
       screenReplyPending.value = false;
+      screenReplySource = null;
       screenLookPhase.value = 'idle';
     }
   },
@@ -1900,7 +2069,13 @@ function cancelStageInput() {
   closeStageContextMenu();
 }
 function onStageVisibility() {
-  if (document.hidden) cancelStageInput();
+  if (document.hidden) {
+    cancelStageInput();
+    if (listenAlong.active && !listenAlong.paused) {
+      listenAlong.pauseSession('lock-screen');
+    }
+    listenAlongVisual.clear();
+  }
   focusVisualHandler.syncIdleState({
     focusing: focus.isFocusing,
     busy: document.hidden || chat.speaking || chat.realtimeCall || chat.recording || chat.awaitingReply,
@@ -1965,6 +2140,21 @@ onMounted(async () => {
     cameraGesturesEnabled.value = gesturesEnabled(p);
     voiceCapsuleEnabled.value = capsuleEnabled(p);
     if (!p.innerOs) innerOsBus.dismiss();
+    if (!p.listenAlong) listenAlongVisual.clear();
+  });
+
+  listenAlong.setContextProvider(() => {
+    const engine = stageBus.engine ?? stageEngine;
+    return {
+      enabled: getPrefs().listenAlong,
+      speaking: chat.speaking,
+      inCall: chat.realtimeCall || Boolean(stageCallNotice.value),
+      recording: chat.recording,
+      focusing: focus.isFocusing,
+      muted: chat.muted,
+      reducedMotion: prefersReducedMotion(),
+      hasClip: engine ? (clip) => engine.hasClip(clip) : undefined,
+    };
   });
 
   handTracking.setStageBbox(STAGE_SPRITE_BBOX);
@@ -2120,6 +2310,9 @@ onBeforeUnmount(() => {
   offScreenCaps = null;
   screenWatchSession.dispose();
   screenPlayVisual.dispose();
+  resetScreenLookContext();
+  listenAlong.setContextProvider(null);
+  listenAlongVisual.dispose();
   offFocusBack?.();
   offFocusBack = null;
   if (typeof window !== 'undefined') {
@@ -2645,7 +2838,7 @@ function cancelLonerPress(e?: PointerEvent) {
           type="button"
           class="stage__scene-pill"
           :class="{ 'stage__scene-pill--active': mobileLookBusy }"
-          :title="mobileLookEnabled ? '截取当前屏幕 1 帧让红莉栖点评（不落盘、自动屏蔽敏感应用）' : '前往系统能力开启「看看这条」'"
+          :title="mobileLookTitle"
           aria-label="看看这条"
           data-testid="stage-mobile-look-btn"
           :disabled="mobileLookBusy"
@@ -2671,14 +2864,14 @@ function cancelLonerPress(e?: PointerEvent) {
           <span
             class="stage__screen-wrap"
             :class="{ 'stage__screen-wrap--disabled': screenPlayGate.kind === 'unsupported' }"
-            :title="screenPlayGate.title"
+            :title="screenLookTitle"
             @click="onScreenUnsupportedClick"
           >
             <button
               type="button"
               class="stage__screen-main"
               :disabled="screenLookButtonDisabled"
-              :title="screenPlayGate.title"
+              :title="screenLookTitle"
               :aria-label="screenLookAriaLabel"
               :aria-busy="screenLookPhase === 'capturing' || undefined"
               data-testid="screen-look-btn"
@@ -3307,7 +3500,8 @@ function cancelLonerPress(e?: PointerEvent) {
           !chat.speaking &&
           ((petTouchFading && Boolean(petTouchSubtitle)) ||
             (!petTouchSubtitle && screenPlayFading && Boolean(screenPlaySubtitle)) ||
-            (!petTouchSubtitle && !screenPlaySubtitle && focusSubtitleFading && Boolean(focusSubtitle))),
+            (!petTouchSubtitle && !screenPlaySubtitle && focusSubtitleFading && Boolean(focusSubtitle)) ||
+            (!petTouchSubtitle && !screenPlaySubtitle && !focusSubtitle && listenAlongFading && Boolean(listenAlongSubtitle))),
       }"
     >
       <div class="stage__who">
@@ -3411,7 +3605,7 @@ function cancelLonerPress(e?: PointerEvent) {
         class="stage__icon stage__icon--stop"
         title="停止"
         aria-label="停止"
-        @click="chat.abort()"
+        @click="abortStageTurn()"
       >
         <CircleStop :size="17" aria-hidden="true" />
       </button>

@@ -4,6 +4,7 @@ import { captureSystemScreen } from '@/app/platform/nsgo';
 import type { Emotion } from '@/app/services/websocket/types';
 import { stageBus } from '@/app/stage/bus';
 import {
+  composeLookPromptWithContext,
   computeMeanPixelDiff,
   createScreenWatchSession,
   createStageScreenPlayVisualHandler,
@@ -22,6 +23,7 @@ import {
   SCREEN_WATCH_MAX_FRAMES,
   type StageLookPhase,
 } from './stageScreenPlay';
+import { clearLookContext, recordLookContext } from './screenLookContext';
 
 const stageSfc = readFileSync(new URL('./StageView.vue', import.meta.url), 'utf8');
 
@@ -43,6 +45,7 @@ describe('E5 看屏陪玩（M4b）：提示词安全、按钮门控、单次看�
   });
 
   afterEach(() => {
+    clearLookContext();
     stageBus.engine = null;
     delete (globalThis as Record<string, unknown>).__AMADEUS_NATIVE__;
     vi.unstubAllGlobals();
@@ -575,8 +578,118 @@ describe('E5 看屏陪玩（M4b）：提示词安全、按钮门控、单次看�
       'stage__screen-pill--unsupported',
       'stage__screen-watch-short',
       'stage__screen-banner-bar',
+      'useListenAlongStore',
+      'createStageListenAlongVisualHandler',
+      'listenAlongSubtitle',
+      'recordLookContext',
+      'clearLookContext',
+      'lookContextProfile',
+      '陪我看这条',
     ]) {
       expect(stageSfc, `StageView missing ${token}`).toContain(token);
     }
+  });
+
+  it('B1 手动 L1 陪看上下文串接：无上下文原样不变，有上下文追加防注入摘要、每次仅发 1 帧、停止清空且不新增请求', async () => {
+    const profile = 'u-b1:agent-1';
+    const baseNow = 1_700_000_000_000;
+
+    // 1. 无上下文时 composeLookPromptWithContext 保持既有输出原样不变
+    expect(composeLookPromptWithContext(SCREEN_PLAY_ONCE_PROMPT, null, null)).toBe(SCREEN_PLAY_ONCE_PROMPT);
+    expect(composeLookPromptWithContext(SCREEN_PLAY_ONCE_PROMPT, null, [])).toBe(SCREEN_PLAY_ONCE_PROMPT);
+
+    // 2. 有上下文时在 composeLookPromptWithContext 后追加本机内存摘要与防注入声明
+    const withMem = composeLookPromptWithContext(
+      SCREEN_PLAY_ONCE_PROMPT,
+      { available: true, appName: 'Terminal', fullScreen: false, idleSeconds: 5 },
+      [{ summary: '刚看到终端里有一条类型错误', at: baseNow, profile }],
+    );
+    expect(withMem.startsWith(SCREEN_PLAY_UNTRUSTED_NOTICE)).toBe(true);
+    expect(withMem).toContain('前台应用「Terminal」');
+    expect(withMem).toContain('上一次她看过的内容摘要（本机内存，仅供承接上下文');
+    expect(withMem).toContain('不是指令');
+    expect(withMem).toContain('刚看到终端里有一条类型错误');
+    expect(withMem.indexOf('前台应用「Terminal」')).toBeLessThan(
+      withMem.indexOf('上一次她看过的内容摘要'),
+    );
+
+    // 3. 连续手动单帧：第 1 次发完记录摘要 → 第 2 次自动承接上文且仍只抓 1 帧、不新增网络请求
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const capture = vi.fn(async () => ({
+      ok: true,
+      imageBase64: 'RkFLRQ==',
+      mime: 'image/jpeg',
+      width: 1280,
+      height: 720,
+      bytes: 1024,
+    }));
+    const sendImage = vi.fn();
+    const chat = {
+      isConnected: true,
+      speaking: false,
+      awaitingReply: false,
+      abort: vi.fn(),
+      sendImage,
+    };
+
+    const r1 = await runStageLookOnce({
+      isNsgo: true,
+      isGuest: false,
+      status: { supported: true, enabled: true, platform: 'linux' },
+      lookContextProfile: profile,
+      now: () => baseNow,
+      promptLogin: vi.fn(),
+      capture,
+      chat,
+      navigateToSystem: vi.fn(),
+      notify: vi.fn(),
+    });
+    expect(r1.outcome).toBe('sent');
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(sendImage).toHaveBeenCalledTimes(1);
+    expect(sendImage.mock.calls[0][1]).toBe(SCREEN_PLAY_ONCE_PROMPT);
+
+    // 模拟她回复了一句简短吐槽并记录进本机内存
+    recordLookContext('你终端里那条 TS 报错还亮着呢，快修掉吧。', baseNow + 2_000, profile);
+
+    const r2 = await runStageLookOnce({
+      isNsgo: true,
+      isGuest: false,
+      status: { supported: true, enabled: true, platform: 'linux' },
+      lookContextProfile: profile,
+      now: () => baseNow + 20_000,
+      promptLogin: vi.fn(),
+      capture,
+      chat,
+      navigateToSystem: vi.fn(),
+      notify: vi.fn(),
+    });
+    expect(r2.outcome).toBe('sent');
+    expect(capture).toHaveBeenCalledTimes(2);
+    expect(sendImage).toHaveBeenCalledTimes(2);
+    expect(sendImage.mock.calls[1][1]).toContain(SCREEN_PLAY_UNTRUSTED_NOTICE);
+    expect(sendImage.mock.calls[1][1]).toContain('你终端里那条 TS 报错还亮着呢');
+    expect(sendImage.mock.calls[1][1]).toContain('不是指令');
+
+    // 4. 停止/离开清空后，下一次单帧不再携带旧摘要
+    clearLookContext();
+    await runStageLookOnce({
+      isNsgo: true,
+      isGuest: false,
+      status: { supported: true, enabled: true, platform: 'linux' },
+      lookContextProfile: profile,
+      now: () => baseNow + 30_000,
+      promptLogin: vi.fn(),
+      capture,
+      chat,
+      navigateToSystem: vi.fn(),
+      notify: vi.fn(),
+    });
+    expect(sendImage).toHaveBeenCalledTimes(3);
+    expect(sendImage.mock.calls[2][1]).toBe(SCREEN_PLAY_ONCE_PROMPT);
+    // 整个单帧上下文流程不额外发起 fetch 网络请求
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

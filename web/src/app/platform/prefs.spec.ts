@@ -60,4 +60,15 @@ describe('旧版舞台偏好兼容', () => {
     expect(getPrefs().dailyGazette).toBe(true);
     expect(getPrefs().voiceCapsule).toBe(true);
   });
+
+  it('B1 陪听开关 listenAlong 默认开启、兼容旧存档并可持久化切换', async () => {
+    await setStorage('appPrefs', JSON.stringify({ showSubtitles: true }));
+    expect(getPrefs().listenAlong).toBe(true);
+
+    setPrefs({ listenAlong: false });
+    expect(getPrefs().listenAlong).toBe(false);
+
+    setPrefs({ listenAlong: true });
+    expect(getPrefs().listenAlong).toBe(true);
+  });
 });

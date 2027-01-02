@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Music, Play, Square, Trash2, Upload } from 'lucide-vue-next';
+import { Headphones, Music, Play, Square, Trash2, Upload } from 'lucide-vue-next';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { formatDuration, formatFileSize, musicApi, type AgentMusic } from '@/app/api';
@@ -23,7 +23,11 @@ import {
   onDroppedFiles,
   readDroppedFile,
 } from '@/app/platform/nsgoDesktopBridge';
+import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
+import { LISTEN_ALONG_ACTIVE_HINT, type ListenAlongStopReason } from '@/app/services/companion/listenAlong';
+import { endMusic, musicPlaying } from '@/app/stores/companion';
 import { useAmDeviceStore } from '@/app/stores/device';
+import { useListenAlongStore } from '@/app/stores/listenAlong';
 
 /**
  * 她的歌单。
@@ -33,6 +37,7 @@ import { useAmDeviceStore } from '@/app/stores/device';
  */
 const router = useRouter();
 const device = useAmDeviceStore();
+const listenAlong = useListenAlongStore();
 
 const items = ref<AgentMusic[]>([]);
 
@@ -45,9 +50,15 @@ const deleting = ref(false);
 
 /** 当前在放的那首。用一个 audio 实例，避免多首叠着响 */
 const playingId = ref('');
+const listenAlongPrefEnabled = ref(getPrefs().listenAlong);
 let audio: HTMLAudioElement | null = null;
+/** 仅记录本页真实起播的音乐活动，避免重复入账或误结束对话唱歌记录 */
+let trackingActivity = false;
 
 const agentId = computed(() => device.activeAgentId);
+const listenAlongActiveForTrack = computed(
+  () => Boolean(playingId.value) && listenAlong.active && listenAlong.trackId === playingId.value,
+);
 
 const { loading, error, load, refresh } = useAsyncResource(async () => {
   await device.ensureAgent();
@@ -56,8 +67,35 @@ const { loading, error, load, refresh } = useAsyncResource(async () => {
 });
 
 let offDrop: (() => void) | null = null;
+let offPrefs: (() => void) | null = null;
+
+function onVisibilityChange() {
+  if (typeof document === 'undefined') return;
+  if (document.hidden) {
+    if (listenAlong.active && !listenAlong.paused) {
+      listenAlong.pauseSession('lock-screen');
+    }
+  } else if (
+    listenAlong.active &&
+    listenAlong.paused &&
+    listenAlong.state.pauseReason === 'lock-screen' &&
+    audio &&
+    !audio.paused
+  ) {
+    listenAlong.resumeSession();
+  }
+}
 
 onMounted(() => {
+  offPrefs = onPrefsChange((p) => {
+    listenAlongPrefEnabled.value = p.listenAlong;
+    if (!p.listenAlong && listenAlong.active) {
+      listenAlong.stopSession('prefs-disabled');
+    }
+  });
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
   offDrop = onDroppedFiles((files) => {
     const audioFiles = files.filter(isAudioPickedFile);
     if (!audioFiles.length || !agentId.value || uploading.value) return;
@@ -76,35 +114,95 @@ onMounted(() => {
 
 onUnmounted(() => {
   offDrop?.();
-  stop();
+  offPrefs?.();
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+  }
+  stop('leave-page');
 });
 
-function stop() {
-  audio?.pause();
+function stop(reason: ListenAlongStopReason = 'manual') {
+  // 先置空引用再 pause，避免触发当前 audio 的 pause 监听器重复暂停陪听
+  const current = audio;
   audio = null;
+  current?.pause();
   playingId.value = '';
+  if (trackingActivity) {
+    trackingActivity = false;
+    endMusic();
+  }
+  if (listenAlong.active) {
+    listenAlong.stopSession(reason);
+  }
 }
 
 function toggle(m: AgentMusic) {
   if (playingId.value === m.id) {
-    stop();
+    stop('manual');
     return;
   }
-  stop();
-  audio = new Audio(musicApi.streamUrl(agentId.value, m.id));
+  stop(playingId.value ? 'track-switch' : 'manual');
+  const nextAudio = new Audio(musicApi.streamUrl(agentId.value, m.id));
+  audio = nextAudio;
   playingId.value = m.id;
   // 播完自动归位，否则按钮会一直停在「停止」
-  audio.addEventListener('ended', stop);
-  audio.addEventListener('error', () => {
+  nextAudio.addEventListener('ended', () => {
+    if (audio !== nextAudio) return;
+    stop('track-ended');
+  });
+  nextAudio.addEventListener('pause', () => {
+    if (audio !== nextAudio) return;
+    // 播放被外部或系统暂停时同步停表，不残留陪听 timer
+    if (listenAlong.active) {
+      listenAlong.pauseSession('audio-paused');
+    }
+  });
+  nextAudio.addEventListener('play', () => {
+    if (audio !== nextAudio) return;
+    if (listenAlong.active && listenAlong.paused && listenAlong.state.pauseReason === 'audio-paused') {
+      listenAlong.resumeSession();
+    }
+  });
+  nextAudio.addEventListener('error', () => {
+    if (audio !== nextAudio) return;
     // 服务端已知不一致：列表按角色可见性放行，播放却强制按上传者过滤，
     // 于是公共角色下别人传的歌「看得见播不了」。如实说明，别让用户以为是网络问题
     toast('这首放不了 —— 只有上传者本人能播', 'error');
-    stop();
+    stop('error');
   });
-  void audio.play().catch(() => {
+  void nextAudio.play().then(() => {
+    if (audio !== nextAudio) return;
+    trackingActivity = true;
+    musicPlaying();
+  }).catch(() => {
+    if (audio !== nextAudio) return;
     toast('播放失败', 'error');
-    stop();
+    stop('error');
   });
+}
+
+function toggleListenAlong(m: AgentMusic) {
+  if (playingId.value !== m.id) return;
+  if (listenAlong.active && listenAlong.trackId === m.id) {
+    listenAlong.stopSession('manual');
+    return;
+  }
+  if (!getPrefs().listenAlong) {
+    toast('「一起听一会儿」已在设置中关闭', 'info', 2800);
+    return;
+  }
+  const durationMs =
+    typeof m.duration === 'number' && Number.isFinite(m.duration) && m.duration > 0
+      ? Math.round(m.duration * 1000)
+      : null;
+  const started = listenAlong.startSession({
+    trackId: m.id,
+    trackName: m.songName,
+    durationMs,
+  });
+  if (started) {
+    toast(LISTEN_ALONG_ACTIVE_HINT, 'info', 2800);
+  }
 }
 
 async function pickFile() {
@@ -235,6 +333,35 @@ function meta(m: AgentMusic): string {
               <Trash2 :size="13" />
             </button>
           </div>
+          <!-- B1 陪听入口：仅当前正在播放曲目展示，默认关，不抓系统音频、不自动播放 -->
+          <div v-if="playingId === m.id" class="listen-bar" data-testid="music-listen-along-bar">
+            <button
+              type="button"
+              class="listen-btn"
+              :class="{ 'listen-btn--on': listenAlongActiveForTrack }"
+              :aria-pressed="listenAlongActiveForTrack"
+              :disabled="!listenAlongPrefEnabled && !listenAlongActiveForTrack"
+              data-testid="music-listen-along-btn"
+              @click="toggleListenAlong(m)"
+            >
+              <Headphones :size="12" aria-hidden="true" />
+              <span>{{ listenAlongActiveForTrack ? '陪听中' : '陪我听' }}</span>
+            </button>
+            <span class="listen-status" data-testid="music-listen-along-status">
+              <template v-if="listenAlongActiveForTrack && listenAlong.paused">
+                陪听已暂停，恢复播放后继续
+              </template>
+              <template v-else-if="listenAlongActiveForTrack">
+                {{ listenAlong.latestPlan?.line || LISTEN_ALONG_ACTIVE_HINT }}
+              </template>
+              <template v-else-if="!listenAlongPrefEnabled">
+                陪听开关已关闭（可在设置中重新开启）
+              </template>
+              <template v-else>
+                开启后她会跟着节拍安静陪听
+              </template>
+            </span>
+          </div>
         </AmCard>
       </div>
 
@@ -299,6 +426,50 @@ function meta(m: AgentMusic): string {
 
 .row__del { flex: 0 0 auto; color: var(--text-3); padding: 4px; }
 .row__del:active { color: var(--crimson); }
+
+.listen-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+}
+
+.listen-btn {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-badge);
+  font-size: 11px;
+  color: var(--text-2);
+}
+.listen-btn::before {
+  content: '';
+  position: absolute;
+  inset: -7px -4px;
+}
+.listen-btn--on {
+  border-color: var(--line-gold);
+  color: var(--gold);
+  background: rgba(255, 215, 0, 0.1);
+}
+.listen-btn:disabled {
+  opacity: 0.45;
+  color: var(--text-3);
+}
+
+.listen-status {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-3);
+}
 
 .hint__icon { vertical-align: -2px; margin-right: 4px; color: var(--gold-dim); }
 
