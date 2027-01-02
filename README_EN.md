@@ -1,4 +1,4 @@
-# Amadeus System New
+# Amadeus New
 
 > Cloud service & updates: [https://cyberspirit.io](https://cyberspirit.io)
 

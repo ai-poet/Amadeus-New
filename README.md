@@ -1,4 +1,4 @@
-# Amadeus System New
+# Amadeus New
 
 > 云端服务与后续更新：[https://cyberspirit.io](https://cyberspirit.io)
 
