@@ -14,7 +14,7 @@ fi
 export PATH="$tools:$PATH"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-version=2.0.0-alpha-6
+version=2.0.0-beta-1
 rel="$tmp/releases"
 apk="$rel/amadeus-$version-android-arm64.apk"
 aab="${apk%.apk}.aab"

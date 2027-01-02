@@ -25,8 +25,8 @@ import (
 
 const (
 	defaultListenAddr = "127.0.0.1:39200"
-	appVersion        = "2.0.0-alpha-6"
-	appBuild          = "205"
+	appVersion        = "2.0.0-beta-1"
+	appBuild          = "206"
 )
 
 func main() {

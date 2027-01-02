@@ -21,7 +21,7 @@ from generate_oss_notices import BUILD, NOTICE, SBOM
 from test_oss_notices import fixture_release
 
 GATE = Path(__file__).resolve().with_name("verify-release-artifacts.py")
-VERSION = "2.0.0-alpha-6"
+VERSION = "2.0.0-beta-1"
 PREFIX = "amadeus-" + VERSION + "-"
 DMG, EXE, IMAGE, DEB, PKG, APK, AAB = [
     PREFIX + suffix for suffix in (

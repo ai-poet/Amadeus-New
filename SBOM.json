@@ -2,7 +2,7 @@
   "bomFormat": "CycloneDX",
   "components": [
     {
-      "bom-ref": "aar:Amadeus.aar@2.0.0-alpha-6",
+      "bom-ref": "aar:Amadeus.aar@2.0.0-beta-1",
       "externalReferences": [
         {
           "type": "distribution",
@@ -29,7 +29,7 @@
       ],
       "scope": "required",
       "type": "library",
-      "version": "2.0.0-alpha-6"
+      "version": "2.0.0-beta-1"
     },
     {
       "bom-ref": "go:Go runtime@go1.27.5",
@@ -101,7 +101,7 @@
         },
         {
           "name": "amadeus:go.sum",
-          "value": "h1:6ztF87VICpEEid0K50gr8Zub+3MyffFw1BgeMPNOM3g="
+          "value": "h1:zePf47ckxL0UP0RCc1Ug2Nr8S/t6cIg1JM/isFeioLA="
         },
         {
           "name": "amadeus:icons/lucide",
@@ -340,6 +340,37 @@
       "scope": "required",
       "type": "library",
       "version": "v1.19.0"
+    },
+    {
+      "bom-ref": "go:go.yaml.in/yaml/v3@v3.0.6",
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pkg.go.dev/go.yaml.in/yaml/v3@v3.0.6"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        },
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "name": "go.yaml.in/yaml/v3",
+      "properties": [
+        {
+          "name": "amadeus:go.sum",
+          "value": "h1:zcDfvjXEqTQmpjniUBLc91xYJMB2c4QOFxEF/LCEckM="
+        }
+      ],
+      "scope": "required",
+      "type": "library",
+      "version": "v3.0.6"
     },
     {
       "bom-ref": "go:golang.org/x/image@v0.49.0",
@@ -1730,6 +1761,40 @@
       "version": "1.0.0"
     },
     {
+      "bom-ref": "maven:com.google.code.gson:gson@2.10.1",
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.10.1/gson-2.10.1.pom"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "name": "com.google.code.gson:gson",
+      "properties": [
+        {
+          "name": "amadeus:pom",
+          "value": "com.google.code.gson:gson:2.10.1"
+        },
+        {
+          "name": "amadeus:pomSha256",
+          "value": "d2b115634f5c085db4b9c9ffc2658e89e231fdbfbe2242121a1cd95d4d948dd7"
+        },
+        {
+          "name": "amadeus:sha256",
+          "value": "4241c14a7727c34feea6507ec801318a3d4a90f070e4525681079fb94ee4c593"
+        }
+      ],
+      "scope": "required",
+      "type": "library",
+      "version": "2.10.1"
+    },
+    {
       "bom-ref": "maven:com.google.guava:listenablefuture@1.0",
       "externalReferences": [
         {
@@ -2092,7 +2157,7 @@
         },
         {
           "name": "amadeus:go.sum",
-          "value": "h1:6ztF87VICpEEid0K50gr8Zub+3MyffFw1BgeMPNOM3g="
+          "value": "h1:zePf47ckxL0UP0RCc1Ug2Nr8S/t6cIg1JM/isFeioLA="
         },
         {
           "name": "amadeus:runtime.jar",
@@ -3694,11 +3759,11 @@
       "dependsOn": [
         "native:libnsgo.so@v0.7.0-enhanced.2"
       ],
-      "ref": "aar:Amadeus.aar@2.0.0-alpha-6"
+      "ref": "aar:Amadeus.aar@2.0.0-beta-1"
     },
     {
       "dependsOn": [
-        "aar:Amadeus.aar@2.0.0-alpha-6",
+        "aar:Amadeus.aar@2.0.0-beta-1",
         "go:Go runtime@go1.27.5",
         "go:github.com/6tail/lunar-go@v1.4.6",
         "go:github.com/ai-poet/nsgo@v0.7.0-enhanced.2",
@@ -3706,11 +3771,13 @@
         "go:github.com/google/uuid@v1.6.0",
         "go:github.com/gorilla/websocket@v1.5.3",
         "go:github.com/tphakala/go-opus@v1.6.0",
+        "go:go.yaml.in/yaml/v3@v3.0.6",
         "go:golang.org/x/image@v0.49.0",
         "go:golang.org/x/sys@v0.51.0",
         "go:golang.org/x/text@v0.45.0",
         "maven:androidx.appcompat:appcompat@1.7.0",
         "maven:androidx.core:core-ktx@1.15.0",
+        "maven:com.google.code.gson:gson@2.10.1",
         "maven:org.jetbrains.kotlin:kotlin-stdlib@2.0.21",
         "npm:@fontsource/jetbrains-mono@5.3.1",
         "npm:@fontsource/noto-sans-sc@5.3.2",
@@ -3787,6 +3854,10 @@
         "go:golang.org/x/sys@v0.51.0"
       ],
       "ref": "go:github.com/tphakala/simd@v1.19.0"
+    },
+    {
+      "dependsOn": [],
+      "ref": "go:go.yaml.in/yaml/v3@v3.0.6"
     },
     {
       "dependsOn": [],
@@ -4133,6 +4204,10 @@
         "maven:androidx.customview:customview@1.0.0"
       ],
       "ref": "maven:androidx.viewpager:viewpager@1.0.0"
+    },
+    {
+      "dependsOn": [],
+      "ref": "maven:com.google.code.gson:gson@2.10.1"
     },
     {
       "dependsOn": [],
@@ -4542,12 +4617,12 @@
       "bom-ref": "app",
       "name": "Amadeus",
       "type": "application",
-      "version": "2.0.0-alpha-6"
+      "version": "2.0.0-beta-1"
     },
     "properties": [
       {
         "name": "amadeus:appendix.sha256",
-        "value": "8a617394efded2f85ca138f860582aab4db6d20687da3df2c30eb92ba7be2cd6"
+        "value": "95ffdd065b0fe5667b08b7c8590e73aa948f096fe2cf7adb491d7d7b7c8b1a0a"
       },
       {
         "name": "amadeus:build",
@@ -4555,7 +4630,7 @@
       },
       {
         "name": "amadeus:inputs.sha256",
-        "value": "a256f456ebb72150421f6a718ac06cae4d399dd3f1e89c1660054a13c5d391a4"
+        "value": "93c7d700e655ec1087e93ca122b21e491eccaa48895e59d53c68567f7245b5f3"
       },
       {
         "name": "amadeus:rules",

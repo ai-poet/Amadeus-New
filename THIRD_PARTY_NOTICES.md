@@ -1,4 +1,4 @@
-# Amadeus 2.0.0-alpha-6 third-party notices
+# Amadeus 2.0.0-beta-1 third-party notices
 
 The project’s core license is reproduced from `core/LICENSE` below.
 Component licenses apply to the identified software portions.
@@ -8,7 +8,7 @@ and Android releaseRuntimeClasspath. Metadata-only variants have no runtime arch
 
 Generated AAR and libnsgo.so hashes are required at release.
 
-## Amadeus.aar 2.0.0-alpha-6
+## Amadeus.aar 2.0.0-beta-1
 
 Apache-2.0 · <https://github.com/ai-poet/nsgo/tree/v0.7.0-enhanced.2/internal/platform/android>
 
@@ -107,6 +107,15 @@ MIT · <https://pkg.go.dev/github.com/tphakala/simd@v1.19.0>
 
 Copyright (c) 2025 Tomi P. Hakala
 `LICENSE` SHA-256 `da8b7883943f165928cd796cfb001f5161cec768f10ef5fd2a841d2907c0f71c`
+
+## go.yaml.in/yaml/v3 v3.0.6
+
+MIT AND Apache-2.0 · <https://pkg.go.dev/go.yaml.in/yaml/v3@v3.0.6>
+
+`LICENSE` SHA-256 `d18f6323b71b0b768bb5e9616e36da390fbd39369a81807cca352de4e4e6aa0b`
+
+Copyright 2011-2016 Canonical Ltd.
+`NOTICE` SHA-256 `f6c2dd3a67b576eafb89b80200b8b1627230bf3821a0c14cb99a22ac19107d00`
 
 ## golang.org/x/image v0.49.0
 
@@ -294,6 +303,10 @@ Apache-2.0 · <https://dl.google.com/dl/android/maven2/androidx/versionedparcela
 ## androidx.viewpager:viewpager 1.0.0
 
 Apache-2.0 · <https://dl.google.com/dl/android/maven2/androidx/viewpager/viewpager/1.0.0/viewpager-1.0.0.pom>
+
+## com.google.code.gson:gson 2.10.1
+
+Apache-2.0 · <https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.10.1/gson-2.10.1.pom>
 
 ## com.google.guava:listenablefuture 1.0
 

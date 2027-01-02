@@ -22,7 +22,7 @@ RUNTIME = FORK_PATH / "internal/platform/android/runtime"
 MAVEN = "androidx.test:demo:1.0"
 TRANSITIVE = "org.jetbrains.kotlin:kotlin-stdlib:2.0.21"
 LICENSE = "The Apache Software License, Version 2.0"
-APP_VERSION = "2.0.0-alpha-6"
+APP_VERSION = "2.0.0-beta-1"
 WEB = Path("web/node_modules/alias/package.json")
 CACHE = Path("gradle/caches/modules-2/files-2.1")
 

@@ -31,8 +31,8 @@ android {
         applicationId = "com.amadeus.system"
         minSdk = 28
         targetSdk = 35
-        versionCode = 205
-        versionName = "2.0.0-alpha-6"
+        versionCode = 206
+        versionName = "2.0.0-beta-1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

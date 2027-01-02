@@ -21,7 +21,7 @@ func capture(t *testing.T, s *Store) *bytes.Buffer {
 	var buf bytes.Buffer
 	SetOutput(&buf)
 	SetStore(s)
-	SetBuild("2.0.0-alpha_6+205")
+	SetBuild("2.0.0-beta_1+206")
 	SetPlatformClass("android")
 	t.Cleanup(func() {
 		SetStore(nil)
@@ -52,7 +52,7 @@ func TestLegacyRedaction(t *testing.T) {
 		t.Fatal("legacy info/debug enabled by default")
 	}
 	Warnf(marker+"%v %s", arg, "https://example.invalid/?token="+marker)
-	if got := out.String(); got != "WARNING {\"build\":\"2.0.0-alpha_6+205\",\"platformClass\":\"android\",\"phase\":\"legacy\",\"reason\":\"warn\"}\n" {
+	if got := out.String(); got != "WARNING {\"build\":\"2.0.0-beta_1+206\",\"platformClass\":\"android\",\"phase\":\"legacy\",\"reason\":\"warn\"}\n" {
 		t.Fatalf("legacy warning %q", got)
 	}
 	old := slog.SetLogLoggerLevel(slog.LevelDebug)

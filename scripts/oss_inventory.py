@@ -278,7 +278,8 @@ def pom_license(cache, coord, depth=0):
         parent = ":".join(pom.findtext("./{*}parent/{*}" + field, "") for field in ("groupId", "artifactId", "version"))
         return pom_license(cache, parent, depth + 1)
     require(names in (["The Apache Software License, Version 2.0"], ["The Apache License, Version 2.0"],
-                      ["Apache License, Version 2.0"]), f"{coord}: unknown or review required for POM licenses {names}")
+                      ["Apache License, Version 2.0"], ["Apache-2.0"]),
+            f"{coord}: unknown or review required for POM licenses {names}")
     return {"license": "Apache-2.0", "pom": coord, "pomSha256": digest(files[0])}
 
 

@@ -100,7 +100,7 @@ func TestReleaseYAML(t *testing.T) {
 	contains(t, android.Steps[android.index(t, "Stage & verify Android APK and AAB")].Run,
 		"amadeus-${VERSION}-android-arm64.aab", "jarsigner", "apksigner", "zipalign")
 	contains(t, android.Steps[android.index(t, "Upload Android release artifacts")].With["path"], "dist-android/*")
-	contains(t, read(t, "cmd/amadeus-nsgo/nsgo.yaml"), "\nversion: 2.0.0-alpha-6\n", "\nbuild_number: 205\n")
+	contains(t, read(t, "cmd/amadeus-nsgo/nsgo.yaml"), "\nversion: 2.0.0-beta-1\n", "\nbuild_number: 206\n")
 }
 
 func TestCIYAML(t *testing.T) {

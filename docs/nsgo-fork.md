@@ -1,6 +1,6 @@
 # NSGo 受控依赖补丁（alpha6 / D1）
 
-Amadeus 2.0.0-alpha-6 起，Android 悬浮窗依赖通过 `go.mod` 的 `replace` 固定到一个可追溯的受控 fork：
+Amadeus 2.0.0-alpha-6 起，Android 悬浮窗依赖通过 `go.mod` 的 `replace` 固定到一个可追溯的受控 fork（2.0.0-beta-1 继续沿用同一固定版本）：
 
 ```text
 github.com/nsgo-dev/nsgo => github.com/ai-poet/nsgo v0.7.0-enhanced.2

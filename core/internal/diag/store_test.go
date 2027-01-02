@@ -47,7 +47,7 @@ func TestStoreConsentClearAndRestart(t *testing.T) {
 		t.Fatalf("unexpected records %q", lines)
 	}
 	var fields map[string]any
-	if json.Unmarshal(lines[0], &fields) != nil || len(fields) != 6 || fields["latencyBucket"] != "lt500ms" || fields["build"] != "2.0.0-alpha_6+205" || fields["platformClass"] != "android" || fields["phase"] != "omni" || fields["reason"] != "connected" || fields["ts"] == nil {
+	if json.Unmarshal(lines[0], &fields) != nil || len(fields) != 6 || fields["latencyBucket"] != "lt500ms" || fields["build"] != "2.0.0-beta_1+206" || fields["platformClass"] != "android" || fields["phase"] != "omni" || fields["reason"] != "connected" || fields["ts"] == nil {
 		t.Fatalf("fields %v", fields)
 	}
 	fields = nil

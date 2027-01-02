@@ -216,8 +216,10 @@
     "app": [
       "androidx.appcompat:appcompat:1.7.0",
       "androidx.core:core-ktx:1.15.0",
+      "com.google.code.gson:gson:2.10.1",
       "org.jetbrains.kotlin:kotlin-stdlib:2.0.21"
     ],
+    "com.google.code.gson:gson:2.10.1": [],
     "com.google.guava:listenablefuture:1.0": [],
     "org.jetbrains.kotlin:kotlin-stdlib-common:2.0.21": [
       "org.jetbrains.kotlin:kotlin-stdlib:2.0.21"
@@ -284,6 +286,7 @@
     "androidx.vectordrawable:vectordrawable:1.1.0": "46fd633ac01b49b7fcabc263bf098c5a8b9e9a69774d234edcca04fb02df8e26",
     "androidx.versionedparcelable:versionedparcelable:1.1.1": "57e8d93260d18d5b9007c9eed3c64ad159de90c8609ebfc74a347cbd514535a4",
     "androidx.viewpager:viewpager:1.0.0": "147af4e14a1984010d8f155e5e19d781f03c1d70dfed02a8e0d18428b8fc8682",
+    "com.google.code.gson:gson:2.10.1": "4241c14a7727c34feea6507ec801318a3d4a90f070e4525681079fb94ee4c593",
     "com.google.guava:listenablefuture:1.0": "e4ad7607e5c0477c6f890ef26a49cb8d1bb4dffb650bab4502afee64644e3069",
     "org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.0": "4c889d1d9803f5f2eb6c1592a6b7e62369ac7660c9eee15aba16fec059163666",
     "org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.0": "05b62804441b0c9a1920b6b7d5cf7329a4e24b6258478e32b1f046ca01900946",
@@ -293,7 +296,7 @@
     "org.jetbrains:annotations:13.0": "ace2a10dc8e2d5fd34925ecac03e4988b2c0f851650c94b8cef49ba1bd111478"
   },
   "inputs": {
-    "android-host/app/build.gradle.kts": "eb87c3071cd59cf38faa10ab8395a1f5c61c556936202ecc911cb8da9853ea00",
+    "android-host/app/build.gradle.kts": "8b572f8e2e221f101e0ae54dfce057e2147bf737f249f115186d5a0eefb54569",
     "android-host/build.gradle.kts": "50425357e4449207a6e3098fa4f4dc66864a870859025051fc809589ddb858df",
     "android-host/gradle.properties": "678c35a27eeda302d6a960484179d118d08fb1edf05c1b40745bc7aed6e88f03",
     "android-host/settings.gradle.kts": "e3f4c4204a6272ca15ac0e5c7c8d8430e67cc42b9447cb716cf54646cf6647d6"
@@ -483,6 +486,11 @@
       "license": "Apache-2.0",
       "pom": "androidx.viewpager:viewpager:1.0.0",
       "pomSha256": "1f72f836339d03c6eb013f65075e76ca87075a577578eb4f95f74a3a5d253128"
+    },
+    "com.google.code.gson:gson:2.10.1": {
+      "license": "Apache-2.0",
+      "pom": "com.google.code.gson:gson:2.10.1",
+      "pomSha256": "d2b115634f5c085db4b9c9ffc2658e89e231fdbfbe2242121a1cd95d4d948dd7"
     },
     "com.google.guava:listenablefuture:1.0": {
       "license": "Apache-2.0",

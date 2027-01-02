@@ -45,6 +45,8 @@ def tree_digest(root, *, flat=False):
 
 def verify_embed():
     files = {p.relative_to("web").as_posix() for p in Path("web/dist").rglob("*") if p.is_file()}
+    # web/receipt.go embeds the receipt icons from public/ for both desktop and mobile.
+    files |= {p.relative_to("web").as_posix() for p in Path("web/public/stickers/receipt").glob("*.webp")}
     mobile = {name for name in files if not name.startswith(("dist/models/", "dist/sprites-hd/"))}
     for platform, arch, expected in [("linux", "amd64", files), ("android", "arm64", mobile)]:
         env = dict(os.environ, GOOS=platform, GOARCH=arch, CGO_ENABLED="0")
