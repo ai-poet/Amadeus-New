@@ -637,6 +637,9 @@ function logout() {
               <AmListRow title="桌面语音胶囊" desc="开启后在桌面舞台显示可拖动的状态胶囊，原话另需授权">
                 <AmSwitch :model-value="capsuleEnabled(prefs)" label="桌面语音胶囊" @update:model-value="(v) => save({ voiceCapsule: v })" />
               </AmListRow>
+              <AmListRow title="一起听一会儿" desc="在歌单播放页手动开启「陪我听」后，她按节拍轻动作陪伴（不抓系统音频、不自动播歌）">
+                <AmSwitch :model-value="prefs.listenAlong" label="一起听一会儿" @update:model-value="(v) => save({ listenAlong: v })" />
+              </AmListRow>
               <AmListRow title="12 小时制" desc="闹钟时间以上午/下午显示" @click="updateHour12()">
                 <AmSwitch :model-value="prefs.hour12" label="12 小时制" @click.stop @update:model-value="updateHour12" />
               </AmListRow>

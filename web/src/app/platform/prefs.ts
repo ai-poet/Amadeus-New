@@ -55,6 +55,8 @@ export interface AppPrefs {
   anniversaryReminders: boolean;
   /** A8 桌面/舞台底部语音胶囊开关（默认开，可关闭零残留） */
   voiceCapsule: boolean;
+  /** B1「一起听一会儿」陪听功能总开关（默认开启，但仅用户主动点「陪我听」才启动，绝不自动播歌或自动启动） */
+  listenAlong: boolean;
   /** 12 小时制显示（闹钟列表/编辑消费；默认 24 小时制） */
   hour12: boolean;
   /** 闹钟铃声 id（sfx.ts 的 RINGTONES；来电屏 source=alarm 时播放） */
@@ -104,6 +106,7 @@ const DEFAULTS: AppPrefs = {
   letters: true,
   anniversaryReminders: true,
   voiceCapsule: true,
+  listenAlong: true,
   hour12: false,
   alarmRingtone: 'gate-of-steiner',
   selfReview: true,
@@ -128,6 +131,7 @@ export function getPrefs(): AppPrefs {
     anniversaryReminders: prefs.anniversaryReminders === undefined || prefs.anniversaryReminders === true,
     cameraGestures: prefs.cameraGestures === undefined || prefs.cameraGestures === true,
     voiceCapsule: prefs.voiceCapsule === undefined || prefs.voiceCapsule === true,
+    listenAlong: prefs.listenAlong === undefined || prefs.listenAlong === true,
     invitations: !!invitationOwner && invitationOwner === contactProfile() };
 }
 

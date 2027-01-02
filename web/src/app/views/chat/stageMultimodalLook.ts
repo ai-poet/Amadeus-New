@@ -15,6 +15,7 @@ import {
   type StageLookPhase,
   type StageScreenPlayVisualHandler,
 } from './stageScreenPlay';
+import type { LookContextEntry } from './screenLookContext';
 
 /**
  * 摄像头手势 2.0：单帧看屏统一入口（Item 3）+ 摄像头/屏幕双模态单帧面板纯逻辑（Item 4）。
@@ -92,6 +93,8 @@ export interface UnifiedLookOnceDeps {
   refreshDesktopStatus?: () => Promise<SystemScreenStatus | ScreenCaptureCapLike | null>;
   captureDesktopScreen?: LookAtScreenOnceDeps['capture'];
   readScreenAwareContext?: () => Promise<NsgoForegroundStatus | null>;
+  lookContextProfile?: string;
+  previousLookContext?: readonly LookContextEntry[] | string | null;
   chat?: LookAtScreenOnceDeps['chat'];
   onPhaseChange?: (phase: StageLookPhase) => void;
   visual?: Pick<
@@ -151,6 +154,8 @@ export async function triggerUnifiedLookOnce(
       status: deps.desktopStatus ?? null,
       refreshStatus: deps.refreshDesktopStatus,
       readScreenAwareContext: deps.readScreenAwareContext,
+      lookContextProfile: deps.lookContextProfile,
+      previousLookContext: deps.previousLookContext,
       promptLogin: deps.promptLogin,
       capture: deps.captureDesktopScreen,
       chat: deps.chat,
