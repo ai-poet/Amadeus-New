@@ -334,7 +334,7 @@ func (l *petSpriteLibrary) mountGroups(files fs.FS, idx petVariantIndex, builtin
 		}
 		if builtin {
 			base := l.packs[t.Skin]
-			if (t.Group != "rig" && t.Group != "gaze") || base == nil || base.manifest.AssetRevision != t.AssetRevision || t.Manifest != t.key(t.Group+".json") {
+			if (t.Group != "rig" && t.Group != "gaze" && t.Group != "clips") || base == nil || base.manifest.AssetRevision != t.AssetRevision || t.Manifest != t.key(t.Group+".json") {
 				continue
 			}
 		}
@@ -412,6 +412,28 @@ func (l *petSpriteLibrary) mountBuiltinVariants() error {
 	return l.mountGroups(sub, idx, true)
 }
 
+func baseClipsPackWidth(m petSpriteManifest) int {
+	width := 0
+	for _, clips := range []map[string]petClipSpec{m.Clips, m.Transitions} {
+		for _, c := range clips {
+			w := c.PackWidth
+			if w <= 0 {
+				w = m.PackWidth
+			}
+			if w > width {
+				width = w
+			}
+		}
+	}
+	if width <= 0 {
+		width = m.PackWidth
+	}
+	if width <= 0 {
+		width = 960
+	}
+	return width
+}
+
 func (l *petSpriteLibrary) selectGroups(skin string, pixels float64, now time.Time, playing, pressure bool) {
 	l.ensureBuiltinVariants()
 	l.mu.Lock()
@@ -446,7 +468,7 @@ func (l *petSpriteLibrary) selectGroups(skin string, pixels float64, now time.Ti
 		}
 		width, budget := base.manifest.PackWidth, l.cache.limit
 		if group == "clips" {
-			width, budget = 960, l.clipCache.limit
+			width, budget = baseClipsPackWidth(base.manifest), l.clipCache.limit
 		}
 		if group == "gaze" {
 			width = base.manifest.Gaze.PackWidth

@@ -28,6 +28,7 @@ import {
 
 function createMockEngine(opts?: {
   clips?: string[];
+  clipMeta?: Record<string, Record<string, unknown>>;
   expression?: string;
   pose?: string | null;
   hasGaze?: boolean;
@@ -90,7 +91,7 @@ function createMockEngine(opts?: {
       return activeClip;
     },
     hasClip: (id: string) => clipSet.has(id),
-    getClips: () => Object.fromEntries([...clipSet].map((id) => [id, {}])),
+    getClips: () => Object.fromEntries([...clipSet].map((id) => [id, opts?.clipMeta?.[id] ?? {}])),
     isPlayingClip: () => activeClip !== null,
     isClipOnCooldown: (id: string, nowMs = Date.now()) => (cooldownUntil.get(id) ?? 0) > nowMs,
     hasGaze: () => state.hasGaze,
@@ -1076,11 +1077,113 @@ describe('stageIdleAmbient 闲时行为调度器', () => {
     gazeCtrl.dispose();
   });
 
-  it('StageView 接线：收到纯文本回复回中 gaze 与独处长按打断闲时调度', () => {
+  it('StageView 接线：收到纯文本回复回中 gaze、独处长按打断闲时调度、且 getSceneFeatures 暴露 window:true', () => {
     const stageSfc = readFileSync(new URL('./StageView.vue', import.meta.url), 'utf8');
     expect(stageSfc).toContain("idleAmbient.nudgeDialogueGaze('reply')");
     const startLonerFn = stageSfc.match(/function startLonerPress[\s\S]*?\n\}/)?.[0] ?? '';
     expect(startLonerFn).toContain('idleAmbient.recordInteraction({ interrupt: true })');
+    expect(stageSfc).toMatch(/getSceneFeatures:\s*\(\)\s*=>\s*\(\{[^}]*window:\s*true/);
+  });
+
+  it('新生成 fullFrame 闲时片段（window_idle / hair_tidy / hair_tuck）：带 window 特征可达，window_idle 触发右看预视线，播单周期 loop:false', async () => {
+    const clipMeta = {
+      window_idle: {
+        kind: 'frames',
+        frames: Array.from({ length: 24 }, (_, i) => `clips/window_idle/f${String(i).padStart(2, '0')}.webp`),
+        fps: 8,
+        loop: true,
+        packWidth: 960,
+        source: 'generated',
+        fullFrame: true,
+        cooldownMs: 480000,
+      },
+      hair_tidy: {
+        kind: 'frames',
+        frames: Array.from({ length: 20 }, (_, i) => `clips/hair_tidy/f${String(i).padStart(2, '0')}.webp`),
+        fps: 8,
+        loop: true,
+        packWidth: 960,
+        source: 'generated',
+        fullFrame: true,
+        cooldownMs: 420000,
+      },
+      hair_tuck: {
+        kind: 'frames',
+        frames: Array.from({ length: 20 }, (_, i) => `clips/hair_tuck/f${String(i).padStart(2, '0')}.webp`),
+        fps: 8,
+        loop: true,
+        packWidth: 960,
+        source: 'generated',
+        fullFrame: true,
+        cooldownMs: 600000,
+      },
+    };
+
+    // 1. 仅放 window_idle，scene.window=true 时先预看右侧再以 loop:false 播单周期
+    const engWin = createMockEngine({ clips: ['window_idle'], clipMeta, hasGaze: true });
+    const gazeCtrl = createGazeController({
+      allowUp: true,
+      allowDown: true,
+      idleReturnMs: 0,
+      onChange: (dir) => { void engWin.setGaze(dir); },
+      onAmbientClear: () => { void engWin.setGaze(null); },
+    });
+    const cWin = createStageIdleAmbientController({
+      getEngine: () => engWin,
+      getGazeController: () => gazeCtrl,
+      getSceneFeatures: () => ({ window: true, keyboard: true }),
+      isEnabled: () => true,
+      isReducedMotion: () => false,
+      isVisible: () => true,
+      random: () => 0.05,
+      minIdleMs: 95_000,
+      gazeMinIntervalMs: 600_000,
+      gazeMaxIntervalMs: 600_000,
+      clipMinIntervalMs: 5_000,
+      clipMaxIntervalMs: 5_000,
+    });
+    cWin.sync();
+    vi.advanceTimersByTime(100_000);
+    // 命中 window_idle 后先向右看，再经 frameDelay 后播片
+    expect(engWin.gazeCalls).toContain('right');
+    vi.advanceTimersByTime(300);
+    await Promise.resolve();
+    expect(engWin.playedClips).toHaveLength(1);
+    expect(engWin.playedClips[0].id).toBe('window_idle');
+    expect(engWin.playedClips[0].opts).toMatchObject({
+      loop: false,
+      managedCooldown: true,
+      interruptOnSpeech: true,
+      enterFadeMs: IDLE_CLIP_ENTER_FADE_MS,
+      exitFadeMs: IDLE_CLIP_EXIT_FADE_MS,
+    });
+    cWin.dispose();
+    gazeCtrl.dispose();
+
+    // 2. scene.window=false 时 window_idle 被跳过，改命中 hair_tidy / hair_tuck 且同样传 loop:false
+    const engNoWin = createMockEngine({
+      clips: ['window_idle', 'hair_tidy', 'hair_tuck'],
+      clipMeta,
+      hasGaze: false,
+    });
+    const cNoWin = createStageIdleAmbientController({
+      getEngine: () => engNoWin,
+      getSceneFeatures: () => ({ window: false, keyboard: true }),
+      isEnabled: () => true,
+      isReducedMotion: () => false,
+      isVisible: () => true,
+      random: () => 0.05,
+      minIdleMs: 95_000,
+      clipMinIntervalMs: 5_000,
+      clipMaxIntervalMs: 5_000,
+    });
+    cNoWin.sync();
+    vi.advanceTimersByTime(100_000);
+    await Promise.resolve();
+    expect(engNoWin.playedClips).toHaveLength(1);
+    expect(['hair_tidy', 'hair_tuck']).toContain(engNoWin.playedClips[0].id);
+    expect(engNoWin.playedClips[0].opts?.loop).toBe(false);
+    cNoWin.dispose();
   });
 
   it('强情绪自动回归：落定 happy/annoyed/blush 静置 3 分钟温和淡回 normal，并重新解锁闲时片段池', async () => {

@@ -30,6 +30,7 @@ export const layerScale = (logicalWidth: number, packWidth = 768) => logicalWidt
 type Demand = {
   group: Tier['group']; skin: string; cssWidth: number; dpr: number;
   budget: number; baseWidth: number; now: number; playing?: boolean; pressure?: boolean; mobile?: boolean;
+  allowMobileHd?: boolean; clarityFirst?: boolean;
 };
 
 // Budget is the available share for this group, after reserving the other groups.
@@ -44,8 +45,9 @@ export class TierSelector {
 
   select(index: VariantIndex, d: Demand): Tier | undefined {
     const pixels = d.cssWidth * effectiveDpr(d.dpr);
+    const allowMobile2048 = Boolean(d.group === 'clips' && d.allowMobileHd);
     const tiers = index.tiers.filter(t => !offlineOnly(index) && !offlineOnly(t) && t.skin === d.skin && t.group === d.group &&
-      (!d.mobile || t.packWidth < 2048) && textureCost(t) <= d.budget).sort((a, b) => a.packWidth - b.packWidth);
+      (!d.mobile || allowMobile2048 || t.packWidth < 2048) && textureCost(t) <= d.budget).sort((a, b) => a.packWidth - b.packWidth);
     const prev = this.selected;
     if (d.pressure || (prev && !tiers.includes(prev))) {
       this.pending = undefined;
@@ -56,7 +58,7 @@ export class TierSelector {
     const needed = (width: number) => pixels > width * (width < current ? 1 : 1.2);
     const options = [...new Set([d.baseWidth, ...tiers.map(t => t.packWidth)])].sort((a,b) => a-b);
     let width = options.find(w => !needed(w)) ?? options[options.length - 1];
-    if (width >= 2048 && pixels <= (current >= 2048 ? 1024 : 1280)) {
+    if (!d.clarityFirst && width >= 2048 && pixels <= (current >= 2048 ? 1024 : 1280)) {
       width = options.filter(w => w < 2048).pop() ?? d.baseWidth;
     }
     if (width < current && pixels > width * 0.8) width = current;

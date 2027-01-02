@@ -78,6 +78,7 @@ function validGroupManifest(raw: unknown, t: Tier, logicalWidth: number): raw is
     files?: Record<string, unknown>;
     gaze?: Record<string, unknown> & { packWidth?: number };
     expressions?: Record<string, unknown>;
+    clips?: Record<string, unknown>;
   };
   if (!m || m.version !== 3 || m.packWidth !== t.packWidth) return false;
   if (m.canvas?.width !== logicalWidth || m.canvas?.height !== logicalWidth) return false;
@@ -123,6 +124,43 @@ function validGroupManifest(raw: unknown, t: Tier, logicalWidth: number): raw is
     for (const dir of ['left', 'center', 'right', 'up', 'down']) {
       const rel = m.gaze[dir];
       if (typeof rel !== 'string' || !Object.prototype.hasOwnProperty.call(m.files, rel)) return false;
+    }
+    return true;
+  }
+  if (t.group === 'clips') {
+    if (!m.clips || typeof m.clips !== 'object' || Array.isArray(m.clips) || !Object.keys(m.clips).length) {
+      return false;
+    }
+    for (const value of Object.values(m.clips)) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+      const clip = value as {
+        skin?: unknown;
+        packWidth?: number;
+        fps?: number;
+        frames?: unknown;
+      };
+      if (clip.skin !== undefined && clip.skin !== t.skin) {
+        return false;
+      }
+      if (clip.packWidth !== t.packWidth ||
+          typeof clip.fps !== 'number' || !Number.isFinite(clip.fps) || clip.fps <= 0 ||
+          !Array.isArray(clip.frames) || clip.frames.length < 8) {
+        return false;
+      }
+      const seen = new Set<string>();
+      let clipBytes = 0;
+      for (const [i, frame] of clip.frames.entries()) {
+        if (typeof frame !== 'string' || seen.has(frame) || !Object.prototype.hasOwnProperty.call(m.files, frame)) {
+          return false;
+        }
+        const suffix = /(\d+)\.webp$/.exec(frame);
+        if (!suffix || Number(suffix[1]) !== i) return false;
+        seen.add(frame);
+        clipBytes += (m.files[frame] as { bytes: number }).bytes;
+      }
+      if (clipBytes > 6 * 1024 ** 2 || (t.packWidth !== 2048 && clipBytes > 1536 * 1024)) {
+        return false;
+      }
     }
     return true;
   }
@@ -193,7 +231,7 @@ function prepareReleasePack(
     const validTiers: Tier[] = [];
     const manifests = new Map<string, SpriteManifest>();
     for (const t of index.tiers) {
-      if (offlineOnly(t) || t.skin !== skin || (t.group !== 'rig' && t.group !== 'gaze')) continue;
+      if (offlineOnly(t) || t.skin !== skin || (t.group !== 'rig' && t.group !== 'gaze' && t.group !== 'clips')) continue;
       const bytes = await fetchBytes(`${basePath}/${t.manifest}`, fetchImpl);
       if (!bytes) continue;
       const digest = await sha256Hex(bytes);

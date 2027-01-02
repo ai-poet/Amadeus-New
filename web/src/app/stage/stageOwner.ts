@@ -14,8 +14,8 @@ type Snapshot = {
 export function newerCue(cue: PlayCue, epoch: number, seq: number) {
   return cue.v === 1 && (cue.ownerEpoch > epoch || (cue.ownerEpoch === epoch && cue.seq > seq));
 }
-function cueReason(id: string): PlayCue['reason'] {
-  if (/^(idle_|stretch$|yawn_tired$)/.test(id)) return 'idle';
+export function cueReason(id: string): PlayCue['reason'] {
+  if (/^(idle_|stretch$|yawn_tired$|window_idle$|hair_tidy$|hair_tuck$)/.test(id)) return 'idle';
   if (id === 'focus_write_loop') return 'focus';
   if (['listen_tilt','thinking_loop'].includes(id)) return 'voice';
   return 'gesture';
@@ -125,9 +125,11 @@ export class StageOwner {
           return;
         }
         this.remote = c.id;
+        const entry = typeof eng.getClipEntry === 'function' ? eng.getClipEntry(c.id) : null;
         void eng.playClip(c.id, {
           elapsedMs: c.elapsedMs, ignoreCooldown: true, managedCooldown: true,
           interruptOnSpeech: true,
+          ...(entry?.fullFrame && entry.loop ? { loop: false } : {}),
         }).then(ok => {
           if (!ok && eng === this.engine && this.epoch === c.ownerEpoch && this.seq === c.seq && this.remote === c.id) {
             this.current = c.id;

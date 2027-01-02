@@ -135,6 +135,19 @@ export function normalizeClipEntry(raw: unknown): ClipEntry | null {
     entry.source = obj.source.trim();
   }
 
+  if (obj.fullFrame === true) {
+    entry.fullFrame = true;
+  }
+
+  const durationMs = finiteNumber(obj.durationMs);
+  if (durationMs !== undefined && durationMs > 0) {
+    entry.durationMs = durationMs;
+  }
+
+  if (typeof obj.description === 'string' && obj.description.trim()) {
+    entry.description = obj.description.trim();
+  }
+
   const qa = normalizeClipQa(obj.qa);
   if (qa) entry.qa = qa;
 

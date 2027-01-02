@@ -82,3 +82,56 @@ it('960 基包按实际像素严格越过 1280，播放中重计稳态，拔屏�
     expect(choose(15000, 900, extra)).toBeUndefined();
   }
 });
+
+it('移动端 clips 档位在 allowMobileHd+clarityFirst 且预算充足时可选 2048，rig 移动端默认行为保持不变', () => {
+  const clipsTier: Tier = {
+    group: 'clips',
+    skin: 'default',
+    manifest: 'default/clips/2048/r1/clips.json',
+    packWidth: 2048,
+    bytes: 4000000,
+    sha256: '1'.repeat(64),
+    assetRevision: 'r1',
+    source: 'restored',
+  };
+  const clipsIndex = parseVariantIndex({ version: 1, logicalWidth: 1024, tiers: [tier, clipsTier] });
+
+  // 手机高分屏（cssWidth=390, dpr=3 -> 1170px > 960*1.2=1152，但 <=1280 阈值）：
+  // clarityFirst 跳过 2048 降档，allowMobileHd 允许移动端 clips 选 2048
+  const clipsSel = new TierSelector();
+  const clipsDemand = {
+    group: 'clips' as const,
+    skin: 'default',
+    cssWidth: 390,
+    dpr: 3,
+    budget: 80 << 20,
+    baseWidth: 960,
+    mobile: true,
+    allowMobileHd: true,
+    clarityFirst: true,
+  };
+  expect(clipsSel.select(clipsIndex, { ...clipsDemand, now: 0 })).toBeUndefined();
+  expect(clipsSel.select(clipsIndex, { ...clipsDemand, now: 2000 })).toBe(clipsTier);
+
+  // 未开启 allowMobileHd 或预算不足时，移动端不选 2048 clips
+  const strictClipsSel = new TierSelector();
+  expect(strictClipsSel.select(clipsIndex, { ...clipsDemand, allowMobileHd: false, now: 0 })).toBeUndefined();
+  expect(strictClipsSel.select(clipsIndex, { ...clipsDemand, allowMobileHd: false, now: 2000 })).toBeUndefined();
+  expect(clipsSel.select(clipsIndex, { ...clipsDemand, budget: (64 << 20) - 1, now: 2500 })).toBeUndefined();
+
+  // rig 组即使传入 allowMobileHd 也不突破移动端 2048 限制（保持既有行为）
+  const rigSel = new TierSelector();
+  const rigDemand = {
+    group: 'rig' as const,
+    skin: 'default',
+    cssWidth: 700,
+    dpr: 2,
+    budget: 80 << 20,
+    baseWidth: 960,
+    mobile: true,
+    allowMobileHd: true,
+    clarityFirst: true,
+  };
+  expect(rigSel.select(clipsIndex, { ...rigDemand, now: 0 })).toBeUndefined();
+  expect(rigSel.select(clipsIndex, { ...rigDemand, now: 2000 })).toBeUndefined();
+});

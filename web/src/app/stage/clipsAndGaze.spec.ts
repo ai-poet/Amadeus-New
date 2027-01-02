@@ -203,6 +203,8 @@ describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
       'arms_crossed',
       'enter',
       'focus_write_loop',
+      'hair_tidy',
+      'hair_tuck',
       'happy_react',
       'idle_fidget',
       'idle_glance',
@@ -221,6 +223,7 @@ describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
       'turn_side',
       'wake_up',
       'wave_hello',
+      'window_idle',
       'yawn_tired',
     ]);
     expect(def.gaze).toEqual({
@@ -237,7 +240,46 @@ describe('manifest clips / transitions 兼容与 gaze 归一化', () => {
     const spritesRoot = fileURLToPath(new URL('../../../public/sprites', import.meta.url));
     const checkRes = checkManifestFile(path.join(spritesRoot, 'manifest.json'));
     expect(checkRes.ok, checkRes.errors.join('\n')).toBe(true);
-    expect(checkRes.stats.clips).toBe(23);
+    expect(checkRes.stats.clips).toBe(26);
+
+    for (const [clipId, nFrames, durationMs, cooldownMs] of [
+      ['window_idle', 24, 3000, 480000],
+      ['hair_tidy', 20, 2500, 420000],
+      ['hair_tuck', 20, 2500, 600000],
+    ] as const) {
+      const clip = def.clips?.[clipId];
+      expect(clip).toBeDefined();
+      expect(clip?.kind).toBe('frames');
+      expect(clip?.fps).toBe(8);
+      expect(clip?.loop).toBe(true);
+      expect(clip?.packWidth).toBe(960);
+      expect(clip?.source).toBe('generated');
+      expect(clip?.fullFrame).toBe(true);
+      expect(clip?.durationMs).toBe(durationMs);
+      expect(clip?.cooldownMs).toBe(cooldownMs);
+      expect(clip?.interruptOnSpeech).toBe(true);
+      expect(clip?.suppress).toEqual(['mouth', 'blink', 'breath']);
+      expect(clip?.from).toEqual({ expression: 'normal' });
+      expect(clip?.to).toBeUndefined();
+      expect(clip?.description?.length).toBeGreaterThan(0);
+      if (clipId === 'hair_tuck') {
+        expect(clip?.description).toMatch(/候选|candidate/i);
+      }
+      expect(clip?.frames).toHaveLength(nFrames);
+      expect(clip?.qa?.nFrames).toBe(nFrames);
+
+      let totalBytes = 0;
+      for (const rel of clip?.frames ?? []) {
+        expect(rel.startsWith(`clips/${clipId}/`)).toBe(true);
+        const abs = path.join(spritesRoot, rel);
+        expect(existsSync(abs), `缺少帧文件: ${rel}`).toBe(true);
+        const buf = readFileSync(abs);
+        totalBytes += buf.length;
+        expect(readWebpDimensions(buf)).toMatchObject({ width: 960, height: 960 });
+      }
+      expect(totalBytes).toBe(clip?.qa?.bytesTotal);
+      expect(totalBytes).toBeLessThanOrEqual(MAX_CLIP_BYTES);
+    }
 
     for (const [clipId, expectedFrom, expectedTo] of [
       ['wake_up', 'eyes_closed', 'normal'],
@@ -1336,6 +1378,34 @@ describe('build-sprites.mjs --check 校验脚本（真实临时假 WebP 夹具�
     expect(r6.errors.some((e) => e.includes('interruptOnSpeech 必须是 boolean'))).toBe(true);
     expect(r6.errors.some((e) => e.includes('motionMap.wave.clip: 引用了不存在的片段'))).toBe(true);
     expect(r6.errors.some((e) => e.includes('超过上限 1.0MB'))).toBe(true);
+
+    // 7. 校验可选字段 fullFrame / durationMs / description 的非法值
+    const badFullFrameMeta = createTempSkin((dir, m) => {
+      const clipDir = path.join(dir, 'clips', 'bad_opt');
+      mkdirSync(clipDir, { recursive: true });
+      const frames: string[] = [];
+      for (let i = 0; i < MIN_CLIP_FRAMES; i++) {
+        const name = `f${String(i).padStart(2, '0')}.webp`;
+        writeFileSync(path.join(clipDir, name), makeFakeWebp(512, 512, 256));
+        frames.push(`clips/bad_opt/${name}`);
+      }
+      m.clips = {
+        bad_opt: {
+          kind: 'frames',
+          frames,
+          fps: 8,
+          packWidth: 512,
+          fullFrame: 'yes',
+          durationMs: 0,
+          description: 123,
+        },
+      };
+    });
+    const r7 = checkManifestFile(badFullFrameMeta.manifestPath);
+    expect(r7.ok).toBe(false);
+    expect(r7.errors.some((e) => e.includes('fullFrame 必须是 boolean'))).toBe(true);
+    expect(r7.errors.some((e) => e.includes('durationMs 必须是正数'))).toBe(true);
+    expect(r7.errors.some((e) => e.includes('description 必须是字符串'))).toBe(true);
   });
 });
 
@@ -1464,4 +1534,240 @@ it('眼口图层缺失时保留当前静态贴图', async () => {
   expect(engine['mouth'].texture).toBe(mouth);
   expect(engine['body'].visible).toBe(true);
   await engine.destroy();
+});
+
+describe('fullFrame 整帧独立覆盖与首帧静图回退', () => {
+  it('enterFade 阶段即隐藏静态底层与 gaze，stopClip 保持首帧覆盖，setExpression / driveMouth / 新 playClip / destroy 正确清理', async () => {
+    const manifest = structuredClone(baseManifest);
+    manifest.clips = {
+      window_idle: makeFakeClip({
+        frames: Array.from({ length: 12 }, (_, i) => `clips/window_idle/f${String(i).padStart(2, '0')}.webp`),
+        fps: 8,
+        loop: true,
+        packWidth: 960,
+        from: { expression: 'normal' },
+        to: undefined,
+        suppress: ['mouth', 'blink', 'breath'],
+        interruptOnSpeech: true,
+        enterFadeMs: 100,
+        exitFadeMs: 160,
+        cooldownMs: 0,
+        source: 'generated',
+        fullFrame: true,
+        durationMs: 1500,
+      }),
+      hair_tidy: makeFakeClip({
+        frames: Array.from({ length: 10 }, (_, i) => `clips/hair_tidy/f${String(i).padStart(2, '0')}.webp`),
+        fps: 8,
+        loop: true,
+        packWidth: 960,
+        from: { expression: 'normal' },
+        to: undefined,
+        suppress: ['mouth', 'blink', 'breath'],
+        interruptOnSpeech: true,
+        enterFadeMs: 100,
+        exitFadeMs: 160,
+        cooldownMs: 0,
+        source: 'generated',
+        fullFrame: true,
+        durationMs: 1250,
+      }),
+    };
+
+    const engine = new StageEngine({ manifest, baseUrl: '/sprites' });
+    await engine.setExpression('normal');
+    await engine.setGaze('left');
+    expect(engine['gazeContainer'].visible).toBe(true);
+
+    const events: Array<[string | null, string]> = [];
+    engine.onClipChange((id, reason) => events.push([id, reason]));
+    const onComplete = vi.fn();
+
+    // 1. enterFade 阶段（alpha=0 → 0.5）底层 underlay/body/face 与 gaze 立即隐藏
+    expect(await engine.playClip('window_idle', { onComplete })).toBe(true);
+    expect(engine['activeClip']?.phase).toBe('entering');
+    expect(engine['clipSprite'].alpha).toBe(0);
+    expect(engine['underlay'].visible).toBe(false);
+    expect(engine['body'].visible).toBe(false);
+    expect(engine['face'].visible).toBe(false);
+    expect(engine['gazeContainer'].visible).toBe(false);
+
+    engine['onTick'](50);
+    expect(engine['clipSprite'].alpha).toBeCloseTo(0.5, 4);
+    expect(engine['body'].visible).toBe(false);
+    expect(engine['face'].visible).toBe(false);
+
+    // 进入 playing 并推进多帧：frame 0 始终留在 loadedFrames
+    engine['onTick'](50);
+    for (let i = 0; i < 6; i++) {
+      engine['onTick'](125);
+      await flushMicrotasks();
+    }
+    expect(engine['activeClip']?.loadedFrames.has(0)).toBe(true);
+    expect(engine['activeClip']?.currentFrameIdx).toBeGreaterThan(0);
+
+    // 2. stopClip 保持首帧静图覆盖，不暴露旧静态 rig，不卸载 f00 但释放其他帧
+    vi.mocked(Assets.unload).mockClear();
+    engine.stopClip();
+    expect(engine.isPlayingClip()).toBe(false);
+    expect(engine.currentClip).toBeNull();
+    expect(onComplete).toHaveBeenCalledWith('stopped');
+    expect(events.at(-1)).toEqual([null, 'stopped']);
+    expect(engine['clipContainer'].visible).toBe(true);
+    expect(engine['clipSprite'].texture).toBe(pixiMock.texFor('/sprites/clips/window_idle/f00.webp'));
+    expect(engine['clipSprite'].alpha).toBe(1);
+    expect(engine['underlay'].visible).toBe(false);
+    expect(engine['body'].visible).toBe(false);
+    expect(engine['face'].visible).toBe(false);
+    expect(engine['gazeContainer'].visible).toBe(false);
+    const unloadedAfterStop = vi.mocked(Assets.unload).mock.calls.map(([p]) => String(p));
+    expect(unloadedAfterStop).not.toContain('/sprites/clips/window_idle/f00.webp');
+
+    // 保持首帧期间：tryIdlePose 不切旧 pose，setGaze 不露出底层或 gaze
+    await engine['tryIdlePose']('rotate');
+    expect(engine.currentPose).toBeNull();
+    await engine.setGaze('right');
+    expect(engine['gazeContainer'].visible).toBe(false);
+    expect(engine['body'].visible).toBe(false);
+    await engine.setGaze(null);
+    expect(engine['body'].visible).toBe(false);
+
+    // 3. 新 playClip 加载期间旧首帧保持可见，提交时释放旧首帧并切到新片段
+    const deferredHair = pixiMock.deferLoad('/sprites/clips/hair_tidy/f00.webp');
+    const playHair = engine.playClip('hair_tidy', { loop: false });
+    await deferredHair.requested;
+    expect(engine['clipContainer'].visible).toBe(true);
+    expect(engine['clipSprite'].texture).toBe(pixiMock.texFor('/sprites/clips/window_idle/f00.webp'));
+    expect(engine['body'].visible).toBe(false);
+
+    vi.mocked(Assets.unload).mockClear();
+    deferredHair.resolve();
+    expect(await playHair).toBe(true);
+    expect(vi.mocked(Assets.unload)).toHaveBeenCalledWith('/sprites/clips/window_idle/f00.webp');
+    expect(engine['clipSprite'].texture).toBe(pixiMock.texFor('/sprites/clips/hair_tidy/f00.webp'));
+
+    // 自然播完单周期（loop: false）：直接保持 hair_tidy 首帧静图，不暴露旧 rig
+    engine['onTick'](100); // finish entering
+    for (let i = 0; i < 11; i++) {
+      engine['onTick'](125);
+      await flushMicrotasks();
+    }
+    expect(engine.isPlayingClip()).toBe(false);
+    expect(engine['clipContainer'].visible).toBe(true);
+    expect(engine['clipSprite'].texture).toBe(pixiMock.texFor('/sprites/clips/hair_tidy/f00.webp'));
+    expect(engine['body'].visible).toBe(false);
+
+    // 4. setExpression 清理 held frame 并恢复静态底层立绘
+    vi.mocked(Assets.unload).mockClear();
+    await engine.setExpression('happy');
+    expect(engine['clipContainer'].visible).toBe(false);
+    expect(engine['body'].visible).toBe(true);
+    expect(engine['face'].visible).toBe(true);
+    expect(engine['underlay'].visible).toBe(true);
+    expect(engine.currentExpression).toBe('happy');
+    expect(vi.mocked(Assets.unload)).toHaveBeenCalledWith('/sprites/clips/hair_tidy/f00.webp');
+
+    // 5. 开口说话（driveMouth）直接打断 fullFrame 并恢复底层用于实时口型（不保持首帧）
+    expect(await engine.playClip('window_idle')).toBe(true);
+    engine.driveMouth(0.6);
+    expect(engine.isPlayingClip()).toBe(false);
+    expect(engine['clipContainer'].visible).toBe(false);
+    expect(engine['body'].visible).toBe(true);
+    expect(engine['mouthState']).toBe('open');
+    engine.closeMouth();
+
+    // 6. 缺帧加载错误同样回退首帧覆盖，且 destroy 释放 held 纹理
+    for (let i = 1; i < 10; i++) {
+      pixiMock.failPaths.add(`/sprites/clips/hair_tidy/f${String(i).padStart(2, '0')}.webp`);
+    }
+    expect(await engine.playClip('hair_tidy', { enterFadeMs: 0 })).toBe(true);
+    for (let i = 0; i < 6; i++) {
+      engine['onTick'](125);
+      await flushMicrotasks();
+    }
+    expect(engine.isPlayingClip()).toBe(false);
+    expect(engine['clipContainer'].visible).toBe(true);
+    expect(engine['clipSprite'].texture).toBe(pixiMock.texFor('/sprites/clips/hair_tidy/f00.webp'));
+    expect(engine['body'].visible).toBe(false);
+
+    vi.mocked(Assets.unload).mockClear();
+    await engine.destroy();
+    expect(vi.mocked(Assets.unload)).toHaveBeenCalledWith('/sprites/clips/hair_tidy/f00.webp');
+  });
+
+  it('resumed fullFrame 续播先加载并保留 f00，stopClip 永远回退首帧；表达式中断/低功耗切档在加载期间保持整帧覆盖', async () => {
+    vi.useFakeTimers();
+    const manifest = structuredClone(baseManifest);
+    manifest.clips = {
+      window_idle: makeFakeClip({
+        frames: Array.from({ length: 12 }, (_, i) => `clips/window_idle/f${String(i).padStart(2, '0')}.webp`),
+        fps: 8,
+        loop: true,
+        packWidth: 960,
+        from: { expression: 'normal' },
+        to: undefined,
+        suppress: ['mouth', 'blink', 'breath'],
+        interruptOnSpeech: true,
+        enterFadeMs: 100,
+        exitFadeMs: 160,
+        cooldownMs: 0,
+        source: 'generated',
+        fullFrame: true,
+        durationMs: 1500,
+      }),
+    };
+    const engine = new StageEngine({ manifest, baseUrl: '/sprites' });
+    await engine.setExpression('normal');
+
+    // 750ms -> step=6，续播帧为 f06；必须同时把 f00 也加载好再提交
+    const d6 = pixiMock.deferLoad('/sprites/clips/window_idle/f06.webp');
+    const d0 = pixiMock.deferLoad('/sprites/clips/window_idle/f00.webp');
+    const playing = engine.playClip('window_idle', { elapsedMs: 750 });
+    await d6.requested;
+    await d0.requested;
+    expect(engine.isPlayingClip()).toBe(false);
+    d6.resolve();
+    await flushMicrotasks();
+    expect(engine.isPlayingClip()).toBe(false);
+    d0.resolve();
+    expect(await playing).toBe(true);
+    expect(engine['activeClip']?.loadedFrames.has(0)).toBe(true);
+    expect(engine['activeClip']?.loadedFrames.has(6)).toBe(true);
+    engine.stopClip();
+    expect(engine['clipSprite'].texture).toBe(pixiMock.texFor('/sprites/clips/window_idle/f00.webp'));
+    expect(engine['body'].visible).toBe(false);
+
+    // 低功耗/内部 resolution refresh：preserveFullFrame 时保持首帧覆盖，不露出旧 rig
+    await engine['setExpression']('normal', undefined, true, true);
+    expect(engine['clipContainer'].visible).toBe(true);
+    expect(engine['clipSprite'].texture).toBe(pixiMock.texFor('/sprites/clips/window_idle/f00.webp'));
+    expect(engine['body'].visible).toBe(false);
+
+    // 新表达式加载期间继续覆盖旧 rig；替换纹理提交后才清掉 held 并恢复底层
+    const happyBody = pixiMock.deferLoad('/sprites/sprites/happy/body.webp');
+    const setHappy = engine.setExpression('happy');
+    await happyBody.requested;
+    expect(engine['clipContainer'].visible).toBe(true);
+    expect(engine['clipSprite'].texture).toBe(pixiMock.texFor('/sprites/clips/window_idle/f00.webp'));
+    expect(engine['body'].visible).toBe(false);
+    happyBody.resolve();
+    await setHappy;
+    expect(engine.currentExpression).toBe('happy');
+    expect(engine['clipContainer'].visible).toBe(false);
+    expect(engine['body'].visible).toBe(true);
+
+    // 保持首帧后再释放，自动姿态轮换能恢复（不会永久停在 held）
+    expect(await engine.playClip('window_idle')).toBe(true);
+    engine.stopClip();
+    expect(engine['heldClipFrame']).not.toBeNull();
+    engine.driveMouth(0.6);
+    engine.closeMouth();
+    expect(engine['heldClipFrame']).toBeNull();
+    engine.resetIdleTimer();
+    vi.advanceTimersByTime(51_000);
+    await flushMicrotasks();
+    expect(engine.currentPose).not.toBeNull();
+
+    await engine.destroy();
+  });
 });

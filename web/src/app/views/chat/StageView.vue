@@ -1036,7 +1036,7 @@ const idleAmbient = createStageIdleAmbientController({
   onHistory: stageOwner.save,
   ownsStage: stageOwner.owns,
   getSkin: () => skin.effectiveSkin,
-  getSceneFeatures: () => ({ keyboard: scene.value.place === 'desk' }),
+  getSceneFeatures: () => ({ window: true, keyboard: scene.value.place === 'desk' }),
   isLowEnd: () => ((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8) <= 4,
   getEngine: () => stageBus.engine ?? stageEngine,
   getGazeController: () => gazeController,

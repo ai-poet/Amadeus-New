@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -142,4 +143,140 @@ it('清单摘要正确但组内一张 WebP 损坏，丢弃整档并保留健康�
     return bytes;
   }) });
   expect(pack?.index.tiers.map(t => t.packWidth)).toEqual([2048]);
+});
+
+it('未来 2048 clips 分档清单可通过校验并装载，结构不合法的 clips 分档被拒绝', async () => {
+  const makeWebp2048 = (tag: number): Buffer => {
+    const buf = Buffer.alloc(32, 0);
+    buf.write('RIFF', 0, 'ascii');
+    buf.writeUInt32LE(24, 4);
+    buf.write('WEBP', 8, 'ascii');
+    buf.write('VP8X', 12, 'ascii');
+    buf.writeUInt32LE(10, 16);
+    buf[20] = 0x10;
+    const dim = 2048 - 1;
+    buf[24] = dim & 0xff;
+    buf[25] = (dim >> 8) & 0xff;
+    buf[26] = (dim >> 16) & 0xff;
+    buf[27] = dim & 0xff;
+    buf[28] = (dim >> 8) & 0xff;
+    buf[29] = (dim >> 16) & 0xff;
+    buf[30] = tag;
+    return buf;
+  };
+  const sha = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
+
+  const revision = 'a6-default-restored-01';
+  const manifestRel = `default/clips/2048/${revision}/clips.json`;
+  const media = new Map<string, Buffer>();
+  const frames: string[] = [];
+  const files: Record<string, { width: number; height: number; bytes: number; sha256: string }> = {};
+  let totalBytes = 0;
+  for (let i = 0; i < 24; i++) {
+    const rel = `clips/window_idle/f${String(i).padStart(2, '0')}.webp`;
+    const buf = makeWebp2048(i);
+    frames.push(rel);
+    media.set(`default/clips/2048/${revision}/${rel}`, buf);
+    files[rel] = { width: 2048, height: 2048, bytes: buf.length, sha256: sha(buf) };
+    totalBytes += buf.length;
+  }
+
+  const buildFetch = (manifestPatch?: Record<string, unknown>): typeof fetch => {
+    const groupManifest = {
+      version: 3,
+      skin: 'default',
+      group: 'clips',
+      source: 'restored',
+      assetRevision: revision,
+      logicalWidth: 1024,
+      canvas: { width: 1024, height: 1024 },
+      packWidth: 2048,
+      bytes: totalBytes,
+      fileCount: Object.keys(files).length,
+      files,
+      clips: {
+        window_idle: {
+          kind: 'frames',
+          frames,
+          fps: 8,
+          loop: true,
+          packWidth: 2048,
+          source: 'generated',
+          fullFrame: true,
+        },
+      },
+      ...manifestPatch,
+    };
+    const manifestBuf = Buffer.from(JSON.stringify(groupManifest));
+    const variantsBuf = Buffer.from(JSON.stringify({
+      version: 1,
+      logicalWidth: 1024,
+      tiers: [{
+        group: 'clips',
+        skin: 'default',
+        manifest: manifestRel,
+        packWidth: 2048,
+        bytes: totalBytes,
+        sha256: sha(manifestBuf),
+        assetRevision: revision,
+        source: 'restored',
+      }],
+    }));
+    const table = new Map<string, Buffer>([
+      ['variants.v1.json', variantsBuf],
+      [manifestRel, manifestBuf],
+      ...media.entries(),
+    ]);
+    return (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const key = url.startsWith('/sprites-hd-clips/') ? url.slice('/sprites-hd-clips/'.length) : '';
+      return responseFor(table.get(key));
+    }) as typeof fetch;
+  };
+
+  const okPack = await loadReleasePack('default', {
+    basePath: '/sprites-hd-clips',
+    budget: DESKTOP_TEXTURE_BUDGET,
+    fetchImpl: buildFetch(),
+  });
+  expect(okPack).toBeDefined();
+  expect(okPack!.index.tiers.map(t => `${t.skin}/${t.group}/${t.packWidth}`)).toEqual(['default/clips/2048']);
+  expect(okPack!.groups.get(manifestRel)?.clips?.window_idle.packWidth).toBe(2048);
+
+  // 帧路径未在 files 中声明 → 拒绝
+  resetReleasePackCache();
+  const badFramePack = await loadReleasePack('default', {
+    basePath: '/sprites-hd-clips',
+    budget: DESKTOP_TEXTURE_BUDGET,
+    fetchImpl: buildFetch({
+      clips: {
+        window_idle: {
+          kind: 'frames',
+          frames: [...frames.slice(0, 23), 'clips/window_idle/missing.webp'],
+          fps: 8,
+          packWidth: 2048,
+        },
+      },
+    }),
+  });
+  expect(badFramePack).toBeUndefined();
+
+  // 跨皮肤 clip → 拒绝
+  resetReleasePackCache();
+  const badSkinPack = await loadReleasePack('default', {
+    basePath: '/sprites-hd-clips',
+    budget: DESKTOP_TEXTURE_BUDGET,
+    fetchImpl: buildFetch({
+      clips: {
+        window_idle: {
+          skin: 'christmas',
+          kind: 'frames',
+          frames,
+          fps: 8,
+          packWidth: 2048,
+        },
+      },
+    }),
+  });
+  expect(badSkinPack).toBeUndefined();
 });

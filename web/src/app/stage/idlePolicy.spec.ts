@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { IdlePolicy, idleRules } from './idlePolicy';
-import { newerCue, type PlayCue } from './stageOwner';
+import { cueReason, newerCue, type PlayCue } from './stageOwner';
 import { computeIdleClipWeights, resolveIdleTimeSlot } from '../views/chat/stageIdleAmbient';
 
 const context = {
@@ -72,4 +72,70 @@ it('闲动拒绝无限循环、超帧数、过快或高分辨率资源', () => {
   for (const patch of [{loop:true}, {frames:Array<string>(33).fill('frame')}, {fps:9}, {packWidth:2048}]) {
     expect(p.candidates({...context, available: id => ({...context.available(id), ...patch})})).toEqual([]);
   }
+});
+
+it('generated fullFrame 规则（window_idle / hair_tidy / hair_tuck）可达、场景门控、权重/冷却/防连播与 cueReason', () => {
+  const generatedClips: Record<string, { frames: string[]; fps: number; loop: boolean; packWidth: number; source: string; fullFrame: boolean; cooldownMs: number; from: { expression: string } }> = {
+    window_idle: {
+      frames: Array<string>(24).fill('f'), fps: 8, loop: true, packWidth: 960,
+      source: 'generated', fullFrame: true, cooldownMs: 480000, from: { expression: 'normal' },
+    },
+    hair_tidy: {
+      frames: Array<string>(20).fill('f'), fps: 8, loop: true, packWidth: 960,
+      source: 'generated', fullFrame: true, cooldownMs: 420000, from: { expression: 'normal' },
+    },
+    hair_tuck: {
+      frames: Array<string>(20).fill('f'), fps: 8, loop: true, packWidth: 960,
+      source: 'generated', fullFrame: true, cooldownMs: 600000, from: { expression: 'normal' },
+    },
+  };
+  const baseCtx = {
+    ...context,
+    legacy: {},
+    scene: { window: true, keyboard: true },
+    available: (id: string) => generatedClips[id],
+  };
+
+  const p = new IdlePolicy(42);
+  const cands = p.candidates(baseCtx);
+  expect(cands.map(x => x.item).sort()).toEqual(['hair_tidy', 'hair_tuck', 'window_idle']);
+  expect(cands.find(x => x.item === 'window_idle')).toMatchObject({ weight: 18, cooldownMs: 480000 });
+  expect(cands.find(x => x.item === 'hair_tidy')).toMatchObject({ weight: 15, cooldownMs: 420000 });
+  expect(cands.find(x => x.item === 'hair_tuck')).toMatchObject({ weight: 8, cooldownMs: 600000 });
+
+  // scene.window 为 false 时拒绝 window_idle，保留 hair_tidy / hair_tuck
+  const noWindow = p.candidates({ ...baseCtx, scene: { window: false } }).map(x => x.item).sort();
+  expect(noWindow).toEqual(['hair_tidy', 'hair_tuck']);
+
+  // 坐姿禁用新生成的站姿/侧身片段
+  expect(p.candidates({ ...baseCtx, pose: 'pose-sit' })).toEqual([]);
+
+  // 未来同源 generated fullFrame 2048 片段仍可被闲时策略接受；普通资源仍拒绝 >960
+  expect(p.candidates({
+    ...baseCtx,
+    available: id => generatedClips[id] ? { ...generatedClips[id], packWidth: 2048 } : undefined,
+  }).map(x => x.item).sort()).toEqual(['hair_tidy', 'hair_tuck', 'window_idle']);
+
+  // 缺少 fullFrame 或 source!=='generated' 时 loop:true 仍被拒绝；旧资产 loop:true 仍被拒绝
+  expect(p.candidates({
+    ...baseCtx,
+    available: id => generatedClips[id] ? { ...generatedClips[id], fullFrame: false } : undefined,
+  })).toEqual([]);
+  expect(p.candidates({
+    ...baseCtx,
+    available: id => generatedClips[id] ? { ...generatedClips[id], source: 'restored' } : undefined,
+  })).toEqual([]);
+
+  // 冷却与防连播 + 同族权重衰减
+  p.settle('window_idle', 1000, true, 480000);
+  expect(p.candidates({ ...baseCtx, now: 100000 }).map(x => x.item)).not.toContain('window_idle');
+  p.settle('hair_tidy', 100000, true, 420000);
+  const afterHand = p.candidates({ ...baseCtx, now: 200000 });
+  expect(afterHand.map(x => x.item)).toEqual(['hair_tuck']);
+  expect(afterHand[0].weight).toBe(2); // 8 * 0.25 同族 hand 衰减
+
+  // stageOwner cueReason 归类为 idle
+  expect(cueReason('window_idle')).toBe('idle');
+  expect(cueReason('hair_tidy')).toBe('idle');
+  expect(cueReason('hair_tuck')).toBe('idle');
 });

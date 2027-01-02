@@ -169,7 +169,11 @@ describe('圣诞皮肤包与双 manifest 回退（模块二验收 B1–B8）', (
     vi.mocked(Assets.load).mockClear();
     expect(await engine.playClip('idle_window')).toBe(false);
     expect(await engine.playClip('idle_hair')).toBe(false);
-    expect(loadedPaths().some((p) => p.startsWith('/sprites/sprites/'))).toBe(false);
+    expect(await engine.playClip('window_idle')).toBe(false);
+    expect(await engine.playClip('hair_tidy')).toBe(false);
+    expect(await engine.playClip('hair_tuck')).toBe(false);
+    expect(loadedPaths().some((p) => p.startsWith('/sprites/sprites/') || p.startsWith('/sprites/clips/'))).toBe(false);
+    expect(loadedPaths()).toEqual([]);
     await engine.destroy();
   });
 

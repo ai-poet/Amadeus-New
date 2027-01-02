@@ -94,6 +94,21 @@ function checkClipMap(skinDir, manifestPackWidth, mapName, clipMap, errors) {
       errors.push(`${prefix}: interruptOnSpeech 必须是 boolean（当前: ${String(clip.interruptOnSpeech)}）`);
     }
 
+    if (clip.fullFrame !== undefined && typeof clip.fullFrame !== 'boolean') {
+      errors.push(`${prefix}: fullFrame 必须是 boolean（当前: ${String(clip.fullFrame)}）`);
+    }
+
+    if (
+      clip.durationMs !== undefined &&
+      (typeof clip.durationMs !== 'number' || !Number.isFinite(clip.durationMs) || clip.durationMs <= 0)
+    ) {
+      errors.push(`${prefix}: durationMs 必须是正数（当前: ${String(clip.durationMs)}）`);
+    }
+
+    if (clip.description !== undefined && typeof clip.description !== 'string') {
+      errors.push(`${prefix}: description 必须是字符串（当前: ${String(clip.description)}）`);
+    }
+
     let expectedWidth = manifestPackWidth;
     if (clip.packWidth !== undefined) {
       if (

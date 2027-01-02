@@ -73,6 +73,7 @@ export interface ActiveClipState {
   fps: number;
   loop: boolean;
   interruptOnSpeech: boolean;
+  fullFrame: boolean;
   suppress: Set<ClipSuppressLayer>;
   hidesBaseLayers: boolean;
   loadedFrames: Map<number, { url: string; texture: Texture }>;

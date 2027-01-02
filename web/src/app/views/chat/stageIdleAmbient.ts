@@ -96,6 +96,7 @@ export interface StageIdleAmbientEngine {
   readonly currentExpression?: string;
   readonly currentPose?: string | null;
   readonly currentClip?: string | null;
+  readonly loadingClip?: string | null;
   playClip?: (id: string, opts?: PlayClipOptions) => unknown;
   stopClip?: () => void;
   isPlayingClip?: () => boolean;
@@ -601,7 +602,8 @@ export function createStageIdleAmbientController(
     const eng = getEngine();
     if (eng && (!ownEng || eng === ownEng) && typeof eng.stopClip === 'function') {
       // 只打断自己触发的闲时片段，绝不误停高优互动/专注/唤醒片段
-      if (!eng.currentClip || eng.currentClip === ownId) {
+      const pendingId = eng.loadingClip ?? null;
+      if ((!eng.currentClip && !pendingId) || eng.currentClip === ownId || pendingId === ownId) {
         try {
           eng.stopClip();
         } catch {
@@ -805,7 +807,7 @@ export function createStageIdleAmbientController(
     }
 
     const eng = getEngine();
-    if (!eng || typeof eng.playClip !== 'function' || eng.isPlayingClip?.()) {
+    if (!eng || typeof eng.playClip !== 'function' || eng.isPlayingClip?.() || eng.loadingClip) {
       armReadyTimers();
       return;
     }
@@ -897,22 +899,26 @@ export function createStageIdleAmbientController(
       });
     };
 
+    const pickedEntry = clips?.[picked] as ClipEntry | undefined;
     const play = () => {
       if (disposed || seq !== playSeq) return;
-      if (isHardBusy() || isHardSuspended() || eng.isPlayingClip?.() || getEngine() !== eng) {
+      if (isHardBusy() || isHardSuspended() || isSoftBusyWithReset() || isSoftBlockedNoReset() ||
+          eng.isPlayingClip?.() || eng.loadingClip || getEngine() !== eng) {
         settleOwnClip({ completed: false, resetCooldown: true });
         return;
       }
       try {
-        void Promise.resolve(
-          eng.playClip!(picked, {
-            managedCooldown: true,
-            interruptOnSpeech: true,
-            enterFadeMs: IDLE_CLIP_ENTER_FADE_MS,
-            exitFadeMs: IDLE_CLIP_EXIT_FADE_MS,
-            onComplete: onFinished,
-          }),
-        )
+        const playOpts: PlayClipOptions = {
+          managedCooldown: true,
+          interruptOnSpeech: true,
+          enterFadeMs: IDLE_CLIP_ENTER_FADE_MS,
+          exitFadeMs: IDLE_CLIP_EXIT_FADE_MS,
+          onComplete: onFinished,
+        };
+        if (pickedEntry?.fullFrame && pickedEntry?.loop) {
+          playOpts.loop = false;
+        }
+        void Promise.resolve(eng.playClip!(picked, playOpts))
           .then((started) => {
             if (seq !== playSeq) return;
             if (started === false) {
@@ -937,7 +943,7 @@ export function createStageIdleAmbientController(
         }
       }
     };
-    if ((picked === 'idle_window' || picked === 'idle_light') && eng.hasGaze?.()) {
+    if ((picked === 'idle_window' || picked === 'idle_light' || picked === 'window_idle') && eng.hasGaze?.()) {
       getGazeController()?.setAmbientGaze('right', { minPointerIdleMs: gazePointerIdleMs });
       headTimer = setTimeout(() => { clearAmbientGazeNow(false); play(); }, frameDelay(randomFn));
     } else play();

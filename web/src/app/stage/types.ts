@@ -47,6 +47,17 @@ export interface ClipEntry {
   exitFadeMs?: number;
   cooldownMs?: number;
   source?: string;
+  /**
+   * 整帧独立覆盖模式（新姿态无匹配旧静态立绘）：
+   * 播放起（含 enterFade 阶段）即隐藏静态底层与视线叠层，期间始终保留第 0 帧贴图；
+   * 自然结束、stopClip 或加载错误取消后保持首帧静图覆盖，直至收到显式新状态
+   * （setExpression / applyPose / 新 playClip 提交 / 开口说话 driveMouth）再清理并恢复底层立绘。
+   */
+  fullFrame?: boolean;
+  /** 片段单周期参考时长（ms） */
+  durationMs?: number;
+  /** 片段动作与触发说明 */
+  description?: string;
   qa?: ClipQaMetrics;
 }
 

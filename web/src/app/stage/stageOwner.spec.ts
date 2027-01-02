@@ -60,3 +60,24 @@ it('重建画布保留序号，只续播当前快照一次，拖动立即停止'
   expect(engine.stopClip).toHaveBeenCalledOnce();
   expect(owner.owns()).toBe(false);
 });
+
+it('重建画布续播 fullFrame loop idle 片段时保留单次播放语义（loop:false），直接调用仍可循环', () => {
+  vi.stubGlobal('document', { visibilityState: 'visible' });
+  const owner = new StageOwner(() => 'default', vi.fn());
+  const engine = {
+    setIdleOwner: vi.fn(), setLowPower: vi.fn(), hasClip: () => true,
+    getClipEntry: (id: string) => id === 'window_idle'
+      ? { kind: 'frames', frames: ['clips/window_idle/f00.webp'], fps: 8, loop: true, fullFrame: true }
+      : null,
+    playClip: vi.fn(async () => true), stopClip: vi.fn(),
+  };
+  const cue: PlayCue = { v: 1, ownerEpoch: 6, seq: 12, id: 'window_idle', skin: 'default',
+    elapsedMs: 750, issuedAtMs: 1, seed: 4, reason: 'idle', action: 'start' };
+  const snapshot = { owner: 'web' as const, ownerEpoch: 6, clipSeq: 12, lowPower: false,
+    petBusy: false, history: { seed: 4, recent: [], until: {} }, cue };
+  owner.bind(engine as unknown as StageEngine);
+  owner.receive(snapshot);
+  expect(engine.playClip).toHaveBeenCalledWith('window_idle', expect.objectContaining({
+    elapsedMs: 750, managedCooldown: true, interruptOnSpeech: true, loop: false,
+  }));
+});

@@ -493,3 +493,25 @@ func TestStageCueCallAndDragPreempt(t *testing.T) {
 		}
 	}
 }
+
+func TestBaseClipsPackWidthDerivation(t *testing.T) {
+	var empty petSpriteManifest
+	if got := baseClipsPackWidth(empty); got != 960 {
+		t.Fatalf("empty manifest = %d, want 960", got)
+	}
+	manifestOnly := petSpriteManifest{PackWidth: 1024}
+	if got := baseClipsPackWidth(manifestOnly); got != 1024 {
+		t.Fatalf("manifest fallback = %d, want 1024", got)
+	}
+	mixed := petSpriteManifest{
+		PackWidth: 960,
+		Clips: map[string]petClipSpec{
+			"legacy":   {PackWidth: 960},
+			"hd_clip":  {PackWidth: 2048},
+			"fallback": {},
+		},
+	}
+	if got := baseClipsPackWidth(mixed); got != 2048 {
+		t.Fatalf("max clip packWidth = %d, want 2048", got)
+	}
+}

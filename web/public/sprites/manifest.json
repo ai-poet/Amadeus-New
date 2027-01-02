@@ -2196,6 +2196,172 @@
         "bytesTotal": 638630,
         "nFrames": 15
       }
+    },
+    "window_idle": {
+      "kind": "frames",
+      "frames": [
+        "clips/window_idle/f00.webp",
+        "clips/window_idle/f01.webp",
+        "clips/window_idle/f02.webp",
+        "clips/window_idle/f03.webp",
+        "clips/window_idle/f04.webp",
+        "clips/window_idle/f05.webp",
+        "clips/window_idle/f06.webp",
+        "clips/window_idle/f07.webp",
+        "clips/window_idle/f08.webp",
+        "clips/window_idle/f09.webp",
+        "clips/window_idle/f10.webp",
+        "clips/window_idle/f11.webp",
+        "clips/window_idle/f12.webp",
+        "clips/window_idle/f13.webp",
+        "clips/window_idle/f14.webp",
+        "clips/window_idle/f15.webp",
+        "clips/window_idle/f16.webp",
+        "clips/window_idle/f17.webp",
+        "clips/window_idle/f18.webp",
+        "clips/window_idle/f19.webp",
+        "clips/window_idle/f20.webp",
+        "clips/window_idle/f21.webp",
+        "clips/window_idle/f22.webp",
+        "clips/window_idle/f23.webp"
+      ],
+      "fps": 8,
+      "loop": true,
+      "packWidth": 960,
+      "from": {
+        "expression": "normal"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "interruptOnSpeech": true,
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 480000,
+      "source": "generated",
+      "fullFrame": true,
+      "durationMs": 3000,
+      "description": "看窗外 idle（3/4 侧身望向窗外）；默认皮肤闲时触发 window_idle；整帧覆盖，结束/停止后保持首帧静图",
+      "qa": {
+        "iouStart": 0.9914,
+        "iouEnd": 0.9914,
+        "faceSsimStart": 0.9862,
+        "faceSsimEnd": 0.9781,
+        "driftPct": 0.83,
+        "alphaAreaJitterPct": 0.64,
+        "bytesTotal": 1239642,
+        "nFrames": 24
+      }
+    },
+    "hair_tidy": {
+      "kind": "frames",
+      "frames": [
+        "clips/hair_tidy/f00.webp",
+        "clips/hair_tidy/f01.webp",
+        "clips/hair_tidy/f02.webp",
+        "clips/hair_tidy/f03.webp",
+        "clips/hair_tidy/f04.webp",
+        "clips/hair_tidy/f05.webp",
+        "clips/hair_tidy/f06.webp",
+        "clips/hair_tidy/f07.webp",
+        "clips/hair_tidy/f08.webp",
+        "clips/hair_tidy/f09.webp",
+        "clips/hair_tidy/f10.webp",
+        "clips/hair_tidy/f11.webp",
+        "clips/hair_tidy/f12.webp",
+        "clips/hair_tidy/f13.webp",
+        "clips/hair_tidy/f14.webp",
+        "clips/hair_tidy/f15.webp",
+        "clips/hair_tidy/f16.webp",
+        "clips/hair_tidy/f17.webp",
+        "clips/hair_tidy/f18.webp",
+        "clips/hair_tidy/f19.webp"
+      ],
+      "fps": 8,
+      "loop": true,
+      "packWidth": 960,
+      "from": {
+        "expression": "normal"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "interruptOnSpeech": true,
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 420000,
+      "source": "generated",
+      "fullFrame": true,
+      "durationMs": 2500,
+      "description": "整理头发 idle（正面双手顺发）；默认皮肤闲时触发 hair_tidy；整帧覆盖，结束/停止后保持首帧静图",
+      "qa": {
+        "iouStart": 0.9931,
+        "iouEnd": 0.9931,
+        "faceSsimStart": 0.9864,
+        "faceSsimEnd": 0.9843,
+        "driftPct": 0.1,
+        "alphaAreaJitterPct": 0.25,
+        "bytesTotal": 1210256,
+        "nFrames": 20
+      }
+    },
+    "hair_tuck": {
+      "kind": "frames",
+      "frames": [
+        "clips/hair_tuck/f00.webp",
+        "clips/hair_tuck/f01.webp",
+        "clips/hair_tuck/f02.webp",
+        "clips/hair_tuck/f03.webp",
+        "clips/hair_tuck/f04.webp",
+        "clips/hair_tuck/f05.webp",
+        "clips/hair_tuck/f06.webp",
+        "clips/hair_tuck/f07.webp",
+        "clips/hair_tuck/f08.webp",
+        "clips/hair_tuck/f09.webp",
+        "clips/hair_tuck/f10.webp",
+        "clips/hair_tuck/f11.webp",
+        "clips/hair_tuck/f12.webp",
+        "clips/hair_tuck/f13.webp",
+        "clips/hair_tuck/f14.webp",
+        "clips/hair_tuck/f15.webp",
+        "clips/hair_tuck/f16.webp",
+        "clips/hair_tuck/f17.webp",
+        "clips/hair_tuck/f18.webp",
+        "clips/hair_tuck/f19.webp"
+      ],
+      "fps": 8,
+      "loop": true,
+      "packWidth": 960,
+      "from": {
+        "expression": "normal"
+      },
+      "suppress": [
+        "mouth",
+        "blink",
+        "breath"
+      ],
+      "interruptOnSpeech": true,
+      "enterFadeMs": 100,
+      "exitFadeMs": 160,
+      "cooldownMs": 600000,
+      "source": "generated",
+      "fullFrame": true,
+      "durationMs": 2500,
+      "description": "整理头发 idle 候选变体（别发到耳后，hair_tidy 的另一候选动作）；默认皮肤闲时低权重触发 hair_tuck；整帧覆盖，结束/停止后保持首帧静图",
+      "qa": {
+        "iouStart": 0.9926,
+        "iouEnd": 0.9926,
+        "faceSsimStart": 0.986,
+        "faceSsimEnd": 0.983,
+        "driftPct": 0.05,
+        "alphaAreaJitterPct": 0.71,
+        "bytesTotal": 1354672,
+        "nFrames": 20
+      }
     }
   },
   "content": {

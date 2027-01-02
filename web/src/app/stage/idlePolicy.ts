@@ -3,16 +3,20 @@ import type { ClipEntry } from './types';
 export type IdleRule = {
   id: string; family: string; weight: number; minIdleMs: number; cooldownMs: number;
   places: string[]; slots: string[]; cost: 'micro' | 'clip' | 'long'; frames: number;
+  allowLoop?: boolean;
 };
 function rule(id: string, family: string, weight: number, seconds: number, minutes: number,
-  frames: number, places: string[] = [], slots: string[] = []): IdleRule {
+  frames: number, places: string[] = [], slots: string[] = [], allowLoop = false): IdleRule {
   return { id, family, weight, minIdleMs: seconds * 1000, cooldownMs: minutes * 60000,
-    places, slots, frames, cost: frames > 24 ? 'long' : 'clip' };
+    places, slots, frames, cost: frames > 24 ? 'long' : 'clip', ...(allowLoop ? { allowLoop: true } : {}) };
 }
 export const idleRules = [
   rule('idle_window','look',18,90,8,24),
+  rule('window_idle','look',18,90,8,24,[],[],true),
   rule('idle_book','desk',12,240,15,32,['desk']),
   rule('idle_hair','hand',15,90,7,20),
+  rule('hair_tidy','hand',15,90,7,20,[],[],true),
+  rule('hair_tuck','hand',8,90,10,20,[],[],true),
   rule('idle_keys','desk',10,180,10,24,['desk']),
   rule('idle_cuff','hand',8,60,5,16),
   rule('idle_fingers','hand',8,60,5,16),
@@ -21,6 +25,7 @@ export const idleRules = [
 const families: Record<string,string> = {
   idle_glance: 'look', idle_sigh: 'quiet', idle_hum: 'quiet', idle_fidget: 'hand',
   yawn_tired: 'stretch', stretch: 'stretch',
+  window_idle: 'look', hair_tidy: 'hand', hair_tuck: 'hand',
 };
 export type IdleHistory = { recent: string[]; until: Record<string,number>; seed: number };
 export type IdleScene = { window?: boolean; book?: boolean; lamp?: boolean; keyboard?: boolean };
@@ -54,17 +59,21 @@ export class IdlePolicy {
       if (!r.weight || c.silenceMs < r.minIdleMs || (until[id] ?? 0) > c.now ||
           recent.slice(-2).includes(id) || (c.compat === 'sigh-only' && id !== 'idle_sigh') ||
           (r.places.length && !r.places.includes(c.place)) || (r.slots.length && !r.slots.includes(c.slot))) continue;
-      if ((id === 'idle_window' && !c.scene.window) || (id === 'idle_book' && (!c.scene.book || c.lowEnd)) ||
+      if (((id === 'idle_window' || id === 'window_idle') && !c.scene.window) ||
+          (id === 'idle_book' && (!c.scene.book || c.lowEnd)) ||
           (id === 'idle_light' && !c.scene.lamp) || (id === 'idle_keys' && !c.scene.keyboard)) continue;
       const asset = c.available(id);
-      if (!asset || asset.loop || (asset.packWidth ?? 960) > 960 ||
+      const loopAllowed = Boolean(r.allowLoop && asset?.fullFrame === true && asset?.source === 'generated');
+      const clipWidth = asset?.packWidth ?? 960;
+      const widthAllowed = clipWidth <= 960 || (loopAllowed && clipWidth <= 2048);
+      if (!asset || (asset.loop && !loopAllowed) || !widthAllowed ||
           (asset.frames && (!asset.frames.length || asset.frames.length > 32)) ||
           (asset.fps !== undefined && (asset.fps <= 0 || asset.fps > 8)) ||
           (asset.skin ?? 'default') !== c.skin ||
           (asset.backgrounds?.length && !asset.backgrounds.includes(c.place)) ||
           (asset.from?.pose !== undefined && asset.from.pose !== (c.pose ?? null)) ||
           (asset.from?.poses?.length && !asset.from.poses.includes(c.pose ?? '')) ||
-          (r.frames && (asset.frames?.length !== r.frames || asset.fps !== 8 || asset.loop))) continue;
+          (r.frames && (asset.frames?.length !== r.frames || asset.fps !== 8 || (asset.loop && !loopAllowed)))) continue;
       // 旧站姿池不适用于坐姿。整理头发只接受显式声明该姿态的同皮肤片段。
       if ((c.pose === 'pose-sit' || c.pose === 'pose-sit-desk') &&
           (id !== 'idle_hair' || !(asset.from?.pose === c.pose || asset.from?.poses?.includes(c.pose)))) continue;
