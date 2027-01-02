@@ -2,12 +2,16 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Activity } from '@/app/stores/companion';
 import {
+  DIARY_SCHEMA_VERSION,
   composeDiary,
   deleteDiary,
   editDiary,
   ensureRecentDiary,
+  excludeDiaryDay,
+  isDiaryDayExcluded,
   listDiaries,
   loadDiaries,
+  resolveDiaryRememberedItems,
   saveDiary,
 } from './dailyDiary';
 
@@ -48,7 +52,7 @@ describe('A3 轻日记 dailyDiary', () => {
   });
 
   it('支持按 profile 隔离存储、编辑、删除不复活与上限裁剪', () => {
-    const entry = composeDiary({ day: '2027-01-01', activities: sampleActivities, seed: 1 })!;
+    const entry = composeDiary({ day: '2027-01-01', activities: sampleActivities, now: new Date(2027, 0, 1, 22), seed: 1 })!;
     saveDiary(entry, { profile: 'alice' });
     expect(listDiaries({ profile: 'alice' })).toHaveLength(1);
     expect(listDiaries({ profile: 'bob' })).toHaveLength(0);
@@ -117,6 +121,89 @@ describe('A3 轻日记 dailyDiary', () => {
       );
     }
     expect(listDiaries({ profile: 'cap-test' })).toHaveLength(400);
+  });
+
+  it('日记 2.0：支持 v1→v2 兼容读取不丢历史、内心活动、结构化标签与真实来源校验', () => {
+    // 写入旧版 v1 存档（无 version / innerThoughts / tags / sourceActivityIds）
+    localStorage.setItem(
+      'amadeus.diary.entries.v1.v1-user',
+      JSON.stringify([
+        {
+          day: '2026-12-30',
+          lines: ['我今天安静专注了 25 分钟。', '节奏很稳。', '晚安。'],
+          mood: 'proud',
+          highlight: '一起专注了 25 分钟',
+          generatedAt: new Date(2026, 11, 30, 21, 0).getTime(),
+        },
+      ]),
+    );
+    const loadedV1 = loadDiaries({ profile: 'v1-user' });
+    expect(loadedV1).toHaveLength(1);
+    expect(loadedV1[0].version).toBe(DIARY_SCHEMA_VERSION);
+    expect(loadedV1[0].day).toBe('2026-12-30');
+    expect(loadedV1[0].innerThoughts).toEqual([]);
+    expect(loadedV1[0].tags).toEqual([]);
+    expect(loadedV1[0].sourceActivityIds).toEqual([]);
+
+    // 写入一篇新的 v2 日记后，旧历史不会丢失
+    const v2 = composeDiary({
+      day: '2027-01-01',
+      activities: sampleActivities,
+      now: new Date(2027, 0, 1, 22, 0),
+      seed: 7,
+    })!;
+    expect(v2.version).toBe(2);
+    expect(v2.innerThoughts!.length).toBeGreaterThanOrEqual(1);
+    expect(v2.innerThoughts!.length).toBeLessThanOrEqual(2);
+    expect(v2.tags!.some((t) => t.type === 'event')).toBe(true);
+    expect(v2.tags!.some((t) => t.type === 'person')).toBe(true);
+    expect(v2.tags!.some((t) => t.type === 'concept')).toBe(true);
+    expect(v2.sourceActivityIds).toEqual(['a1', 'a2', 'a3']);
+
+    // 「她今天记住了什么」只列出真实存在的活动，过滤伪造/不存在的 ID，不暴露原串
+    const remembered = resolveDiaryRememberedItems(
+      { day: '2027-01-01', sourceActivityIds: ['a1', 'fake-id-999', 'a2'] },
+      sampleActivities, +new Date(2027, 0, 1, 22),
+    );
+    expect(remembered.map((r) => r.activityId)).toEqual(['a1', 'a2']);
+    expect(remembered.map((r) => r.label).join(' ')).toContain('30 分钟');
+    expect(remembered.map((r) => r.label).join(' ')).not.toContain('fake-id-999');
+
+    saveDiary(v2, { profile: 'v1-user' });
+    expect(loadDiaries({ profile: 'v1-user' }).map((d) => d.day)).toEqual(['2027-01-01', '2026-12-30']);
+  });
+
+  it('真实来源须发生在生成前、日期相同且只记一次，禁止插入虚构来源或跨日挪用', () => {
+    const opts = { profile: 'sources' };
+    const now = new Date(2027, 0, 1, 20, 30);
+    const activities = [...sampleActivities, sampleActivities[0],
+      { ...sampleActivities[0], day: '2026-12-31', id: 'previous', at: +new Date(2026, 11, 31, 10) },
+      { ...sampleActivities[0], id: 'bad/id' }, { ...sampleActivities[0], id: 'empty', result: 0 }];
+    const entry = composeDiary({ activities, day: '2027-01-01', now })!;
+    expect(entry.sourceActivityIds).toEqual(['a1', 'a2']);
+    const extra = { ...entry, sourceActivityIds: ['a1', 'a2', 'previous', 'a3', 'made-up'] };
+    expect(resolveDiaryRememberedItems(extra, activities).map(a => a.activityId)).toEqual(['a1', 'a2']);
+    expect(saveDiary(extra, opts)).toBeNull();
+    expect(saveDiary({ ...entry, day: '2027-01-02' }, opts)).toBeNull();
+    expect(saveDiary(entry, opts)).toMatchObject({ sourceActivityIds: ['a1', 'a2'] });
+    entry.sourceActivityIds!.push('made-up');
+    expect(saveDiary(entry, opts)).toBeNull();
+    expect(loadDiaries(opts)[0].sourceActivityIds).toEqual(['a1', 'a2']);
+  });
+
+  it('支持「今日不记」排除某一天（事前/事后均生效且绝不复活）', () => {
+    expect(excludeDiaryDay('2027-01-01', { profile: 'excl' })).toBe(true);
+    expect(isDiaryDayExcluded('2027-01-01', { profile: 'excl' })).toBe(true);
+
+    // 即使有真实活动，ensureRecentDiary 与 saveDiary 均不会重建被排除的日子
+    const res = ensureRecentDiary({
+      activities: sampleActivities,
+      now: new Date(2027, 0, 1, 21, 0),
+      profile: 'excl',
+      enabled: true,
+    });
+    expect(res).toBeNull();
+    expect(loadDiaries({ profile: 'excl' })).toHaveLength(0);
   });
 });
 

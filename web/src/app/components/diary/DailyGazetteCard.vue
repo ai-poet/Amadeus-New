@@ -25,21 +25,21 @@ const props = withDefaults(
 const companion = useCompanionStore();
 const enabled = ref(getPrefs().dailyGazette);
 const confirmClearDay = ref(false);
-const clock = useLocalClock();
+const clock = useLocalClock(() => companion.state);
 const targetDay = computed(() => props.day || localDay(clock.value));
 const cardId = computed(() => 'gazette:' + targetDay.value);
 watch([subjectGeneration, targetDay, enabled], () => { confirmClearDay.value = false; }, { flush: 'sync' });
-const removed = computed(() => {
+const hidden = computed(() => {
   void subjectGeneration.value;
   void timelineRevision.value;
-  const hidden = loadHiddenTimelineIds();
-  return hidden.has('*') || hidden.has(cardId.value);
+  return loadHiddenTimelineIds();
 });
+const removed = computed(() => hidden.value.has('*') || hidden.value.has(cardId.value));
 const gazette = computed(() => !removed.value && buildDailyGazette({
   day: targetDay.value,
   // 指定日期时按整天回看，实时卡片只展示此刻之前已发生的活动。
   now: props.day ? +new Date(props.day + 'T23:59:59.999') : +clock.value,
-  activities: companion.state.activities ?? [],
+  activities: (companion.state.activities ?? []).filter(a => !hidden.value.has('activity:' + a.id)),
 }));
 
 let offPrefs: (() => void) | null = null;
@@ -85,6 +85,7 @@ function deleteTodayRecords() {
 
     <template v-else>
       <p class="gazette__headline" data-testid="gazette-headline">{{ gazette.headline }}</p>
+      <p v-if="gazette.lifeLine" class="gazette__life" data-testid="gazette-life-line">{{ gazette.lifeLine }}</p>
       <ul class="gazette__list" data-testid="gazette-bullets">
         <li v-for="(line, idx) in gazette.bullets" :key="idx">{{ line }}</li>
       </ul>
@@ -149,6 +150,12 @@ function deleteTodayRecords() {
   font-size: 13.5px;
   font-weight: 600;
   color: var(--gold);
+}
+.gazette__life {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
 }
 .gazette__list {
   margin: 0;

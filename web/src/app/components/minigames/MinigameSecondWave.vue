@@ -54,6 +54,7 @@ import {
  */
 const props = defineProps<{
   replay?: string;
+  initialBoard?: BoardKind;
   mode: 'twenty-q' | 'adventure' | 'board';
 }>();
 
@@ -72,7 +73,7 @@ const advState = ref<AdventureState | null>(null);
 
 // 井字棋 / 猜拳子模式
 type BoardKind = 'ttt' | 'gomoku' | 'rps';
-const boardKind = ref<BoardKind>('ttt');
+const boardKind = ref<BoardKind>(props.initialBoard ?? 'ttt');
 const tttState = ref<TttState | null>(null);
 const rpsState = ref<RpsState | null>(null);
 

@@ -12,6 +12,8 @@ import { clearStageCallNotice, setStageCallNotice } from '@/app/platform/nsgoDes
 import { navigateToPath } from '@/app/platform/nsgoNavigate';
 import { markPermissionsSeen, onboardingRedirect } from '@/app/platform/onboarding';
 import { setPrefs } from '@/app/platform/prefs';
+import { bindQuotes } from '@/app/platform/quoteProjection';
+import { getRelationshipSummary } from '@/app/services/relationship/relationship';
 import { removeStorage } from '@/app/platform/storage';
 import { resolveAuthGuard } from '@/app/router/authGuard';
 import { appRoutes } from '@/app/router/routes';
@@ -88,6 +90,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   if (page?.exists()) page.unmount();
+  bindQuotes('', 0);
   modal?.unmount();
   modal = undefined;
   setEasterEggCallActive(false);
@@ -96,6 +99,27 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it('猜梗答错、暂停或只答对部分题目不加分，整局完成才计一次', async () => {
+  bindQuotes('quiz-player', 0);
+  const ctx = await enter();
+  ctx.chat.muted = true;
+  const companion = useCompanionStore();
+  await companion.control('resume');
+  await click('开始游戏');
+  await answer(true);
+  await answer();
+  await answer();
+  await click('暂停');
+  expect(companion.state.activities).toHaveLength(2);
+  expect(getRelationshipSummary().totalEvents).toBe(0);
+  await click('继续游戏');
+  await answer();
+  expect(companion.state.activities).toHaveLength(3);
+  expect(getRelationshipSummary()).toMatchObject({ totalEvents: 1, affinity: 3, trust: 2 });
+  await click('下一局');
+  expect(getRelationshipSummary().totalEvents).toBe(1);
 });
 
 it('舞台入口、直达、组件回跳、历史返回都过首访和登录门', async () => {
@@ -362,4 +386,17 @@ it('第二弹实际出题、表情、档案、图鉴点回原题、冒险与五�
   expect(page.findAll('.ttt-cell:disabled')).toHaveLength(2);
   expect(companion.state.days.counters.egg).toBe(2);
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it('今日小事直接定位五子棋，不自动开局、写陪伴活动或结算', async () => {
+  const { router, pinia } = setup();
+  markPermissionsSeen();
+  await router.push('/quiz?game=gomoku');
+  const companion = useCompanionStore();
+  await companion.control('resume');
+  page = mount(OfflineQuiz, { global: { plugins: [pinia, router] } });
+  await flushPromises();
+  expect(page.get('.mg-subtab[aria-pressed="true"]').text()).toContain('五子棋');
+  expect(page.find('.ttt-grid').exists()).toBe(false);
+  expect(companion.state.activities).toEqual([]);
 });

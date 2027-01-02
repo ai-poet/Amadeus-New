@@ -1,13 +1,14 @@
 import { ADVENTURE_SCRIPTS } from './miniAdventure';
 import { TWENTY_Q_PUZZLES } from './twentyQuestions';
 import { contactProfile, subjectGeneration } from '@/app/platform/quoteProjection';
-import { recordActivity, type Kind } from '@/app/stores/companion';
+import { recordRelationshipActivity } from '@/app/services/relationship/relationship';
+import { type Kind } from '@/app/stores/companion';
 
 /**
  * B2 小游戏第二弹本机复玩记录与陪伴档案结算桥接：
  * - 按账号/角色 profile 隔离保存于 localStorage，仅记录完成局数与已通关题目/剧本（供复玩与图鉴卡展示）；
  * - 结算通过现有陪伴档案 `recordActivity('egg', ...)` 写入（遵守 Kind 白名单，不新增破坏契约的 kind）；
- * - 绝不造金币、好感、等级、分数排行、每日签到或断签惩罚。
+ * - 完成一局仅在陪伴档案确认入账后联动关系，输赢不影响。
  */
 
 export type MinigameType = 'twenty-q' | 'adventure' | 'ttt' | 'gomoku' | 'rps';
@@ -145,8 +146,15 @@ export function settleMinigameRound(input: SettleMinigameInput): {
   }
 
   const activityId = 'minigame-' + input.game + (solved ? '-solved-' : '-') + input.roundId;
-  const recorder = input.record ?? recordActivity;
-  recorder('egg', activityId, 1, at);
+  if (input.record) {
+    input.record('egg', activityId, 1, at);
+  } else if (input.roundId.trim() && Object.prototype.hasOwnProperty.call(prev.byGame, input.game) &&
+      (input.game !== 'adventure' || completed) && (!input.profile || input.profile === contactProfile())) {
+    void recordRelationshipActivity('minigame', 'egg', activityId, 1, at, {
+      profile: input.profile,
+      storage: input.storage,
+    });
+  }
 
   return { stats: next, firstClear, activityId };
 }

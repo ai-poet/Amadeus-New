@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -65,6 +66,30 @@ func TestMobileEmbedDirectiveExcludesModelsAndCoversAllOtherDistEntries(t *testi
 
 	if !covered["alpha8"] {
 		t.Fatal("mobile embed missing dist/alpha8")
+	}
+	// Checking just the top-level folder would also accept a pattern that
+	// only embeds alpha8/manifest.json or one of the older icon groups.
+	for _, id := range []string{"listen-music", "heart-bond", "diary", "board-game", "story-book", "window-idle", "trust-shield", "memory-map"} {
+		name := "alpha8/meiju/" + id + ".webp"
+		included := false
+		for _, pattern := range patterns {
+			dir := strings.TrimPrefix(pattern, "all:")
+			if dir == "dist/alpha8" || dir == "dist/alpha8/meiju" || dir == "dist/"+name {
+				included = true
+				break
+			}
+		}
+		if !included {
+			t.Errorf("mobile embed missing %s", name)
+		}
+		want, err := os.ReadFile("public/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := rawDist.ReadFile("dist/" + name)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("embedded %s differs from public: %v", name, err)
+		}
 	}
 	entries, err := os.ReadDir("dist")
 	if err != nil {

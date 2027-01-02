@@ -1,5 +1,5 @@
 import { activityOwner } from '@/app/platform/profile';
-import { recordActivity } from './companion';
+import { recordRelationshipActivity } from '@/app/services/relationship/relationship';
 import { defineStore } from 'pinia';
 import { isNsgoHost, syncStageState } from '@/app/platform/nsgo';
 
@@ -466,7 +466,9 @@ export const useAmFocusStore = defineStore('am-focus', {
 
       // 离开/刷新期间已到点
       if (phase === 'focus') {
-        if (this.activityOwner && this.activityOwner === activityOwner.value) recordActivity('focus', 'focus-' + endsAt, durationSec, endsAt);
+        if (this.activityOwner && this.activityOwner === activityOwner.value) {
+          void recordRelationshipActivity('focus', 'focus', 'focus-' + endsAt, durationSec, endsAt);
+        }
         if (formatLocalDayKey(endsAt) === today) {
           this.todayFocusSeconds += durationSec;
           this.sessions += 1;
@@ -651,7 +653,10 @@ export const useAmFocusStore = defineStore('am-focus', {
       this.ensureDayRollover(now);
       const completedSec = this.durationSeconds;
       const end = this.endsAt ?? now;
-      if (this.activityOwner && this.activityOwner === activityOwner.value) recordActivity('focus', 'focus-' + end, completedSec, end);
+      if (this.phase === 'focus' && !this.paused && this.endsAt != null && now >= end &&
+          this.activityOwner && this.activityOwner === activityOwner.value) {
+        void recordRelationshipActivity('focus', 'focus', 'focus-' + end, completedSec, end);
+      }
       this.todayFocusSeconds += completedSec;
       this.sessions += 1;
       this.persistStats();

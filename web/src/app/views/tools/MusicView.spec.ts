@@ -4,6 +4,8 @@ import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import { setPrefs } from '@/app/platform/prefs';
+import { bindQuotes, contactProfile } from '@/app/platform/quoteProjection';
+import { getRelationshipSummary } from '@/app/services/relationship/relationship';
 import { removeStorage } from '@/app/platform/storage';
 import { LISTEN_ALONG_ACTIVE_HINT } from '@/app/services/companion/listenAlong';
 import { useCompanionStore } from '@/app/stores/companion';
@@ -99,6 +101,7 @@ describe('MusicView 陪听入口与音乐活动入账', () => {
   });
 
   afterEach(() => {
+    bindQuotes('', 0);
     useListenAlongStore().reset();
     vi.unstubAllGlobals();
     vi.useRealTimers();
@@ -127,6 +130,47 @@ describe('MusicView 陪听入口与音乐活动入账', () => {
     await flushPromises();
     return { wrapper, companion, listenAlong: useListenAlongStore() };
   }
+
+  it('切歌、错误、跳播、登出和迟到的结束回调不加分，整首自然播完只计一次', async () => {
+    bindQuotes('music-owner', 0);
+    const profile = contactProfile();
+    const { wrapper, companion } = await mountMusic();
+    async function play(index = 0) {
+      await wrapper.findAll('.row__play')[index].trigger('click');
+      await flushPromises();
+      vi.advanceTimersByTime(3000);
+      return audioInstances.at(-1)!;
+    }
+    const switched = await play();
+    const failed = await play(1);
+    switched.emit('ended');
+    failed.emit('error');
+    failed.emit('ended');
+    const skipped = await play();
+    skipped.emit('seeking');
+    skipped.emit('playing');
+    skipped.emit('ended');
+    const stopped = await play();
+    await wrapper.findAll('.row__play')[0].trigger('click');
+    stopped.emit('ended');
+    await flushPromises();
+    expect(getRelationshipSummary().totalEvents).toBe(0);
+    const finished = await play();
+    vi.advanceTimersByTime(207_000);
+    finished.emit('ended');
+    finished.emit('ended');
+    await flushPromises();
+    expect(companion.state.activities?.at(-1)).toMatchObject({ kind: 'music', result: 210 });
+    expect(getRelationshipSummary()).toMatchObject({ totalEvents: 1, affinity: 3, trust: 2 });
+    vi.advanceTimersByTime(600_000);
+    const stale = await play();
+    bindQuotes('another-owner', 0);
+    stale.emit('ended');
+    await flushPromises();
+    expect(getRelationshipSummary({ profile }).totalEvents).toBe(1);
+    expect(getRelationshipSummary().totalEvents).toBe(0);
+    wrapper.unmount();
+  });
 
   it('默认不自动播歌、不自动开启陪听；播放时显示「陪我听」开关，开启提示正确，停止与离页自动关并清理 timer', async () => {
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');

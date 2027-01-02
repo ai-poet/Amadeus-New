@@ -14,6 +14,18 @@ import { fileURLToPath } from 'node:url';
 import { readWebpDimensions } from './build-sprites.mjs';
 
 const EXPECTED_ICON_IDS = ['pet', 'tap', 'wave', 'heart', 'move'];
+// 固定 alpha8-meiju-p0 交付清单。摘要锁定已解码核对过的图像，防止同时改图和 public/dist 清单绕过校验。
+const MEIJU_DELIVERY = {
+  'listen-music': { bytes: 6470, bbox: [2, 6, 94, 88], sha256: '25754605c84f21df4bacd47231dbb1ca4c23aef333c9594cd063b6cc694a3186' },
+  'heart-bond': { bytes: 5114, bbox: [2, 6, 94, 88], sha256: 'be67a4c7edeb6f1674efc0c9a3155772a2a7b02ad171076ef046d06b5a734d4b' },
+  'diary': { bytes: 5458, bbox: [8, 3, 88, 93], sha256: '1465df6b9991d76fb54aa982b49e23ea9bff0e2a5edc75709a181bfae92452cd' },
+  'board-game': { bytes: 3852, bbox: [3, 2, 93, 89], sha256: 'b4e19e92d243031cb1b64b40ae1506aabdaa8aa7785dbc265a6d3d99a6e0f676' },
+  'story-book': { bytes: 4140, bbox: [3, 3, 93, 91], sha256: '3f8c947dbcd44c3435a03e92c68909d85e6e859546e30eb07a4b71c2b4062b08' },
+  'window-idle': { bytes: 4592, bbox: [3, 7, 93, 88], sha256: 'ad96154e1d667a53836952c45729889a96d983d3d0d5c8b0f55ae8f4a5bf3667' },
+  'trust-shield': { bytes: 5676, bbox: [6, 3, 90, 92], sha256: 'c88c299df5553b574a0f09d545d7a3d2ec80efd5bc0b2b64b2bf6625bca858c3' },
+  'memory-map': { bytes: 5352, bbox: [3, 2, 93, 93], sha256: '8cdb0542124e68e30634e690031a10df844385a54fbe77af7102b1371d999afd' },
+};
+const EXPECTED_MEIJU_ICON_IDS = Object.keys(MEIJU_DELIVERY);
 const EXPECTED_INTERACTION_IDS = [
   'R01', 'R02', 'R03', 'R04', 'R05', 'R06',
   'R07', 'R08', 'R09', 'R10', 'R11', 'R12',
@@ -87,8 +99,72 @@ export function checkAlpha8Bundle(webDir) {
         groupBytes > info.maxBytes) throw Error('alpha8 分组预算或数量错误 ' + group);
     bytes += groupBytes;
   }
-  if (manifest.assets.length !== expected.size - 1 || manifest.totalAssets !== expected.size - 1 ||
+  const ajCount = expected.size - 1;
+  if (manifest.assets.length !== ajCount || manifest.totalAssets !== ajCount ||
       manifest.totalBytes !== bytes) throw Error('alpha8 资产重复或总数、字节不符');
+
+  // 校验独立 meiju 分组（8 枚 96x96 透明 WebP），不改变现有 A–J 32 枚统计口径
+  const meiju = manifest.meiju;
+  if (!meiju || typeof meiju !== 'object' || meiju.package !== 'alpha8-meiju-p0' ||
+      meiju.count !== EXPECTED_MEIJU_ICON_IDS.length || meiju.width !== EXPECTED_WIDTH ||
+      meiju.height !== EXPECTED_HEIGHT || meiju.maxBytesPerIcon !== 16384 || meiju.maxTotalBytes !== 131072 ||
+      meiju.bboxDefinition !== 'Decoded alpha > 0, top-left origin, [left, top, right, bottom] in px, right and bottom exclusive.' ||
+      !Array.isArray(meiju.icons)) {
+    throw Error('alpha8 meiju 清单标头或图标列表缺失');
+  }
+  const meijuActualIds = meiju.icons.map((it) => it?.id);
+  if (
+    meijuActualIds.length !== EXPECTED_MEIJU_ICON_IDS.length ||
+    EXPECTED_MEIJU_ICON_IDS.some((id, idx) => meijuActualIds[idx] !== id)
+  ) {
+    throw Error(`alpha8 meiju 图标清单不匹配: 期望 [${EXPECTED_MEIJU_ICON_IDS.join(', ')}]`);
+  }
+  let meijuBytes = 0;
+  for (const id of EXPECTED_MEIJU_ICON_IDS) {
+    const item = meiju.icons.find((it) => it.id === id);
+    const file = 'meiju/' + id + '.webp';
+    const original = MEIJU_DELIVERY[id];
+    const bbox = item?.bbox;
+    const validBbox =
+      Array.isArray(bbox) &&
+      bbox.length === 4 &&
+      bbox.every((n) => Number.isInteger(n) && n >= 0 && n <= EXPECTED_WIDTH) &&
+      bbox[0] < bbox[2] &&
+      bbox[1] < bbox[3];
+    if (
+      !item ||
+      item.relativePath !== file ||
+      item.path !== '/alpha8/' + file ||
+      !validBbox || !original.bbox.every((n, i) => n === bbox[i]) ||
+      ![item.label, item.fallbackText].every((v) => typeof v === 'string' && v.trim())
+    ) {
+      throw Error('alpha8 meiju 条目或映射缺失 ' + file);
+    }
+    expected.add(file);
+    const buf = readFileSync(path.join(src, file));
+    const dims = readWebpDimensions(buf);
+    if (
+      !dims ||
+      dims.width !== EXPECTED_WIDTH ||
+      dims.height !== EXPECTED_HEIGHT ||
+      item.width !== EXPECTED_WIDTH ||
+      item.height !== EXPECTED_HEIGHT ||
+      item.bytes !== buf.length || item.bytes !== original.bytes || item.sha256 !== original.sha256 ||
+      item.maxBytes !== meiju.maxBytesPerIcon || buf.length > item.maxBytes ||
+      sha256Hex(buf) !== item.sha256
+    ) {
+      throw Error('alpha8 meiju 尺寸、预算或摘要错误 ' + file);
+    }
+    meijuBytes += buf.length;
+  }
+  if (
+    meijuBytes !== meiju.totalBytes ||
+    !Number.isInteger(meiju.maxTotalBytes) ||
+    meijuBytes > meiju.maxTotalBytes
+  ) {
+    throw Error('alpha8 meiju 总字节数或预算不符');
+  }
+
   for (const base of [src, dist]) {
     const actual = files(base);
     if (actual.length !== expected.size || actual.some(f => !expected.has(f))) throw Error('文件清单不一致 ' + base);
@@ -98,7 +174,7 @@ export function checkAlpha8Bundle(webDir) {
       throw Error('public/dist 内容不一致 ' + file);
     }
   }
-  return { count: manifest.totalAssets, bytes };
+  return { count: manifest.totalAssets, bytes, meijuCount: EXPECTED_MEIJU_ICON_IDS.length, meijuBytes };
 }
 
 export function checkAlpha8Art(repoRoot) {
@@ -348,6 +424,9 @@ function main() {
     }
     const { bundle } = result.summary;
     console.log('[check-alpha8-art] A-J public/dist OK', bundle.count, 'WebP,', bundle.bytes, 'bytes + manifest');
+    console.log(
+      `[check-alpha8-art] meiju public/dist OK ${bundle.meijuCount}/8 WebP (96x96, ${bundle.meijuBytes} bytes, sha256 match)`,
+    );
     const { iconCount, totalBytes, interactionCount, iconBoundCount } = result.summary;
     console.log(
       `[check-alpha8-art] OK: ${iconCount}/5 icons verified (96x96 WebP, ${totalBytes} B, sha256 match); ` +

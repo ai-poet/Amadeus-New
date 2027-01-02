@@ -4,6 +4,7 @@ import { computed, ref, shallowRef, watch } from 'vue';
 import { activeBackendState } from '@/app/platform/nsgoProviders';
 import { getEasterEggGalleryStore } from '@/app/services/easterEgg';
 import { createQuizSession, type QuizAction, type QuizProgress } from '@/app/services/quiz';
+import { recordRelationshipActivity } from '@/app/services/relationship/relationship';
 import { recordActivity } from './companion';
 import { useAmAuthStore } from './auth';
 import { useAmDeviceStore } from './device';
@@ -34,7 +35,14 @@ export const useQuizStore = defineStore('offline-quiz', () => {
     let active = true;
     onCleanup(() => { active = false; });
     session = createQuizSession({ key: key.value, gallery: getEasterEggGalleryStore, isActive: () => active,
-      onCorrect: round => recordActivity('egg', 'quiz-correct-' + round.gameId + '-' + round.cursor),
+      onCorrect: round => {
+        const actId = 'quiz-correct-' + round.gameId + '-' + round.cursor;
+        if (round.cursor === round.itemIds.length) {
+          void recordRelationshipActivity('minigame', 'egg', actId);
+        } else {
+          void recordActivity('egg', actId);
+        }
+      },
     });
     refresh();
   }, { immediate: true, flush: 'sync' });

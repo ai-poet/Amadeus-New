@@ -84,4 +84,21 @@ describe('旧版舞台偏好兼容', () => {
     setPrefs({ listenAlong: true });
     expect(getPrefs().listenAlong).toBe(true);
   });
+
+  it('记忆回扣、小事与好感信任展示默认开启、兼容旧存档并可持久化切换', async () => {
+    await setStorage('appPrefs', JSON.stringify({ showSubtitles: true }));
+    expect(getPrefs().memoryCallback).toBe(true);
+    expect(getPrefs().smallThings).toBe(true);
+    expect(getPrefs().relationship).toBe(true);
+
+    setPrefs({ memoryCallback: false, smallThings: false, relationship: false });
+    expect(getPrefs().memoryCallback).toBe(false);
+    expect(getPrefs().smallThings).toBe(false);
+    expect(getPrefs().relationship).toBe(false);
+
+    setPrefs({ memoryCallback: true, smallThings: true, relationship: true });
+    expect(getPrefs().memoryCallback).toBe(true);
+    expect(getPrefs().smallThings).toBe(true);
+    expect(getPrefs().relationship).toBe(true);
+  });
 });

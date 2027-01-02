@@ -1,9 +1,14 @@
-import { ref } from 'vue';
+import { describeSmallThing } from '@/app/services/companion/smallThings';
 import { validActivities } from './activities';
-import { contactProfile } from '@/app/platform/quoteProjection';
 import { DAY_MILESTONES, FIRST_ACTIVITY_META } from '../anniversary/anniversary';
 import { localDay, type Activity } from '@/app/stores/companion';
-import { DIARY_MOOD_LABEL, type DailyDiaryEntry } from './dailyDiary';
+import {
+  DIARY_MOOD_LABEL,
+  resolveDiaryRememberedItems,
+  visibleDiary,
+  type DailyDiaryEntry,
+  type DiaryTag,
+} from './dailyDiary';
 
 /**
  * A3 回忆册时间线（纯只读聚合：陪伴档案活动 + 本机轻日记 + 可推导里程碑）。
@@ -25,6 +30,10 @@ export interface TimelineItem {
   detail?: string;
   removable: boolean;
   sourceId?: string;
+  /** 日记 2.0 结构化标签（事件 / 人物 / 概念） */
+  tags?: DiaryTag[];
+  /** 日记 2.0「她今天记住了什么」真实来源摘要（仅人类可读标题） */
+  remembered?: string[];
 }
 
 export interface TimelineDayGroup {
@@ -40,59 +49,10 @@ export interface BuildTimelineInput {
   hiddenIds?: ReadonlySet<string> | readonly string[];
 }
 
-const HIDDEN_STORAGE_PREFIX = 'amadeus.memorybook.hidden.v1.';
-export const timelineRevision = ref(0);
-const MAX_HIDDEN_IDS = 10000;
-
-function resolveProfile(profile?: string): string {
-  const p = (profile ?? contactProfile() ?? '').trim();
-  return p || 'local';
-}
-
-function hiddenKey(profile?: string): string {
-  return `${HIDDEN_STORAGE_PREFIX}${resolveProfile(profile)}`;
-}
-
-export function loadHiddenTimelineIds(profile?: string): Set<string> {
-  try {
-    const raw: unknown = JSON.parse(localStorage.getItem(hiddenKey(profile)) || '[]');
-    if (Array.isArray(raw) && raw.every(id => typeof id === 'string' && id.length <= 256))
-      return new Set(raw);
-  } catch { /* 隐藏记录损坏时不重新展示被移除的内容。 */ }
-  return new Set(['*']);
-}
-
-// 让小卡与舞台使用回忆册同一份隐藏记录，不能把下一条记录补作“首次”。
-export function currentHiddenTimelineIds(profile?: string) {
-  void timelineRevision.value;
-  return loadHiddenTimelineIds(profile);
-}
-
-export function hideTimelineItems(ids: string[], profile?: string): boolean {
-  const hidden = loadHiddenTimelineIds(profile);
-  if (hidden.has('*')) return false;
-  for (const id of ids) {
-    if (!id || id.length > 256) return false;
-    hidden.add(id);
-  }
-  if (hidden.size > MAX_HIDDEN_IDS) return false;
-  try {
-    localStorage.setItem(hiddenKey(profile), JSON.stringify([...hidden]));
-    timelineRevision.value++;
-    return true;
-  } catch { return false; }
-}
-
-export function hideTimelineItem(id: string, profile?: string) {
-  return hideTimelineItems([id], profile);
-}
-
-export function clearHiddenTimelineIds(profile?: string): void {
-  try {
-    localStorage.removeItem(hiddenKey(profile));
-    timelineRevision.value++;
-  } catch { /* 保留原隐藏记录 */ }
-}
+export {
+  clearHiddenTimelineIds, currentHiddenTimelineIds, hideTimelineItem, hideTimelineItems, loadHiddenTimelineIds,
+  timelineRevision,
+} from './timelineVisibility';
 
 function describeActivity(a: Activity): { title: string; detail?: string } {
   const val = Number.isFinite(a.result) && a.result > 0 ? a.result : 1;
@@ -119,6 +79,7 @@ function describeActivity(a: Activity): { title: string; detail?: string } {
     case 'egg':
       if (a.id.startsWith('quiz-correct-')) return { title: '猜对了一道题' };
       if (a.id.startsWith('minigame-')) return { title: '玩完了一局离线小游戏' };
+      if (a.id.startsWith('smallthing-')) return { title: describeSmallThing(a.id, a.day) };
       return {
         title: '一起触发了彩蛋',
         detail: '记下一次有趣的默契瞬间',
@@ -155,7 +116,7 @@ function addDaysToDayKey(day: string, offsetDays: number): string {
 const FIRST_MILESTONES = [
   ...FIRST_ACTIVITY_META,
   { kind: 'egg', id: 'first-egg', title: '第一次触发彩蛋', line: '第一次彩蛋记录',
-    matches: (a: Activity) => !/^(quiz-correct-|minigame-)/.test(a.id) },
+    matches: (a: Activity) => !/^(quiz-correct-|minigame-|smallthing-)/.test(a.id) },
 ];
 
 /**
@@ -174,10 +135,14 @@ export function buildTimeline(input: BuildTimelineInput): TimelineItem[] {
   if (hidden.has('*')) return [];
   const items: TimelineItem[] = [];
 
-  // 1. 轻日记条目
+  const sortedActivities = validActivities(input.activities)
+    .filter(a => a.at <= nowMs && a.day <= today).sort((a, b) => a.at - b.at);
+
+  // 1. 轻日记条目（带日记 2.0 结构化标签与真实来源摘要）
   for (const d of input.diaries) {
     const id = `diary:${d.day}`;
-    if (hidden.has(id)) continue;
+    if (!visibleDiary(d, hidden) || d.day > today || d.generatedAt > nowMs) continue;
+    const remembered = resolveDiaryRememberedItems(d, sortedActivities).map((r) => r.label);
     items.push({
       id,
       day: d.day,
@@ -187,12 +152,12 @@ export function buildTimeline(input: BuildTimelineInput): TimelineItem[] {
       detail: d.lines.join(' '),
       removable: true,
       sourceId: d.day,
+      ...(d.tags?.length ? { tags: d.tags } : {}),
+      ...(remembered.length ? { remembered } : {}),
     });
   }
 
   // 2. 陪伴档案活动条目（只读现有活动，绝不二写）
-  const sortedActivities = validActivities(input.activities)
-    .filter(a => a.at <= nowMs && a.day <= today).sort((a, b) => a.at - b.at);
   for (const a of sortedActivities) {
     const id = `activity:${a.id}`;
     if (hidden.has(id)) continue;

@@ -12,16 +12,27 @@ import {
   AmStatusBar,
 } from '@/app/components/am';
 import AnniversaryCard from '@/app/components/anniversary/AnniversaryCard.vue';
+import SmallThingsCard from '@/app/components/companion/SmallThingsCard.vue';
 import DailyGazetteCard from '@/app/components/diary/DailyGazetteCard.vue';
 import DiaryCard from '@/app/components/diary/DiaryCard.vue';
+import MemoryCallbackCard from '@/app/components/diary/MemoryCallbackCard.vue';
 import LetterBox from '@/app/components/letters/LetterBox.vue';
+import RelationshipCard from '@/app/components/relationship/RelationshipCard.vue';
 import { ALPHA8_CARD_ASSETS } from '@/app/services/alpha8/assetMap';
 import { getPrefs, onPrefsChange, setPrefs } from '@/app/platform/prefs';
 import { useCompanionStore } from '@/app/stores/companion';
 import { contactProfile, subjectGeneration } from '@/app/platform/quoteProjection';
 import { toast } from '@/app/platform/feedback';
+import { useCompanionStorage } from '@/app/services/companion/useCompanionStorage';
+import { resolveTodayLifeState } from '@/app/services/companion/lifeRhythm';
 import { useLocalClock } from '@/app/services/diary/useLocalClock';
-import { diaryRevision, clearAllDiaries, deleteDiary, listDiaries } from '@/app/services/diary/dailyDiary';
+import {
+  DIARY_TAG_TYPE_LABEL,
+  diaryRevision,
+  clearAllDiaries,
+  deleteDiary,
+  listDiaries,
+} from '@/app/services/diary/dailyDiary';
 import {
   buildTimeline,
   groupTimelineByDay,
@@ -37,14 +48,25 @@ import {
  */
 const router = useRouter();
 const companion = useCompanionStore();
+useCompanionStorage();
 
 const diaryEnabled = ref(getPrefs().diary);
 const gazetteEnabled = ref(getPrefs().dailyGazette);
+const smallThingsEnabled = ref(getPrefs().smallThings);
+const relationshipEnabled = ref(getPrefs().relationship);
+const brokenProps = ref(new Set<string>());
 const version = ref(0);
-const clock = useLocalClock();
+const clock = useLocalClock(() => companion.state);
 const selectedDay = ref<string>('all');
 const pendingRemove = ref<TimelineItem | null>(null);
 const confirmClearOpen = ref(false);
+
+const todayLife = computed(() =>
+  resolveTodayLifeState({
+    now: clock.value,
+    assetAvailable: path => !brokenProps.value.has(path),
+  }),
+);
 
 let offPrefs: (() => void) | null = null;
 onMounted(() => {
@@ -52,6 +74,8 @@ onMounted(() => {
   offPrefs = onPrefsChange((p) => {
     diaryEnabled.value = p.diary;
     gazetteEnabled.value = p.dailyGazette;
+    smallThingsEnabled.value = p.smallThings;
+    relationshipEnabled.value = p.relationship;
     version.value += 1;
   });
 });
@@ -125,12 +149,26 @@ function confirmClearAll() {
   selectedDay.value = 'all';
 }
 
+function jumpTo(target: 'letters' | 'diary' | 'timeline') {
+  const section = document.getElementById('mb-' + target);
+  section?.focus({ preventScroll: true });
+  section?.scrollIntoView({ block: 'start' });
+}
+
 function reopenDiary() {
   setPrefs({ diary: true });
 }
 
 function reopenGazette() {
   setPrefs({ dailyGazette: true });
+}
+
+function reopenSmallThings() {
+  setPrefs({ smallThings: true });
+}
+
+function reopenRelationship() {
+  setPrefs({ relationship: true });
 }
 </script>
 
@@ -145,33 +183,83 @@ function reopenGazette() {
       </AmPageHeader>
 
       <p v-if="!contactProfile()" role="status">请先选择账号和角色，再查看回忆册。</p>
-      <p v-else-if="companion.state.closed">陪伴档案已关闭。</p>
-      <div v-else class="mb-top am-grid-2">
-        <DiaryCard @changed="version += 1" />
-        <AmCard v-if="!diaryEnabled" variant="hint" data-testid="memory-book-diary-off">
-          <div class="mb-off">
-            <span>「她的今天」轻日记当前已关闭，不会生成新日记。</span>
-            <AmButton size="sm" variant="outline" @click="reopenDiary">重新开启</AmButton>
+      <AmCard v-else-if="companion.state.closed" variant="hint">
+        <div class="mb-off">
+          <span role="status">{{ companion.error || '陪伴档案已关闭。恢复接续后会继续记录活动和进度。' }}</span>
+          <AmButton size="sm" variant="outline" @click="companion.control('resume')">恢复接续</AmButton>
+        </div>
+      </AmCard>
+      <template v-else>
+        <AmCard class="mb-life" data-testid="memory-book-life-state">
+          <div class="mb-life__row">
+            <img
+              v-if="todayLife.activity.propPath"
+              :src="todayLife.activity.propPath"
+              :alt="todayLife.activity.propAlt"
+              width="32"
+              height="32"
+              class="mb-life__icon"
+              @error="brokenProps.add(todayLife.activity.propPath)"
+            />
+            <span v-else class="mb-life__fallback">{{ todayLife.activity.fallbackText }}</span>
+            <div class="mb-life__body">
+              <div class="mb-life__meta">
+                <span>{{ todayLife.seasonLabel }}</span>
+                <span>·</span>
+                <span>{{ todayLife.isWeekend ? '周末' : '工作日' }}{{ todayLife.daypartLabel }}</span>
+                <span v-if="todayLife.festival">· {{ todayLife.festival.name }}</span>
+                <span>· 她正在{{ todayLife.activity.label }}</span>
+              </div>
+              <p class="mb-life__greeting">{{ todayLife.greeting }} {{ todayLife.activity.description }}</p>
+            </div>
           </div>
         </AmCard>
 
-        <DailyGazetteCard />
-        <AmCard v-if="!gazetteEnabled" variant="hint" data-testid="memory-book-gazette-off">
-          <div class="mb-off">
-            <span>「我们的小日报」文字卡当前已隐藏。</span>
-            <AmButton size="sm" variant="outline" @click="reopenGazette">重新显示</AmButton>
-          </div>
-        </AmCard>
+        <div class="mb-top am-grid-2">
+          <RelationshipCard />
+          <AmCard v-if="!relationshipEnabled" variant="hint" data-testid="memory-book-relationship-off">
+            <div class="mb-off">
+              <span>好感与信任数值展示当前已隐藏（不影响日常互动）。</span>
+              <AmButton size="sm" variant="outline" @click="reopenRelationship">重新显示</AmButton>
+            </div>
+          </AmCard>
 
-        <AnniversaryCard />
-      </div>
-      <LetterBox v-if="contactProfile()" />
+          <MemoryCallbackCard />
 
-      <AmCard class="mb-timeline" data-testid="memory-book-timeline">
+          <SmallThingsCard @jump="jumpTo" @completed="version += 1" />
+          <AmCard v-if="!smallThingsEnabled" variant="hint" data-testid="memory-book-smallthings-off">
+            <div class="mb-off">
+              <span>「今日三件小事」当前已隐藏。</span>
+              <AmButton size="sm" variant="outline" @click="reopenSmallThings">重新显示</AmButton>
+            </div>
+          </AmCard>
+
+          <DiaryCard id="mb-diary" tabindex="-1" @changed="version += 1" />
+          <AmCard v-if="!diaryEnabled" id="mb-diary" tabindex="-1" variant="hint" data-testid="memory-book-diary-off">
+            <div class="mb-off">
+              <span>「她的今天」轻日记当前已关闭，不会生成新日记。</span>
+              <AmButton size="sm" variant="outline" @click="reopenDiary">重新开启</AmButton>
+            </div>
+          </AmCard>
+
+          <DailyGazetteCard />
+          <AmCard v-if="!gazetteEnabled" variant="hint" data-testid="memory-book-gazette-off">
+            <div class="mb-off">
+              <span>「我们的小日报」文字卡当前已隐藏。</span>
+              <AmButton size="sm" variant="outline" @click="reopenGazette">重新显示</AmButton>
+            </div>
+          </AmCard>
+
+          <AnniversaryCard />
+        </div>
+      </template>
+      <LetterBox v-if="contactProfile()" id="mb-letters" tabindex="-1" />
+
+      <AmCard id="mb-timeline" tabindex="-1" class="mb-timeline" data-testid="memory-book-timeline">
         <div class="mb-bar">
           <div>
             <h2 class="mb-title">回忆时间线</h2>
-            <p class="mb-sub">只读取本机陪伴档案与轻日记，不复制聊天原文；错过几天也不会清零。</p>
+            <p class="mb-sub">从本机陪伴档案和轻日记整理，不复制聊天原文。</p>
           </div>
           <AmButton
             v-if="timeline.length"
@@ -228,11 +316,25 @@ function reopenGazette() {
                     <span class="mb-item__title">{{ item.title }}</span>
                   </div>
                   <p v-if="item.detail" class="mb-item__detail">{{ item.detail }}</p>
+                  <div v-if="item.tags?.length" class="mb-item__tags">
+                    <span
+                      v-for="tag in item.tags"
+                      :key="`${tag.type}:${tag.label}`"
+                      class="mb-item__tag"
+                      :title="DIARY_TAG_TYPE_LABEL[tag.type]"
+                    >
+                      #{{ tag.label }}
+                    </span>
+                  </div>
+                  <p v-if="item.remembered?.length" class="mb-item__remembered">
+                    {{ item.day === todayLife.day ? '她今天记住了什么' : '她那天记住了什么' }} · {{ item.remembered.join(' · ') }}
+                  </p>
                 </div>
                 <AmButton
                   v-if="item.removable"
                   size="sm"
                   variant="ghost"
+                  :aria-label="'删除 ' + group.day + ' ' + item.title"
                   data-testid="memory-book-remove-item"
                   @click="pendingRemove = item"
                 >
@@ -248,7 +350,7 @@ function reopenGazette() {
     <AmDialog
       :open="Boolean(pendingRemove)"
       title="删除这条回忆"
-      :message="pendingRemove ? `确定删掉「${pendingRemove.title}」吗？日记会从本机删除，其他条目只从时间线移除，陪伴档案保留。` : ''"
+      :message="pendingRemove ? `确定删掉「${pendingRemove.title}」吗？日记会从本机删除。移除活动会隐藏相关日记和回扣，陪伴档案仍保留。` : ''"
       confirm-text="删除"
       danger
       @confirm="confirmRemoveSingle"
@@ -270,8 +372,70 @@ function reopenGazette() {
 </template>
 
 <style scoped>
+/* 深色卡片上的小号辅助文字与删除按钮需保持足够对比度。 */
+.page__body {
+  --text-3: var(--text-2);
+  --crimson: #ff6b83;
+}
 .mb-top {
   margin-bottom: 18px;
+}
+.mb-life {
+  margin-bottom: 14px;
+}
+.mb-life__row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.mb-life__icon {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+  flex: 0 0 auto;
+}
+.mb-life__fallback {
+  font-size: 11px;
+  padding: 2px 6px;
+  border: 1px solid var(--line-gold);
+  border-radius: var(--r-badge);
+  color: var(--gold);
+  flex: 0 0 auto;
+}
+.mb-life__body {
+  flex: 1;
+  min-width: 0;
+}
+.mb-life__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--gold);
+}
+.mb-life__greeting {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text);
+}
+.mb-item__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+.mb-item__tag {
+  padding: 1px 7px;
+  border: 1px solid var(--line-gold);
+  border-radius: var(--r-badge);
+  font-size: 10.5px;
+  color: var(--gold-dim);
+}
+.mb-item__remembered {
+  margin: 5px 0 0;
+  font-size: 11.5px;
+  color: var(--text-3);
 }
 .mb-off {
   display: flex;
@@ -359,6 +523,7 @@ function reopenGazette() {
   background-position: center;
 }
 .mb-item__main {
+  overflow-wrap: anywhere;
   flex: 1;
   min-width: 0;
 }

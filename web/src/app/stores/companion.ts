@@ -1,11 +1,12 @@
 import { defineStore } from 'pinia';
 import { computed, ref, shallowRef, watch } from 'vue';
 import { profileGeneration, profilePort, type ProfilePort } from '@/app/platform/profile';
+import { accountGeneration } from '@/app/platform/quoteProjection';
 import { randomId } from '@/app/platform/uuid';
 
 export type Kind = 'focus' | 'music' | 'pet' | 'outfit' | 'egg' | 'answered' | 'missed' | 'video';
 export type Activity = { id: string; kind: Kind; at: number; result: number; day: string };
-type Outcome = Omit<Activity, 'day'>;
+type Outcome = Omit<Activity, 'day'> & { onRecorded?: () => void };
 export type Snapshot = {
   pending?: boolean;
   revision: number;
@@ -13,6 +14,8 @@ export type Snapshot = {
   paused: boolean;
   closed: boolean;
   activities: Activity[] | null;
+  /** 宿主从当前档案中投影的、已超出 32 条活动窗口的小事 ID。 */
+  smallThingIds?: string[];
   days: {
     revision: number;
     localDay: string;
@@ -130,14 +133,14 @@ export function createCompanion(client: ProfilePort) {
       await settle(first);
     }
   }
-  async function settle(a: Outcome) {
+  async function settle(a: Outcome): Promise<boolean> {
     if (!state.value.revision) {
       pending.value ??= a;
-      return;
+      return false;
     }
     const eventId = randomId();
     for (let attempt = 0; attempt < 3; attempt++) {
-      if (state.value.paused || state.value.closed || state.value.activities?.some((v) => v.id === a.id)) return;
+      if (state.value.paused || state.value.closed || state.value.activities?.some((v) => v.id === a.id)) return false;
       const source =
         (
           { pet: 'stage', outfit: 'stage', egg: 'stage', answered: 'call', missed: 'call' } as Partial<
@@ -155,8 +158,15 @@ export function createCompanion(client: ProfilePort) {
         expectedRevision: state.value.revision,
       };
       try {
-        adopt(await client<Snapshot>('settle', { event }));
-        return;
+        const snapshot = await client<Snapshot>('settle', { event });
+        adopt(snapshot);
+        // 旧 ID（包括已删除的活动）可能返回成功但没有新增记录。只认可本次真实入账的回执。
+        const saved = snapshot.revision > event.expectedRevision && snapshot.activities?.some(
+          v => v.id === a.id && v.kind === a.kind && v.at === a.at && v.result === a.result,
+        );
+        if (!saved) return false;
+        a.onRecorded?.();
+        return true;
       } catch (e) {
         if ((e as Error).message !== 'CONFLICT') throw e;
         await refresh();
@@ -180,12 +190,27 @@ export function createCompanion(client: ProfilePort) {
 
 let current: ReturnType<typeof createCompanion> | undefined;
 let song: { at: number; owner: typeof current } | undefined;
-export function recordActivity(kind: Kind, id = randomId(), result = 1, at = Date.now()) {
+export function currentCompanionState() {
+  return current?.state.value;
+}
+
+export async function recordActivity(kind: Kind, id = randomId(), result = 1, at = Date.now(), onRecorded?: () => void) {
   const owner = current;
-  if (!owner) return;
-  void owner.settle({ kind, id, result, at }).catch(() => {
+  if (!owner) return false;
+  try {
+    const generation = profileGeneration.value;
+    const account = accountGeneration.value;
+    const saved = await owner.settle({
+      kind, id, result, at,
+      onRecorded: () => {
+        if (generation === profileGeneration.value && account === accountGeneration.value) onRecorded?.();
+      },
+    });
+    return saved && owner === current;
+  } catch {
     owner.error.value = '本次进度未保存。';
-  });
+    return false;
+  }
 }
 export function musicPlaying(at = Date.now()) {
   song ??= { at, owner: current };
@@ -198,11 +223,16 @@ export function endMusic(at = Date.now()) {
 }
 export const useCompanionStore = defineStore('companion', () => {
   const owner = shallowRef(createCompanion(sessionProgress()));
+  const persistent = ref(false);
   watch(
-    [profileGeneration, profilePort],
-    ([generation, port], previous) => {
-      const next = createCompanion(port ?? sessionProgress());
-      if (port && previous?.[0] === generation && !previous[1]) next.pending.value = owner.value.pending.value;
+    [profileGeneration, profilePort, accountGeneration],
+    ([generation, port, account], previous) => {
+      // 登出、换角色与新宿主会话可能分开到达。没有新会话时不可沿用上一主体的档案。
+      const sameOwner = previous?.[0] === generation && previous[2] === account;
+      const activePort = !sameOwner && previous?.[1] === port ? undefined : port;
+      persistent.value = !!activePort;
+      const next = createCompanion(activePort ?? sessionProgress());
+      if (activePort && sameOwner && !previous[1]) next.pending.value = owner.value.pending.value;
       current = owner.value = next;
       song = undefined;
       void next.refresh().catch(() => {
@@ -217,7 +247,7 @@ export const useCompanionStore = defineStore('companion', () => {
     awaitingConsent: computed(() => !!(owner.value.pending.value || owner.value.state.value.pending)),
     error: computed(() => owner.value.error.value),
     ready: computed(() => owner.value.ready.value),
-    persistent: computed(() => !!profilePort.value),
+    persistent: computed(() => persistent.value),
     control: (action: string, value?: string) => owner.value.control(action, value),
     refresh: () =>
       owner.value.refresh().catch(() => {

@@ -19,7 +19,12 @@ const router = useRouter();
 const quiz = useQuizStore();
 const gallery = useEasterEggGallery();
 const { allowed, guard } = useEasterEggAudio();
-const activeTab = ref<'quiz' | 'twenty-q' | 'adventure' | 'board'>('quiz');
+// 小事只定位已有玩法。开局和结算仍需用户实际操作。
+const gameHint = router.currentRoute.value.query.game;
+const suggestedBoard = gameHint === 'ttt' || gameHint === 'gomoku' || gameHint === 'rps' ? gameHint : undefined;
+const activeTab = ref<'quiz' | 'twenty-q' | 'adventure' | 'board'>(
+  suggestedBoard ? 'board' : gameHint === 'adventure' || gameHint === 'twenty-q' ? gameHint : 'quiz',
+);
 const replay = ref<ReturnType<typeof availableReplays>[number]>();
 const replaySeq = ref(0);
 watch(() => router.currentRoute.value.query.replay, id => {
@@ -155,7 +160,7 @@ onBeforeUnmount(() => {
         </nav>
 
         <section v-if="activeTab !== 'quiz'" aria-live="polite">
-          <MinigameSecondWave :key="activeTab + replaySeq" :mode="activeTab" :replay="replay?.mode === activeTab ? replay.id : undefined" />
+          <MinigameSecondWave :key="activeTab + replaySeq" :mode="activeTab" :initial-board="suggestedBoard" :replay="replay?.mode === activeTab ? replay.id : undefined" />
         </section>
 
         <section v-else aria-live="polite" aria-atomic="true">

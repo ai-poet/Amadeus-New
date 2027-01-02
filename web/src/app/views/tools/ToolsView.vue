@@ -154,7 +154,8 @@ export function groupOf(name: string): string | null {
 </script>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
 import { useRouter } from 'vue-router';
 import { AmBadge, AmCard, AmListRow, AmNavDrawer, AmPageHeader, AmStatusBar } from '@/app/components/am';
 import { supportsToolInView, usePlatformCapabilities } from '@/app/platform/platformCapabilities';
@@ -164,6 +165,13 @@ import { useAmDeviceStore } from '@/app/stores/device';
 import { useAmPermissionStore } from '@/app/stores/permissions';
 
 const router = useRouter();
+const prefs = ref(getPrefs());
+onUnmounted(onPrefsChange(p => { prefs.value = p; }));
+const memoryBookHint = computed(() => [
+  prefs.value.smallThings && '今日三件小事',
+  prefs.value.relationship && '好感与信任',
+  '她的轻日记、我们的小日报、留言条与共同回忆',
+].filter(Boolean).join('、'));
 const perms = useAmPermissionStore();
 const chat = useAmChatStore();
 const device = useAmDeviceStore();
@@ -238,7 +246,7 @@ function go(route?: string) {
             bare
             chevron
             title="回忆册与日记"
-            desc="她的轻日记、我们的小日报、留言条与共同回忆"
+            :desc="memoryBookHint"
             class="group__go"
             @click="go('memory-book')"
           />

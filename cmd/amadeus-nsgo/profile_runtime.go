@@ -188,10 +188,24 @@ func (r *profileRuntime) project(s *profileSession, x companion.Snapshot) {
 func companionView(x companion.Snapshot, pending bool) memory.Object {
 	a := x.State
 	recent := a.Activities
+	view := memory.Object{"ok": true, "pending": pending, "revision": a.Revision, "checkpoint": a.Checkpoint, "paused": a.Paused, "closed": a.Closed, "days": x.Days}
 	if len(recent) > 32 {
+		// A busy day can push this week's choices out of the activity window.
+		// Project only their IDs from live records, never from deletion tombstones.
+		var ids []string
+		for i := len(recent) - 33; i >= 0 && len(ids) < 32; i-- {
+			item := recent[i]
+			if item.Kind == "egg" && item.Result == 1 && strings.HasPrefix(item.ID, "smallthing-") {
+				ids = append(ids, item.ID)
+			}
+		}
+		if len(ids) != 0 {
+			view["smallThingIds"] = ids
+		}
 		recent = recent[len(recent)-32:]
 	}
-	return memory.Object{"ok": true, "pending": pending, "revision": a.Revision, "checkpoint": a.Checkpoint, "paused": a.Paused, "closed": a.Closed, "days": x.Days, "activities": recent}
+	view["activities"] = recent
+	return view
 }
 func (h *ScopeHost) ProfileData(page context.Context, q host.ProfileRequest) any {
 	r := &h.profiles

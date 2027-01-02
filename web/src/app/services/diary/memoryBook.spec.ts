@@ -76,4 +76,30 @@ describe('A3 回忆册时间线 memoryBook', () => {
     clearHiddenTimelineIds('alice');
     expect(loadHiddenTimelineIds('alice').size).toBe(0);
   });
+
+  it('日记 2.0 在时间线中携带结构化标签与真实来源摘要，不编造不存在的来源', () => {
+    const v2Diaries: DailyDiaryEntry[] = [
+      {
+        version: 2,
+        day: '2027-01-02',
+        lines: ['我今天陪你听了一段歌。', '心情很轻松。', '晚安。'],
+        innerThoughts: ['有旋律的时候空气都柔和了。'],
+        tags: [
+          { type: 'event', label: '一起听歌' },
+          { type: 'concept', label: '旋律时光' },
+        ],
+        sourceActivityIds: ['act-3', 'ghost-act-id'],
+        mood: 'happy',
+        generatedAt: new Date(2027, 0, 2, 21, 0).getTime(),
+      },
+    ];
+    const items = buildTimeline({
+      activities,
+      diaries: v2Diaries,
+      now: new Date(2027, 0, 2, 22, 0),
+    });
+    const diaryItem = items.find((i) => i.id === 'diary:2027-01-02');
+    expect(diaryItem?.tags).toHaveLength(2);
+    expect(diaryItem?.remembered).toEqual(['一起听歌 5 分钟']);
+  });
 });

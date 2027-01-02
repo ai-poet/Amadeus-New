@@ -1,3 +1,4 @@
+import { resolveTodayLifeState, type TodayLifeState } from '@/app/services/companion/lifeRhythm';
 import { validActivities, validDay } from './activities';
 import type { Activity } from '@/app/stores/companion';
 
@@ -12,6 +13,9 @@ export interface DailyGazette {
   headline: string;
   bullets: string[]; // 2–4 行纯文字摘要
   activityIds: string[];
+  /** 当日现实生活状态一行（纯时间推导，零存储、向后兼容） */
+  lifeLine?: string;
+  lifeState?: TodayLifeState;
 }
 
 function fmtMinutes(seconds: number): string {
@@ -41,6 +45,9 @@ export function buildDailyGazette(params: {
   let petN = 0;
   let outfitN = 0;
   let eggN = 0;
+  let smallThingsN = 0;
+  let weekly = false;
+  let festival = false;
   let games = 0;
   let correct = 0;
   let answeredN = 0;
@@ -68,6 +75,9 @@ export function buildDailyGazette(params: {
       case 'egg':
         if (a.id.startsWith('minigame-')) games += val;
         else if (a.id.startsWith('quiz-correct-')) correct += val;
+        else if (a.id.startsWith('smallthing-weekly-')) weekly = true;
+        else if (a.id.startsWith('smallthing-festival-')) festival = true;
+        else if (a.id.startsWith('smallthing-')) smallThingsN++;
         else eggN += val;
         break;
       case 'answered':
@@ -101,6 +111,11 @@ export function buildDailyGazette(params: {
   }
   if (games) bullets.push('一起玩了 ' + games + ' 局离线小游戏。');
   if (correct) bullets.push('猜梗答对了 ' + correct + ' 道题。');
+  if (smallThingsN > 0) {
+    bullets.push(`每日小事中有 ${smallThingsN} 件标为完成。`);
+  }
+  if (weekly) bullets.push('本周小事件已标为完成。');
+  if (festival) bullets.push('收下了节日纪念。');
   if (eggN > 0) {
     bullets.push(`默契彩蛋：一起解锁了 ${eggN} 次隐藏彩蛋。`);
   }
@@ -115,7 +130,7 @@ export function buildDailyGazette(params: {
 
   // 保证输出为 2–4 行：仅 1 类活动时补一行柔和当日小结，超过 4 行则截断为 4 行
   if (bullets.length === 1) {
-    bullets.push(`共记录 ${list.length} 件一起做过的小事，全部只留在这台设备里。`);
+    bullets.push(`今天有 ${list.length} 条本机陪伴记录。`);
   }
 
   const headline =
@@ -125,10 +140,14 @@ export function buildDailyGazette(params: {
         ? '今天一起度过的时光'
         : '今天的小事';
 
+  const lifeState = resolveTodayLifeState({ localDayOverride: day, now });
+
   return {
     day,
     headline,
     bullets: bullets.slice(0, 4),
     activityIds: list.map((a) => a.id),
+    lifeLine: lifeState.summaryLine,
+    lifeState,
   };
 }

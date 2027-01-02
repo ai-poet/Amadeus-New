@@ -26,6 +26,7 @@ import {
 } from '@/app/platform/nsgoDesktopBridge';
 import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
 import { LISTEN_ALONG_ACTIVE_HINT, type ListenAlongStopReason } from '@/app/services/companion/listenAlong';
+import { recordRelationshipActivity } from '@/app/services/relationship/relationship';
 import CompanionReaction from '@/app/components/stage/CompanionReaction.vue';
 import { subjectGeneration } from '@/app/platform/quoteProjection';
 import { randomId } from '@/app/platform/uuid';
@@ -165,8 +166,14 @@ function stop(reason: ListenAlongStopReason = 'manual') {
         !companion.state.paused && !companion.state.closed) completeTracks.add(playingId.value);
     const completed = items.value.length > 0 && items.value.every(m => completeTracks.has(m.id));
     if (completed) completeTracks.clear();
-    recordActivity('music', (completed ? 'playlist-complete-' : 'music-') + randomId(),
-      Math.min(86400, Math.floor(playedMs / 1000)));
+    const actId = (completed ? 'playlist-complete-' : 'music-') + randomId();
+    const seconds = Math.min(86400, Math.floor(playedMs / 1000));
+    // 跳播、失败、主动停止仅保留原有实际听歌时长。自然播完才结算关系。
+    if (reason === 'track-ended' && !skipped && playingId.value) {
+      void recordRelationshipActivity('listen-music', 'music', actId, seconds);
+    } else {
+      void recordActivity('music', actId, seconds);
+    }
   }
   playingId.value = '';
   durationMs.value = playedMs = 0;

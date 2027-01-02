@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import DailyCard from './DailyCard.vue';
-import { recordActivity } from '@/app/stores/companion';
+import { currentCompanionState, recordActivity } from '@/app/stores/companion';
+import { randomId } from '@/app/platform/uuid';
+import { recordRelationshipActivity, awardRelationshipEvent } from '@/app/services/relationship/relationship';
 import { contactEvent, contactStatus, greetingText, pauseContacts } from '@/app/platform/contacts';
 import { clockOf } from '@/app/platform/format';
 import { answerQuote, requestOutgoingCall, clearQuotes, quote, quoteEnabled, subjectGeneration } from '@/app/platform/quoteProjection';
@@ -990,7 +992,14 @@ const handTouchHandler = createStageHandTouchHandler({
     petTouchFading.value = fading;
   },
   onRipple: ({ x, y, gesture }) => {
-    if (gesture === 'pet' && !isGuest.value) recordActivity('pet');
+    if (gesture === 'pet' && !isGuest.value) {
+      void recordRelationshipActivity('pet', 'pet', 'stage-pet-' + randomId());
+    } else if (gesture === 'poke' && !isGuest.value) {
+      const archive = currentCompanionState();
+      if (archive?.revision && !archive.closed && !archive.paused) {
+        void awardRelationshipEvent({ type: 'poke', sourceId: 'stage-poke-' + randomId() });
+      }
+    }
     petTouchRipple.value = { id: ++rippleSeq, x, y, gesture };
     if (rippleTimer !== null) clearTimeout(rippleTimer);
     rippleTimer = setTimeout(() => {

@@ -2,6 +2,7 @@ import { computed, getCurrentScope, onScopeDispose, ref, watch } from 'vue';
 import { createReminder, deleteReminder, isNsgoHost, listReminders } from '@/app/platform/nsgo';
 import { localInputToRFC3339 } from '@/app/platform/nsgoReminders';
 import { contactProfile, subjectGeneration } from '@/app/platform/quoteProjection';
+import { awardRelationshipEvent } from '@/app/services/relationship/relationship';
 import { isSensitiveClipboardText } from '@/app/views/chat/stageClipboardDrop';
 import { randomId } from '@/app/platform/uuid';
 
@@ -593,10 +594,13 @@ function normalizeItem(raw: unknown): PromiseItem | null {
   const id = typeof o.id === 'string' && o.id.trim() ? o.id.trim() : '';
   const text = typeof o.text === 'string' && o.text.trim() ? o.text.trim() : '';
   if (!id || id.length > 128 || !text || text.length > 120 || !validTime(o.createdAt) || typeof o.done !== "boolean") return null;
-  const kind: PromiseKind = o.kind === 'herTask' ? 'herTask' : 'userPromise';
+  // 未知来源可能是损坏的聊天条目，不能按手写承诺把正文带到回扣卡。
+  if (o.kind !== 'herTask' && o.kind !== 'userPromise') return null;
+  if (o.source !== 'chat' && o.source !== 'manual') return null;
+  const kind = o.kind;
   if (o.confirmation !== 'confirmed' && o.confirmation !== 'proposed') return null;
   const confirmation = o.confirmation;
-  const source: PromiseSource = o.source === 'chat' ? 'chat' : 'manual';
+  const source = o.source;
   const dueAt = validTime(o.dueAt) ? o.dueAt : null;
   const createdAt = typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : Date.now();
   const done = Boolean(o.done);
@@ -737,6 +741,11 @@ export function toggleDone(id: string, opts?: PromiseStorageOptions): PromiseIte
   const next = list.slice();
   next[idx] = updated;
   if (!savePromises(next, opts)) return null;
+  if (done && current.confirmation === 'confirmed') {
+    void awardRelationshipEvent({
+      type: 'promise-done', sourceId: `promise-done:${current.id}`, at: now, profile: opts?.profile,
+    });
+  }
   return updated;
 }
 

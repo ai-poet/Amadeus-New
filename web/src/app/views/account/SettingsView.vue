@@ -634,6 +634,15 @@ function logout() {
               <AmListRow title="纪念日轻提醒" desc="仅由本机档案推导认识天数与首次记录，不打卡不清零">
                 <AmSwitch :model-value="prefs.anniversaryReminders" label="纪念日轻提醒" @update:model-value="(v) => save({ anniversaryReminders: v })" />
               </AmListRow>
+              <AmListRow title="她想起了…" desc="在今日卡和回忆册回顾一至三天前的本机日记、活动或承诺">
+                <AmSwitch :model-value="prefs.memoryCallback" label="她想起了…" @update:model-value="(v) => save({ memoryCallback: v })" />
+              </AmListRow>
+              <AmListRow title="每日三件小事" desc="每天推荐三件可选的小事，每周还有一件新提议">
+                <AmSwitch :model-value="prefs.smallThings" label="每日三件小事" @update:model-value="(v) => save({ smallThings: v })" />
+              </AmListRow>
+              <AmListRow title="好感与信任展示" desc="在回忆册和今日卡显示数值与等级，隐藏后仍会累积">
+                <AmSwitch :model-value="prefs.relationship" label="好感与信任展示" @update:model-value="(v) => save({ relationship: v })" />
+              </AmListRow>
               <AmListRow title="桌面语音胶囊" desc="开启后在桌面舞台显示可拖动的状态胶囊，原话另需授权">
                 <AmSwitch :model-value="capsuleEnabled(prefs)" label="桌面语音胶囊" @update:model-value="(v) => save({ voiceCapsule: v })" />
               </AmListRow>

@@ -57,6 +57,12 @@ export interface AppPrefs {
   voiceCapsule: boolean;
   /** B1「一起听一会儿」陪听功能总开关（默认开启，但仅用户主动点「陪我听」才启动，绝不自动播歌或自动启动） */
   listenAlong: boolean;
+  /** 本机历史回顾入口，关闭后不再选取或展示。 */
+  memoryCallback: boolean;
+  /** 每日三件小事与轻事件入口开关（默认开启；关闭后隐藏入口且不记录，无惩罚） */
+  smallThings: boolean;
+  /** 好感与信任数值展示开关（默认开启；关闭仅隐藏展示，不影响现有功能与正常互动） */
+  relationship: boolean;
   /** 12 小时制显示（闹钟列表/编辑消费；默认 24 小时制） */
   hour12: boolean;
   /** 闹钟铃声 id（sfx.ts 的 RINGTONES；来电屏 source=alarm 时播放） */
@@ -107,6 +113,9 @@ const DEFAULTS: AppPrefs = {
   anniversaryReminders: true,
   voiceCapsule: true,
   listenAlong: true,
+  memoryCallback: true,
+  smallThings: true,
+  relationship: true,
   hour12: false,
   alarmRingtone: 'gate-of-steiner',
   selfReview: true,
@@ -132,6 +141,9 @@ export function getPrefs(): AppPrefs {
     cameraGestures: prefs.cameraGestures === undefined || prefs.cameraGestures === true,
     voiceCapsule: prefs.voiceCapsule === undefined || prefs.voiceCapsule === true,
     listenAlong: prefs.listenAlong === undefined || prefs.listenAlong === true,
+    memoryCallback: prefs.memoryCallback === undefined || prefs.memoryCallback === true,
+    smallThings: prefs.smallThings === undefined || prefs.smallThings === true,
+    relationship: prefs.relationship === undefined || prefs.relationship === true,
     invitations: !!invitationOwner && invitationOwner === contactProfile() };
 }
 

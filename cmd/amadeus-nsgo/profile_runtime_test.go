@@ -16,6 +16,31 @@ import (
 	"github.com/ai-poet/amadeus-system-new/internal/platform"
 )
 
+func TestSmallThingsSurviveActivityWindow(t *testing.T) {
+	const id = "smallthing-2027-01-02-st-window-tea"
+	x := companion.Snapshot{}
+	x.State.CompletedIDs = map[string]bool{id: true, "smallthing-deleted": true}
+	x.State.Activities = []companion.Activity{
+		{ID: id, Kind: "egg", Result: 1},
+		{ID: "smallthing-not-an-egg", Kind: "music", Result: 1},
+		{ID: "quiz-correct-old", Kind: "egg", Result: 1},
+	}
+	for range 32 {
+		x.State.Activities = append(x.State.Activities, companion.Activity{Kind: "pet", Result: 1})
+	}
+	view := companionView(x, false)
+	if len(view["activities"].([]companion.Activity)) != 32 {
+		t.Fatal("unexpected change to activity window")
+	}
+	if ids, _ := view["smallThingIds"].([]string); len(ids) != 1 || ids[0] != id {
+		t.Fatalf("unexpected small thing IDs: %v", ids)
+	}
+	x.State.Activities = x.State.Activities[1:]
+	if _, ok := companionView(x, false)["smallThingIds"]; ok {
+		t.Fatal("deleted small thing resurfaced")
+	}
+}
+
 func testProfile(t *testing.T) (*ScopeHost, *config.MemorySecretStore, string) {
 	t.Helper()
 	root := t.TempDir()

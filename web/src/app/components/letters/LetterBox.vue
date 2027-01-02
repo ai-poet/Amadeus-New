@@ -15,6 +15,7 @@ import {
   type LetterEntry,
   type LetterKind,
 } from '@/app/services/letters/letterBox';
+import { awardRelationshipEvent } from '@/app/services/relationship/relationship';
 import { useAmFocusStore } from '@/app/stores/focus';
 import { useAmChatStore } from '@/app/stores/chat';
 import { stageCallNotice } from '@/app/platform/nsgoDesktopBridge';
@@ -96,6 +97,12 @@ function submitLetter(overrideKind?: LetterKind) {
     toast('留言未能保存，请检查本机存储空间。', 'error');
     return;
   }
+  void awardRelationshipEvent({
+    type: 'letter',
+    sourceId: `letter:${created.id}`,
+    at: created.createdAt,
+    profile: props.profile,
+  });
   draft.value = '';
   refresh();
   toast(

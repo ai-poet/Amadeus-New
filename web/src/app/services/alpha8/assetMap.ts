@@ -994,3 +994,135 @@ export function resolveFestivalDecor(input: ResolveFestivalDecorInput): Festival
     changeSkin: false,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Meiju P0 扩展图标（8 枚 96×96 透明 WebP，本地静态资源，缺图回退文字）
+// ---------------------------------------------------------------------------
+
+export type MeijuIconId =
+  | 'listen-music'
+  | 'heart-bond'
+  | 'diary'
+  | 'board-game'
+  | 'story-book'
+  | 'window-idle'
+  | 'trust-shield'
+  | 'memory-map';
+
+export interface MeijuIconSpec {
+  readonly id: MeijuIconId;
+  readonly label: string;
+  readonly path: string;
+  readonly fallbackText: string;
+  readonly width: 96;
+  readonly height: 96;
+}
+
+export const MEIJU_ICON_IDS: readonly MeijuIconId[] = Object.freeze([
+  'listen-music',
+  'heart-bond',
+  'diary',
+  'board-game',
+  'story-book',
+  'window-idle',
+  'trust-shield',
+  'memory-map',
+]);
+
+export const ALPHA8_MEIJU_ICONS: Readonly<Record<MeijuIconId, MeijuIconSpec>> = Object.freeze({
+  'listen-music': {
+    id: 'listen-music',
+    label: '听音乐',
+    path: `${ALPHA8_BASE}/meiju/listen-music.webp`,
+    fallbackText: '听音乐',
+    width: 96,
+    height: 96,
+  },
+  'heart-bond': {
+    id: 'heart-bond',
+    label: '心之羁绊',
+    path: `${ALPHA8_BASE}/meiju/heart-bond.webp`,
+    fallbackText: '好感',
+    width: 96,
+    height: 96,
+  },
+  diary: {
+    id: 'diary',
+    label: '私人手帐',
+    path: `${ALPHA8_BASE}/meiju/diary.webp`,
+    fallbackText: '私人手帐',
+    width: 96,
+    height: 96,
+  },
+  'board-game': {
+    id: 'board-game',
+    label: '棋盘游戏',
+    path: `${ALPHA8_BASE}/meiju/board-game.webp`,
+    fallbackText: '棋盘游戏',
+    width: 96,
+    height: 96,
+  },
+  'story-book': {
+    id: 'story-book',
+    label: '故事书',
+    path: `${ALPHA8_BASE}/meiju/story-book.webp`,
+    fallbackText: '故事书',
+    width: 96,
+    height: 96,
+  },
+  'window-idle': {
+    id: 'window-idle',
+    label: '窗边发呆',
+    path: `${ALPHA8_BASE}/meiju/window-idle.webp`,
+    fallbackText: '窗边发呆',
+    width: 96,
+    height: 96,
+  },
+  'trust-shield': {
+    id: 'trust-shield',
+    label: '信任守护',
+    path: `${ALPHA8_BASE}/meiju/trust-shield.webp`,
+    fallbackText: '信任',
+    width: 96,
+    height: 96,
+  },
+  'memory-map': {
+    id: 'memory-map',
+    label: '记忆星图',
+    path: `${ALPHA8_BASE}/meiju/memory-map.webp`,
+    fallbackText: '记忆星图',
+    width: 96,
+    height: 96,
+  },
+});
+
+export const MEIJU_ICON_MAP = ALPHA8_MEIJU_ICONS;
+
+export interface ResolvedMeijuIcon {
+  readonly id: MeijuIconId;
+  readonly label: string;
+  readonly path: string | null;
+  readonly fallbackText: string;
+  readonly textOnly: boolean;
+  readonly width: 96;
+  readonly height: 96;
+}
+
+/** 解析 8 枚 Meiju 图标，缺图或加载失败时安全回退为纯文字（零网络请求） */
+export function resolveMeijuIcon(
+  id: MeijuIconId,
+  opts: { iconAvailable?: (path: string) => boolean; labelOverride?: string } = {},
+): ResolvedMeijuIcon {
+  const spec = ALPHA8_MEIJU_ICONS[id];
+  const available = !opts.iconAvailable || opts.iconAvailable(spec.path);
+  const label = opts.labelOverride?.trim() || spec.label;
+  return {
+    id: spec.id,
+    label,
+    path: available ? spec.path : null,
+    fallbackText: spec.fallbackText,
+    textOnly: !available,
+    width: spec.width,
+    height: spec.height,
+  };
+}

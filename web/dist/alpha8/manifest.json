@@ -875,5 +875,161 @@
         "pointerEvents": "none"
       }
     }
-  ]
+  ],
+  "meiju": {
+    "package": "alpha8-meiju-p0",
+    "count": 8,
+    "width": 96,
+    "height": 96,
+    "totalBytes": 40654,
+    "maxBytesPerIcon": 16384,
+    "maxTotalBytes": 131072,
+    "bboxDefinition": "Decoded alpha > 0, top-left origin, [left, top, right, bottom] in px, right and bottom exclusive.",
+    "icons": [
+      {
+        "id": "listen-music",
+        "label": "听音乐",
+        "path": "/alpha8/meiju/listen-music.webp",
+        "relativePath": "meiju/listen-music.webp",
+        "width": 96,
+        "height": 96,
+        "bytes": 6470,
+        "maxBytes": 16384,
+        "sha256": "25754605c84f21df4bacd47231dbb1ca4c23aef333c9594cd063b6cc694a3186",
+        "bbox": [
+          2,
+          6,
+          94,
+          88
+        ],
+        "fallbackText": "听音乐"
+      },
+      {
+        "id": "heart-bond",
+        "label": "心之羁绊",
+        "path": "/alpha8/meiju/heart-bond.webp",
+        "relativePath": "meiju/heart-bond.webp",
+        "width": 96,
+        "height": 96,
+        "bytes": 5114,
+        "maxBytes": 16384,
+        "sha256": "be67a4c7edeb6f1674efc0c9a3155772a2a7b02ad171076ef046d06b5a734d4b",
+        "bbox": [
+          2,
+          6,
+          94,
+          88
+        ],
+        "fallbackText": "好感"
+      },
+      {
+        "id": "diary",
+        "label": "私人手帐",
+        "path": "/alpha8/meiju/diary.webp",
+        "relativePath": "meiju/diary.webp",
+        "width": 96,
+        "height": 96,
+        "bytes": 5458,
+        "maxBytes": 16384,
+        "sha256": "1465df6b9991d76fb54aa982b49e23ea9bff0e2a5edc75709a181bfae92452cd",
+        "bbox": [
+          8,
+          3,
+          88,
+          93
+        ],
+        "fallbackText": "私人手帐"
+      },
+      {
+        "id": "board-game",
+        "label": "棋盘游戏",
+        "path": "/alpha8/meiju/board-game.webp",
+        "relativePath": "meiju/board-game.webp",
+        "width": 96,
+        "height": 96,
+        "bytes": 3852,
+        "maxBytes": 16384,
+        "sha256": "b4e19e92d243031cb1b64b40ae1506aabdaa8aa7785dbc265a6d3d99a6e0f676",
+        "bbox": [
+          3,
+          2,
+          93,
+          89
+        ],
+        "fallbackText": "棋盘游戏"
+      },
+      {
+        "id": "story-book",
+        "label": "故事书",
+        "path": "/alpha8/meiju/story-book.webp",
+        "relativePath": "meiju/story-book.webp",
+        "width": 96,
+        "height": 96,
+        "bytes": 4140,
+        "maxBytes": 16384,
+        "sha256": "3f8c947dbcd44c3435a03e92c68909d85e6e859546e30eb07a4b71c2b4062b08",
+        "bbox": [
+          3,
+          3,
+          93,
+          91
+        ],
+        "fallbackText": "故事书"
+      },
+      {
+        "id": "window-idle",
+        "label": "窗边发呆",
+        "path": "/alpha8/meiju/window-idle.webp",
+        "relativePath": "meiju/window-idle.webp",
+        "width": 96,
+        "height": 96,
+        "bytes": 4592,
+        "maxBytes": 16384,
+        "sha256": "ad96154e1d667a53836952c45729889a96d983d3d0d5c8b0f55ae8f4a5bf3667",
+        "bbox": [
+          3,
+          7,
+          93,
+          88
+        ],
+        "fallbackText": "窗边发呆"
+      },
+      {
+        "id": "trust-shield",
+        "label": "信任守护",
+        "path": "/alpha8/meiju/trust-shield.webp",
+        "relativePath": "meiju/trust-shield.webp",
+        "width": 96,
+        "height": 96,
+        "bytes": 5676,
+        "maxBytes": 16384,
+        "sha256": "c88c299df5553b574a0f09d545d7a3d2ec80efd5bc0b2b64b2bf6625bca858c3",
+        "bbox": [
+          6,
+          3,
+          90,
+          92
+        ],
+        "fallbackText": "信任"
+      },
+      {
+        "id": "memory-map",
+        "label": "记忆星图",
+        "path": "/alpha8/meiju/memory-map.webp",
+        "relativePath": "meiju/memory-map.webp",
+        "width": 96,
+        "height": 96,
+        "bytes": 5352,
+        "maxBytes": 16384,
+        "sha256": "8cdb0542124e68e30634e690031a10df844385a54fbe77af7102b1371d999afd",
+        "bbox": [
+          3,
+          2,
+          93,
+          93
+        ],
+        "fallbackText": "记忆星图"
+      }
+    ]
+  }
 }

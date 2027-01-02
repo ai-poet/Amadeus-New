@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { checkAlpha8Bundle } from '../../../../scripts/check-alpha8-art.mjs';
 import {
   ALPHA8_CARD_ASSETS,
   ALPHA8_CARD_SAFE_ZONES,
@@ -9,15 +11,18 @@ import {
   ALPHA8_FESTIVAL_DECOR,
   ALPHA8_FRAME_TALL,
   ALPHA8_GAME_CONTROLS,
+  ALPHA8_MEIJU_ICONS,
   ALPHA8_RECEIPT_ICONS,
   ALPHA8_WIDGET_BACKDROPS,
   GAME_SCORE_SAFE_ZONE,
+  MEIJU_ICON_IDS,
   resolveAlpha8Card,
   resolveAlpha8ReceiptSlot,
   resolveDeskProps,
   resolveFestivalDecor,
   resolveGameControlAsset,
   resolveGestureStateAsset,
+  resolveMeijuIcon,
   resolvePhoneFrameVariant,
   resolveScreenShareAsset,
   mobileProjectionBadge,
@@ -41,12 +46,36 @@ interface ManifestAsset {
   fallbackText: string;
 }
 
+interface Alpha8MeijuManifestIcon {
+  id: string;
+  label: string;
+  path: string;
+  relativePath: string;
+  width: number;
+  height: number;
+  bytes: number;
+  maxBytes: number;
+  sha256: string;
+  bbox: [number, number, number, number];
+  fallbackText: string;
+}
+
 interface Alpha8Manifest {
   schemaVersion: number;
   totalAssets: number;
   totalBytes: number;
   groups: Record<string, { count: number; bytes: number; maxBytes: number }>;
   assets: ManifestAsset[];
+  meiju?: {
+    package: string;
+    count: number;
+    width: number;
+    height: number;
+    totalBytes: number;
+    maxBytesPerIcon: number;
+    maxTotalBytes: number;
+    icons: Alpha8MeijuManifestIcon[];
+  };
 }
 
 function readWebpDimensions(buf: Buffer): { width: number; height: number } | null {
@@ -453,5 +482,99 @@ describe('F / G / B / C / I / J 组边界规则', () => {
     expect(activeDecor.stampPath).toBe('/alpha8/festival/stamp.webp');
     expect(activeDecor.pointerEvents).toBe('none');
     expect(activeDecor.changeSkin).toBe(false);
+  });
+});
+
+describe('Meiju P0 扩展图标（8 枚 96x96 WebP 落库、映射与缺图文字回退）', () => {
+  it('校验器拒绝两端同时写错的 bbox、摘要以及单独损坏的构建产物', () => {
+    const dir = mkdtempSync(resolve(tmpdir(), 'alpha8-bundle-'));
+    try {
+      const roots = ['public', 'dist'].map(name => resolve(dir, name, 'alpha8'));
+      for (const root of roots) cpSync(ALPHA8_PUBLIC_ROOT, root, { recursive: true });
+      cpSync(resolve(ALPHA8_PUBLIC_ROOT, '../stickers/receipt'), resolve(dir, 'public/stickers/receipt'), { recursive: true });
+      expect(checkAlpha8Bundle(dir)).toEqual({ count: 32, bytes: 689448, meijuCount: 8, meijuBytes: 40654 });
+      const manifest = JSON.parse(readFileSync(resolve(roots[0], 'manifest.json'), 'utf8')) as Alpha8Manifest;
+      const icon = manifest.meiju!.icons[0];
+      const writeBoth = () => {
+        for (const root of roots) writeFileSync(resolve(root, 'manifest.json'), JSON.stringify(manifest));
+      };
+      icon.bbox[0]++;
+      writeBoth();
+      expect(() => checkAlpha8Bundle(dir)).toThrow(/meiju.*映射/);
+      icon.bbox[0]--;
+      const original = readFileSync(resolve(roots[0], icon.relativePath));
+      const changed = Buffer.from(original);
+      changed[changed.length - 1] ^= 1;
+      writeBoth();
+      writeFileSync(resolve(roots[1], icon.relativePath), changed);
+      expect(() => checkAlpha8Bundle(dir)).toThrow(/public\/dist/);
+      writeFileSync(resolve(roots[0], icon.relativePath), changed);
+      icon.sha256 = createHash('sha256').update(changed).digest('hex');
+      writeBoth();
+      expect(() => checkAlpha8Bundle(dir)).toThrow(/meiju.*摘要/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('manifest.meiju 与 8 枚 WebP 文件、尺寸、bbox、字节数和 SHA-256 完全一致', () => {
+    const manifestPath = resolve(ALPHA8_PUBLIC_ROOT, 'manifest.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Alpha8Manifest;
+    expect(manifest.meiju).toBeDefined();
+    const meiju = manifest.meiju!;
+
+    expect(meiju.package).toBe('alpha8-meiju-p0');
+    expect(meiju.count).toBe(8);
+    expect(meiju.width).toBe(96);
+    expect(meiju.height).toBe(96);
+    expect(meiju.icons).toHaveLength(8);
+    expect(meiju.icons.map((i) => i.id)).toEqual([...MEIJU_ICON_IDS]);
+
+    let sumBytes = 0;
+    for (const item of meiju.icons) {
+      const fullPath = resolve(ALPHA8_PUBLIC_ROOT, item.relativePath);
+      expect(existsSync(fullPath), `缺少 meiju 图标 ${item.relativePath}`).toBe(true);
+      const buf = readFileSync(fullPath);
+      expect(buf.length).toBe(item.bytes);
+      expect(buf.length).toBeLessThanOrEqual(item.maxBytes);
+      expect(createHash('sha256').update(buf).digest('hex')).toBe(item.sha256);
+
+      const dims = readWebpDimensions(buf);
+      expect(dims).toEqual({ width: 96, height: 96 });
+      expect(item.path).toBe(`/alpha8/meiju/${item.id}.webp`);
+      expect(resolveMeijuIcon(item.id as typeof MEIJU_ICON_IDS[number])).toMatchObject({
+        path: item.path, label: item.label, fallbackText: item.fallbackText,
+        width: item.width, height: item.height,
+      });
+      expect(item.bbox).toHaveLength(4);
+      expect(item.bbox[0]).toBeGreaterThanOrEqual(0);
+      expect(item.bbox[1]).toBeGreaterThanOrEqual(0);
+      expect(item.bbox[2]).toBeLessThanOrEqual(96);
+      expect(item.bbox[3]).toBeLessThanOrEqual(96);
+      expect(item.bbox[0]).toBeLessThan(item.bbox[2]);
+      expect(item.bbox[1]).toBeLessThan(item.bbox[3]);
+      sumBytes += buf.length;
+    }
+    expect(sumBytes).toBe(meiju.totalBytes);
+    expect(sumBytes).toBeLessThanOrEqual(meiju.maxTotalBytes);
+  });
+
+  it('ALPHA8_MEIJU_ICONS 与 resolveMeijuIcon 覆盖全部 8 枚图标并支持缺图回退纯文字', () => {
+    expect(Object.keys(ALPHA8_MEIJU_ICONS)).toEqual([...MEIJU_ICON_IDS]);
+    for (const id of MEIJU_ICON_IDS) {
+      const resolved = resolveMeijuIcon(id);
+      expect(resolved.id).toBe(id);
+      expect(resolved.path).toBe(`/alpha8/meiju/${id}.webp`);
+      expect(resolved.textOnly).toBe(false);
+      expect(resolved.fallbackText.length).toBeGreaterThan(0);
+
+      const missing = resolveMeijuIcon(id, { iconAvailable: () => false });
+      expect(missing.path).toBeNull();
+      expect(missing.textOnly).toBe(true);
+      expect(missing.fallbackText).toBe(ALPHA8_MEIJU_ICONS[id].fallbackText);
+    }
+
+    const customLabel = resolveMeijuIcon('heart-bond', { labelOverride: '亲密好感' });
+    expect(customLabel.label).toBe('亲密好感');
   });
 });
