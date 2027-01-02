@@ -1,0 +1,879 @@
+{
+  "schemaVersion": 1,
+  "project": "Amadeus",
+  "release": "alpha8",
+  "generatedAt": "2027-01-02",
+  "totalAssets": 32,
+  "totalBytes": 689448,
+  "groups": {
+    "A": {
+      "count": 5,
+      "bytes": 23676,
+      "maxBytes": 81920
+    },
+    "B": {
+      "count": 1,
+      "bytes": 27188,
+      "maxBytes": 262144
+    },
+    "C": {
+      "count": 2,
+      "bytes": 58350,
+      "maxBytes": 131072
+    },
+    "D": {
+      "count": 4,
+      "bytes": 25612,
+      "maxBytes": 65536
+    },
+    "E": {
+      "count": 3,
+      "bytes": 12872,
+      "maxBytes": 49152
+    },
+    "H": {
+      "count": 2,
+      "bytes": 11202,
+      "maxBytes": 32768
+    },
+    "F": {
+      "count": 6,
+      "bytes": 48136,
+      "maxBytes": 196608
+    },
+    "G": {
+      "count": 3,
+      "bytes": 208920,
+      "maxBytes": 393216
+    },
+    "I": {
+      "count": 4,
+      "bytes": 224042,
+      "maxBytes": 262144
+    },
+    "J": {
+      "count": 2,
+      "bytes": 49450,
+      "maxBytes": 98304
+    }
+  },
+  "assets": [
+    {
+      "id": "pet",
+      "group": "A",
+      "sourcePackage": "alpha8-p0-a",
+      "path": "/alpha8/icons/pet.webp",
+      "relativePath": "icons/pet.webp",
+      "width": 96,
+      "height": 96,
+      "bytes": 5392,
+      "maxBytes": 16384,
+      "sha256": "24a050fdbf52f6d86fd334fb5dfcc4170d9b184bff5de4a6bbfd6f30c2be2cc7",
+      "stateName": "轻抚",
+      "phrase": "收到轻抚",
+      "fallbackText": "收到轻抚",
+      "scenes": [
+        "R01"
+      ]
+    },
+    {
+      "id": "tap",
+      "group": "A",
+      "sourcePackage": "alpha8-p0-a",
+      "path": "/alpha8/icons/tap.webp",
+      "relativePath": "icons/tap.webp",
+      "width": 96,
+      "height": 96,
+      "bytes": 5422,
+      "maxBytes": 16384,
+      "sha256": "e3b489edf9198794a282acfc3ca4bbbfc1d4208ed0cc983dd668026cdc7d7b70",
+      "stateName": "轻点",
+      "phrase": "轻一点",
+      "fallbackText": "轻一点",
+      "scenes": [
+        "R02"
+      ]
+    },
+    {
+      "id": "wave",
+      "group": "A",
+      "sourcePackage": "alpha8-p0-a",
+      "path": "/alpha8/icons/wave.webp",
+      "relativePath": "icons/wave.webp",
+      "width": 96,
+      "height": 96,
+      "bytes": 5668,
+      "maxBytes": 16384,
+      "sha256": "0d760bb08e35c57ee609535fad5f73fc239d304ed8b7cb743e76e13856c31c21",
+      "stateName": "问候",
+      "phrase": "你好呀",
+      "fallbackText": "你好呀",
+      "scenes": [
+        "R03"
+      ]
+    },
+    {
+      "id": "heart",
+      "group": "A",
+      "sourcePackage": "alpha8-p0-a",
+      "path": "/alpha8/icons/heart.webp",
+      "relativePath": "icons/heart.webp",
+      "width": 96,
+      "height": 96,
+      "bytes": 4610,
+      "maxBytes": 16384,
+      "sha256": "c2dfc3f06bfddb5faade53a304a41a6ff100304cf07f5aa9f2df42903168c198",
+      "stateName": "爱心",
+      "phrase": "收到心意",
+      "fallbackText": "收到心意",
+      "scenes": [
+        "R04"
+      ]
+    },
+    {
+      "id": "move",
+      "group": "A",
+      "sourcePackage": "alpha8-p0-a",
+      "path": "/alpha8/icons/move.webp",
+      "relativePath": "icons/move.webp",
+      "width": 96,
+      "height": 96,
+      "bytes": 2584,
+      "maxBytes": 16384,
+      "sha256": "a192ce2a85d8233b1ce85a66037640d40e627931dd29cef20e0a5e43e98dff45",
+      "stateName": "移动",
+      "phrase": "移动中",
+      "fallbackText": "移动中",
+      "scenes": [
+        "R05"
+      ]
+    },
+    {
+      "id": "frame-tall",
+      "group": "B",
+      "sourcePackage": "alpha8-p0-bc",
+      "path": "/alpha8/widgets/frame-tall.webp",
+      "relativePath": "widgets/frame-tall.webp",
+      "width": 1080,
+      "height": 2340,
+      "bytes": 27188,
+      "maxBytes": 262144,
+      "sha256": "88537f5f7863740f5522c4378c44b8d88d8c651dfcabbc5a0614e19b7f6e4d68",
+      "stateName": "长屏满幅红框（可选）",
+      "phrase": "已展开",
+      "fallbackText": "纯色窄边或无框，保留返回与状态",
+      "scenes": [
+        "R10"
+      ],
+      "meta": {
+        "defaultEnabled": false,
+        "window": [
+          36,
+          80,
+          1008,
+          2180
+        ],
+        "radius": 74,
+        "safeInsets": [
+          96,
+          180,
+          96,
+          188
+        ],
+        "heightRangeAt1080": [
+          1920,
+          2400
+        ],
+        "nineSlice": {
+          "insets": [
+            160,
+            400,
+            160,
+            400
+          ],
+          "stretchAxis": "y"
+        }
+      }
+    },
+    {
+      "id": "widget-small",
+      "group": "C",
+      "sourcePackage": "alpha8-p0-bc",
+      "path": "/alpha8/widgets/widget-small.webp",
+      "relativePath": "widgets/widget-small.webp",
+      "width": 512,
+      "height": 512,
+      "bytes": 27380,
+      "maxBytes": 65536,
+      "sha256": "68d854e0b150854817a5fa2d151bf765c2a04c9729b5f0de31bcfe4de616c87a",
+      "stateName": "桌面小组件底板 2x2",
+      "phrase": "打开应用",
+      "fallbackText": "系统底色与文字组件",
+      "scenes": [
+        "R11"
+      ],
+      "meta": {
+        "aspect": "1:1",
+        "zones": {
+          "static": [
+            147,
+            35,
+            218,
+            232
+          ],
+          "phrase": [
+            52,
+            314,
+            408,
+            104
+          ],
+          "progress": [
+            68,
+            432,
+            376,
+            24
+          ]
+        }
+      }
+    },
+    {
+      "id": "widget-medium",
+      "group": "C",
+      "sourcePackage": "alpha8-p0-bc",
+      "path": "/alpha8/widgets/widget-medium.webp",
+      "relativePath": "widgets/widget-medium.webp",
+      "width": 1024,
+      "height": 512,
+      "bytes": 30970,
+      "maxBytes": 65536,
+      "sha256": "9fc558048ab3294a60fd4a2219875916e6d3d126364428f7a6446e16ba94cfa4",
+      "stateName": "桌面小组件底板 4x2",
+      "phrase": "打开应用",
+      "fallbackText": "系统底色与文字组件",
+      "scenes": [
+        "R11"
+      ],
+      "meta": {
+        "aspect": "2:1",
+        "zones": {
+          "static": [
+            152,
+            108,
+            238,
+            322
+          ],
+          "phrase": [
+            498,
+            108,
+            464,
+            230
+          ],
+          "progress": [
+            498,
+            362,
+            464,
+            32
+          ]
+        }
+      }
+    },
+    {
+      "id": "d-locked",
+      "group": "D",
+      "sourcePackage": "alpha8-p1-deh",
+      "path": "/alpha8/states/d-locked.webp",
+      "relativePath": "states/d-locked.webp",
+      "width": 128,
+      "height": 128,
+      "bytes": 6596,
+      "maxBytes": 16384,
+      "sha256": "122700d7046007b97030df4707529a243f7f2c75eb33e4cc4c71ed03d86ac96c",
+      "stateName": "未授权",
+      "phrase": "相机未授权",
+      "fallbackText": "相机未授权",
+      "scenes": [
+        "R13",
+        "R14"
+      ]
+    },
+    {
+      "id": "d-scanning",
+      "group": "D",
+      "sourcePackage": "alpha8-p1-deh",
+      "path": "/alpha8/states/d-scanning.webp",
+      "relativePath": "states/d-scanning.webp",
+      "width": 128,
+      "height": 128,
+      "bytes": 5484,
+      "maxBytes": 16384,
+      "sha256": "10dd70a9bd7b473174e68a26c939a6c054682617e93443c5c96acbd2d2df5464",
+      "stateName": "识别中",
+      "phrase": "手势识别中",
+      "fallbackText": "手势识别中",
+      "scenes": [
+        "R13",
+        "R14"
+      ]
+    },
+    {
+      "id": "d-confirmed",
+      "group": "D",
+      "sourcePackage": "alpha8-p1-deh",
+      "path": "/alpha8/states/d-confirmed.webp",
+      "relativePath": "states/d-confirmed.webp",
+      "width": 128,
+      "height": 128,
+      "bytes": 6420,
+      "maxBytes": 16384,
+      "sha256": "ac47a47abbba520f21b1986c6ef61e9ddad64cbd1841af578f3f0f19cc1fbe5a",
+      "stateName": "确认",
+      "phrase": "已识别手势",
+      "fallbackText": "收到挥手 / 收到心意",
+      "scenes": [
+        "R13",
+        "R14"
+      ]
+    },
+    {
+      "id": "d-retry",
+      "group": "D",
+      "sourcePackage": "alpha8-p1-deh",
+      "path": "/alpha8/states/d-retry.webp",
+      "relativePath": "states/d-retry.webp",
+      "width": 128,
+      "height": 128,
+      "bytes": 7112,
+      "maxBytes": 16384,
+      "sha256": "238f5e4e97017a804c44e8d986a6ab51cffe26eae8fa3690fcc78c3dcaa7c02f",
+      "stateName": "重试",
+      "phrase": "没看清，请重试",
+      "fallbackText": "没看清，请重试",
+      "scenes": [
+        "R13",
+        "R14"
+      ]
+    },
+    {
+      "id": "e-sharing",
+      "group": "E",
+      "sourcePackage": "alpha8-p1-deh",
+      "path": "/alpha8/states/e-sharing.webp",
+      "relativePath": "states/e-sharing.webp",
+      "width": 128,
+      "height": 128,
+      "bytes": 4682,
+      "maxBytes": 16384,
+      "sha256": "9bd60c26ab3d5bc2f5bf32f1437ba982bcf0159161ddd5451a5724287c3d3cb9",
+      "stateName": "分享中",
+      "phrase": "正在分享屏幕",
+      "fallbackText": "正在分享屏幕",
+      "scenes": [
+        "R15"
+      ]
+    },
+    {
+      "id": "e-stopped",
+      "group": "E",
+      "sourcePackage": "alpha8-p1-deh",
+      "path": "/alpha8/states/e-stopped.webp",
+      "relativePath": "states/e-stopped.webp",
+      "width": 128,
+      "height": 128,
+      "bytes": 2946,
+      "maxBytes": 16384,
+      "sha256": "4fc136a6beded03d770c3ac5bd97f4537a486a359400a632411fbb22cc1f8830",
+      "stateName": "已停止",
+      "phrase": "分享已停止",
+      "fallbackText": "分享已停止",
+      "scenes": [
+        "R15"
+      ]
+    },
+    {
+      "id": "e-restricted",
+      "group": "E",
+      "sourcePackage": "alpha8-p1-deh",
+      "path": "/alpha8/states/e-restricted.webp",
+      "relativePath": "states/e-restricted.webp",
+      "width": 128,
+      "height": 128,
+      "bytes": 5244,
+      "maxBytes": 16384,
+      "sha256": "6efbb16b95a59ec5a46e9b6a97ebd0ffcc010abcf497e1bee4a22a220b157b91",
+      "stateName": "受限",
+      "phrase": "屏幕内容受限",
+      "fallbackText": "分享中，内容受限 / 屏幕内容受限",
+      "scenes": [
+        "R15"
+      ]
+    },
+    {
+      "id": "h-pending",
+      "group": "H",
+      "sourcePackage": "alpha8-p1-deh",
+      "path": "/alpha8/states/h-pending.webp",
+      "relativePath": "states/h-pending.webp",
+      "width": 128,
+      "height": 128,
+      "bytes": 6678,
+      "maxBytes": 16384,
+      "sha256": "ec450aa62cf769d6d9bd1665052577e80f75d2a6d45b8ef6913827560452c8df",
+      "stateName": "待接收",
+      "phrase": "等待对方接收",
+      "fallbackText": "等待对方接收",
+      "scenes": [
+        "R19"
+      ]
+    },
+    {
+      "id": "h-received",
+      "group": "H",
+      "sourcePackage": "alpha8-p1-deh",
+      "path": "/alpha8/states/h-received.webp",
+      "relativePath": "states/h-received.webp",
+      "width": 128,
+      "height": 128,
+      "bytes": 4524,
+      "maxBytes": 16384,
+      "sha256": "2666b8ef5cd538eae4991fc7849b9ad7179ec5b0159306016ed3050ec1d862ee",
+      "stateName": "已接收",
+      "phrase": "对方已接收",
+      "fallbackText": "对方已接收",
+      "scenes": [
+        "R19"
+      ]
+    },
+    {
+      "id": "start",
+      "group": "F",
+      "sourcePackage": "alpha8-p1-f",
+      "path": "/alpha8/quiz/start.webp",
+      "relativePath": "quiz/start.webp",
+      "width": 192,
+      "height": 192,
+      "bytes": 7800,
+      "maxBytes": 32768,
+      "sha256": "b0fb6fcd1c881cf3633ff4853939d25e4f58254abe67be0c83de4871e3980cc0",
+      "stateName": "开始",
+      "phrase": "开始",
+      "fallbackText": "开始文字按钮",
+      "scenes": [
+        "R16"
+      ]
+    },
+    {
+      "id": "pause",
+      "group": "F",
+      "sourcePackage": "alpha8-p1-f",
+      "path": "/alpha8/quiz/pause.webp",
+      "relativePath": "quiz/pause.webp",
+      "width": 192,
+      "height": 192,
+      "bytes": 4824,
+      "maxBytes": 32768,
+      "sha256": "f9d94daade0ad399c6782ef382490c2069ecef36bf01ab215f987ee6cba756bc",
+      "stateName": "暂停",
+      "phrase": "暂停",
+      "fallbackText": "暂停文字按钮",
+      "scenes": [
+        "R16"
+      ]
+    },
+    {
+      "id": "resume",
+      "group": "F",
+      "sourcePackage": "alpha8-p1-f",
+      "path": "/alpha8/quiz/resume.webp",
+      "relativePath": "quiz/resume.webp",
+      "width": 192,
+      "height": 192,
+      "bytes": 7448,
+      "maxBytes": 32768,
+      "sha256": "ca4be08c62b3f630c49300ce3f2003fcaca388cb70cb7294350d211ec7ba2c84",
+      "stateName": "继续",
+      "phrase": "继续",
+      "fallbackText": "继续文字按钮",
+      "scenes": [
+        "R16"
+      ]
+    },
+    {
+      "id": "retry",
+      "group": "F",
+      "sourcePackage": "alpha8-p1-f",
+      "path": "/alpha8/quiz/retry.webp",
+      "relativePath": "quiz/retry.webp",
+      "width": 192,
+      "height": 192,
+      "bytes": 9580,
+      "maxBytes": 32768,
+      "sha256": "8971821277c7e059a48d474cf6576a9fac0575d1023d34cd7374e8732a3941a8",
+      "stateName": "重试",
+      "phrase": "重试",
+      "fallbackText": "重试文字按钮",
+      "scenes": [
+        "R16"
+      ]
+    },
+    {
+      "id": "score",
+      "group": "F",
+      "sourcePackage": "alpha8-p1-f",
+      "path": "/alpha8/quiz/score.webp",
+      "relativePath": "quiz/score.webp",
+      "width": 192,
+      "height": 192,
+      "bytes": 7132,
+      "maxBytes": 32768,
+      "sha256": "1e742c4a05c052514f1b42bbcc1bcabee39a628ab4d3779c79271c74e3d9d48d",
+      "stateName": "计分底",
+      "phrase": "计分",
+      "fallbackText": "纯文字计分栏",
+      "scenes": [
+        "R16"
+      ],
+      "meta": {
+        "contentSafeXYWH": [
+          36,
+          82,
+          120,
+          44
+        ],
+        "contentAnchorXY": [
+          96,
+          104
+        ]
+      }
+    },
+    {
+      "id": "result",
+      "group": "F",
+      "sourcePackage": "alpha8-p1-f",
+      "path": "/alpha8/quiz/result.webp",
+      "relativePath": "quiz/result.webp",
+      "width": 192,
+      "height": 192,
+      "bytes": 11352,
+      "maxBytes": 32768,
+      "sha256": "f021792daa49195d5b9a25066a126bcc9f29f2717e0d0bf36bec9b4d3adeb830",
+      "stateName": "结算章",
+      "phrase": "已结算",
+      "fallbackText": "无章，保留结果列表",
+      "scenes": [
+        "R16"
+      ]
+    },
+    {
+      "id": "card-normal",
+      "group": "G",
+      "sourcePackage": "alpha8-p1-g",
+      "path": "/alpha8/cards/card-normal.webp",
+      "relativePath": "cards/card-normal.webp",
+      "width": 720,
+      "height": 960,
+      "bytes": 49370,
+      "maxBytes": 131072,
+      "sha256": "631989177e7ad0b083650379d8e3b275da9d421b58e7565a94b03c1b25d5c869",
+      "stateName": "普通卡面",
+      "phrase": "普通",
+      "fallbackText": "经授权的纯文字列表",
+      "scenes": [
+        "R16",
+        "R17",
+        "R18",
+        "R20"
+      ],
+      "meta": {
+        "safeZones": {
+          "title": [
+            90,
+            240,
+            540,
+            144
+          ],
+          "summary": [
+            90,
+            432,
+            540,
+            240
+          ],
+          "privacy": [
+            90,
+            720,
+            540,
+            64
+          ]
+        }
+      }
+    },
+    {
+      "id": "card-locked",
+      "group": "G",
+      "sourcePackage": "alpha8-p1-g",
+      "path": "/alpha8/cards/card-locked.webp",
+      "relativePath": "cards/card-locked.webp",
+      "width": 720,
+      "height": 960,
+      "bytes": 60402,
+      "maxBytes": 131072,
+      "sha256": "1f36f00a38cd649a52533c0ef288a661c96ea3be7b997d92f40175fde4bc376d",
+      "stateName": "锁定卡面",
+      "phrase": "锁定",
+      "fallbackText": "仅显示公开解锁条件",
+      "scenes": [
+        "R16",
+        "R17",
+        "R18",
+        "R20"
+      ],
+      "meta": {
+        "safeZones": {
+          "title": [
+            90,
+            240,
+            540,
+            144
+          ],
+          "summary": [
+            90,
+            432,
+            540,
+            240
+          ],
+          "privacy": [
+            90,
+            720,
+            540,
+            64
+          ]
+        },
+        "lockPrivacyRule": "仅允许标题区公开解锁条件，禁止传入私人标题/摘要/正文/缩略图"
+      }
+    },
+    {
+      "id": "card-commemorative",
+      "group": "G",
+      "sourcePackage": "alpha8-p1-g",
+      "path": "/alpha8/cards/card-commemorative.webp",
+      "relativePath": "cards/card-commemorative.webp",
+      "width": 720,
+      "height": 960,
+      "bytes": 99148,
+      "maxBytes": 131072,
+      "sha256": "7dbc7bc8f58d3bd5f8519e27902662003e13a8c60d30d053bd80271b0eab80d5",
+      "stateName": "纪念卡面",
+      "phrase": "纪念",
+      "fallbackText": "经授权的纯文字列表",
+      "scenes": [
+        "R16",
+        "R17",
+        "R18",
+        "R20"
+      ],
+      "meta": {
+        "safeZones": {
+          "title": [
+            90,
+            240,
+            540,
+            144
+          ],
+          "summary": [
+            90,
+            432,
+            540,
+            240
+          ],
+          "privacy": [
+            90,
+            720,
+            540,
+            64
+          ]
+        }
+      }
+    },
+    {
+      "id": "book",
+      "group": "I",
+      "sourcePackage": "alpha8-p1-ij",
+      "path": "/alpha8/desk/book.webp",
+      "relativePath": "desk/book.webp",
+      "width": 384,
+      "height": 384,
+      "bytes": 57702,
+      "maxBytes": 65536,
+      "sha256": "836f06d610650dc307022897a4150a5c791e4f3e4e17736f3227dea542a1ee7f",
+      "stateName": "星图手账",
+      "phrase": "书桌手账",
+      "fallbackText": "保留原景标签",
+      "scenes": [
+        "R08",
+        "R09",
+        "R21"
+      ],
+      "meta": {
+        "anchorPx": [
+          194,
+          302
+        ],
+        "anchorUV": [
+          0.505208,
+          0.786458
+        ],
+        "pointerEvents": "none"
+      }
+    },
+    {
+      "id": "cup",
+      "group": "I",
+      "sourcePackage": "alpha8-p1-ij",
+      "path": "/alpha8/desk/cup.webp",
+      "relativePath": "desk/cup.webp",
+      "width": 384,
+      "height": 384,
+      "bytes": 61248,
+      "maxBytes": 65536,
+      "sha256": "a6f0ecbd72a99d703b114869b021cf08920bc00d6d08345de7cddb36b6acabf0",
+      "stateName": "山茶拿铁",
+      "phrase": "书桌热饮",
+      "fallbackText": "保留原景标签",
+      "scenes": [
+        "R08",
+        "R09",
+        "R21"
+      ],
+      "meta": {
+        "anchorPx": [
+          165,
+          325
+        ],
+        "anchorUV": [
+          0.429688,
+          0.846354
+        ],
+        "pointerEvents": "none"
+      }
+    },
+    {
+      "id": "lamp",
+      "group": "I",
+      "sourcePackage": "alpha8-p1-ij",
+      "path": "/alpha8/desk/lamp.webp",
+      "relativePath": "desk/lamp.webp",
+      "width": 384,
+      "height": 384,
+      "bytes": 49950,
+      "maxBytes": 65536,
+      "sha256": "d69db793ae91cc4da64650e3dd1ed963850074f5dc4a054e6e3d8ba2ce048982",
+      "stateName": "流星台灯",
+      "phrase": "夜间台灯",
+      "fallbackText": "保留原景标签",
+      "scenes": [
+        "R08",
+        "R09",
+        "R21"
+      ],
+      "meta": {
+        "anchorPx": [
+          233,
+          357
+        ],
+        "anchorUV": [
+          0.606771,
+          0.929688
+        ],
+        "pointerEvents": "none"
+      }
+    },
+    {
+      "id": "keyboard",
+      "group": "I",
+      "sourcePackage": "alpha8-p1-ij",
+      "path": "/alpha8/desk/keyboard.webp",
+      "relativePath": "desk/keyboard.webp",
+      "width": 384,
+      "height": 384,
+      "bytes": 55142,
+      "maxBytes": 65536,
+      "sha256": "87f1c7cbd21653e6f22b2f916630cc29c73dd064429a467a9ae0ef20f0fad8e9",
+      "stateName": "星糖键盘",
+      "phrase": "书桌键盘",
+      "fallbackText": "保留原景标签",
+      "scenes": [
+        "R08",
+        "R09",
+        "R21"
+      ],
+      "meta": {
+        "anchorPx": [
+          190,
+          275
+        ],
+        "anchorUV": [
+          0.494792,
+          0.716146
+        ],
+        "pointerEvents": "none"
+      }
+    },
+    {
+      "id": "corner",
+      "group": "J",
+      "sourcePackage": "alpha8-p1-ij",
+      "path": "/alpha8/festival/corner.webp",
+      "relativePath": "festival/corner.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 26232,
+      "maxBytes": 49152,
+      "sha256": "c8cd06bacf8764d1364d93a03d5919847d0d268feec933445f144a4b375d5f4e",
+      "stateName": "冬铃角花",
+      "phrase": "节日角花",
+      "fallbackText": "纯文字贺词",
+      "scenes": [
+        "R20"
+      ],
+      "meta": {
+        "anchorPx": [
+          0,
+          0
+        ],
+        "anchorUV": [
+          0,
+          0
+        ],
+        "pointerEvents": "none"
+      }
+    },
+    {
+      "id": "stamp",
+      "group": "J",
+      "sourcePackage": "alpha8-p1-ij",
+      "path": "/alpha8/festival/stamp.webp",
+      "relativePath": "festival/stamp.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 23218,
+      "maxBytes": 49152,
+      "sha256": "b1f35761fa1c828a71e0a802480501578324aae9f899efe4c52e879f1a6cef7a",
+      "stateName": "寄星纪念印",
+      "phrase": "节日纪念印",
+      "fallbackText": "纯文字贺词",
+      "scenes": [
+        "R20"
+      ],
+      "meta": {
+        "anchorPx": [
+          256,
+          256
+        ],
+        "anchorUV": [
+          1,
+          1
+        ],
+        "pointerEvents": "none"
+      }
+    }
+  ]
+}
