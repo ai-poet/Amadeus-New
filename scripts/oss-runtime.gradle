@@ -30,6 +30,19 @@ gradle.beforeProject { project ->
                     throw new GradleException("Untracked runtime artifact: $id")
                 }
             }
+            // The OSS gate hashes each release POM as license evidence. Gradle may
+            // satisfy AndroidX modules from .module metadata without caching the
+            // POM, so force the exact POM artifacts into the module cache.
+            def poms = project.configurations.detachedConfiguration()
+            poms.transitive = false
+            graph.allComponents.each { node ->
+                if (node.id instanceof ModuleComponentIdentifier) {
+                    def id = node.id
+                    poms.dependencies.add(project.dependencies.create(
+                        "${id.group}:${id.module}:${id.version}@pom"))
+                }
+            }
+            poms.files
             def output = project.file(project.property('ossOutput'))
             output.text = JsonOutput.toJson([edges: edges, hashes: hashes]) + '\n'
         }
