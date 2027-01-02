@@ -209,7 +209,10 @@ func (h *ScopeHost) Attach(ops scopeOps) {
 	h.mu.Lock()
 	h.ops = &ops
 	h.mu.Unlock()
-	go h.RefreshPermissions()
+	// Partial hosts (e.g. URL-only surfaces) cannot run a permission probe.
+	if ops.post != nil && ops.notificationPermission != nil && ops.permissionStatus != nil {
+		go h.RefreshPermissions()
+	}
 }
 
 func (h *ScopeHost) SetPickedStore(store *appserver.PickedStore) {

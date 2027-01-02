@@ -28,6 +28,12 @@ export interface StageFocusVisualEngine {
   isPlayingClip?: () => boolean;
   hasClip?: (id: string) => boolean;
   readonly currentClip?: string | null;
+  readonly loadingClip?: string | null;
+  readonly currentSkin?: string;
+  readonly currentPose?: string | null;
+  readonly isLowPower?: boolean;
+  showStaticFrame?: (name: string, pose?: string) => Promise<void>;
+  hasStaticFrame?: (candidate: string) => boolean;
   resetIdleTimer?: () => void;
 }
 
@@ -76,6 +82,16 @@ export function createStageFocusVisualHandler(
   let sitDownPending = false;
   let disposed = false;
   let focusSeq = 0;
+  let loopEngine: StageFocusVisualEngine | null = null;
+  let lastStart = -1;
+
+  function showFocusStill(seated: boolean) {
+    const engine = getEngine();
+    if (!engine?.showStaticFrame || disposed || (seated && (busy || opts.isSpeaking() || opts.isRecording()))) return;
+    const christmas = engine.currentSkin === 'christmas';
+    const sit = !christmas && seated && engine.hasStaticFrame?.('normal/pose-sit');
+    void engine.showStaticFrame(christmas ? 'xmas_normal' : 'normal', sit ? 'pose-sit' : undefined).catch(() => {});
+  }
 
   function clearTimers() {
     if (fadeTimer !== null) {
@@ -148,7 +164,9 @@ export function createStageFocusVisualHandler(
   function canPlayFocusClip(): boolean {
     return (
       !disposed &&
-      !isReducedMotion() &&
+      !isReducedMotion() && !getEngine()?.isLowPower &&
+      getEngine()?.currentSkin !== 'christmas' &&
+      (typeof document === 'undefined' || !document.hidden) &&
       !opts.isSpeaking() &&
       !opts.isRecording() &&
       !isSingingEmotion(opts.getEmotion())
@@ -162,7 +180,9 @@ export function createStageFocusVisualHandler(
   function stopActiveClip(onlyIdleLoop = false) {
     const engine = getEngine();
     if (!engine || typeof engine.stopClip !== 'function') return;
-    if (onlyIdleLoop && !isFocusLoopClip(engine.currentClip)) return;
+    const current = engine.loadingClip ?? engine.currentClip;
+    if (onlyIdleLoop && !isFocusLoopClip(current) && current !== FOCUS_SIT_DOWN_CLIP &&
+        (current || (!sitDownPending && !loopEngine))) return;
     try {
       engine.stopClip();
     } catch {
@@ -173,7 +193,8 @@ export function createStageFocusVisualHandler(
   function startIdleLoop(expectedSeq: number, onUnavailable?: () => void) {
     if (disposed || !focusing || busy || expectedSeq !== focusSeq) return;
     if (!canPlayFocusClip()) {
-      onUnavailable?.();
+      if (getEngine()?.showStaticFrame) showFocusStill(true);
+      else onUnavailable?.();
       return;
     }
     const engine = getEngine();
@@ -181,39 +202,41 @@ export function createStageFocusVisualHandler(
       onUnavailable?.();
       return;
     }
-    if (engine.isPlayingClip?.()) return;
+    if (loopEngine === engine || engine.isPlayingClip?.() || engine.loadingClip) return;
+    loopEngine = engine;
+    const fallback = () => {
+      if (expectedSeq !== focusSeq || disposed || busy || !focusing || loopEngine !== engine) return;
+      if (engine.showStaticFrame) showFocusStill(true);
+      else onUnavailable?.();
+    };
 
     const loopOpts: PlayClipOptions = { loop: true, interruptOnSpeech: true };
     const hasWriteLoop =
       typeof engine.hasClip === 'function' ? engine.hasClip(FOCUS_WRITE_LOOP_CLIP) : true;
-    if (!hasWriteLoop) {
-      onUnavailable?.();
+    if (!hasWriteLoop || engine.showStaticFrame && engine.currentPose !== 'pose-sit') {
+      fallback();
       return;
     }
 
     try {
       void Promise.resolve(engine.playClip(FOCUS_WRITE_LOOP_CLIP, loopOpts))
-        .then((played) => {
-          if (played === false && expectedSeq === focusSeq) {
-            onUnavailable?.();
-          }
-        })
-        .catch(() => {
-          if (expectedSeq === focusSeq) onUnavailable?.();
-        });
+        .then(played => { if (played === false) fallback(); })
+        .catch(fallback);
     } catch {
-      onUnavailable?.();
+      fallback();
     }
   }
 
   function startFocusClipSequence(fallbackMotion?: string) {
     focusing = true;
     const seq = ++focusSeq;
+    loopEngine = null;
     const engine = getEngine();
 
     if (!canPlayFocusClip() || !engine || typeof engine.playClip !== 'function') {
       sitDownPending = false;
-      if (fallbackMotion) playMotion(fallbackMotion);
+      if (engine?.showStaticFrame) showFocusStill(true);
+      else if (fallbackMotion) playMotion(fallbackMotion);
       return;
     }
 
@@ -253,16 +276,23 @@ export function createStageFocusVisualHandler(
   }
 
   function triggerFocusEnterTransition() {
-    if (disposed || isReducedMotion()) return;
+    if (!canPlayFocusClip()) return;
     void playWindowTransition(FOCUS_ENTER_TRANSITION, { isReducedMotion });
   }
 
   function triggerFocusExitTransition() {
-    if (disposed || isReducedMotion()) return;
+    if (!canPlayFocusClip()) return;
     void playWindowTransition(FOCUS_EXIT_TRANSITION, { isReducedMotion });
   }
 
   function handle(ev: FocusTransitionEvent) {
+    if (disposed) return;
+    if (ev.kind === 'focus-start' || ev.kind === 'break-end') {
+      if (focusing && ev.seq === lastStart) return;
+      lastStart = ev.seq;
+    } else {
+      loopEngine = null;
+    }
     switch (ev.kind) {
       case 'focus-start': {
         const enteringFocus = !focusing;
@@ -302,6 +332,9 @@ export function createStageFocusVisualHandler(
             playMotion('stretch');
             applyFocusEmotion('happy');
           }
+        } else if (engine?.showStaticFrame) {
+          if (!opts.isSpeaking() && !opts.isRecording()) showFocusStill(false);
+          showSubtitle(ev.quote, 6200);
         } else {
           playMotion('stretch');
           showSubtitle(ev.quote, 6200, 'happy');
@@ -343,6 +376,7 @@ export function createStageFocusVisualHandler(
           canPlayFocusClip() &&
           Boolean(engine && typeof engine.playClip === 'function');
 
+        if (!tryStandUpClip && engine?.currentPose === 'pose-sit') showFocusStill(false);
         if (tryStandUpClip && engine?.playClip) {
           if (showSummary) {
             showSubtitle(ev.summaryText, 4800);
@@ -382,11 +416,12 @@ export function createStageFocusVisualHandler(
     busy = state.busy;
 
     if (!focusing || busy) {
-      if (!focusing) {
-        sitDownPending = false;
-        ++focusSeq;
-      }
+      const engine = getEngine();
+      ++focusSeq;
       stopActiveClip(true);
+      sitDownPending = false;
+      loopEngine = null;
+      if (engine?.currentPose === 'pose-sit' && !engine.isPlayingClip?.() && !engine.loadingClip) showFocusStill(false);
       return;
     }
 

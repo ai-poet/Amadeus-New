@@ -238,11 +238,14 @@ type mobilePetOverlayController struct {
 	localBubbleAt        *core.Signal[time.Time]
 	bubbleExpireSig      *core.Signal[time.Time]
 	// A5-4b 拎起晃动与贴边探头视觉态（仅驱动立绘容器 transform，不改安全区或命中区）
-	liftedSig     *core.Signal[bool]
-	dragDeltaXSig *core.Signal[core.Points]
-	dockSideSig   *core.Signal[edgeDockSide]
-	dockPeekSig   *core.Signal[bool]
-	lastLiftQuote string
+	liftedSig            *core.Signal[bool]
+	dragDeltaXSig        *core.Signal[core.Points]
+	dockSideSig          *core.Signal[edgeDockSide]
+	dockPeekSig          *core.Signal[bool]
+	lastLiftQuote        string
+	dragReceiptSig       *core.Signal[petDragReceipt]
+	dragReceiptExpireSig *core.Signal[time.Time]
+	dragMoveIcon         core.ImageSource
 
 	// Engine-goroutine-only state for panel placement, active drag, and send-wait tracking.
 	hasPanelAnchor             bool
@@ -292,6 +295,8 @@ type mobilePetOverlayController struct {
 	permKnown        bool
 	lastEndReason    string
 	lastTapIdx       int
+	tapGesture       string
+	lastTapClip      map[string]time.Time
 	tapBurstCount    int
 	tapBurstAt       time.Time
 	unsubHub         func()
@@ -360,6 +365,9 @@ func newMobilePetOverlayController(opts mobileOverlayControllerOptions) *mobileP
 		dragDeltaXSig:        core.NewSignal(cx, core.Points(0)),
 		dockSideSig:          core.NewSignal(cx, edgeDockNone),
 		dockPeekSig:          core.NewSignal(cx, false),
+		dragReceiptSig:       core.NewSignal(cx, petDragReceipt{}),
+		dragReceiptExpireSig: core.NewSignal(cx, time.Time{}),
+		dragMoveIcon:         dragReceiptIconForFS(opts.WebFS),
 	}
 
 	if opts.Hub != nil && opts.Hub.Signal() != nil {
@@ -1109,6 +1117,20 @@ func (c *mobilePetOverlayController) showAlertBubbleOnEngine(text, emotion, clip
 	}
 }
 
+func (c *mobilePetOverlayController) setDragReceiptOnEngine(r petDragReceipt, ttl time.Duration) {
+	if c == nil || c.dragReceiptSig == nil {
+		return
+	}
+	c.dragReceiptSig.Set(r)
+	if c.dragReceiptExpireSig != nil {
+		if ttl > 0 && r.Active && r.Text != "" {
+			c.dragReceiptExpireSig.Set(c.nowFn().Add(ttl))
+		} else {
+			c.dragReceiptExpireSig.Set(time.Time{})
+		}
+	}
+}
+
 func (c *mobilePetOverlayController) showLocalBubbleOnEngine(text, emotion string, d time.Duration, force bool) {
 	if c == nil {
 		return
@@ -1276,6 +1298,8 @@ func (c *mobilePetOverlayController) closePanelOnEngine() {
 		return
 	}
 	c.hasPanelAnchor = false
+	c.setDragReceiptOnEngine(petDragReceipt{}, 0)
+	c.resetTapBurstOnEngine()
 	c.panelOpenSig.Set(false)
 	c.menuOpenSig.Set(false)
 	c.mu.Lock()
@@ -1672,15 +1696,39 @@ func (c *mobilePetOverlayController) fireTapReactionOnEngine() {
 	idx := c.lastTapIdx % len(mobileOverlayTapQuips)
 	c.lastTapIdx++
 	c.mu.Unlock()
+	gesture := c.tapGesture
+	if gesture == "" {
+		gesture = petGesturePet
+	}
+	c.setDragReceiptOnEngine(gestureReceipt(gesture), 2400*time.Millisecond)
+	now := c.nowFn()
+	cooldown := 20 * time.Second
+	if gesture == petGesturePoke {
+		cooldown = 15 * time.Second
+	}
+	if last, ok := c.lastTapClip[gesture]; ok && !now.Before(last) && now.Sub(last) < cooldown {
+		return
+	}
+	if c.hub != nil && c.hub.Snapshot().IsBusyForProactive() {
+		return
+	}
 	quip := mobileOverlayTapQuips[idx]
-	c.showLocalBubbleOnEngine(quip, "happy", 4*time.Second, false)
+	if gesture == petGesturePoke {
+		quip = pickPetGestureQuote(gesture, "", nil)
+	}
+	c.showLocalBubbleOnEngine(quip, petGestureExpression(gesture), 4*time.Second, false)
 
 	if c.hub != nil && c.sprites != nil {
 		snap := c.hub.Snapshot()
 		if !snap.Speaking && !snap.Recording && !snap.Focus && snap.Clip == "" {
 			skin := c.activeSkinOnEngine()
-			if skin == "default" && !c.sprites.ClipFrame(skin, petGesturePetClip, 0).Done {
-				c.hub.ApplyPatch(host.StageStatePayload{Clip: petGesturePetClip})
+			clip := petGestureClip(gesture)
+			if skin == "default" && !snap.LowPower && !c.sprites.ClipFrame(skin, clip, 0).Done {
+				if c.lastTapClip == nil {
+					c.lastTapClip = make(map[string]time.Time)
+				}
+				c.lastTapClip[gesture] = now
+				c.hub.ApplyPatch(host.StageStatePayload{Clip: clip})
 			}
 		}
 	}

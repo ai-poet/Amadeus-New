@@ -142,6 +142,7 @@ type petSkinPack struct {
 
 // petSpriteFrame holds the zero-copy ImageSource layers for one frame of the pet.
 type petSpriteFrame struct {
+	FullOnly      bool
 	Underlay      core.ImageSource
 	Body          core.ImageSource
 	Head          core.ImageSource
@@ -285,6 +286,31 @@ func (l *petSpriteLibrary) imageFor(relPath string) core.ImageSource {
 	return src
 }
 
+// SameSkinBackground is used by the alpha8 surfaces. A missing night scene
+// must never cause a request for another outfit, even during an async cache miss.
+func (l *petSpriteLibrary) SameSkinBackground(skin, place, hour string) core.ImageSource {
+	if skin != "christmas" {
+		return l.BackgroundFor(skin, place, hour)
+	}
+	if l == nil {
+		return core.ImageSource{}
+	}
+	if place != "lounge" {
+		place = "desk"
+	}
+	l.mu.RLock()
+	pack := l.packs[skin]
+	l.mu.RUnlock()
+	if pack == nil {
+		return core.ImageSource{}
+	}
+	file := pack.manifest.Backgrounds[place]["night"]
+	if file == "" {
+		return core.ImageSource{}
+	}
+	return l.imageFor(path.Join(pack.baseDir, file))
+}
+
 // BackgroundFor resolves the stage background image for (skin, place, timeOfDay),
 // matching StageEngine.setScene: try the skin pack's manifest.backgrounds first,
 // then fall back to the default pack, and finally default to desk/noon when
@@ -381,6 +407,19 @@ func (l *petSpriteLibrary) ResolveFrame(skin, emotionOrExpr string, blinking boo
 	}
 
 	key := strings.ToLower(strings.TrimSpace(emotionOrExpr))
+	if key == "happy/pose-wave" || key == "blush/pose-shy-clasp" {
+		expr, pose, _ := strings.Cut(key, "/")
+		if skin == "christmas" {
+			expr = "xmas_" + expr
+		}
+		if file := pack.manifest.Expressions[expr].Poses[pose].Files["full"]; file != "" {
+			src := l.imageFor(path.Join(pack.baseDir, "sprites", expr, file))
+			if !src.Empty() {
+				return petSpriteFrame{FullOnly: true, Body: src, ExpressionKey: expr}
+			}
+		}
+		key = "normal"
+	}
 	if key == "shy" {
 		// "shy" is a motion key (expression "blush"/"xmas_blush") rather than an
 		// emotionMap entry; map it to "embarrassed" so it never falls back to eyes_closed.

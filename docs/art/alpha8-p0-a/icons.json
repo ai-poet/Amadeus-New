@@ -1,0 +1,81 @@
+{
+  "project": "Amadeus alpha8",
+  "package": "P0-A",
+  "title": "触摸回执",
+  "format": "WebP",
+  "width": 96,
+  "height": 96,
+  "frames": 1,
+  "lossless": true,
+  "alpha": true,
+  "color_space": "sRGB",
+  "total_bytes": 23676,
+  "icons": [
+    {
+      "id": "pet",
+      "label": "轻抚",
+      "file": "icons/pet.webp",
+      "bytes": 5392,
+      "sha256": "24a050fdbf52f6d86fd334fb5dfcc4170d9b184bff5de4a6bbfd6f30c2be2cc7",
+      "source": {
+        "file": "source/pet.svg",
+        "bytes": 2943,
+        "sha256": "5248f1fef7decf0754725ce75a1449fe2da46728cceff36c43af2587dd576b04"
+      }
+    },
+    {
+      "id": "tap",
+      "label": "轻点",
+      "file": "icons/tap.webp",
+      "bytes": 5422,
+      "sha256": "e3b489edf9198794a282acfc3ca4bbbfc1d4208ed0cc983dd668026cdc7d7b70",
+      "source": {
+        "file": "source/tap.svg",
+        "bytes": 2499,
+        "sha256": "4142ddf40cd0952b24816d574bb5449bfc106cc6f3900f2772ffce0f44e038a5"
+      }
+    },
+    {
+      "id": "wave",
+      "label": "问候",
+      "file": "icons/wave.webp",
+      "bytes": 5668,
+      "sha256": "0d760bb08e35c57ee609535fad5f73fc239d304ed8b7cb743e76e13856c31c21",
+      "source": {
+        "file": "source/wave.svg",
+        "bytes": 2851,
+        "sha256": "40a750219bca2521e92618ac7687dcc7bba8fecc107e7fba5390db989e52d396"
+      }
+    },
+    {
+      "id": "heart",
+      "label": "爱心",
+      "file": "icons/heart.webp",
+      "bytes": 4610,
+      "sha256": "c2dfc3f06bfddb5faade53a304a41a6ff100304cf07f5aa9f2df42903168c198",
+      "source": {
+        "file": "source/heart.svg",
+        "bytes": 1811,
+        "sha256": "51102fbad25db705f65bf0bbb51f802e183d9f69f6ea5124d438a2faf9ec0c48"
+      }
+    },
+    {
+      "id": "move",
+      "label": "移动",
+      "file": "icons/move.webp",
+      "bytes": 2584,
+      "sha256": "a192ce2a85d8233b1ce85a66037640d40e627931dd29cef20e0a5e43e98dff45",
+      "source": {
+        "file": "source/move.svg",
+        "bytes": 1950,
+        "sha256": "f4884b5b0649d0770e4221380cb4d55e3610cdf7722d37cd39518b969478c16d"
+      }
+    }
+  ],
+  "preview": {
+    "file": "preview/overview.png",
+    "bytes": 116126,
+    "sha256": "5c978a33c847504a3982ce5522a870fcfb64f2fd0f349da3be093deb77fef3ea"
+  },
+  "qa": "icon-qa.json"
+}

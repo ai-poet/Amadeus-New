@@ -33,7 +33,7 @@ import { setStorage } from '@/app/platform/storage';
 import { playSfx, RINGTONES, stopSfx } from '@/app/services/audio/sfx';
 import { wsManager } from '@/app/services/websocket';
 import { resolvePasswordChangeSession, validatePasswordChange } from '@/app/services/account/password';
-import { loadSpriteManifest } from '@/app/stage';
+import { loadSameSkinManifest as loadSpriteManifest } from '@/app/stage';
 import { useAmAuthStore } from '@/app/stores/auth';
 import { useAmChatStore } from '@/app/stores/chat';
 import { useAmSkinStore } from '@/app/stores/skin';

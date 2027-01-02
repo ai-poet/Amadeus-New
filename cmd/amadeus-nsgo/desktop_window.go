@@ -122,6 +122,8 @@ func attachPlatformServices(cx *core.Scope, rt *bootedRuntime, hub *StageStateHu
 		return
 	}
 	petCtrl := newDesktopPetController(cx, rt.webFS, hub, showWindow, navigateTo, emitEvent)
+	// The production surface accepts only same-outfit backgrounds, including for legacy scene messages.
+	petCtrl.backgroundFor = petCtrl.sprites.SameSkinBackground
 	if petCtrl != nil {
 		petCtrl.sprites.enableWorkers(false)
 	}

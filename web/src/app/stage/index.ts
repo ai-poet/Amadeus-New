@@ -25,6 +25,7 @@ export {
   type GazeControllerOptions,
 } from './gaze';
 export {
+  loadSameSkinManifest,
   loadSpriteManifest,
   normalizeBgLoop,
   normalizeBgLoops,

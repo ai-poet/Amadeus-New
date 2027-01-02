@@ -347,3 +347,29 @@ describe('全端立绘轻点热区与场景快切（stageTapTouch）', () => {
     ctrl.dispose();
   });
 });
+
+it('不足 10px 的跨区、离区折返和失焦不补点，头部往复轻抚只结算一次', () => {
+  let time = 0;
+  const hit = vi.fn();
+  const ctrl = createStageTapTouchController({ getRect: () => DESKTOP_RECT, isTapEnabled: () => true,
+    now: () => time, onHotzoneHit: hit, onLongPress: vi.fn() });
+  const head = { pointerId: 1, clientX: 640, clientY: 244 };
+  const body = { ...head, clientY: 246 };
+  ctrl.onPointerDown(head);
+  ctrl.onPointerUp(body);
+  ctrl.onPointerDown(body);
+  ctrl.onPointerMove(head);
+  ctrl.onPointerUp(body);
+  ctrl.onPointerDown(head);
+  ctrl.cancel();
+  ctrl.onPointerUp(head);
+  expect(hit).not.toHaveBeenCalled();
+  ctrl.onPointerDown(head);
+  ctrl.onPointerMove({ ...head, clientX: 645 });
+  time += 400;
+  ctrl.onPointerUp(head);
+  ctrl.onPointerUp(head);
+  expect(hit).toHaveBeenCalledOnce();
+  expect(hit).toHaveBeenCalledWith(expect.objectContaining({ gesture: 'pet' }));
+  ctrl.dispose();
+});

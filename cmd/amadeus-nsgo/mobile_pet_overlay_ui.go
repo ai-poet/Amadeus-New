@@ -105,6 +105,11 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 					c.localEmotionSig.Set("")
 					c.bubbleExpireSig.Set(time.Time{})
 				}
+				if c.dragReceiptExpireSig != nil {
+					if until := c.dragReceiptExpireSig.GetUntracked(); !until.IsZero() && !now.Before(until) {
+						c.setDragReceiptOnEngine(petDragReceipt{}, 0)
+					}
+				}
 
 				// Expire stage reminder (12s) and non-speaking subtitle (5s) bubbles reactively,
 				// and drive fallback lip-sync signal when speaking without MouthLevel updates.
@@ -134,6 +139,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		if epoch == c.epoch {
 			c.draggingOnEngine = false
 			c.cancelGesture = nil
+			c.setDragReceiptOnEngine(petDragReceipt{}, 0)
 		}
 		if animStop != nil {
 			animStop()
@@ -159,7 +165,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 			skin = "default"
 		}
 		expr := snap.Expression
-		if localEmo := strings.TrimSpace(c.localEmotionSig.Get()); localEmo != "" && !snap.Speaking {
+		if localEmo := strings.TrimSpace(c.localEmotionSig.Get()); localEmo != "" && !snap.Speaking && !snap.InCall && !snap.Recording {
 			if until := c.bubbleExpireSig.Get(); until.IsZero() || !c.nowFn().After(until) {
 				expr = localEmo
 			}
@@ -218,7 +224,16 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 	var firstID int
 	var downAt core.Point
 	var tracking bool
-	var lastAvatarTapAt time.Time
+	var lastAvatarTapAt, avatarDownAt time.Time
+	var avatarGesture string
+	avatarZone := func(ev core.PressEvent) string {
+		if ev.Keyboard || ev.Position.Y < 132*0.34 {
+			return petGesturePet
+		}
+		return petGesturePoke
+	}
+	var dragReceipt dragReceiptTracker
+	var wasDocked bool
 	panActivation := core.PanActivation{ActiveOffsetX: mobileOverlayDragSlop, ActiveOffsetY: mobileOverlayDragSlop}
 	startFrame := func() core.WindowFrame {
 		f := overlayScope.Env().WindowFrame()
@@ -231,6 +246,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		if epoch != c.epoch {
 			return
 		}
+		wasDragging := dragging
 		pending, dragging, consumed, cancelled = false, false, true, true
 		c.draggingOnEngine = false
 		if c.liftedSig != nil {
@@ -240,8 +256,27 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 			c.dragDeltaXSig.Set(0)
 		}
 		c.resetTapBurstOnEngine()
+		if wasDragging {
+			c.dockPeekSig.Set(wasDocked)
+			if msg, rollback, hasRollback := dragReceipt.Cancel(); msg != "" {
+				if hasRollback {
+					overlayScope.SetWindowFrame(rollback)
+				}
+				c.setDragReceiptOnEngine(petDragReceipt{
+					Text:     msg,
+					Corner:   dragReceipt.Corner(),
+					ShowIcon: false,
+					Active:   true,
+				}, dragReceiptEndDuration)
+			}
+		}
 	}
 	c.cancelGesture = cancel
+	core.Watch(overlayScope, overlayScope.Env().Lifecycle, func(state core.Lifecycle) {
+		if state != core.LifecycleActive && (pending || dragging || tracking) {
+			cancel()
+		}
+	})
 	if c.hub != nil && c.hub.Signal() != nil {
 		inCall := c.hub.Snapshot().InCall
 		core.Watch(overlayScope, func() bool { return c.hub.Signal().Get().InCall }, func(now bool) {
@@ -263,6 +298,9 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		}
 		finger := ev.Touches[0]
 		if ev.Phase == core.TouchStart {
+			if dragging {
+				cancel()
+			}
 			firstID, downAt, tracking = finger.ID, finger.PagePosition, true
 			owner, pending, dragging, consumed, cancelled = "", false, false, false, false
 			c.draggingOnEngine = false
@@ -286,6 +324,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		}
 		if math.Hypot(float64(finger.PagePosition.X-downAt.X), float64(finger.PagePosition.Y-downAt.Y)) >= float64(mobileOverlayDragSlop) {
 			consumed = true
+			c.resetTapBurstOnEngine()
 		}
 	}
 	pressDown := func(target string) func(core.PressEvent) {
@@ -356,7 +395,31 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		wasDragging := dragging
 		dragging, consumed, c.draggingOnEngine = true, true, true
 		c.resetTapBurstOnEngine()
-		// A5-4b 拖动红手机时进入「拎起」视觉态，并退出贴边探头。
+		// A5-4b 拖动红手机时进入「拎起」视觉态，并退出贴边探头；
+		// HANDOFF R05：越过拖动阈值只发一次「移动中」，移动采样绝不刷回执；
+		// 112pt 窄窗空间有限，只留反侧窗角文字，避让落点。
+		if !wasDragging {
+			wasDocked = c.dockPeekSig.GetUntracked()
+			if c.win != nil && !overlayScope.Env().CanPlaceWindows() {
+				cancel()
+				c.setDragReceiptOnEngine(petDragReceipt{Text: dragReceiptFixed, Active: true, Corner: oppositeCornerForPointer(downAt.X, downAt.Y, origin.Width, origin.Height)}, dragReceiptEndDuration)
+				return
+			}
+			boxW, boxH := mobileOverlayPhoneW, mobileOverlayPhoneH
+			if target == "header" {
+				boxW, boxH = mobileOverlayPanelW, mobileOverlayPanelH
+			}
+			if msg, changed := dragReceipt.Begin(true, origin, downAt.X, downAt.Y, boxW, boxH, tracking, ev.Translation.X, ev.Translation.Y); changed {
+				c.setDragReceiptOnEngine(petDragReceipt{
+					Text:     msg,
+					Corner:   dragReceipt.Corner(),
+					ShowIcon: dragReceiptShowIconForWidth(boxW, !c.dragMoveIcon.Empty()),
+					Active:   true,
+				}, 0)
+			}
+		} else {
+			dragReceipt.UpdateSample(ev.Translation.X, ev.Translation.Y)
+		}
 		if target == "phone" {
 			if !wasDragging {
 				c.undockPeekOnEngine()
@@ -394,6 +457,17 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		}
 		if c.dragDeltaXSig != nil {
 			c.dragDeltaXSig.Set(0)
+		}
+		if msg, changed := dragReceipt.Commit(); changed {
+			if origin.X == f.X && origin.Y == f.Y {
+				msg = dragReceiptFixed
+			}
+			c.setDragReceiptOnEngine(petDragReceipt{
+				Text:     msg,
+				Corner:   dragReceipt.Corner(),
+				ShowIcon: false,
+				Active:   true,
+			}, dragReceiptEndDuration)
 		}
 		if c.panelOpenSig.GetUntracked() {
 			if ime > 0 {
@@ -825,6 +899,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 					PanActivation: panActivation,
 					OnLongPress: func(ev core.PressEvent) {
 						if !suppressed(ev, "phone") {
+							c.resetTapBurstOnEngine()
 							c.toggleMenuOnEngine()
 						}
 					},
@@ -868,7 +943,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 										if skin == "" {
 											skin = snap.Skin
 										}
-										return c.sprites.BackgroundFor(skin, snap.ScenePlace, snap.SceneTime)
+										return c.sprites.SameSkinBackground(skin, snap.ScenePlace, snap.SceneTime)
 									},
 									ResizeMode: core.Cover,
 									Style: core.Style{
@@ -891,6 +966,38 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 										Height:   core.Pt(spriteH),
 									},
 									Children: []core.Node{renderSpriteBox(scrW-4, spriteH)},
+								},
+								// Alpha8 P0-A R05 拖动回执（112pt 窄窗仅留反侧窗角文字、不拦截事件、避让落点）
+								core.Show{
+									When: func() bool {
+										if c.dragReceiptSig == nil {
+											return false
+										}
+										r := c.dragReceiptSig.Get()
+										return r.Active && r.Text != ""
+									},
+									Then: func(*core.Scope) core.Node {
+										return core.View{
+											TestID: "mobile-pet-drag-receipt",
+											StyleFunc: func() core.Style {
+												r := c.dragReceiptSig.Get()
+												return dragReceiptCornerStyle(r.Corner, 3, 6, true)
+											},
+											Children: []core.Node{
+												core.Text{
+													TestID: "mobile-pet-drag-receipt-text",
+													ContentFunc: func() string {
+														return c.dragReceiptSig.Get().Text
+													},
+													MaxLines: 1,
+													Style: core.Style{
+														Color:    core.RGB(0xF6F0E2),
+														FontSize: 9,
+													},
+												},
+											},
+										}
+									},
 								},
 							},
 						},
@@ -1238,13 +1345,27 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 					// (multi-tap on mobile).
 					core.Show{When: func() bool { return panelScope.Env().Window().Height >= 360 }, Then: func(*core.Scope) core.Node {
 						return core.View{
-							TestID:      "mobile-pet-panel-sprite",
-							Role:        core.RoleButton,
-							Label:       "红莉栖立绘",
-							OnPressDown: pressDown("avatar"),
+							TestID: "mobile-pet-panel-sprite",
+							Role:   core.RoleButton,
+							Label:  "红莉栖立绘",
+							OnPressDown: func(ev core.PressEvent) {
+								avatarDownAt = c.nowFn()
+								avatarGesture = avatarZone(ev)
+								pressDown("avatar")(ev)
+							},
 							OnPress: func(ev core.PressEvent) {
 								if suppressed(ev, "avatar") {
 									return
+								}
+								gesture := avatarZone(ev)
+								elapsed := c.nowFn().Sub(avatarDownAt)
+								if !ev.Keyboard && (gesture != avatarGesture || elapsed < 0 || elapsed >= 600*time.Millisecond || gesture == petGesturePoke && elapsed >= 250*time.Millisecond) {
+									c.resetTapBurstOnEngine()
+									return
+								}
+								if c.tapGesture != gesture {
+									c.resetTapBurstOnEngine()
+									c.tapGesture = gesture
 								}
 								if !avatarTapAllowed() {
 									return
@@ -1615,6 +1736,17 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 			phoneView,
 			menuNode,
 			panelNode,
+			// 展开态和紧凑态互斥。拖动标题时把回执放到底角，不覆盖返回键。
+			core.Show{When: func() bool { return c.panelOpenSig.Get() && c.dragReceiptSig.Get().Active }, Then: func(*core.Scope) core.Node {
+				return core.View{TestID: "mobile-panel-receipt", StyleFunc: func() core.Style {
+					return dragReceiptCornerStyle(c.dragReceiptSig.Get().Corner, 10, 8, false)
+				}, Children: []core.Node{
+					core.Show{When: func() bool { return !c.dragReceiptSig.Get().icon(c.dragMoveIcon).Empty() }, Then: func(*core.Scope) core.Node {
+						return core.Image{SourceFunc: func() core.ImageSource { return c.dragReceiptSig.Get().icon(c.dragMoveIcon) }, Style: core.Style{Width: core.Pt(24), Height: core.Pt(24), PointerEvents: core.PointerEventsNone}}
+					}},
+					core.Text{ContentFunc: func() string { return c.dragReceiptSig.Get().Text }, Style: core.Style{Color: core.RGB(0xF6F0E2), FontSize: 12}},
+				}}
+			}},
 		},
 	}
 }

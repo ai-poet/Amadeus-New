@@ -54,7 +54,7 @@ const props = withDefaults(
   },
 );
 
-const emit = defineEmits<{ ready: [StageEngine]; error: [string] }>();
+const emit = defineEmits<{ ready: [StageEngine]; error: [string]; sceneResult: [boolean] }>();
 
 const stageEl = ref<HTMLDivElement | null>(null);
 const bgEl = ref<HTMLImageElement | null>(null);
@@ -73,6 +73,8 @@ const {
   bgEl,
   bgLoopEl,
   props,
+  allowSkinTransition: false,
+  onSceneResult: (ok) => emit('sceneResult', ok),
   onReady: (eng) => emit('ready', eng),
   onError: (msg) => emit('error', msg),
 });

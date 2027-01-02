@@ -347,6 +347,7 @@ export class StageEngine {
   /** 已加载过的纹理路径，destroy 时统一卸载 */
   private loaded = new Set<string>();
   private destroyed = false;
+  private hasRenderedRig = false;
 
   constructor(opts: StageOptions) {
     this.manifest = opts.manifest;
@@ -368,6 +369,32 @@ export class StageEngine {
     this.gazeContainer.addChild(this.gazeSprite);
     this.clipContainer.visible = false;
     this.clipContainer.addChild(this.clipSprite);
+  }
+
+  get currentSkin() { return this.skin; }
+  get isLowPower() { return this.lowPower; }
+  get loadingClip() { return this.pendingClip?.clipId ?? null; }
+
+  hasStaticFrame(candidate: string): boolean {
+    const [name, pose] = candidate.split('/');
+    const entry = this.expressionSource(name)?.entry;
+    return !!entry && (!pose || !!entry.poses?.[pose]?.files.full);
+  }
+
+  // 手动回执只取指定整图。playMotion 会再次尝试片段，不能拿来做静态回退。
+  async showStaticFrame(name: string, pose?: string) {
+    if (this.destroyed || this.isSinging() || !this.hasStaticFrame(pose ? `${name}/${pose}` : name)) return;
+    this.stopClip();
+    void this.setGaze(null);
+    if (pose) await this.applyPose(name, pose);
+    else await this.setExpression(name, null, false);
+  }
+
+  canStartReceiptClip(id: string): boolean {
+    const from = this.getClipEntry(id)?.from;
+    return this.hasClip(id) && !this.lowPower && !this.isSinging() &&
+      this.mouthState === 'closed' && (!from?.expression || from.expression === this.expression) &&
+      (from?.pose ?? null) === this.pose;
   }
 
   get currentExpression(): string {
@@ -510,6 +537,7 @@ export class StageEngine {
     // 开场形态每次不同，且不与上次相同。真实情绪来了照常覆盖它
     const entry = this.pickEntryLook();
     await this.setExpression(entry.expression, entry.pose);
+    if (this.skin && !this.hasRenderedRig) throw new Error('衣装首帧加载失败');
     this.layout();
     if (!this.destroyed) app.render?.();
     this.scheduleBlink();
@@ -981,6 +1009,7 @@ export class StageEngine {
 
     this.displayedRig = src.manifest === this.rigGroup ? this.rigGroup : undefined;
     this.expression = target;
+    this.hasRenderedRig = true;
     this.pose = null;
     if (this.lastClipSettled && this.lastClipSettled.toExpression !== target) {
       this.lastClipSettled = null;
@@ -1107,7 +1136,7 @@ export class StageEngine {
     this.scaleParts();
     if (this.gazeDirection !== null) this.syncGazeVisibility();
 
-    if (closedEyesEnabled && this.eye === 'closed' && pose.files.eyesClosed) {
+    if (poseId !== 'pose-sit' && closedEyesEnabled && this.eye === 'closed' && pose.files.eyesClosed) {
       const eyeToken = this.eyeVersion;
       const eyes = await this.optionalTexture(this.url(target, pose.files.eyesClosed, src.baseUrl));
       if (this.destroyed || token !== this.version) return;
@@ -1122,6 +1151,11 @@ export class StageEngine {
 
   private async syncPoseMouth(formToken = this.version): Promise<void> {
     if (!this.pose) return;
+    if (this.pose === 'pose-sit') {
+      ++this.mouthVersion;
+      this.mouth.visible = false;
+      return;
+    }
     const src = this.expressionSource(this.expression, true);
     const pose = src?.entry.poses[this.pose];
     if (!src || !pose) return;
@@ -1218,6 +1252,9 @@ export class StageEngine {
 
   /** TTS 音量包络驱动。0~1 */
   driveMouth(level: number): void {
+    if (this.pose === 'pose-sit' && level >= this.thresholds.small && this.mouthState === 'closed') {
+      void this.setExpression(this.expression);
+    }
     if (this.pendingClip && level >= this.thresholds.small) this.stopClip();
     // D2: loop 片段或显式声明 interruptOnSpeech 的片段在开口说话时立即让位，恢复实时口型同步，杜绝哑剧
     if (
@@ -1333,7 +1370,7 @@ export class StageEngine {
     const src = this.expressionSource(this.expression, true);
     if (this.pose) {
       const pose = src?.entry.poses[this.pose];
-      return Boolean(pose?.files.eyesClosed);
+      return this.pose !== 'pose-sit' && Boolean(pose?.files.eyesClosed);
     }
     // happy / eyes_closed 这类本来就闭眼，没有第二个眼态可切
     return Boolean(src?.entry.supportsBlink);
@@ -1365,7 +1402,7 @@ export class StageEngine {
     const src = this.expressionSource(this.expression, true);
     if (this.pose) {
       const pose = src?.entry.poses[this.pose];
-      if (src && pose?.files.eyesClosed) {
+      if (this.pose !== 'pose-sit' && src && pose?.files.eyesClosed) {
         if (state !== 'closed') {
           this.head.visible = false;
           return;
@@ -2221,11 +2258,17 @@ export class StageEngine {
   // ---------------------------------------------------------------- 场景
 
   setScene(place: ScenePlace, time: SceneTime, target: HTMLImageElement): string {
+    if (this.skin === 'christmas') time = 'night';
     const primaryPath = this.manifest.backgrounds?.[place]?.[time];
     if (primaryPath) {
       // 背景走普通 img，不占 PixiJS 显存：它是全屏静态图，没必要进 GPU 纹理池
       target.src = `${this.baseUrl}/${primaryPath}`;
       return `场景已切到 ${place} · ${time}`;
+    }
+    // 显式绑定皮肤（如 christmas）时禁止跨装借用默认皮肤背景；
+    // 圣诞装无午景时优先落本装夜景，无匹配则保留原景返回「场景未变」
+    if (this.skin) {
+      return '场景未变';
     }
     const fallbackPath = this.defaultManifest.backgrounds?.[place]?.[time];
     if (fallbackPath) {

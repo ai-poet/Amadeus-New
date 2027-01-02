@@ -1,0 +1,461 @@
+{
+  "status": "alpha8 P0 · 2027-01-02 · 静态引用走查与接入建议，非开发已接入或真机验收",
+  "spritesRoot": "/workspace/repos/amadeus-system-new/web/public/sprites/",
+  "skins": {
+    "default": {
+      "manifest": "manifest.json",
+      "assetRevision": "a6-default-restored-01",
+      "fallback": {
+        "expression": "eyes_closed",
+        "eye": "open",
+        "mouth": "closed"
+      }
+    },
+    "christmas": {
+      "manifest": "christmas/manifest.json",
+      "assetRevision": "a6-christmas-restored-01",
+      "fallback": {
+        "expression": "xmas_normal",
+        "eye": "open",
+        "mouth": "closed"
+      }
+    }
+  },
+  "iconBase": "交付包根 alpha8-p0-a/，不是 mapping/ 或 sprites/；仅约定路径，缺图用文字。",
+  "icons": {
+    "pet": {
+      "label": "轻抚",
+      "path": "icons/pet.webp"
+    },
+    "tap": {
+      "label": "轻点",
+      "path": "icons/tap.webp"
+    },
+    "wave": {
+      "label": "问候",
+      "path": "icons/wave.webp"
+    },
+    "heart": {
+      "label": "爱心",
+      "path": "icons/heart.webp"
+    },
+    "move": {
+      "label": "移动",
+      "path": "icons/move.webp"
+    }
+  },
+  "rules": [
+    "default 和 christmas 为各自清单的候选 ID，不是播放顺序。裸表情查 expressions；表情/姿态查其 poses；片段查 clips；转场查 windowTransitions；其余点分键自根解析。",
+    "仅同装同版本同档 960；不跨装补缺。X 无片段、坐姿、视线、转场和循环，仅夜景。整装不可用仅文字。",
+    "静态优先；减少动态、低电、资源不可用则不播。片段期间抑制口型、眨眼、呼吸。建议所有片段让位通话和发声；同机只留一个可见播放方。",
+    "clipCooldownMs 为 D 清单值，空对象表示本项不涉及角色片段；cooldown 和 interrupt 为策略建议。",
+    "iconId 为固定绑定，空值不默认显示；仅 iconReuse 非空项可按条件借源图标。",
+    "reuseFrom 是允许借用的源行，不是额外绑定；必须同时满足 iconReuse 所列条件。静态落点与片段 to 字段不同，勿拼接跨装资源。"
+  ],
+  "externalFrames": {
+    "source": "02-ui.md，实有但不属两份 sprites 清单；仅查文件元数据，规格据文档，宽框实际使用未知。",
+    "directories": [
+      "/workspace/assets/sg-phone/out/",
+      "/workspace/repos/amadeus-system-new/cmd/amadeus-nsgo/assets/"
+    ],
+    "files": [
+      {
+        "file": "phone_frame.png",
+        "pixels": [
+          600,
+          1040
+        ],
+        "logical": [
+          300,
+          520
+        ],
+        "opening": [
+          16,
+          48,
+          268,
+          420
+        ]
+      },
+      {
+        "file": "phone_frame_chat.png",
+        "pixels": [
+          760,
+          1040
+        ],
+        "logical": [
+          380,
+          520
+        ],
+        "opening": [
+          16,
+          48,
+          348,
+          420
+        ]
+      }
+    ]
+  },
+  "interactions": [
+    {
+      "id": "R01",
+      "title": "桌宠·摸头",
+      "trigger": "在头部热区按下并轻抚，未越拖动阈值，在区内松开。",
+      "feedback": "收到轻抚",
+      "iconId": "pet",
+      "default": [
+        "pet_react",
+        "happy"
+      ],
+      "christmas": [
+        "xmas_happy"
+      ],
+      "usage": "一次手势只结算一次。D 可播轻抚后落开心；X 直接开心。",
+      "fallback": "片不可用就用本装开心静态；仍缺只写「收到」。",
+      "interrupt": "离区、取消或转拖动撤销候选，不转戳；发声让位。",
+      "cooldown": "同次抚动不重入；冷却内只更新回执。",
+      "placement": "放在头部热区外的下角，远离发梢和圣诞帽。",
+      "acceptance": [
+        "在头部热区内往复轻抚后松开 → 只收一条，D 落 happy，X 落 xmas_happy。",
+        "离区松开或越阈值 → 不摸头也不戳；冷却内重试 → 不重播。"
+      ],
+      "iconPath": "icons/pet.webp",
+      "iconReuse": null,
+      "clipCooldownMs": {
+        "pet_react": 20000
+      },
+      "reuseFrom": []
+    },
+    {
+      "id": "R02",
+      "title": "桌宠·戳",
+      "trigger": "非头部有效区内短点并原区松开，未转长按或拖动。",
+      "feedback": "轻一点",
+      "iconId": "tap",
+      "default": [
+        "poke_react",
+        "annoyed"
+      ],
+      "christmas": [
+        "xmas_annoyed"
+      ],
+      "usage": "D 可播短反应，落本装不悦；与摸头分开。",
+      "fallback": "本装不悦静态；再缺保留「轻一点」。",
+      "interrupt": "按住移走、失焦、取消、拖动均不结算；发声让位。",
+      "cooldown": "连点合并到一槽；冷却内不排队。",
+      "placement": "贴窗侧下栏，不跟随指尖，不挡下次点按。",
+      "acceptance": [
+        "点身体再连点 → 本装不悦而非开心，无片段堆播。",
+        "按住移出再松手或改拖动 → 无戳回执。"
+      ],
+      "iconPath": "icons/tap.webp",
+      "iconReuse": null,
+      "clipCooldownMs": {
+        "poke_react": 15000
+      },
+      "reuseFrom": []
+    },
+    {
+      "id": "R03",
+      "title": "桌宠·招手",
+      "trigger": "点击问候按钮或主动挥手入口，收到明确手动事件。",
+      "feedback": "你好呀",
+      "iconId": "wave",
+      "default": [
+        "wave_hello",
+        "happy/pose-wave"
+      ],
+      "christmas": [
+        "xmas_happy/pose-wave"
+      ],
+      "usage": "本装挥手整图可单用。D 可先播问候，片尾 happy 后再选姿态；不叠闭眼片。",
+      "fallback": "本装挥手整图；无图只写「你好呀」。",
+      "interrupt": "两入口同一事件去重；通话或发声只给回执，不切走口型。",
+      "cooldown": "新问候在冷却内仍确认，不重播。",
+      "placement": "放挥手的对侧，留出指尖至框边的空间。",
+      "acceptance": [
+        "两入口送同一事件 → 一条问候；冷却内再次点击 → 有文字无重播。",
+        "通话中点问候 → 不抢口型；X 非通话时仅用本装挥手静态。"
+      ],
+      "iconPath": "icons/wave.webp",
+      "iconReuse": null,
+      "clipCooldownMs": {
+        "wave_hello": 60000
+      },
+      "reuseFrom": []
+    },
+    {
+      "id": "R04",
+      "title": "桌宠·比心",
+      "trigger": "用户明确选择比心，动作已提交。",
+      "feedback": "收到心意",
+      "iconId": "heart",
+      "default": [
+        "shy_react",
+        "blush/pose-shy-clasp"
+      ],
+      "christmas": [
+        "xmas_blush/pose-shy-clasp"
+      ],
+      "usage": "用本装害羞合手静态。D 可先播害羞，片尾 blush 后再选姿态。只确认收到，不代表角色回比心。",
+      "fallback": "无合适姿态时只写「收到心意」，不借挥手或虚构手势。",
+      "interrupt": "发声、通话或新操作打断片段；撤销选择不确认。",
+      "cooldown": "同一选择一次；冷却内只更新文字与符号。",
+      "placement": "回执放合手区侧边，心形不贴在手上。",
+      "acceptance": [
+        "先问候再比心 → 文案与符号各自明确，不显示角色已回比心。",
+        "关闭动效并移除图标 → 两装仍可读「收到心意」；缺姿态不补手势。"
+      ],
+      "iconPath": "icons/heart.webp",
+      "iconReuse": null,
+      "clipCooldownMs": {
+        "shy_react": 20000
+      },
+      "reuseFrom": []
+    },
+    {
+      "id": "R05",
+      "title": "桌宠·拖动",
+      "trigger": "按下后越过宿主拖动阈值并取得拖动权；松开提交，取消回滚。",
+      "feedback": "移动中",
+      "iconId": "move",
+      "default": [
+        "normal"
+      ],
+      "christmas": [
+        "xmas_normal"
+      ],
+      "usage": "冻结本装静态，只移窗体。释放时限制在可见边界，确认后可写「已移动」；取消写「已取消」并恢复原位。结束恢复当前有效状态。",
+      "fallback": "无法拖动则固定窗位或提供应用内定位，提示「位置固定」；不能报告移动成功。",
+      "interrupt": "一旦越阈值就清摸头与戳候选；失焦按取消收尾，松开不补点。",
+      "cooldown": "无片段冷却；每次拖动一次开始、一次收尾，移动采样不刷回执。",
+      "placement": "放在与指针相反的窗角，避开指尖、路径与预计落点；空间不够只留远侧文字或松开后再提示。",
+      "acceptance": [
+        "从头部和身体各拖往四角并释放 → 窗可找回，落点无遮挡，无摸戳。",
+        "中途取消或失焦 → 回原位并解冻；禁宿主拖动 → 无成功回执。"
+      ],
+      "iconPath": "icons/move.webp",
+      "iconReuse": null,
+      "clipCooldownMs": {},
+      "reuseFrom": []
+    },
+    {
+      "id": "R06",
+      "title": "主动陪伴·休息提醒",
+      "trigger": "已开启提醒且久坐到时；非通话、非静默、非勿扰，允许提醒。",
+      "feedback": "休息一下吧",
+      "iconId": null,
+      "default": [
+        "yawn_tired",
+        "stretch",
+        "eyes_closed"
+      ],
+      "christmas": [
+        "xmas_eyes_closed"
+      ],
+      "usage": "先出可关闭文字，配本装闭眼。D 可择一播，均从 eyes_closed 到 normal，不连播。",
+      "fallback": "缺片只留同装静态与可关闭文字；不满足条件则静默。",
+      "interrupt": "输入、发声、通话、勿扰开始即停；拒绝或关闭后本轮不再提醒。",
+      "cooldown": "建议主动间隔：哈欠 30–45 分钟、伸展 15–20 分钟；与片段冷却同时满足，非清单值。",
+      "placement": "次要提示条，不占字幕或主操作位，关闭键独立可点。",
+      "acceptance": [
+        "开启提醒模拟到时 → 最多一条可关闭提示；X 无片段。",
+        "拒绝后本轮再到时 → 不再弹；勿扰或通话期间到时 → 零提示、零播放。"
+      ],
+      "iconPath": null,
+      "iconReuse": null,
+      "clipCooldownMs": {
+        "yawn_tired": 120000,
+        "stretch": 60000
+      },
+      "reuseFrom": []
+    },
+    {
+      "id": "R07",
+      "title": "小动作与表情",
+      "trigger": "前台可见、空闲且静默等待结束；无输入、发声、专注或敏感采集。",
+      "feedback": "陪着你",
+      "iconId": null,
+      "default": [
+        "idle_glance",
+        "idle_fidget",
+        "gaze.left",
+        "gaze.center",
+        "gaze.right",
+        "normal"
+      ],
+      "christmas": [
+        "xmas_normal"
+      ],
+      "usage": "默认静默，短句只供已有状态栏。D 二选一轻反应，或兼容静态时单独换左、中、右视线整图；不作眼片。X 仅站姿。",
+      "fallback": "低电、缺组或无候选就保持本装静态，不造空闲循环。",
+      "interrupt": "输入、拖动、锁屏、失去可见性、发声或采集即停，重新等待。",
+      "cooldown": "相邻两次不重复；建议过滤最近两条、20% 空选、半小时大动作至多 10 次，无合格项则留空。",
+      "placement": "视线与人物同锚等比替换，状态字留边栏，不弹气泡。",
+      "acceptance": [
+        "连续模拟等待 → 不连播同一条，候选不足保持静态。",
+        "播放中输入或锁屏 → 立即停；切 X 或低电 → 不取默认视线和片段。"
+      ],
+      "iconPath": null,
+      "iconReuse": null,
+      "clipCooldownMs": {
+        "idle_glance": 90000,
+        "idle_fidget": 120000
+      },
+      "reuseFrom": []
+    },
+    {
+      "id": "R08",
+      "title": "专注陪伴",
+      "trigger": "专注状态确认进入、计时更新、退出；仅前台可见方负责展示。",
+      "feedback": "专注中",
+      "iconId": null,
+      "default": [
+        "focus_enter",
+        "normal/pose-sit",
+        "focus_write_loop",
+        "focus_exit"
+      ],
+      "christmas": [
+        "xmas_normal"
+      ],
+      "usage": "D 进入和退出可选对应转场，计时中坐姿只用 full，禁眼口叠片；可选书写往返。X 仅站姿静态。计时独立，退出确认写「专注结束」。",
+      "fallback": "转场或循环失败保留静态与计时；坐姿缺失不拼接，保留同装可用站姿或只显计时。",
+      "interrupt": "退出立即停书写；发声切兼容站姿，后台停画面，不因此清计时。",
+      "cooldown": "同一会话仅一个循环，进出各一次；零冷却不表示重复启动。",
+      "placement": "计时放侧栏或上方独立区，不盖桌沿、手、脸和帽顶。",
+      "acceptance": [
+        "两装进入并更新计时 → D 坐姿仅 full，X 站姿，计时不重启。",
+        "模拟转场失败再发声 → 计时继续且坐姿无口眼；中途退出 → 循环即停。"
+      ],
+      "iconPath": null,
+      "iconReuse": null,
+      "clipCooldownMs": {
+        "focus_write_loop": 0
+      },
+      "reuseFrom": []
+    },
+    {
+      "id": "R09",
+      "title": "场景与昼夜",
+      "trigger": "选择书桌、休息区或时段，场景和时段键在当前装有效。",
+      "feedback": "场景已切换",
+      "iconId": null,
+      "default": [
+        "scene_switch",
+        "day_night",
+        "backgrounds.desk.noon",
+        "backgrounds.desk.night",
+        "backgrounds.lounge.noon",
+        "backgrounds.lounge.night",
+        "bgLoop"
+      ],
+      "christmas": [
+        "backgrounds.desk.night",
+        "backgrounds.lounge.night"
+      ],
+      "usage": "先备静景，成功后才确认。D 换地点可用 scene_switch，单换时段用 day_night；仅默认书桌夜景可选 bgLoop。X 两处仅夜景，不给午景入口。",
+      "fallback": "无视频静切；无匹配保留本装原景，显示「场景未变」。",
+      "interrupt": "连切只提交最后一次，忽略旧加载结果；离开默认书桌夜景先停循环。",
+      "cooldown": "无片段冷却；同目标去重，切换中不叠转场。",
+      "placement": "背景铺在角色后，竖图横窗等比裁切；场景名放顶侧安全区。",
+      "acceptance": [
+        "切遍 D 四景和 X 两夜景 → 仅 D 书桌夜景可循环，X 无午景按钮。",
+        "快速连切再禁视频 → 只落最后目标、无黑帧；故意缺目标 → 原景不丢。"
+      ],
+      "iconPath": null,
+      "iconReuse": null,
+      "clipCooldownMs": {},
+      "reuseFrom": []
+    },
+    {
+      "id": "R10",
+      "title": "红手机框",
+      "trigger": "展开手机视图或接到当前交互的有效回执。",
+      "feedback": "已展开",
+      "iconId": null,
+      "default": [
+        "normal",
+        "happy"
+      ],
+      "christmas": [
+        "xmas_normal"
+      ],
+      "usage": "展开确认后显示短句；互动时沿用源事件文字。D 常态或开心，X 常态；红边与文字独立，外部框图见附表。",
+      "fallback": "外框不可用用纯色窄红边；再窄则无框，保留返回、文字状态和字幕。",
+      "interrupt": "收起清回执；旋转或字号改变重排，通话时不覆盖人物口型。",
+      "cooldown": "无片段冷却；同一回执只展示一次，不触发新互动。",
+      "placement": "返回独占安全区，状态放窗内远离孔沿的一角；避脸和字幕，大字先撤符号。",
+      "acceptance": [
+        "普通和宽比例各试横竖屏、窄窗与大字 → 返回可点，不压脸或字幕。",
+        "去框并模拟一条问候与重复投递 → 只呈现一次原回执；普通展开无图标。"
+      ],
+      "iconPath": null,
+      "iconReuse": "仅同步真实 R01–R05 回执时沿用源图标与文字，移动时仍须避落点；展开本身不用。",
+      "clipCooldownMs": {},
+      "reuseFrom": [
+        "R01",
+        "R02",
+        "R03",
+        "R04",
+        "R05"
+      ]
+    },
+    {
+      "id": "R11",
+      "title": "桌面组件",
+      "trigger": "添加小或中组件、获准刷新状态、点击可用入口。",
+      "feedback": "打开应用",
+      "iconId": null,
+      "default": [
+        "happy/pose-wave",
+        "normal"
+      ],
+      "christmas": [
+        "xmas_normal"
+      ],
+      "usage": "固定本装静态海报；D 常态或问候挥手，X 常态。只显示获准公开的状态，如「专注中」；短句作入口标签。",
+      "fallback": "无底板用系统底色；不能合图用系统文字组件，跳转不可用则隐藏入口。",
+      "interrupt": "锁屏去私人内容，撤权或移除即停刷新；旧状态不得覆盖新状态。",
+      "cooldown": "无片段冷却；按宿主刷新额度合并更新，无常驻动画。",
+      "placement": "小方图文分行，中横文字旁排；不横拉机身，不裁帽顶和手。",
+      "acceptance": [
+        "小、中两档切大字并点入 → 无常驻动画，不截字或遮脸，入口可用才显示。",
+        "锁屏、限刷或撤权 → 无记忆正文或过期回执；无底板仍有系统文字。"
+      ],
+      "iconPath": null,
+      "iconReuse": "仅未锁屏、获准刷新且仍有效的公开问候可借 R03 的 wave；无时效保证时仅文字。",
+      "clipCooldownMs": {},
+      "reuseFrom": [
+        "R03"
+      ]
+    },
+    {
+      "id": "R12",
+      "title": "衣装切换",
+      "trigger": "用户主动选择另一套已获准衣装，目标同档整组就绪才提交。",
+      "feedback": "衣装已切换",
+      "iconId": null,
+      "default": [
+        "skin_switch",
+        "normal"
+      ],
+      "christmas": [
+        "xmas_normal",
+        "xmas_happy/pose-wave"
+      ],
+      "usage": "优先直切目标常态；X 问候态可选本装挥手。D 的 skin_switch 仅供明确获准的独立外层遮切，默认关闭，不是 X 资源；切换成功才提示。",
+      "fallback": "转场不可用则静切；缺授权、缺档或目标组不全保留整套原装，提示「衣装未变」。",
+      "interrupt": "提交前停旧片、视线与背景循环；角色和背景一起切，丢弃过期结果。X 不发起任何 D 回退请求。",
+      "cooldown": "无片段冷却；重复选择不重载，连切只认最后目标。",
+      "placement": "选择器放窗外侧或底栏，不遮角色预览；状态字留在转场层之上。",
+      "acceptance": [
+        "D 午景切 X → 先备妥 X 可用夜景并确认选择，否则保持原装；不携带 D 景。",
+        "快速来回切并模拟缺组 → 不闪异装，失败不报成功；X 生效后无 D 动作、视线、循环请求。"
+      ],
+      "iconPath": null,
+      "iconReuse": null,
+      "clipCooldownMs": {},
+      "reuseFrom": []
+    }
+  ]
+}

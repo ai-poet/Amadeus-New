@@ -421,11 +421,12 @@ function manifestUrl(base: string, version?: number | string): string {
 export async function loadSpriteManifest(
   skin: SkinId = 'default',
   version?: number | string,
+  sameSkinOnly = false,
 ): Promise<SpriteManifest> {
   const base = spritesBase(skin);
   const url = manifestUrl(base, version);
 
-  if (skin === 'christmas') {
+  if (!sameSkinOnly && skin === 'christmas') {
     try {
       const r = await fetch(url, { cache: 'no-cache' });
       if (r.ok) {
@@ -439,7 +440,29 @@ export async function loadSpriteManifest(
 
   const r = await fetch(url, { cache: 'no-cache' });
   if (!r.ok) throw new Error(`素材包未生成（${r.status}）。先跑 pnpm sprites`);
-  return normalizeSpriteManifest(await r.json(), base);
+  const manifest = normalizeSpriteManifest(await r.json(), base);
+  if (sameSkinOnly) {
+    const christmas = skin === 'christmas';
+    const neutral = manifest.expressions[christmas ? 'xmas_normal' : 'normal'];
+    if (!neutral?.rig || !neutral.rig.body || !neutral.rig.headOpen || !neutral.rig.mouthClosed ||
+        manifest.packWidth !== 960 || manifest.canvas.width !== 1024 || manifest.canvas.height !== 1024 ||
+        Object.keys(manifest.expressions).some(key => key.startsWith('xmas_') !== christmas)) {
+      throw new Error('衣装素材不完整');
+    }
+    if (christmas) {
+      manifest.clips = {};
+      delete manifest.gaze;
+      delete manifest.windowTransitions;
+      delete manifest.bgLoop;
+      delete manifest.bgLoops;
+    }
+  }
+  return manifest;
+}
+
+/** 用户可见页面只读目标分装。旧版清单工具仍支持跨包查询。 */
+export function loadSameSkinManifest(skin: SkinId, version?: number | string) {
+  return loadSpriteManifest(skin, version, true);
 }
 
 /** 仅供已验签并原子激活的本地包注入。根路径含版本，Pixi URL 也随 revision 隔离。 */

@@ -126,9 +126,8 @@ func newPetAnimState(scope *core.Scope, cfg petAnimConfig) *petAnimState {
 				skin = snap.Skin
 			}
 			skin = cfg.normalizeSkin(skin)
-			// Preserve explicit v1 greeting gestures with subtitles. Ambient and
-			// focus clips must always give way to speech and input.
-			if a.hidden || snap.PetBusy || (snap.Speaking && snap.Clip != "wave_hello") || snap.InCall || snap.Recording || a.reduced || snap.LowPower || (snap.Cue.Reason == "idle" && snap.IsBusyForProactive()) {
+			// Only legacy narrated greetings carry their own subtitle.
+			if a.hidden || snap.PetBusy || (snap.Speaking && !snap.subtitleGreeting) || snap.InCall || snap.Recording || a.reduced || snap.LowPower || (snap.Cue.Reason == "idle" && snap.IsBusyForProactive()) {
 				a.stopClip()
 				a.lastHubClipSeq = snap.ClipSeq
 				a.lastEpoch = snap.OwnerEpoch
@@ -410,6 +409,10 @@ func (a *petAnimState) degrade() {
 func (a *petAnimState) staticFrame(skin, expr string, lvl float32) petSpriteFrame {
 	a.staticRev.Get()
 	fr := a.cfg.sprites.ResolveFrame(skin, expr, a.blinking.Get(), lvl)
+	if fr.FullOnly && !fr.Body.Empty() {
+		a.lastStatic, a.lastSkin = fr, skin
+		return fr
+	}
 	if a.cfg.sprites.target == 0 {
 		return fr
 	}

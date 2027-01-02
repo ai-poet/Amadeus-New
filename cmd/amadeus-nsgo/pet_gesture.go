@@ -23,7 +23,7 @@ const (
 	// Sprite expressions reused from the manifest emotionMap (pet_sprite.go
 	// ResolveFrame maps emotion -> expression per skin; christmas gets xmas_*).
 	petGesturePetExpression      = "happy"
-	petGesturePokeExpression     = "angry"
+	petGesturePokeExpression     = "annoyed"
 	petGestureWaveExpression     = "happy"
 	petGestureHeartExpression    = "embarrassed"
 	petGesturePalmStopExpression = "silly"
@@ -242,7 +242,7 @@ func petGestureClipCandidates(gesture string, pokeStreak int) []string {
 		}
 		return []string{petGesturePokeClip}
 	case petGestureWave:
-		return []string{petGestureWaveClip, petGestureHappyClip}
+		return []string{petGestureWaveClip}
 	case petGestureHeart:
 		return []string{petGestureHeartClip}
 	case petGesturePalmStop:

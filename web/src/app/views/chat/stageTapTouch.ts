@@ -148,6 +148,8 @@ export interface StageTapTouchOptions {
   /** 可选启用 1.5s 静默汇总 + 20s 分区冷却（默认 false 保持向后兼容） */
   enableTouchAggregation?: boolean;
   onSuppressedPoke?: () => void;
+  /** 冷却窗内被抑制的轻点（供单槽回执刷新文字/图标，不重播动画片段） */
+  onSuppressedTap?: (ev: StageTapEvent) => void;
   onHotzoneAggregate?: (summary: TouchAggregationSummary) => void;
   aggregateSilenceMs?: number;
   aggregateCooldownMs?: number;
@@ -178,6 +180,8 @@ export function createStageTapTouchController(
   let startX = 0;
   let startY = 0;
   let startAt = 0;
+  let startZone: StageTapZone | undefined;
+  let stroked = false;
   let moved = false;
   let longPressFired = false;
   let lastTapAt = -Infinity;
@@ -235,6 +239,8 @@ export function createStageTapTouchController(
     startX = e.clientX;
     startY = e.clientY;
     startAt = nowFn();
+    startZone = resolveStageTapHotzone(startX, startY, opts.getRect())?.zone;
+    stroked = false;
     moved = false;
     longPressFired = false;
 
@@ -254,7 +260,8 @@ export function createStageTapTouchController(
     if (activePointerId === null || e.pointerId !== activePointerId) return;
     if (moved) return;
     const dist = Math.hypot(e.clientX - startX, e.clientY - startY);
-    if (dist >= maxDistancePx) {
+    if (dist >= 1) stroked = true;
+    if (dist >= maxDistancePx || (startZone && resolveStageTapHotzone(e.clientX, e.clientY, opts.getRect())?.zone !== startZone)) {
       moved = true;
       clearLonerTimer();
       // 拖动/滑动不累计点击数，也不触发未结算的触摸汇总
@@ -278,7 +285,10 @@ export function createStageTapTouchController(
       return null;
     }
     const hit = resolveStageTapHotzone(e.clientX, e.clientY, opts.getRect());
-    if (!hit || elapsed < 0 || elapsed >= maxDurationMs || !opts.isTapEnabled() || opts.isBlocked?.()) {
+    // 头部轻抚可持续至长按前，静止按压仍沿用原轻点时限。
+    const limit = startZone === 'head' && (stroked || endDist >= 1) ? longPressMs : maxDurationMs;
+    if (!hit || hit.zone !== startZone || !Number.isFinite(elapsed) || elapsed < 0 || elapsed >= limit ||
+        isInteractiveTapTarget(e.target) || !opts.isTapEnabled() || opts.isBlocked?.()) {
       resetBurst();
       return null;
     }
@@ -314,6 +324,7 @@ export function createStageTapTouchController(
       const aggRes = aggregator.record(ev.zone, ev.gesture);
       if (!aggRes.immediate) {
         if (ev.gesture === 'poke') opts.onSuppressedPoke?.();
+        opts.onSuppressedTap?.(ev);
         return null;
       }
     }

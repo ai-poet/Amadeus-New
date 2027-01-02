@@ -58,6 +58,8 @@ export interface StageHandTouchOptions {
   isSpeaking: () => boolean;
   isRecording: () => boolean;
   isMuted?: () => boolean;
+  /** R01/R02 的片段与静态由回执统一调度，保留原台词、音效、彩蛋和汇总。 */
+  receiptOwnsVisuals?: boolean;
   /** 三连戳原声播放前检查（默认遵守静音/免打扰/彩蛋开关；传入 false 跳过三连戳原声） */
   canPlayEasterEggAudio?: () => boolean;
   onTriplePokeUnlock?: (title: string) => void;
@@ -220,7 +222,8 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
       !isSingingEmotion(curEmotion) &&
       !prefersReducedMotion();
 
-    const engine = getEngine();
+    const receiptOwned = opts.receiptOwnsVisuals && (gesture === 'pet' || gesture === 'poke');
+    const engine = receiptOwned ? null : getEngine();
     let attemptedClipId: string | null = null;
     let deferEmotionToFallback = false;
 
@@ -304,7 +307,7 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
       }
     }
 
-    if (!deferEmotionToFallback && !engine?.isPlayingClip?.()) {
+    if (!receiptOwned && !deferEmotionToFallback && !engine?.isPlayingClip?.()) {
       applyFallbackEmotion(emotion);
     }
 

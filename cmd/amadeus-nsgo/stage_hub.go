@@ -24,6 +24,7 @@ type StageSnapshot struct {
 	DailySummaryExpires int64           `json:"-"`
 	TodoCount           int             `json:"-"`
 	webAuthored         bool
+	subtitleGreeting    bool
 	Owner               string       `json:"owner"`
 	OwnerEpoch          uint64       `json:"ownerEpoch"`
 	Cue                 host.PlayCue `json:"cue"`
@@ -290,6 +291,9 @@ func (h *StageStateHub) applyPatch(p host.StageStatePayload) bool {
 		}
 	}
 	h.applyCueLocked(p)
+	// Only the legacy, single-payload narrated greeting includes its own subtitle.
+	// A manual gesture (and any subsequent speech onset) must yield to speech.
+	h.snap.subtitleGreeting = p.Clip == "wave_hello" && p.Speaking != nil && *p.Speaking && p.Subtitle != nil && *p.Subtitle != "" && p.Cue == nil
 	next := h.snap
 	listeners := h.snapshotListenersLocked()
 	h.mu.Unlock()

@@ -183,7 +183,7 @@ func buildWidgetPhonePortrait(sprites *petSpriteLibrary, skin, expr, scenePlace,
 	}
 
 	if sprites != nil {
-		if bg := sprites.BackgroundFor(skin, scenePlace, sceneTime); len(bg.Data) > 0 {
+		if bg := sprites.SameSkinBackground(skin, scenePlace, sceneTime); len(bg.Data) > 0 {
 			screenLayers = append(screenLayers, widget.Image{
 				Data:  bg.Data,
 				Cover: true,

@@ -47,6 +47,7 @@ import PromiseProposalBar from '@/app/components/notebook/PromiseProposalBar.vue
 import InnerOsBubble from '@/app/components/stage/InnerOsBubble.vue';
 import SingingOverlay from '@/app/components/stage/SingingOverlay.vue';
 import StageCanvas from '@/app/components/stage/StageCanvas.vue';
+import StageReceiptBadge, { type StageReceiptDisplay } from '@/app/components/stage/StageReceiptBadge.vue';
 import VoiceCapsule from '@/app/components/stage/VoiceCapsule.vue';
 import { askWhatAreYouDoingOnce } from '@/app/services/desk/deskCompanion';
 import { contactProfile } from '@/app/platform/quoteProjection';
@@ -114,6 +115,7 @@ import {
   clearStageCallNotice,
   stageCallNotice,
   createStageSyncBridge,
+  desktopPetGestureReceipt,
   dialogFocusSeq,
   isImagePickedFile,
   onDroppedFiles,
@@ -152,6 +154,12 @@ import {
   getNextScenePlace,
   stageScenePlaceLabel,
 } from './stageTapTouch';
+import {
+  createReceiptRuntime,
+  executeStageReceiptAction,
+  resolveReceipt,
+  type ResolvedReceipt,
+} from './receipts';
 import {
   createScreenWatchSession,
   createStageScreenPlayVisualHandler,
@@ -214,7 +222,7 @@ watch(
       subtitle: sub,
       backendName,
       scenePlace,
-      sceneTime,
+      sceneTime: effSkin === 'christmas' ? 'night' : sceneTime,
     });
   },
   { immediate: true },
@@ -284,23 +292,55 @@ watch(skinPickerOpen, async (open) => {
   }
 });
 
+let previousSkin: SkinId | null = null;
+function finishSkinSelection(ok: boolean, message = '衣装未变') {
+  const target = skinSaving.value;
+  if (!target) return;
+  skinSaving.value = null;
+  if (ok) {
+    recordActivity('outfit');
+    void tapFeedback();
+    skinPickerOpen.value = false;
+    showStageReceipt(resolveReceipt('R12', { skin: target }));
+  } else {
+    showStageReceipt(resolveReceipt('R12', { skin: skin.effectiveSkin, textOverride: '衣装未变' }));
+    toast(message, 'error');
+  }
+  previousSkin = null;
+}
+
+function onStageLoadError() {
+  if (!skinSaving.value) return;
+  const original = previousSkin;
+  const requested = skinSaving.value;
+  finishSkinSelection(false);
+  // 素材失败保留旧画布，后端已保存选择时同步恢复旧装。
+  if (original && skin.effectiveSkin === requested && requested !== original) {
+    skin.effectiveSkin = original;
+    void skin.select(original).catch(() => toast('衣装偏好未能恢复，请稍后重试', 'error'));
+  }
+}
+
 async function selectSkin(id: SkinId) {
   if (skinSaving.value) return;
   if (skin.effectiveSkin === id && skin.selection === id) {
     skinPickerOpen.value = false;
     return;
   }
+  previousSkin = skin.effectiveSkin;
   skinSaving.value = id;
   try {
-    await skin.select(id);
-    recordActivity('outfit');
-    void tapFeedback();
-    skinPickerOpen.value = false;
+    idleAmbient.recordInteraction({ interrupt: true });
+    ++actionSeq;
+    (stageBus.engine ?? stageEngine)?.stopClip();
+    gazeController.reset();
+    const selected = await skin.select(id);
+    if (skinSaving.value !== id) return;
+    if (selected !== id) finishSkinSelection(false);
+    else if (stageEngine?.currentSkin === id) finishSkinSelection(true);
+    // 其余情况等待 onEngineReady 确认目标角色和背景均已提交。
   } catch (err) {
-    const message = err instanceof Error && err.message ? err.message : '换装失败，请稍后重试';
-    toast(message, 'error');
-  } finally {
-    skinSaving.value = null;
+    finishSkinSelection(false, err instanceof Error ? err.message : '衣装未变');
   }
 }
 
@@ -579,6 +619,9 @@ function onStagePointerLeave() {
 
 function onEngineReady(eng: StageEngine) {
   stageEngine = eng;
+  if (skinSaving.value && eng.currentSkin === skin.effectiveSkin) {
+    finishSkinSelection(eng.currentSkin === skinSaving.value);
+  }
   syncStageTopInset();
   offEngineClip?.();
   offEngineClip = eng.onClipChange((clipId, reason) => {
@@ -597,7 +640,7 @@ function onEngineReady(eng: StageEngine) {
   clipTriggers.onEngineReady();
   focusVisualHandler.syncIdleState({
     focusing: focus.isFocusing,
-    busy: chat.speaking || chat.recording || chat.awaitingReply,
+    busy: document.hidden || chat.realtimeCall || chat.speaking || chat.recording || chat.awaitingReply,
   });
   voicePresence.onEngineReady();
   idleAmbient.sync();
@@ -920,6 +963,7 @@ let rippleSeq = 0;
 let rippleTimer: ReturnType<typeof setTimeout> | null = null;
 
 const handTouchHandler = createStageHandTouchHandler({
+  receiptOwnsVisuals: true,
   getEngine: () => stageBus.engine ?? stageEngine,
   getEmotion: () => chat.emotion,
   setEmotion: (emotion) => chat.setEmotion(emotion),
@@ -1025,12 +1069,98 @@ const sceneToggleTitle = computed(() => {
   return `当前：${stageScenePlaceLabel(scene.value.place)}，点击切换到${stageScenePlaceLabel(next)}`;
 });
 
+// Alpha8 P0-A 单槽舞台回执状态（同屏只占一槽，右下安全区、不拦截点击、不跟指尖）
+const stageReceipt = ref<StageReceiptDisplay | null>(null);
+const stageReceiptRuntime = createReceiptRuntime();
+let stageReceiptSeq = 0;
+let stageReceiptTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearStageReceipt() {
+  if (stageReceiptTimer !== null) {
+    clearTimeout(stageReceiptTimer);
+    stageReceiptTimer = null;
+  }
+  stageReceipt.value = null;
+}
+
+function showStageReceipt(
+  resolved: ResolvedReceipt | null | undefined,
+  opts?: { placement?: 'bottom-right' | 'bottom-left'; durationMs?: number },
+) {
+  if (!resolved || !resolved.ok || !resolved.text) return;
+  if (stageReceiptTimer !== null) {
+    clearTimeout(stageReceiptTimer);
+    stageReceiptTimer = null;
+  }
+  stageReceipt.value = {
+    id: resolved.id,
+    text: resolved.text,
+    iconPath: resolved.iconPath,
+    placement: opts?.placement ?? 'bottom-right',
+    seq: ++stageReceiptSeq,
+  };
+  const durationMs = Math.max(900, opts?.durationMs ?? 2400);
+  stageReceiptTimer = setTimeout(() => {
+    stageReceiptTimer = null;
+    stageReceipt.value = null;
+  }, durationMs);
+}
+
+type ManualReceipt = 'R01' | 'R02' | 'R03' | 'R04';
+let actionSeq = 0;
+
+function showManualReceipt(r: ResolvedReceipt) {
+  showStageReceipt(r, { placement: r.id === 'R03' ? 'bottom-left' : 'bottom-right' });
+}
+
+function emitTouchReceipt(gesture: 'pet' | 'poke') {
+  showManualReceipt(resolveReceipt(gesture === 'pet' ? 'R01' : 'R02', {
+    skin: skin.effectiveSkin, speaking: chat.speaking, inCall: chat.realtimeCall,
+  }));
+}
+
+function runManualReceipt(id: ManualReceipt) {
+  if (document.hidden || stageCallNotice.value || chat.recording || chat.capturePending || skinSaving.value) return false;
+  const engine = stageBus.engine ?? stageEngine;
+  const activeSkin = skin.effectiveSkin;
+  const seq = ++actionSeq;
+  const canAct = () => seq === actionSeq && !document.hidden && !chat.speaking && !chat.realtimeCall &&
+    !chat.recording && !stageCallNotice.value && !singing.value && !focus.isFocusing &&
+    engine === (stageBus.engine ?? stageEngine) && skin.effectiveSkin === activeSkin;
+  const res = executeStageReceiptAction(id, {
+    skin: activeSkin,
+    reducedMotion: prefersReducedMotion(),
+    speaking: chat.speaking || singing.value || focus.isFocusing,
+    inCall: chat.realtimeCall,
+    engine,
+    runtime: stageReceiptRuntime,
+    isCurrent: canAct,
+    onReceipt: showManualReceipt,
+  });
+  return res.executed && !res.resolved?.textOnly;
+}
+
+let pendingScene: typeof scene.value | null = null;
 function toggleStageScenePlace() {
+  if (!stageEngine || skinSaving.value) return;
   const nextPlace = getNextScenePlace(scene.value.place);
   idleAmbient.recordInteraction({ interrupt: true });
   clipTriggers.recordActivity();
   void tapFeedback();
+  pendingScene ??= scene.value;
   stageBus.setScene(nextPlace, scene.value.time);
+}
+
+function onSceneResult(ok: boolean) {
+  const original = pendingScene;
+  pendingScene = null;
+  if (!original) return;
+  const changed = ok && original.place !== scene.value.place;
+  if (!ok) stageBus.setScene(original.place, original.time, original.mode);
+  showStageReceipt(resolveReceipt('R09', {
+    skin: skin.effectiveSkin,
+    textOverride: changed ? '场景已切换' : '场景未变',
+  }));
 }
 
 // 圣诞皮肤 CSS 飘雪：轻量纯视觉氛围补偿（无 AI clips 时）
@@ -1048,6 +1178,8 @@ const CHRISTMAS_SNOWFLAKES = Array.from({ length: 18 }, (_, i) => ({
 const stageContextMenu = ref<{ x: number; y: number } | null>(null);
 
 function closeStageContextMenu() {
+  if (menuEl.value?.contains(document.activeElement)) menuReturnFocus?.focus();
+  menuReturnFocus = null;
   stageContextMenu.value = null;
 }
 
@@ -1060,20 +1192,36 @@ function canOpenDesktopContextMenu(): boolean {
 function openStageContextMenu(e: MouseEvent) {
   if (!canOpenDesktopContextMenu()) return;
   cancelLonerPress();
-  const menuW = 148;
-  const menuH = 98;
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 800;
-  const vh = typeof window !== 'undefined' ? window.innerHeight : 600;
-  const x = Math.max(8, Math.min(e.clientX, vw - menuW - 8));
-  const y = Math.max(8, Math.min(e.clientY, vh - menuH - 8));
-  stageContextMenu.value = { x, y };
+  menuReturnFocus = document.activeElement as HTMLElement | null;
+  stageContextMenu.value = { x: e.clientX, y: e.clientY };
+}
+
+const menuEl = ref<HTMLElement | null>(null);
+let menuReturnFocus: HTMLElement | null = null;
+
+function openKeyboardMenu(event: KeyboardEvent) {
+  if (event.target !== event.currentTarget || !canOpenDesktopContextMenu()) return;
+  if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+  event.preventDefault();
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  openStageContextMenu(new MouseEvent('contextmenu', {
+    clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2,
+  }));
 }
 
 function onStageContextMenuKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && stageContextMenu.value) {
-    e.preventDefault();
+  if (!stageContextMenu.value || !menuEl.value) return;
+  if (e.key === 'Escape' || e.key === 'Tab') {
+    if (e.key === 'Escape') e.preventDefault();
     closeStageContextMenu();
+    return;
   }
+  const buttons = [...menuEl.value.querySelectorAll('button')];
+  const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+  const target = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: buttons.length - 1 }[e.key];
+  if (typeof target !== 'number' || !buttons.length) return;
+  e.preventDefault();
+  buttons[(target + buttons.length) % buttons.length].focus();
 }
 
 function onStageContextMenuOutside(e: Event) {
@@ -1086,6 +1234,13 @@ function onStageContextMenuOutside(e: Event) {
 watch(stageContextMenu, (menu) => {
   if (typeof window === 'undefined') return;
   if (menu) {
+    void nextTick(() => {
+      const el = menuEl.value;
+      if (!el || stageContextMenu.value !== menu) return;
+      menu.x = Math.max(8, Math.min(menu.x, window.innerWidth - el.offsetWidth - 8));
+      menu.y = Math.max(8, Math.min(menu.y, window.innerHeight - el.offsetHeight - 8));
+      el.querySelector('button')?.focus();
+    });
     window.addEventListener('keydown', onStageContextMenuKeydown);
     window.addEventListener('pointerdown', onStageContextMenuOutside, true);
   } else {
@@ -1097,6 +1252,10 @@ watch(stageContextMenu, (menu) => {
 function triggerStageMenuGesture(gesture: 'pet' | 'poke') {
   const pos = stageContextMenu.value;
   closeStageContextMenu();
+  if (chat.speaking || chat.realtimeCall) {
+    emitTouchReceipt(gesture);
+    return;
+  }
   const rect = rootEl.value?.getBoundingClientRect();
   const normX =
     pos && rect && rect.width > 0
@@ -1110,6 +1269,37 @@ function triggerStageMenuGesture(gesture: 'pet' | 'poke') {
     gesture, zone: gesture === 'pet' ? 'head' : 'cheek', x: normX, y: normY, pointerType: 'menu',
   });
 }
+
+function greetStage(id: 'R03' | 'R04') {
+  if (!chat.speaking && !chat.realtimeCall) {
+    idleAmbient.recordInteraction({ interrupt: true });
+    clipTriggers.recordActivity();
+  }
+  if (runManualReceipt(id)) void tapFeedback();
+}
+
+function triggerStageReceiptMenuAction(id: 'R03' | 'R04') {
+  closeStageContextMenu();
+  greetStage(id);
+}
+
+// 桌宠的动态已由 stage.playCue 同步。缺片段时仅补本装静态，不重复发起互动。
+watch(desktopPetGestureReceipt, (ev) => {
+  if (!ev || document.hidden) return;
+  const id = ({ pet: 'R01', poke: 'R02', wave: 'R03', heart: 'R04' } as const)[ev.gesture as 'pet' | 'poke' | 'wave' | 'heart'];
+  if (!id) return;
+  const eng = stageBus.engine ?? stageEngine;
+  const r = resolveReceipt(id, {
+    skin: skin.effectiveSkin, reducedMotion: prefersReducedMotion(), lowPower: eng?.isLowPower,
+    speaking: chat.speaking || chat.recording || focus.isFocusing, inCall: chat.realtimeCall,
+    clipAvailable: key => !!eng?.hasClip(key),
+    expressionAvailable: key => !!eng?.hasStaticFrame(key),
+  });
+  showManualReceipt(r);
+  if (!r.clip && r.expression && eng?.currentSkin === skin.effectiveSkin) {
+    void eng.showStaticFrame(r.expression, r.pose);
+  }
+});
 
 // P1 试点：页面隐藏/主窗最小化 ≥5 分钟后恢复可见时播一次「她醒来」片段（wake_up）；
 // 短时唤起（未触发 wake_up）则触发 turn_side 回头片段
@@ -1156,12 +1346,18 @@ watch(
 );
 
 watch(
-  [() => focus.isFocusing, () => chat.speaking, () => chat.recording, () => chat.awaitingReply],
+  [() => focus.isFocusing, () => chat.speaking, () => chat.recording, () => chat.awaitingReply, () => chat.realtimeCall],
   ([focusing, speaking, recording, awaiting]) => {
     focusVisualHandler.syncIdleState({
       focusing,
-      busy: speaking || recording || awaiting,
+      busy: document.hidden || speaking || recording || awaiting || chat.realtimeCall,
     });
+    if (speaking || recording || chat.realtimeCall) {
+      ++actionSeq;
+      const eng = stageBus.engine ?? stageEngine;
+      const clip = eng?.loadingClip ?? eng?.currentClip;
+      if (clip && ['wave_hello', 'shy_react', 'pet_react', 'poke_react'].includes(clip)) eng?.stopClip();
+    }
     if (speaking || recording || awaiting) {
       clipTriggers.recordActivity();
     }
@@ -1266,6 +1462,7 @@ let offFocusBack: (() => void) | null = null;
 
 const focusVisualHandler = createStageFocusVisualHandler({
   getEngine: () => stageBus.engine ?? stageEngine,
+  isReducedMotion: () => prefersReducedMotion() || chat.realtimeCall || document.hidden,
   getEmotion: () => chat.emotion,
   setEmotion: (emotion) => chat.setEmotion(emotion),
   isSpeaking: () => chat.speaking,
@@ -1697,7 +1894,22 @@ let offHandGesture: (() => void) | null = null;
 let offDropped: (() => void) | null = null;
 let offFocusRepair: (() => void) | null = null;
 
+function cancelStageInput() {
+  ++actionSeq;
+  stageTapTouch.cancel();
+  closeStageContextMenu();
+}
+function onStageVisibility() {
+  if (document.hidden) cancelStageInput();
+  focusVisualHandler.syncIdleState({
+    focusing: focus.isFocusing,
+    busy: document.hidden || chat.speaking || chat.realtimeCall || chat.recording || chat.awaitingReply,
+  });
+}
+
 onMounted(async () => {
+  window.addEventListener('blur', cancelStageInput);
+  document.addEventListener('visibilitychange', onStageVisibility);
   // P1-1：鼠标点输入框不聚焦（WebKitGTK/GTK IME 吞掉默认聚焦）。在根容器上
   // 捕获阶段显式聚焦命中的输入框，见 inputFocus.ts。
   offFocusRepair = attachFieldFocusRepair(rootEl.value);
@@ -1794,11 +2006,8 @@ onMounted(async () => {
         }
         return;
       }
-      if (busy.value || focus.isFocusing) return;
-      idleAmbient.recordInteraction({ interrupt: true });
-      clipTriggers.recordActivity();
-      handTouchHandler.trigger(sample);
-      void tapFeedback();
+      if (chat.awaitingReply || focus.isFocusing) return;
+      greetStage(sample.gesture === 'wave' ? 'R03' : 'R04');
       return;
     }
     if (busy.value || chat.realtimeCall || chat.recording || stageCallNotice.value || focus.isFocusing) return;
@@ -1818,6 +2027,27 @@ onMounted(async () => {
   offFocusTransition = onFocusTransition((ev) => {
     idleAmbient.recordInteraction({ interrupt: true });
     focusVisualHandler.handle(ev);
+    if (ev.kind === 'focus-start' || ev.kind === 'break-end') {
+      showStageReceipt(
+        resolveReceipt('R08', {
+          skin: skin.effectiveSkin,
+          reducedMotion: prefersReducedMotion(),
+          speaking: chat.speaking,
+          inCall: chat.realtimeCall,
+        }),
+      );
+    } else if (ev.kind === 'stop') {
+      stageReceiptRuntime.endClipSession('focus_write_loop');
+      showStageReceipt(
+        resolveReceipt('R08', {
+          skin: skin.effectiveSkin,
+          reducedMotion: prefersReducedMotion(),
+          speaking: chat.speaking,
+          inCall: chat.realtimeCall,
+          textOverride: '专注结束',
+        }),
+      );
+    }
   });
 
   if (caps.value.desktopScreenCapture) {
@@ -1862,7 +2092,12 @@ onBeforeUnmount(() => {
     clearTimeout(reminderHideTimer);
     reminderHideTimer = null;
   }
-  cancelLonerPress();
+  skinSaving.value = null;
+  window.removeEventListener('blur', cancelStageInput);
+  document.removeEventListener('visibilitychange', onStageVisibility);
+  cancelStageInput();
+  clearStageReceipt();
+  stageReceiptRuntime.reset();
   stageTapTouch.dispose();
   guestRunner.stop();
   offHandGesture?.();
@@ -2111,6 +2346,10 @@ const stageTapTouch = createStageTapTouchController({
   enableTouchAggregation: true,
   onHotzoneAggregate: handleTapAggregate,
   onSuppressedPoke: () => handTouchHandler.countPoke(),
+  onSuppressedTap: (ev) => {
+    // 冷却内只更新单槽回执文字与图标，绝不重播片段或排队
+    emitTouchReceipt(ev.gesture);
+  },
   isBlocked: () =>
     Boolean(
       stageContextMenu.value ||
@@ -2125,6 +2364,7 @@ const stageTapTouch = createStageTapTouchController({
   onHotzoneHit: (hit) => {
     idleAmbient.recordInteraction({ interrupt: true });
     clipTriggers.recordActivity();
+    if (!runManualReceipt(hit.gesture === 'pet' ? 'R01' : 'R02')) return;
     const res = handTouchHandler.trigger({ gesture: hit.gesture, x: hit.x, y: hit.y });
     if (res) {
       if (res.clipId === 'angry_react' || res.clipId === 'arms_crossed') {
@@ -2148,8 +2388,11 @@ watch([subjectGeneration, () => chat.sessionId], () => {
   draft.value = '';
 }, { flush: 'sync' });
 watch(subjectGeneration, () => {
+  ++actionSeq;
   stageTapTouch.reset();
   handTouchHandler.dispose();
+  clearStageReceipt();
+  stageReceiptRuntime.reset();
 });
 watch(() => display.value.tapTouch, enabled => {
   if (!enabled) stageTapTouch.reset();
@@ -2204,6 +2447,8 @@ function cancelLonerPress(e?: PointerEvent) {
         :bottom-inset="114"
         :enable-window-transitions="true"
         @ready="onEngineReady"
+        @error="onStageLoadError"
+        @scene-result="onSceneResult"
       />
       <SingingOverlay :active="singing" :level="chat.speaking ? chat.level : 0" :reduced-motion="reducedMotion" />
       <div class="stage__veil" aria-hidden="true" />
@@ -2369,6 +2614,12 @@ function cancelLonerPress(e?: PointerEvent) {
             <component :is="scene.place === 'desk' ? LampDesk : Armchair" :size="12" aria-hidden="true" />
             <span>{{ sceneToggleLabel }}</span>
           </button>
+
+          <!-- 触屏使用独立按钮，避免长按互动菜单截断 600ms 独处。 -->
+          <span v-if="!caps.petRightClickMenu" class="stage__greet-actions">
+            <button type="button" class="stage__scene-pill" @click="greetStage('R03')">招招手</button>
+            <button type="button" class="stage__scene-pill" @click="greetStage('R04')">比个心</button>
+          </span>
 
           <button
             type="button"
@@ -2828,6 +3079,12 @@ function cancelLonerPress(e?: PointerEvent) {
 
     <div
       class="stage__spacer"
+      :tabindex="caps.petRightClickMenu ? 0 : undefined"
+      role="group"
+      aria-label="立绘互动"
+      :aria-haspopup="caps.petRightClickMenu ? 'menu' : undefined"
+      :aria-expanded="caps.petRightClickMenu ? !!stageContextMenu : undefined"
+      @keydown="openKeyboardMenu"
       @pointerdown="startLonerPress"
       @pointermove="moveLonerPress"
       @pointerup="cancelLonerPress"
@@ -2880,6 +3137,9 @@ function cancelLonerPress(e?: PointerEvent) {
     <div v-if="innerOsText" class="stage__inner-os">
       <InnerOsBubble :text="innerOsText" />
     </div>
+
+    <!-- Alpha8 P0-A 单槽交互回执（右下安全区、24px 图标+短句、pointer-events: none、不跟指尖） -->
+    <StageReceiptBadge :receipt="stageReceipt" />
 
     <div v-if="contactStatus.unread && canShowCallCard && !afterglow.active && !latestMissedCall && greetingText()" class="stage__reminder" role="status">
       <p class="stage__reminder-text">{{ greetingText() }}</p>
@@ -3215,6 +3475,7 @@ function cancelLonerPress(e?: PointerEvent) {
     <Teleport to="body">
       <div
         v-if="caps.petRightClickMenu && stageContextMenu"
+        ref="menuEl"
         class="stage-ctx"
         role="menu"
         aria-label="互动菜单"
@@ -3225,6 +3486,7 @@ function cancelLonerPress(e?: PointerEvent) {
           type="button"
           class="stage-ctx__item"
           role="menuitem"
+          tabindex="-1"
           data-testid="stage-menu-pet"
           @click="triggerStageMenuGesture('pet')"
         >
@@ -3234,16 +3496,38 @@ function cancelLonerPress(e?: PointerEvent) {
           type="button"
           class="stage-ctx__item"
           role="menuitem"
+          tabindex="-1"
           data-testid="stage-menu-poke"
           @click="triggerStageMenuGesture('poke')"
         >
           戳一下
         </button>
         <button
+          type="button"
+          class="stage-ctx__item"
+          role="menuitem"
+          tabindex="-1"
+          data-testid="stage-menu-wave"
+          @click="triggerStageReceiptMenuAction('R03')"
+        >
+          招招手
+        </button>
+        <button
+          type="button"
+          class="stage-ctx__item"
+          role="menuitem"
+          tabindex="-1"
+          data-testid="stage-menu-heart"
+          @click="triggerStageReceiptMenuAction('R04')"
+        >
+          比个心
+        </button>
+        <button
           v-if="caps.desktopScreenCapture"
           type="button"
           class="stage-ctx__item"
           role="menuitem"
+          tabindex="-1"
           data-testid="stage-menu-desk-check"
           @click="askDeskWhatImDoing"
         >
@@ -4985,6 +5269,8 @@ function cancelLonerPress(e?: PointerEvent) {
   position: fixed;
   z-index: calc(var(--z-dialog, 9000) + 2);
   min-width: 136px;
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
   padding: 5px;
   border: 1px solid var(--line-gold);
   border-radius: 10px;
@@ -5012,7 +5298,10 @@ function cancelLonerPress(e?: PointerEvent) {
 .stage-ctx__item:focus-visible {
   background: rgba(255, 215, 0, 0.14);
   color: var(--gold);
-  outline: none;
+}
+.stage-ctx__item:focus-visible, .stage__spacer:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: -2px;
 }
 .stage-ctx__item:active {
   filter: brightness(0.88);

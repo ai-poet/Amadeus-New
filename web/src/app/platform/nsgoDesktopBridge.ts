@@ -164,16 +164,24 @@ export async function runPetStartRealtime(
  * 2-3 桌宠手势 → 舞台动作映射（web/src/app/stage/types.ts 的 22 个 action）。
  * 舞台没挂（主窗没开 / 不在聊天页 / engine 为 null）时返回 null，调用方静默忽略。
  */
-export const PET_GESTURE_MOTION: Record<string, 'cheer' | 'surprise'> = {
+export const PET_GESTURE_MOTION: Record<string, 'cheer' | 'surprise' | 'wave' | 'shy'> = {
   pet: 'cheer',
   poke: 'surprise',
+  wave: 'wave',
+  heart: 'shy',
 };
 
 /** 桌宠手势优先播放的 AI 预制动画片段（不可用或 reduced-motion 时优雅回落到 playMotion）。 */
 export const PET_GESTURE_CLIP: Record<string, string> = {
   pet: 'pet_react',
   poke: 'poke_react',
+  wave: 'wave_hello',
+  heart: 'shy_react',
 };
+
+let petGestureReceiptSeq = 0;
+/** 桌宠右键手势事件流（供 StageView 在主舞台同步展示 R01–R04 单槽回执） */
+export const desktopPetGestureReceipt = ref<{ gesture: string; seq: number } | null>(null);
 
 /** 桌宠 20s 窗口内连戳升级片段（第 2 次抱臂，第 3 次及以上傲娇生气，缺素材自动回落） */
 export const PET_POKE_REPEAT_CLIP = 'arms_crossed';
@@ -234,7 +242,11 @@ export function playPetGestureMotion(
   opts?: PlayPetGestureOptions,
 ): boolean {
   const action = gesture ? PET_GESTURE_MOTION[gesture] : undefined;
-  if (!action || !engine || !gesture) return false;
+  if (!action || !gesture || !Object.prototype.hasOwnProperty.call(PET_GESTURE_MOTION, gesture)) return false;
+  desktopPetGestureReceipt.value = { gesture, seq: ++petGestureReceiptSeq };
+  if (!engine) return false;
+  // 新舞台由 StageOwner 接收宿主唯一播放指令，quickAction 只同步回执，避免二次起播。
+  if ('showStaticFrame' in engine) return true;
 
   const nowMs = (opts?.now ?? Date.now)();
   const windowMs = Math.max(0, opts?.pokeRepeatWindowMs ?? PET_POKE_REPEAT_WINDOW_MS);

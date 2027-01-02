@@ -17,7 +17,7 @@ import {
 import { stageBus } from '@/app/stage/bus';
 import { prefersReducedMotion } from '@/app/stage/singingFx';
 import { useAmSkinStore } from '@/app/stores/skin';
-import { playWindowTransition, registerWindowTransitions } from './useWindowTransition';
+import { playWindowTransition, registerWindowTransitions, skipWindowTransition } from './useWindowTransition';
 
 /**
  * 舞台引擎的生命周期逻辑（建 canvas、建/销毁引擎、ResizeObserver、stageBus 接入、
@@ -59,6 +59,9 @@ export interface UseStageEngineOptions {
   props: StageEngineProps;
   /** 引擎就绪回调（StageCanvas 传给 emit('ready')） */
   onReady?: (engine: StageEngine) => void;
+  /** 旧宿主可显式启用独立外层遮切。StageCanvas 禁用跨装转场。 */
+  allowSkinTransition?: boolean;
+  onSceneResult?: (ok: boolean) => void;
   /** 挂载失败回调（StageCanvas 传给 emit('error')） */
   onError?: (message: string) => void;
 }
@@ -121,12 +124,15 @@ export function useStageEngine(opts: UseStageEngineOptions) {
     const entry = bgLoopEntry.value;
     if (!entry || entry.kind !== 'video' || !entry.src.trim()) return null;
     if (skin.effectiveSkin !== 'default' || bgLoopFailed.value) return null;
+    if (opts.allowSkinTransition === false && (props.place !== 'desk' || props.time !== 'night' ||
+        appliedPlace.value !== 'desk' || appliedTime.value !== 'night')) return null;
     const base = bgLoopBaseUrl.value.trim().replace(/\/+$/, '') || SPRITES_BASE;
     return `${base}/${entry.src.replace(/^\/+/, '')}`;
   });
 
   const bgLoopVisible = computed<boolean>(() => {
     void reducedMotionTick.value;
+    if (!bgLoopSrc.value) return false;
     return shouldShowBgLoop({
       bgLoop: bgLoopEntry.value,
       place: appliedPlace.value,
@@ -150,7 +156,7 @@ export function useStageEngine(opts: UseStageEngineOptions) {
   let unmounted = false;
   /** 防止并发切皮肤/重载时旧异步流程覆盖新引擎 */
   let mountSeq = 0;
-  /** 当前加载到的 manifest 所含 windowTransitions（优先当前皮肤，回落默认皮肤） */
+  /** 只登记已提交画面的本装转场。 */
   let loadedWindowTransitions: Record<string, WindowTransitionEntry> | undefined;
   let loadedWindowTransitionsBase = SPRITES_BASE;
 
@@ -199,16 +205,49 @@ export function useStageEngine(opts: UseStageEngineOptions) {
     }
   }
 
-  // 只依赖 manifest 和 img，不等 Pixi 初始化或立绘纹理加载成功。
-  function updateBackground() {
+  let sceneSeq = 0;
+  function prepareScene(eng: StageEngine) {
+    const image = new Image();
+    const result = eng.setScene(props.place, props.time, image);
+    if (!image.src || result === '场景未变') throw new Error('场景未变');
+    return image.decode().then(() => image.src);
+  }
+
+  function commitBackground(src?: string) {
+    if (!bgEl.value) return;
+    if (src) bgEl.value.src = src;
+    else engine?.setScene(props.place, props.time, bgEl.value);
     const prevKey = `${appliedPlace.value}-${appliedTime.value}`;
     appliedPlace.value = props.place;
-    appliedTime.value = props.time;
-    const nextKey = `${props.place}-${props.time}`;
+    appliedTime.value = skin.effectiveSkin === 'christmas' ? 'night' : props.time;
+    const nextKey = `${appliedPlace.value}-${appliedTime.value}`;
     if (prevKey !== nextKey && bgLoopsMap.value[nextKey]?.src !== bgLoopsMap.value[prevKey]?.src) {
       bgLoopFailed.value = false;
     }
-    if (bgEl.value) (preparing ?? engine)?.setScene(props.place, props.time, bgEl.value);
+  }
+
+  // 页面可用时先在离屏图片中解码，过期结果绝不更新可见背景。
+  function updateBackground() {
+    if (preparing) {
+      // 首帧与底图并行准备，任一路失败时都不提交半套新装。
+      if (typeof Image !== 'undefined' && bgEl.value) {
+        const seq = sceneSeq;
+        return prepareScene(preparing).then(src => ({ src, seq }), () => ({ src: '', seq }));
+      }
+      return;
+    }
+    const eng = engine;
+    if (!eng || eng.currentSkin && eng.currentSkin !== skin.effectiveSkin) return;
+    if (typeof Image === 'undefined') return commitBackground();
+    const seq = ++sceneSeq;
+    const current = () => !unmounted && seq === sceneSeq && engine === eng && !preparing;
+    void Promise.resolve().then(() => prepareScene(eng)).then(src => {
+      if (!current()) return;
+      commitBackground(src);
+      opts.onSceneResult?.(true);
+    }).catch(() => {
+      if (current()) opts.onSceneResult?.(false);
+    });
   }
 
   function isDocumentVisible(): boolean {
@@ -282,10 +321,8 @@ export function useStageEngine(opts: UseStageEngineOptions) {
         defaultManifest = prefetched.defaultManifest;
         manifest = prefetched.manifest;
       } else {
-        defaultManifest = await loadSpriteManifest('default', version);
-        manifest = activeSkin === 'christmas'
-          ? await loadSpriteManifest('christmas', version)
-          : defaultManifest;
+        manifest = await loadSpriteManifest(activeSkin, version, true);
+        defaultManifest = manifest;
       }
 
       // await 之后组件可能已经卸了或已有更新的重载：这时再建引擎就没人负责销毁，
@@ -297,34 +334,31 @@ export function useStageEngine(opts: UseStageEngineOptions) {
         throw new Error('当前服装素材不可用');
       }
 
-      const wt = manifest.windowTransitions ?? defaultManifest.windowTransitions;
-      const wtBase = manifest.windowTransitions
-        ? (manifest.baseUrl ?? spritesBase(activeSkin))
-        : (defaultManifest.baseUrl ?? SPRITES_BASE);
-      loadedWindowTransitions = wt;
-      loadedWindowTransitionsBase = wtBase;
-      registerWindowTransitions(wt, wtBase);
-
-      if (activeSkin === 'default') {
-        const nextLoops: Record<string, BgLoopEntry> = {};
-        if (manifest.bgLoop) {
-          const k = (manifest.bgLoop.scene ?? 'desk-night').trim() || 'desk-night';
-          nextLoops[k] = { ...manifest.bgLoop, scene: k };
-        }
-        if (manifest.bgLoops) {
-          for (const [k, entry] of Object.entries(manifest.bgLoops)) {
-            const sceneKey = k.trim() || (entry.scene ?? 'desk-night').trim() || 'desk-night';
-            nextLoops[sceneKey] = { ...entry, scene: entry.scene ?? sceneKey };
+      function registerVisuals() {
+        loadedWindowTransitions = activeSkin === 'christmas' ? undefined : manifest.windowTransitions;
+        loadedWindowTransitionsBase = manifest.baseUrl ?? spritesBase(activeSkin);
+        registerWindowTransitions(loadedWindowTransitions, loadedWindowTransitionsBase);
+        if (activeSkin === 'default') {
+          const nextLoops: Record<string, BgLoopEntry> = {};
+          if (manifest.bgLoop) {
+            const k = (manifest.bgLoop.scene ?? 'desk-night').trim() || 'desk-night';
+            nextLoops[k] = { ...manifest.bgLoop, scene: k };
           }
+          if (manifest.bgLoops) {
+            for (const [k, entry] of Object.entries(manifest.bgLoops)) {
+              const sceneKey = k.trim() || (entry.scene ?? 'desk-night').trim() || 'desk-night';
+              nextLoops[sceneKey] = { ...entry, scene: entry.scene ?? sceneKey };
+            }
+          }
+          bgLoopsMap.value = nextLoops;
+          legacyBgLoop.value = manifest.bgLoop ?? null;
+        } else {
+          bgLoopsMap.value = {};
+          legacyBgLoop.value = null;
         }
-        bgLoopsMap.value = nextLoops;
-        legacyBgLoop.value = manifest.bgLoop ?? null;
-      } else {
-        bgLoopsMap.value = {};
-        legacyBgLoop.value = null;
+        bgLoopBaseUrl.value = manifest.baseUrl ?? spritesBase(activeSkin);
+        bgLoopFailed.value = false;
       }
-      bgLoopBaseUrl.value = manifest.baseUrl ?? spritesBase(activeSkin);
-      bgLoopFailed.value = false;
 
       const canvas = makeCanvas();
       if (!canvas) return;
@@ -342,16 +376,22 @@ export function useStageEngine(opts: UseStageEngineOptions) {
       // Keep the previous complete frame until its replacement can render.
       try {
         preparing = eng;
-        updateBackground();
+        const background = updateBackground();
         await eng.mount(canvas);
         if (stale()) return;
         if (props.emotion !== 'neutral') await eng.applyEmotion(props.emotion);
         if (stale()) return;
+        let prepared = await background;
+        while (prepared && prepared.seq !== sceneSeq && !stale()) prepared = await updateBackground();
+        if (stale()) return;
+        if (prepared && !prepared.src && engine) throw new Error('衣装背景加载失败');
         const prev = engine;
         if (prev) stageBus.detach(prev);
         canvasEl?.parentNode?.removeChild(canvasEl);
         canvasEl = canvas;
         engine = eng;
+        registerVisuals();
+        if (!prepared || prepared.src) commitBackground(prepared?.src);
         canvas.style.visibility = 'visible';
         void prev?.destroy();
       } finally {
@@ -423,16 +463,25 @@ export function useStageEngine(opts: UseStageEngineOptions) {
   // 若开启主窗转场且 manifest 配置了 skin_switch，则并行预拉 manifest 并在遮蔽峰值 onSwap 处原子换画布（零闪白）
   watch([() => skin.effectiveSkin, () => skin.skinVersion], () => {
     if (unmounted || !stageEl.value) return;
+    ++sceneSeq;
     const requested = ++mountSeq;
+    if (opts.allowSkinTransition === false) {
+      skipWindowTransition();
+      registerWindowTransitions(undefined);
+      loadedWindowTransitions = undefined;
+      engine?.stopClip();
+      void engine?.setGaze(null);
+      pauseBgLoopVideo(bgLoopEl?.value);
+      void mountEngine(null, { keepReadyWhileLoading: true });
+      return;
+    }
     const skinSwitch = loadedWindowTransitions?.skin_switch;
     if (engine !== null && skinSwitch && canPlayWindowTransitions()) {
       const nextSkin = skin.effectiveSkin;
       const nextVersion = skin.skinVersion;
       const preloaded: Promise<PreloadedManifests> = (async () => {
-        const defaultManifest = await loadSpriteManifest('default', nextVersion);
-        const manifest = nextSkin === 'christmas'
-          ? await loadSpriteManifest('christmas', nextVersion)
-          : defaultManifest;
+        const manifest = await loadSpriteManifest(nextSkin, nextVersion, true);
+        const defaultManifest = manifest;
         return { skin: nextSkin, version: nextVersion, defaultManifest, manifest };
       })();
       preloaded.catch(() => {});
@@ -462,17 +511,22 @@ export function useStageEngine(opts: UseStageEngineOptions) {
   watch(
     [() => props.place, () => props.time],
     ([nextPlace, nextTime], [prevPlace, prevTime]) => {
+      const requestedScene = ++sceneSeq;
+      if (preparing) return;
+      const swap = () => {
+        if (requestedScene === sceneSeq && !unmounted) updateBackground();
+      };
       // D4 + F1: 仅主舞台（enableWindowTransitions=true）、前台可见且非减动效时播全屏转场：
       // - place 变（desk↔lounge）→ scene_switch
       // - 仅 time 变（noon↔night）→ day_night（manifest 缺条目时静默立即换底）
-      if (canPlayWindowTransitions()) {
+      if (skin.effectiveSkin === 'default' && canPlayWindowTransitions()) {
         if (nextPlace !== prevPlace) {
           const sceneSwitch = loadedWindowTransitions?.scene_switch;
           if (sceneSwitch) {
             void playWindowTransition('scene_switch', {
               entry: sceneSwitch,
               baseUrl: loadedWindowTransitionsBase,
-              onSwap: updateBackground,
+              onSwap: swap,
             });
             return;
           }
@@ -482,7 +536,7 @@ export function useStageEngine(opts: UseStageEngineOptions) {
             void playWindowTransition('day_night', {
               entry: dayNight,
               baseUrl: loadedWindowTransitionsBase,
-              onSwap: updateBackground,
+              onSwap: swap,
             });
             return;
           }

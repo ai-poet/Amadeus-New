@@ -75,16 +75,22 @@ type desktopPetController struct {
 	gestureLastText map[string]string
 	// pokeStreak / lastPokeAt / gestureNow track 20s consecutive pokes on the
 	// engine goroutine (1 -> poke_react, 2 -> arms_crossed, >=3 -> angry_react).
-	pokeStreak int
-	lastPokeAt time.Time
-	gestureNow func() time.Time
-	gestureAgg *petGestureAggregator
+	pokeStreak    int
+	lastPokeAt    time.Time
+	backgroundFor func(string, string, string) core.ImageSource
+	gestureNow    func() time.Time
+	gestureClips  map[string]time.Time
+	gesturePose   *core.Signal[string]
+	gestureAgg    *petGestureAggregator
 	// A5-4b 桌面桌宠拎起晃动与贴边探头视觉态（真机/各桌面 WM 窗口吸附边界需实机核对）
-	liftedSig     *core.Signal[bool]
-	dragDeltaXSig *core.Signal[core.Points]
-	dockSideSig   *core.Signal[edgeDockSide]
-	dockPeekSig   *core.Signal[bool]
-	lastLiftQuote string
+	liftedSig            *core.Signal[bool]
+	dragDeltaXSig        *core.Signal[core.Points]
+	dockSideSig          *core.Signal[edgeDockSide]
+	dockPeekSig          *core.Signal[bool]
+	lastLiftQuote        string
+	dragReceiptSig       *core.Signal[petDragReceipt]
+	dragReceiptExpireSig *core.Signal[time.Time]
+	dragMoveIcon         core.ImageSource
 	// handCooldown / handNow / lastHandAt gate E2 camera hand-to-pet gestures
 	// on the engine goroutine so rapid bridge events cannot bypass cooldown.
 	handCooldown      time.Duration
@@ -143,34 +149,39 @@ func newDesktopPetController(
 	}
 	prefs := loadPetPrefs(cx)
 	c := &desktopPetController{
-		cx:                cx,
-		sprites:           newPetSpriteLibrary(webFS),
-		hub:               hub,
-		showMain:          showMain,
-		navigateTo:        navigateTo,
-		emitEvent:         emitEvent,
-		prefs:             prefs,
-		quickInputSig:     core.NewSignal(cx, false),
-		skinOverrideSig:   core.NewSignal(cx, prefs.Skin),
-		scaleSig:          core.NewSignal(cx, normalizePetScale(prefs.Scale)),
-		chatOpenSig:       core.NewSignal(cx, false),
-		chatVisibleSig:    core.NewSignal(cx, false),
-		localBubbleSig:    core.NewSignal(cx, ""),
-		localEmotionSig:   core.NewSignal(cx, ""),
-		localBubbleAt:     core.NewSignal(cx, time.Time{}),
-		bubbleExpireSig:   core.NewSignal(cx, time.Time{}),
-		gestureLastText:   make(map[string]string),
-		gestureAgg:        newPetGestureAggregator(),
-		liftedSig:         core.NewSignal(cx, false),
-		dragDeltaXSig:     core.NewSignal(cx, core.Points(0)),
-		dockSideSig:       core.NewSignal(cx, edgeDockNone),
-		dockPeekSig:       core.NewSignal(cx, false),
-		handCooldown:      petHandCooldown,
-		handDotSig:        core.NewSignal(cx, petHandDot{}),
-		handDotExpireSig:  core.NewSignal(cx, time.Time{}),
-		handGaze:          newPetHandGazeTracker(),
-		handGazeSig:       core.NewSignal(cx, ""),
-		handGazeExpireSig: core.NewSignal(cx, time.Time{}),
+		cx:                   cx,
+		sprites:              newPetSpriteLibrary(webFS),
+		hub:                  hub,
+		showMain:             showMain,
+		navigateTo:           navigateTo,
+		emitEvent:            emitEvent,
+		prefs:                prefs,
+		quickInputSig:        core.NewSignal(cx, false),
+		skinOverrideSig:      core.NewSignal(cx, prefs.Skin),
+		scaleSig:             core.NewSignal(cx, normalizePetScale(prefs.Scale)),
+		chatOpenSig:          core.NewSignal(cx, false),
+		chatVisibleSig:       core.NewSignal(cx, false),
+		localBubbleSig:       core.NewSignal(cx, ""),
+		localEmotionSig:      core.NewSignal(cx, ""),
+		localBubbleAt:        core.NewSignal(cx, time.Time{}),
+		bubbleExpireSig:      core.NewSignal(cx, time.Time{}),
+		gestureLastText:      make(map[string]string),
+		gestureClips:         make(map[string]time.Time),
+		gesturePose:          core.NewSignal(cx, ""),
+		gestureAgg:           newPetGestureAggregator(),
+		liftedSig:            core.NewSignal(cx, false),
+		dragDeltaXSig:        core.NewSignal(cx, core.Points(0)),
+		dockSideSig:          core.NewSignal(cx, edgeDockNone),
+		dockPeekSig:          core.NewSignal(cx, false),
+		dragReceiptSig:       core.NewSignal(cx, petDragReceipt{}),
+		dragReceiptExpireSig: core.NewSignal(cx, time.Time{}),
+		dragMoveIcon:         dragReceiptIconForFS(webFS),
+		handCooldown:         petHandCooldown,
+		handDotSig:           core.NewSignal(cx, petHandDot{}),
+		handDotExpireSig:     core.NewSignal(cx, time.Time{}),
+		handGaze:             newPetHandGazeTracker(),
+		handGazeSig:          core.NewSignal(cx, ""),
+		handGazeExpireSig:    core.NewSignal(cx, time.Time{}),
 	}
 	// The main stage publishes the effective outfit. Keep the phone frame,
 	// its gesture lookup and the next desktop toggle on that same skin.
@@ -622,6 +633,20 @@ func (c *desktopPetController) showLocalBubble(text string, d time.Duration) {
 	c.showLocalBubbleWithEmotion(text, "", d)
 }
 
+func (c *desktopPetController) setDragReceiptOnEngine(r petDragReceipt, ttl time.Duration) {
+	if c == nil || c.dragReceiptSig == nil {
+		return
+	}
+	c.dragReceiptSig.Set(r)
+	if c.dragReceiptExpireSig != nil {
+		if ttl > 0 && r.Active && r.Text != "" {
+			c.dragReceiptExpireSig.Set(time.Now().Add(ttl))
+		} else {
+			c.dragReceiptExpireSig.Set(time.Time{})
+		}
+	}
+}
+
 func (c *desktopPetController) showLocalBubbleWithEmotionOnEngine(text, emotion string, d time.Duration) {
 	if c == nil {
 		return
@@ -635,6 +660,9 @@ func (c *desktopPetController) showLocalBubbleWithEmotionOnEngine(text, emotion 
 	}
 	now := time.Now()
 	c.localBubbleSig.Set(text)
+	if c.gesturePose != nil {
+		c.gesturePose.Set("")
+	}
 	c.localEmotionSig.Set(strings.TrimSpace(emotion))
 	c.localBubbleAt.Set(now)
 	c.bubbleExpireSig.Set(now.Add(d))
@@ -832,7 +860,8 @@ func (c *desktopPetController) TriggerGesture(gesture string) {
 		if c.cx.Disposed() {
 			return
 		}
-		c.triggerGestureOnEngine(gesture)
+		// Legacy explicit playback command. Input handlers use the cooldown-aware path.
+		c.performGestureOnEngine(gesture, true)
 	})
 }
 
@@ -866,12 +895,27 @@ func (c *desktopPetController) gestureTimeNow() time.Time {
 // triggerGestureOnEngine is TriggerGesture on the engine goroutine; returns
 // the picked line ("" for an unknown gesture).
 func (c *desktopPetController) triggerGestureOnEngine(gesture string) string {
-	if c == nil {
+	return c.performGestureOnEngine(gesture, false)
+}
+
+func (c *desktopPetController) performGestureOnEngine(gesture string, explicit bool) string {
+	if c == nil || c.liftedSig != nil && c.liftedSig.GetUntracked() {
 		return ""
 	}
 	expr := petGestureExpression(gesture)
 	if expr == "" {
 		return ""
+	}
+	r := gestureReceipt(gesture)
+	if r.Active {
+		c.setDragReceiptOnEngine(r, 2400*time.Millisecond)
+	}
+	if c.hub != nil && c.hub.Snapshot().IsBusyForProactive() {
+		return r.Text
+	}
+	now := c.gestureTimeNow()
+	if !explicit && (gesture == petGestureWave || gesture == petGestureHeart) && c.activeSkinOnEngine() == "default" && c.gestureCooling(petGestureClip(gesture), now) {
+		return r.Text
 	}
 	text := pickPetGestureQuote(gesture, c.gestureLastText[gesture], nil)
 	if text == "" {
@@ -881,7 +925,6 @@ func (c *desktopPetController) triggerGestureOnEngine(gesture string) string {
 		c.gestureLastText = make(map[string]string)
 	}
 	c.gestureLastText[gesture] = text
-	now := c.gestureTimeNow()
 	streak := 1
 	if gesture == petGesturePoke {
 		if !c.lastPokeAt.IsZero() && now.Sub(c.lastPokeAt) < petPokeStreakWindow {
@@ -892,6 +935,16 @@ func (c *desktopPetController) triggerGestureOnEngine(gesture string) string {
 		c.lastPokeAt = now
 		streak = c.pokeStreak
 	}
+	if c.gesturePose != nil {
+		pose := ""
+		if gesture == petGestureWave {
+			pose = "happy/pose-wave"
+		}
+		if gesture == petGestureHeart {
+			pose = "blush/pose-shy-clasp"
+		}
+		c.gesturePose.Set(pose)
+	}
 	c.localBubbleSig.Set(text)
 	c.localEmotionSig.Set(expr)
 	c.localBubbleAt.Set(now)
@@ -900,13 +953,13 @@ func (c *desktopPetController) triggerGestureOnEngine(gesture string) string {
 		startedClip := false
 		skin := c.activeSkinOnEngine()
 		for _, clipID := range petGestureClipCandidates(gesture, streak) {
-			if c.sprites != nil && !c.sprites.ClipFrame(skin, clipID, 0).Done {
+			if c.gestureClipReady(skin, clipID, now, explicit) {
 				c.hub.ApplyPatch(host.StageStatePayload{Clip: clipID})
 				startedClip = true
 				break
 			}
 		}
-		if !startedClip && c.hub.Snapshot().Clip != "" {
+		if !startedClip && c.hub.Snapshot().Clip != "" && c.hub.Snapshot().Clip != petGestureClipForStreak(gesture, streak) {
 			// Clip unavailable for this gesture/skin: immediately restore layered
 			// sprite so the static reaction expression is visible right away.
 			c.hub.ClearClip()
@@ -921,10 +974,45 @@ func (c *desktopPetController) triggerGestureOnEngine(gesture string) string {
 	return text
 }
 
+func (c *desktopPetController) gestureCooling(id string, now time.Time) bool {
+	last, ok := c.gestureClips[id]
+	if !ok || c.sprites == nil || now.Before(last) {
+		return false
+	}
+	c.sprites.mu.RLock()
+	defer c.sprites.mu.RUnlock()
+	pack := c.sprites.packs["default"]
+	return pack != nil && now.Sub(last) < time.Duration(pack.clips[id].CooldownMs)*time.Millisecond
+}
+
+func (c *desktopPetController) gestureClipReady(skin, id string, now time.Time, explicit bool) bool {
+	if skin != "default" || c.sprites == nil || c.hub == nil || c.hub.Snapshot().LowPower {
+		return false
+	}
+	if c.cx != nil && (c.cx.Env().ReduceMotion() || c.cx.Env().LowPowerMode() == core.LowPowerOn) {
+		return false
+	}
+	if !explicit && c.gestureCooling(id, now) {
+		return false
+	}
+	if c.sprites.ClipFrame(skin, id, 0).Done {
+		return false
+	}
+	if c.gestureClips == nil {
+		c.gestureClips = make(map[string]time.Time)
+	}
+	c.gestureClips[id] = now
+	return true
+}
+
 // triggerAggregatedGestureOnEngine 在 20s 分区冷却内聚合连点，首下立刻响应，
 // 连续触发由动画循环定期调用 flushGestureAggregationOnEngine 补发唯一一次汇总。
 func (c *desktopPetController) triggerAggregatedGestureOnEngine(gesture string) string {
-	if c == nil || !c.petGesturesEnabled() || (c.hub != nil && c.hub.Snapshot().IsBusyForProactive()) {
+	if c == nil || !c.petGesturesEnabled() || c.liftedSig != nil && c.liftedSig.GetUntracked() {
+		return ""
+	}
+	if c.hub != nil && c.hub.Snapshot().IsBusyForProactive() {
+		c.setDragReceiptOnEngine(gestureReceipt(gesture), 2400*time.Millisecond)
 		return ""
 	}
 	if c.gestureAgg == nil {
@@ -933,6 +1021,7 @@ func (c *desktopPetController) triggerAggregatedGestureOnEngine(gesture string) 
 	now := c.gestureTimeNow()
 	immediate, _ := c.gestureAgg.Record(gesture, now)
 	if !immediate {
+		c.setDragReceiptOnEngine(gestureReceipt(gesture), 2400*time.Millisecond)
 		return ""
 	}
 	return c.triggerGestureOnEngine(gesture)
@@ -948,6 +1037,7 @@ func (c *desktopPetController) flushGestureAggregationOnEngine(now time.Time) bo
 		(c.liftedSig != nil && c.liftedSig.GetUntracked()) {
 		return false
 	}
+	c.gesturePose.Set("")
 	c.localBubbleSig.Set(summary.Text)
 	c.localEmotionSig.Set(summary.Expression)
 	c.localBubbleAt.Set(now)
@@ -955,7 +1045,7 @@ func (c *desktopPetController) flushGestureAggregationOnEngine(now time.Time) bo
 	if c.hub != nil {
 		skin := c.activeSkinOnEngine()
 		for _, clipID := range summary.ClipIDs {
-			if c.sprites != nil && !c.sprites.ClipFrame(skin, clipID, 0).Done {
+			if c.gestureClipReady(skin, clipID, now, false) {
 				c.hub.ApplyPatch(host.StageStatePayload{Clip: clipID})
 				break
 			}

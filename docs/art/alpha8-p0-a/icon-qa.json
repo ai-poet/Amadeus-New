@@ -1,0 +1,195 @@
+{
+  "package": "Amadeus alpha8 / P0-A",
+  "result": "pass",
+  "manifest": {
+    "file": "icons.json",
+    "bytes": 2255,
+    "sha256": "3e92f1a3320186f3e74da7a523dfdf4156737e15e03e09725564d3b9c9dda015"
+  },
+  "scope": "仅计算 icons/ 下五张 WebP，含各自 ICC；不包含源稿、预览和清单。",
+  "count": 5,
+  "limit_each_bytes": 16384,
+  "limit_total_bytes": 81920,
+  "total_bytes": 23676,
+  "total_KiB": 23.12109375,
+  "method": "原创手绘 SVG，librsvg + Cairo 12× 超采样；预乘透明度面积平均后还原 RGBA，嵌入 sRGB ICC，WebP 无损编码。导出时逐像素回读对比。",
+  "preview": {
+    "file": "preview/overview.png",
+    "bytes": 116126,
+    "sha256": "5c978a33c847504a3982ce5522a870fcfb64f2fd0f349da3be093deb77fef3ea",
+    "size_px": [
+      1240,
+      636
+    ],
+    "large": "160 px，由 SVG 绘制；底板与投影仅用于展示。",
+    "small": "从成品 WebP 以 Lanczos 预乘透明缩小至 24×24，按原尺寸合成，逐块对照预览像素。",
+    "backgrounds": [
+      "#FFFFFF",
+      "#292330"
+    ]
+  },
+  "visual_review": "复核手指数量和轮廓。96 px、24 px 浅深底均可区分五种形态；米白描边为设计，外缘全透。",
+  "limitations": "仅静态素材验收，未接入应用或实机测试。移动图标需宿主将回执偏离落点，勿盖住拖动目标。",
+  "icons": [
+    {
+      "file": "icons/pet.webp",
+      "bytes": 5392,
+      "sha256": "24a050fdbf52f6d86fd334fb5dfcc4170d9b184bff5de4a6bbfd6f30c2be2cc7",
+      "dimensions": [
+        96,
+        96
+      ],
+      "mode": "RGBA",
+      "frames": 1,
+      "icc": "sRGB built-in",
+      "chunks": [
+        "VP8X",
+        "ICCP",
+        "VP8L"
+      ],
+      "alpha_range": [
+        0,
+        255
+      ],
+      "transparent_margin_ltrb_px": [
+        4,
+        10,
+        3,
+        10
+      ],
+      "roundtrip_rgba_exact": true,
+      "svg_static_self_contained": true,
+      "preview_24px_both_match": true,
+      "visual_review": "手背朝上，四指并拢微曲，拇指收在内侧并部分遮挡。掌下金色弧线。",
+      "result": "pass"
+    },
+    {
+      "file": "icons/tap.webp",
+      "bytes": 5422,
+      "sha256": "e3b489edf9198794a282acfc3ca4bbbfc1d4208ed0cc983dd668026cdc7d7b70",
+      "dimensions": [
+        96,
+        96
+      ],
+      "mode": "RGBA",
+      "frames": 1,
+      "icc": "sRGB built-in",
+      "chunks": [
+        "VP8X",
+        "ICCP",
+        "VP8L"
+      ],
+      "alpha_range": [
+        0,
+        255
+      ],
+      "transparent_margin_ltrb_px": [
+        4,
+        5,
+        4,
+        4
+      ],
+      "roundtrip_rgba_exact": true,
+      "svg_static_self_contained": true,
+      "preview_24px_both_match": true,
+      "visual_review": "食指伸向带暗边的圆形波纹，拇指在左，中、无名、小指弯曲。",
+      "result": "pass"
+    },
+    {
+      "file": "icons/wave.webp",
+      "bytes": 5668,
+      "sha256": "0d760bb08e35c57ee609535fad5f73fc239d304ed8b7cb743e76e13856c31c21",
+      "dimensions": [
+        96,
+        96
+      ],
+      "mode": "RGBA",
+      "frames": 1,
+      "icc": "sRGB built-in",
+      "chunks": [
+        "VP8X",
+        "ICCP",
+        "VP8L"
+      ],
+      "alpha_range": [
+        0,
+        255
+      ],
+      "transparent_margin_ltrb_px": [
+        3,
+        4,
+        4,
+        4
+      ],
+      "roundtrip_rgba_exact": true,
+      "svg_static_self_contained": true,
+      "preview_24px_both_match": true,
+      "visual_review": "四指张开，拇指侧伸，左右金色弧线示意摆动。",
+      "result": "pass"
+    },
+    {
+      "file": "icons/heart.webp",
+      "bytes": 4610,
+      "sha256": "c2dfc3f06bfddb5faade53a304a41a6ff100304cf07f5aa9f2df42903168c198",
+      "dimensions": [
+        96,
+        96
+      ],
+      "mode": "RGBA",
+      "frames": 1,
+      "icc": "sRGB built-in",
+      "chunks": [
+        "VP8X",
+        "ICCP",
+        "VP8L"
+      ],
+      "alpha_range": [
+        0,
+        255
+      ],
+      "transparent_margin_ltrb_px": [
+        7,
+        5,
+        7,
+        6
+      ],
+      "roundtrip_rgba_exact": true,
+      "svg_static_self_contained": true,
+      "preview_24px_both_match": true,
+      "visual_review": "倾斜心形，弧光、光点与四角星。",
+      "result": "pass"
+    },
+    {
+      "file": "icons/move.webp",
+      "bytes": 2584,
+      "sha256": "a192ce2a85d8233b1ce85a66037640d40e627931dd29cef20e0a5e43e98dff45",
+      "dimensions": [
+        96,
+        96
+      ],
+      "mode": "RGBA",
+      "frames": 1,
+      "icc": "sRGB built-in",
+      "chunks": [
+        "VP8X",
+        "ICCP",
+        "VP8L"
+      ],
+      "alpha_range": [
+        0,
+        255
+      ],
+      "transparent_margin_ltrb_px": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "roundtrip_rgba_exact": true,
+      "svg_static_self_contained": true,
+      "preview_24px_both_match": true,
+      "visual_review": "四向圆角箭头，中心金色圆点。",
+      "result": "pass"
+    }
+  ]
+}

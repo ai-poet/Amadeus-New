@@ -54,6 +54,36 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 	var saveStop func() bool
 	var hasPrevFrame, dragged bool
 	var prevFrameX, prevFrameY, anchorX, anchorY core.Points
+	var dragOrigin core.WindowFrame
+	var dragReceipt dragReceiptTracker
+	var pointer core.Point
+	var held, wasDocked bool
+	var finishMove func()
+	cancelMove := func() {
+		held = false
+		if !dragReceipt.Active() {
+			return
+		}
+		if saveStop != nil {
+			saveStop()
+			saveStop = nil
+		}
+		dragged = false
+		finishMove = nil
+		movingUntil = time.Now().Add(180 * time.Millisecond)
+		c.liftedSig.Set(false)
+		c.dragDeltaXSig.Set(0)
+		c.dockPeekSig.Set(wasDocked)
+		text, origin, ok := dragReceipt.Cancel()
+		if ok && desktop.CanPlaceWindows(petScope) {
+			prevFrameX, prevFrameY = origin.X, origin.Y
+			desktop.SetWindowFrame(petScope, origin)
+		} else {
+			text = dragReceiptFixed
+		}
+		c.setDragReceiptOnEngine(petDragReceipt{Text: text, Corner: dragReceipt.Corner(), Active: true}, dragReceiptEndDuration)
+	}
+
 	petScope.Effect(func() {
 		f := desktop.Frame(petScope)
 		if f.Width < 120 || f.Height < 120 || !f.Move {
@@ -62,20 +92,42 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 		// 小步慢拖按累计距离判定，窗口初始定位和尺寸变化不触发拎起。
 		if !hasPrevFrame || saveStop == nil {
 			anchorX, anchorY = prevFrameX, prevFrameY
+			dragOrigin = f
+			dragOrigin.X, dragOrigin.Y = anchorX, anchorY
 		}
 		if !hasPrevFrame {
 			anchorX, anchorY = f.X, f.Y
+			dragOrigin = f
 		}
 		moved := hasPrevFrame && math.Hypot(float64(f.X-anchorX), float64(f.Y-anchorY)) >= 4
 		dx := f.X - prevFrameX
+		dy := f.Y - prevFrameY
 		prevFrameX, prevFrameY = f.X, f.Y
 		hasPrevFrame = true
 		if dragged || moved {
 			movingUntil = time.Now().Add(180 * time.Millisecond)
 			if !c.chatExpanded() {
+				wasDragged := dragged
 				dragged = true
 				wasLifted := c.liftedSig != nil && c.liftedSig.GetUntracked()
+				if !wasDragged {
+					wasDocked = c.dockPeekSig.GetUntracked()
+				}
 				c.undockPeekOnEngine()
+				if !wasDragged {
+					// HANDOFF R05：越过拖动阈值即清空待结算摸/戳候选，且开始拖动只发一次「移动中」
+					c.gestureAgg.Reset()
+					if text, changed := dragReceipt.Begin(true, dragOrigin, pointer.X, pointer.Y, f.Width, f.Height, held, dx, dy); changed {
+						c.setDragReceiptOnEngine(petDragReceipt{
+							Text:     text,
+							Corner:   dragReceipt.Corner(),
+							ShowIcon: dragReceiptShowIconForWidth(petPhoneScreenW*c.petScreenScale(), !c.dragMoveIcon.Empty()),
+							Active:   true,
+						}, 0)
+					}
+				} else {
+					dragReceipt.UpdateSample(dx, dy)
+				}
 				if c.liftedSig != nil {
 					c.liftedSig.Set(true)
 				}
@@ -95,14 +147,29 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 		if saveStop != nil {
 			saveStop()
 		}
-		saveStop = petScope.AfterFunc(250*time.Millisecond, func() {
+		finishMove = func() {
+			if held && dragged {
+				return
+			}
+			finishMove = nil
 			if c.liftedSig != nil {
 				c.liftedSig.Set(false)
 			}
 			if c.dragDeltaXSig != nil {
 				c.dragDeltaXSig.Set(0)
 			}
-			if dragged && !c.chatExpanded() {
+			if dragged {
+				if text, changed := dragReceipt.Commit(); changed {
+					if f.X == dragOrigin.X && f.Y == dragOrigin.Y {
+						text = dragReceiptFixed
+					}
+					c.setDragReceiptOnEngine(petDragReceipt{
+						Text:     text,
+						Corner:   dragReceipt.Corner(),
+						ShowIcon: dragReceiptShowIconForWidth(petPhoneScreenW*c.petScreenScale(), !c.dragMoveIcon.Empty()),
+						Active:   true,
+					}, dragReceiptEndDuration)
+				}
 				d := petScope.Env().Display()
 				scrLeft := d.VisibleFrame.Origin.X
 				scrW := d.VisibleFrame.Size.Width
@@ -123,7 +190,10 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 			dragged = false
 			saveStop = nil
 			c.recordFramePosition(x, y)
-		})
+		}
+		// Some system drag loops expose only Frame changes. Preserve the original
+		// persistence debounce for those hosts, and wait for release when available.
+		saveStop = petScope.AfterFunc(250*time.Millisecond, finishMove)
 	})
 
 	// Reactive animation signals (only active while petScope is alive).
@@ -142,7 +212,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 		breathAmp:      1.6,
 		focusBreathAmp: 0.8,
 		blinkJitterMs:  3600,
-		dragging:       func() bool { return time.Now().Before(movingUntil) },
+		dragging:       func() bool { return dragged || time.Now().Before(movingUntil) },
 		hoverLiftFn: func() core.Points {
 			if hovered.GetUntracked() {
 				return -2.0
@@ -152,8 +222,17 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 	})
 
 	petScope.Effect(func() {
-		anim.setVisible(!desktop.Minimized(petScope))
+		minimized := desktop.Minimized(petScope)
+		anim.setVisible(!minimized)
 		anim.pixels = float64(petSpriteRenderSize(c.petScreenScale())) * float64(petScope.Env().PixelRatio())
+		if minimized {
+			cancelMove()
+		}
+	})
+	core.Watch(petScope, petScope.Env().Lifecycle, func(state core.Lifecycle) {
+		if state != core.LifecycleActive {
+			cancelMove()
+		}
 	})
 
 	// Lightweight ~24fps breathing loop + periodic natural blinking + clip frame advance + bubble expiry.
@@ -176,7 +255,14 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 					if until := c.bubbleExpireSig.GetUntracked(); !until.IsZero() && now.After(until) {
 						c.localBubbleSig.Set("")
 						c.localEmotionSig.Set("")
+						c.gesturePose.Set("")
 						c.bubbleExpireSig.Set(time.Time{})
+					}
+					// Expire transient R05 drag receipt after commit/cancel.
+					if c.dragReceiptExpireSig != nil {
+						if until := c.dragReceiptExpireSig.GetUntracked(); !until.IsZero() && now.After(until) {
+							c.setDragReceiptOnEngine(petDragReceipt{}, 0)
+						}
 					}
 					// Expire transient camera fingertip glow on pet screen.
 					if c.handDotExpireSig != nil {
@@ -201,6 +287,8 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 			saveStop()
 		}
 		c.gestureAgg.Reset()
+		dragReceipt.Reset()
+		c.setDragReceiptOnEngine(petDragReceipt{}, 0)
 		c.undockPeekOnEngine()
 		c.liftedSig.Set(false)
 		c.dragDeltaXSig.Set(0)
@@ -229,9 +317,12 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 		}
 		expr := snap.Expression
 		hasLocalEmo := false
-		if localEmo := strings.TrimSpace(c.localEmotionSig.Get()); localEmo != "" && !snap.Speaking {
+		if localEmo := strings.TrimSpace(c.localEmotionSig.Get()); localEmo != "" && !snap.Speaking && !snap.InCall && !snap.Recording {
 			if until := c.bubbleExpireSig.Get(); until.IsZero() || !time.Now().After(until) {
 				expr = localEmo
+				if pose := c.gesturePose.Get(); pose != "" && ((localEmo == "happy" && pose == "happy/pose-wave") || (localEmo == "embarrassed" && pose == "blush/pose-shy-clasp")) {
+					expr = pose
+				}
 				hasLocalEmo = true
 			}
 		}
@@ -270,7 +361,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 		if c.hub != nil && c.hub.Signal() != nil {
 			snap = c.hub.Signal().Get()
 		}
-		if snap.Speaking {
+		if snap.Speaking || snap.InCall || snap.LowPower || c.liftedSig.Get() {
 			return core.ImageSource{}
 		}
 		if localEmo := strings.TrimSpace(c.localEmotionSig.Get()); localEmo != "" {
@@ -379,7 +470,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 				OnSelect: c.ToggleChat,
 			},
 		}
-		// 2-3 桌宠互动手势：开关关闭时这两项不出现在右键菜单里（没有其它入口）。
+		// 2-3 桌宠互动手势：开关关闭时这些项不出现在右键菜单里（保持 摸摸她/戳一下 紧随 对话 之后）。
 		if c.petGesturesEnabled() {
 			items = append(items,
 				desktop.MenuItem{
@@ -389,6 +480,14 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 				desktop.MenuItem{
 					Label:    petGestureMenuLabelPoke,
 					OnSelect: func() { c.triggerAggregatedGestureOnEngine(petGesturePoke) },
+				},
+				desktop.MenuItem{
+					Label:    petGestureMenuLabelWave,
+					OnSelect: func() { c.triggerGestureOnEngine(petGestureWave) },
+				},
+				desktop.MenuItem{
+					Label:    petGestureMenuLabelHeart,
+					OnSelect: func() { c.triggerGestureOnEngine(petGestureHeart) },
 				},
 			)
 		}
@@ -524,6 +623,9 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 										SourceFunc: func() core.ImageSource {
 											anim.staticRev.Get()
 											k := bgKey.Get()
+											if c.backgroundFor != nil {
+												return c.backgroundFor(k.skin, k.place, k.time)
+											}
 											return c.sprites.BackgroundFor(k.skin, k.place, k.time)
 										},
 										ResizeMode: core.Cover,
@@ -651,6 +753,37 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 										TestID: "pet-sprite-stage",
 										Desktop: core.DesktopViewProps{
 											WindowDrag: core.WindowDragOn,
+										},
+										OnMouseDown: func(ev core.MouseButtonEvent) {
+											if ev.Button == core.MouseButtonLeft {
+												pointer, held = ev.PagePosition, true
+											}
+										},
+										OnMouseMove: func(ev core.MouseEvent) {
+											if held && !dragged && ev.PressedButton == core.MouseButtonLeft && !desktop.CanPlaceWindows(petScope) &&
+												math.Hypot(float64(ev.PagePosition.X-pointer.X), float64(ev.PagePosition.Y-pointer.Y)) >= 4 {
+												held = false
+												movingUntil = time.Now().Add(250 * time.Millisecond)
+												c.gestureAgg.Reset()
+												box := petScope.Env().Window()
+												c.setDragReceiptOnEngine(petDragReceipt{Active: true, Text: dragReceiptFixed, Corner: oppositeCornerForPointer(pointer.X, pointer.Y, box.Width, box.Height)}, dragReceiptEndDuration)
+											}
+										},
+										OnMouseUp: func(ev core.MouseButtonEvent) {
+											if ev.Button != core.MouseButtonLeft {
+												return
+											}
+											if ev.Clicks == 0 {
+												cancelMove()
+												return
+											}
+											held = false
+											if dragged && finishMove != nil {
+												if saveStop != nil {
+													saveStop()
+												}
+												finishMove()
+											}
 										},
 										OnMouseEnter:  func(core.MouseEvent) { hovered.Set(true) },
 										OnMouseLeave:  func(core.MouseEvent) { hovered.Set(false) },
@@ -791,6 +924,60 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 													}
 												},
 											},
+										},
+									},
+
+									// Alpha8 P0-A R05 拖动回执徽章（置于反侧窗角、不拦截指针、无图标时不占位）。
+									core.Show{
+										When: func() bool {
+											if c.dragReceiptSig == nil {
+												return false
+											}
+											r := c.dragReceiptSig.Get()
+											return r.Active && r.Text != ""
+										},
+										Then: func(*core.Scope) core.Node {
+											return core.View{
+												TestID: "pet-drag-receipt",
+												Desktop: core.DesktopViewProps{
+													WindowDrag: core.WindowDragOff,
+												},
+												StyleFunc: func() core.Style {
+													r := c.dragReceiptSig.Get()
+													s := c.petScreenScale()
+													return dragReceiptCornerStyle(r.Corner, 8*s, 6, false)
+												},
+												Children: []core.Node{
+													core.Show{
+														When: func() bool {
+															r := c.dragReceiptSig.Get()
+															return !r.icon(c.dragMoveIcon).Empty()
+														},
+														Then: func(*core.Scope) core.Node {
+															return core.Image{
+																TestID:     "pet-drag-receipt-icon",
+																SourceFunc: func() core.ImageSource { return c.dragReceiptSig.Get().icon(c.dragMoveIcon) },
+																Style: core.Style{
+																	Width:         core.Pt(dragReceiptIconDisplayPoints),
+																	Height:        core.Pt(dragReceiptIconDisplayPoints),
+																	PointerEvents: core.PointerEventsNone,
+																},
+															}
+														},
+													},
+													core.Text{
+														TestID: "pet-drag-receipt-text",
+														ContentFunc: func() string {
+															return c.dragReceiptSig.Get().Text
+														},
+														MaxLines: 1,
+														Style: core.Style{
+															Color:    core.RGB(0xF6F0E2),
+															FontSize: 11,
+														},
+													},
+												},
+											}
 										},
 									},
 
@@ -1162,8 +1349,10 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 }
 
 const (
-	petGestureMenuLabelPet  = "摸摸她"
-	petGestureMenuLabelPoke = "戳一下"
+	petGestureMenuLabelPet   = "摸摸她"
+	petGestureMenuLabelPoke  = "戳一下"
+	petGestureMenuLabelWave  = "招招手"
+	petGestureMenuLabelHeart = "比个心"
 )
 
 // chatMenuLabel is the context-menu wording for toggling the chat state.

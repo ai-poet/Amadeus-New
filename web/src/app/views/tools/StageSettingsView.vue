@@ -10,7 +10,7 @@ import {
   closedEyesEnabled,
   effectiveSupportsBlink,
   expressionBlinkTitle,
-  loadSpriteManifest,
+  loadSameSkinManifest as loadSpriteManifest,
   resolveExpressionName,
   visibleExpressionEntries,
   type SpriteManifest,
@@ -83,11 +83,16 @@ function onAutoBlinkChange(v: boolean) {
   saveDisplay();
 }
 
+let manifestSeq = 0;
 async function refreshManifest() {
+  const seq = ++manifestSeq;
+  manifest.value = null;
   try {
     error.value = '';
-    manifest.value = await loadSpriteManifest(skin.effectiveSkin, skin.skinVersion);
+    const next = await loadSpriteManifest(skin.effectiveSkin, skin.skinVersion);
+    if (seq === manifestSeq) manifest.value = next;
   } catch (e) {
+    if (seq !== manifestSeq) return;
     error.value = e instanceof Error ? e.message : '素材加载失败';
   }
 }
@@ -152,7 +157,7 @@ function pick(name: string) {
         </button>
       </div>
 
-      <div class="opt">
+      <div v-if="skin.effectiveSkin !== 'christmas'" class="opt">
         <div class="opt__main">
           <div class="opt__label">时段跟随时间</div>
           <div class="opt__desc">
@@ -163,12 +168,13 @@ function pick(name: string) {
         <AmSwitch :model-value="autoTime" label="时段跟随时间" @update:model-value="toggleAutoTime" />
       </div>
 
-      <!-- 自动模式下仍可点，点了即切成手动 —— 比先关开关再选少一步 -->
+      <!-- 自动模式下仍可点，点了即切成手动 —— 比先关开关再选少一步；圣诞装仅夜景，不给午景入口（HANDOFF R09） -->
       <div class="grid2">
-        <button v-for="(label, t) in SCENE_TIMES" :key="t" :class="{ on: scene.time === t }" @click="stageBus.setScene(scene.place, t, 'manual')">
+        <button v-for="(label, t) in SCENE_TIMES" :key="t" v-show="skin.effectiveSkin !== 'christmas' || t !== 'noon'" :class="{ on: (skin.effectiveSkin === 'christmas' ? 'night' : scene.time) === t }" @click="stageBus.setScene(scene.place, t, 'manual')">
           {{ label }}
         </button>
       </div>
+      <p v-if="skin.effectiveSkin === 'christmas'" class="opt__desc">圣诞主题场景仅提供夜景。</p>
 
       <div v-if="manifest" class="tags">
         <button

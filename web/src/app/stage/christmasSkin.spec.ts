@@ -421,3 +421,31 @@ describe('换肤重建引擎必须换一块新的 <canvas>（同一 canvas 二�
     expect(src).not.toContain('canvasEl.value');
   });
 });
+
+it('生产加载路径缺圣诞清单时不向默认装发请求，午景只解析本装夜景', async () => {
+  const fetchMock = vi.fn(async () => ({ ok: false, status: 404 }));
+  vi.stubGlobal('fetch', fetchMock);
+  await expect(loadSpriteManifest('christmas', 1, true)).rejects.toThrow();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const engine = new StageEngine({ skin: 'christmas', baseUrl: CHRISTMAS_SPRITES_BASE,
+    manifest: christmasManifest, defaultManifest });
+  const image = { src: '' } as HTMLImageElement;
+  engine.setScene('desk', 'noon', image);
+  expect(image.src).toBe('/sprites/christmas/backgrounds/desk-night.webp');
+  await engine.showStaticFrame('xmas_blush', 'pose-shy-clasp');
+  expect(engine.currentPose).toBe('pose-shy-clasp');
+  expect(loadedPaths().every(path => path.startsWith('/sprites/christmas/'))).toBe(true);
+  await engine.destroy();
+});
+
+it('坐姿只用 full，静态挥手不重入 motionMap 的 wave_hello', async () => {
+  const engine = new StageEngine({ skin: 'default', baseUrl: SPRITES_BASE, manifest: defaultManifest });
+  const play = vi.spyOn(engine, 'playClip');
+  await engine.showStaticFrame('normal', 'pose-sit');
+  expect(engine.currentPose).toBe('pose-sit');
+  expect(loadedPaths()).toEqual(['/sprites/sprites/normal/pose-sit-full.webp']);
+  await engine.showStaticFrame('happy', 'pose-wave');
+  expect(engine.currentPose).toBe('pose-wave');
+  expect(play).not.toHaveBeenCalled();
+  await engine.destroy();
+});
