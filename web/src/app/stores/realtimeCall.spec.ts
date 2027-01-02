@@ -14,6 +14,7 @@ const { loadAgents, playback, capture, getUserPersonaMock } = vi.hoisted(() => (
   playback: {
     options: {} as PlayerOptions,
     remainingMs: 0,
+    replayLast: vi.fn(() => true),
     push: vi.fn(),
     stop: vi.fn(),
     unlock: vi.fn(),
@@ -86,6 +87,8 @@ vi.mock('@/app/services/audio', () => {
       }
       setVolume = vi.fn();
       configure = playback.configure;
+      replayLast = playback.replayLast;
+      hasReplayCache = true;
       push = playback.push;
       stop = playback.stop;
       unlock = playback.unlock;
@@ -167,6 +170,7 @@ beforeEach(() => {
   playback.remainingMs = 0;
   playback.push.mockReset().mockResolvedValue(undefined);
   playback.stop.mockClear();
+  playback.replayLast.mockClear();
   playback.unlock.mockClear();
   playback.configure.mockClear();
   getUserPersonaMock.mockReset().mockReturnValue('');
@@ -532,6 +536,27 @@ describe('实时通话链路（TogetherView / startRealtimeCall）', () => {
     ]);
     expect(logSessionMessage).toHaveBeenCalledTimes(6);
     expect(appendHistory).toHaveBeenCalledTimes(6);
+  });
+
+  it('通话转写和跨分句的敏感回复不会原样写入缓存、会话记录或下一轮历史', async () => {
+    const { kvStore } = await import('@/app/platform/kv');
+    const chat = useAmChatStore();
+    const start = chat.startRealtimeCall();
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    sockets[0].hello('sess-private');
+    await start;
+    vi.mocked(kvStore.set).mockClear();
+    chat.onServerMessage({ type: 'stt', text: '我的密\u200b码是 abcDEF123' });
+    chat.onServerMessage({ type: 'tts', state: 'start' });
+    chat.onServerMessage({ type: 'tts', state: 'sentence_start', text: '联系我 13812' });
+    chat.persist();
+    chat.onServerMessage({ type: 'tts', state: 'sentence_start', text: '345678' });
+    chat.onServerMessage({ type: 'tts', state: 'stop' });
+    chat.persist();
+    for (const sink of [kvStore.set, logSessionMessage, appendHistory]) {
+      expect(JSON.stringify(vi.mocked(sink).mock.calls)).not.toMatch(/abcDEF123|13812|345678/);
+    }
+    expect(chat.messages.at(-1)?.text).toContain('已隐藏');
   });
 
   it('电平仲裁与静音：她说话时麦克风静默不覆盖口型包络；静音时立即归零电平', async () => {
@@ -1242,4 +1267,44 @@ it('恢复时变为只读，待发文字退回草稿且不再自动发送', asyn
   vi.advanceTimersByTime(60_000);
   expect(sockets).toHaveLength(2);
   expect(wsManager.readOnly).toBe(true);
+});
+
+it('换语气只重播当前回复，停止或自然结束均不发送消息或写入历史', async () => {
+  vi.useFakeTimers();
+  const chat = useAmChatStore();
+  await chat.ensureSession();
+  const socket = sockets[0];
+  socket.hello('local-replay');
+  chat.onServerMessage({ type: 'tts', state: 'start' });
+  chat.onServerMessage({ type: 'tts', state: 'sentence_start', text: '今天休息吧。' });
+  chat.onServerMessage({ type: 'tts', state: 'stop' });
+  playback.options.onPlaybackEnd?.();
+  const last = chat.messages.at(-1)!;
+  const input = { role: last.role, text: last.text, key: last.at + '|assistant' };
+  const initial = chat.emotion;
+  const messages = JSON.stringify(chat.messages);
+  const effects = () => [socket.send, logSessionMessage, appendHistory].map(fn => vi.mocked(fn).mock.calls.length);
+  const before = effects();
+  expect(chat.retoneMessage({ ...input, key: 'older' })).toMatchObject({ ok: true, fallbackVisual: true });
+  expect(playback.replayLast).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(500);
+  expect(chat.retoneMessage(input)).toMatchObject({ ok: true, fallbackVisual: false });
+  expect(chat.speaking).toBe(true);
+  expect(chat.retoneMessage(input).ok).toBe(false);
+  chat.abort();
+  expect(chat.speaking).toBe(false);
+  vi.advanceTimersByTime(500);
+  expect(chat.retoneMessage(input).ok).toBe(true);
+  expect(playback.replayLast).toHaveBeenCalledTimes(2);
+  playback.options.onPlaybackEnd?.();
+  vi.advanceTimersByTime(5000);
+  expect(chat.speaking).toBe(false);
+  expect(chat.emotion).toBe(initial);
+  expect(chat.activeRetone).toBeNull();
+  expect(JSON.stringify(chat.messages)).toBe(messages);
+  expect(effects()).toEqual(before);
+  chat.onServerMessage({ type: 'tts', state: 'start' });
+  expect(chat.messages.at(-1)?.pending).toBe(true);
+  expect(chat.retoneMessage(input).ok).toBe(false);
+  expect(playback.replayLast).toHaveBeenCalledTimes(2);
 });

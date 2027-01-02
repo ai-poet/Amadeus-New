@@ -109,7 +109,7 @@ func TestPetCallFiresOncePerDayInsideWakingWindow(t *testing.T) {
 		t.Fatalf("expected exactly 1 call on the day, got %d: %+v", len(*fired), *fired)
 	}
 	n := (*fired)[0]
-	if n.Title != "牧濑红莉栖" || n.Body == "" {
+	if n.Title != "牧濑红莉栖" || n.Body == "" || n.Reason != "想听听你的声音" {
 		t.Fatalf("unexpected call copy: %+v", n)
 	}
 	st := sched.Snapshot()

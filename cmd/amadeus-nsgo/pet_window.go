@@ -918,7 +918,7 @@ func (c *desktopPetController) triggerGestureOnEngine(gesture string) string {
 // triggerAggregatedGestureOnEngine 在 20s 分区冷却内聚合连点，首下立刻响应，
 // 连续触发由动画循环定期调用 flushGestureAggregationOnEngine 补发唯一一次汇总。
 func (c *desktopPetController) triggerAggregatedGestureOnEngine(gesture string) string {
-	if c == nil {
+	if c == nil || !c.petGesturesEnabled() || (c.hub != nil && c.hub.Snapshot().IsBusyForProactive()) {
 		return ""
 	}
 	if c.gestureAgg == nil {
@@ -937,7 +937,9 @@ func (c *desktopPetController) flushGestureAggregationOnEngine(now time.Time) bo
 		return false
 	}
 	summary, ok := c.gestureAgg.FlushDue(now)
-	if !ok {
+	if !ok || !c.petGesturesEnabled() || c.chatExpanded() ||
+		(c.hub != nil && c.hub.Snapshot().IsBusyForProactive()) ||
+		(c.liftedSig != nil && c.liftedSig.GetUntracked()) {
 		return false
 	}
 	c.localBubbleSig.Set(summary.Text)

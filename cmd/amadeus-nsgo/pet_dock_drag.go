@@ -45,7 +45,7 @@ type edgeDockResult struct {
 // edgeDockState 根据窗口坐标与屏幕可用区判断是否贴靠左/右边缘，并计算探头态的容器内偏移。
 // 窗口本身仍严格留在安全区内，不遮挡系统返回手势或输入法。
 func edgeDockState(x, width, screenLeft, screenWidth, margin core.Points, peeking bool) edgeDockResult {
-	if width <= 0 || screenWidth <= 0 {
+	if width <= 0 || screenWidth <= 0 || x+width <= screenLeft || x >= screenLeft+screenWidth {
 		return edgeDockResult{Side: edgeDockNone, Opacity: 1}
 	}
 	leftEdge := screenLeft + margin
@@ -107,7 +107,7 @@ func dragTilt(s dragTiltState) dragTiltResult {
 	}
 	// 水平拖动方向带动轻微惯性摆角，叠加柔和正弦晃动，限制在 [-12°, +12°]。
 	base := float32(-s.DeltaX) * 0.08
-	sway := float32(math.Sin(s.Phase*3.2)) * dragTiltSwayDeg
+	sway := float32(math.Sin(s.Phase)) * dragTiltSwayDeg
 	deg := base + sway
 	if deg > dragTiltMaxDeg {
 		deg = dragTiltMaxDeg

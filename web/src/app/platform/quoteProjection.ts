@@ -11,6 +11,7 @@ export interface QuoteProjection {
   revision: number;
   expiresAt: number;
   text: string;
+  redacted?: boolean;
   kind: 'call' | 'reminder' | 'subtitle' | 'clear';
 }
 
@@ -30,24 +31,27 @@ export const accountGeneration = ref(0);
 let timer: ReturnType<typeof setTimeout> | undefined;
 let authTimer: ReturnType<typeof setTimeout> | undefined;
 let answered: QuoteProjection | undefined;
-let outgoingUntil = 0;
+let outgoing: { at: number } | undefined;
 export const answerSequence = ref(0);
 const claimedActions = new Set<string>();
 
 export function cancelCallEntry() {
   answered = undefined;
-  outgoingUntil = 0;
+  outgoing = undefined;
 }
 
 // Route parameters, history and notification clicks never grant microphone access.
 export function requestOutgoingCall() {
   cancelCallEntry();
-  outgoingUntil = Date.now() + 10_000;
+  const request = outgoing = { at: Date.now() };
+  // 失败的旧导航只能撤回自己的外呼，不能影响新一轮接听。
+  return () => { if (outgoing === request) outgoing = undefined; };
 }
 
 export function consumeOutgoingCall() {
-  const valid = outgoingUntil > Date.now();
-  outgoingUntil = 0;
+  const age = outgoing ? Date.now() - outgoing.at : Infinity;
+  const valid = age >= 0 && age < 10_000;
+  outgoing = undefined;
   return valid;
 }
 const retired = new Set<string>();
@@ -81,7 +85,7 @@ export function acceptProjection(q: QuoteProjection) {
   revision = q.revision;
   if (q.kind === 'call') cancelCallEntry();
   else answered = undefined;
-  quote.value = Object.freeze({ ...q, text });
+  quote.value = Object.freeze({ ...q, text: q.kind === 'call' && q.redacted ? '有一通来电' : text });
   timer = setTimeout(() => {
     if (revision === q.revision) remove();
   }, q.expiresAt - Date.now());
@@ -164,7 +168,7 @@ export function matchesCall(ev: QuoteProjection, q: QuoteProjection | null): q i
 export function answerQuote(q: QuoteProjection | null) {
   if (!q || !matchesCall(q, q) || !q.actionId || claimedActions.has(q.actionId)) return false;
   claimedActions.add(q.actionId);
-  outgoingUntil = 0;
+  outgoing = undefined;
   clearQuotes();
   answered = q;
   answerSequence.value++;

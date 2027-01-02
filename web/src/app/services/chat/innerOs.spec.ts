@@ -102,4 +102,14 @@ describe('内心 OS 小气泡纯逻辑（innerOs）', () => {
     const fourth = ctrl.trigger('idle', BASE_CTX);
     expect(fourth).not.toBeNull();
   });
+
+  it('时钟回拨不会永久静默，关闭时同步撤下未消失的气泡', () => {
+    const ctrl = createInnerOsController();
+    expect(ctrl.trigger('idle', BASE_CTX, 86_400_000)).toBeTruthy();
+    vi.advanceTimersByTime(5000);
+    expect(ctrl.trigger('idle', BASE_CTX, 0)).toBeTruthy();
+    ctrl.trigger('pet', { ...BASE_CTX, enabled: false }, 1);
+    expect(ctrl.current.value).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

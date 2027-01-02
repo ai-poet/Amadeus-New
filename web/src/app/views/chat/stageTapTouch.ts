@@ -147,6 +147,7 @@ export interface StageTapTouchOptions {
   multiTapWindowMs?: number;
   /** 可选启用 1.5s 静默汇总 + 20s 分区冷却（默认 false 保持向后兼容） */
   enableTouchAggregation?: boolean;
+  onSuppressedPoke?: () => void;
   onHotzoneAggregate?: (summary: TouchAggregationSummary) => void;
   aggregateSilenceMs?: number;
   aggregateCooldownMs?: number;
@@ -156,7 +157,9 @@ export interface StageTapTouchController {
   onPointerDown(e: StagePointerLike): boolean;
   onPointerMove(e: StagePointerLike): void;
   onPointerUp(e: StagePointerLike): StageTapEvent | null;
+  triggerHit(ev: StageTapEvent): StageTapEvent | null;
   cancel(e?: Pick<StagePointerLike, 'pointerId'>): void;
+  reset(): void;
   dispose(): void;
 }
 
@@ -178,6 +181,7 @@ export function createStageTapTouchController(
   let moved = false;
   let longPressFired = false;
   let lastTapAt = -Infinity;
+  let burstZone: StageTapZone | undefined;
   let burstCount = 0;
   let burstStartedAt = -Infinity;
   let lonerTimer: ReturnType<typeof setTimeout> | null = null;
@@ -186,11 +190,16 @@ export function createStageTapTouchController(
         now: nowFn,
         silenceMs: opts.aggregateSilenceMs,
         cooldownMs: opts.aggregateCooldownMs,
-        onSummary: opts.onHotzoneAggregate,
+        onSummary: summary => {
+          if (activePointerId === null && opts.isTapEnabled() && !opts.isBlocked?.()) {
+            opts.onHotzoneAggregate?.(summary);
+          }
+        },
       })
     : null;
 
   function resetBurst(): void {
+    burstZone = undefined;
     burstCount = 0;
     burstStartedAt = -Infinity;
   }
@@ -211,11 +220,14 @@ export function createStageTapTouchController(
 
   function onPointerDown(e: StagePointerLike): boolean {
     if (typeof e.button === 'number' && e.button !== 0) return false;
-    if (isInteractiveTapTarget(e.target)) return false;
+    if (isInteractiveTapTarget(e.target) || opts.isBlocked?.()) {
+      cancel();
+      return false;
+    }
 
     // 多指触控（如缩放/误触）立即取消当前手势
     if (activePointerId !== null) {
-      resetActive();
+      cancel();
       return false;
     }
 
@@ -232,7 +244,7 @@ export function createStageTapTouchController(
       longPressFired = true;
       resetBurst();
       aggregator?.cancel();
-      opts.onLongPress();
+      if (!opts.isBlocked?.()) opts.onLongPress();
     }, longPressMs);
 
     return true;
@@ -261,28 +273,30 @@ export function createStageTapTouchController(
     resetActive();
 
     if (wasMoved || wasLongPress) {
-      if (wasMoved) resetBurst();
+      resetBurst();
+      aggregator?.cancel();
       return null;
     }
-    if (elapsed >= maxDurationMs) return null;
-    if (!opts.isTapEnabled() || opts.isBlocked?.()) return null;
-
     const hit = resolveStageTapHotzone(e.clientX, e.clientY, opts.getRect());
-    if (!hit) return null;
+    if (!hit || elapsed < 0 || elapsed >= maxDurationMs || !opts.isTapEnabled() || opts.isBlocked?.()) {
+      resetBurst();
+      return null;
+    }
 
     const now = nowFn();
     if (multiTapRequired) {
       // 移动端：单击只计数不触发；窗口内累计到阈值才触发一次并清空计数。
       // 不套用单击冷却，否则第二次快速轻点会被冷却吞掉。
-      if (burstCount === 0 || now - burstStartedAt > multiTapWindowMs) {
+      if (burstZone !== hit.zone || burstCount === 0 || now < burstStartedAt || now - burstStartedAt > multiTapWindowMs) {
         burstCount = 0;
+        burstZone = hit.zone;
         burstStartedAt = now;
       }
       burstCount++;
       if (burstCount < multiTapCount) return null;
       burstCount = 0;
       burstStartedAt = -Infinity;
-    } else if (cooldownMs > 0 && now - lastTapAt < cooldownMs) {
+    } else if (!aggregator && cooldownMs > 0 && now >= lastTapAt && now - lastTapAt < cooldownMs) {
       return null;
     }
 
@@ -291,9 +305,15 @@ export function createStageTapTouchController(
       ...hit,
       pointerType: e.pointerType || 'mouse',
     };
+    return triggerHit(ev);
+  }
+
+  function triggerHit(ev: StageTapEvent): StageTapEvent | null {
+    if (opts.isBlocked?.()) return null;
     if (aggregator) {
-      const aggRes = aggregator.record(hit.zone, hit.gesture);
+      const aggRes = aggregator.record(ev.zone, ev.gesture);
       if (!aggRes.immediate) {
+        if (ev.gesture === 'poke') opts.onSuppressedPoke?.();
         return null;
       }
     }
@@ -302,8 +322,17 @@ export function createStageTapTouchController(
   }
 
   function cancel(e?: Pick<StagePointerLike, 'pointerId'>): void {
-    if (e && activePointerId !== null && e.pointerId !== activePointerId) return;
+    // 正常 pointerup 之后也会收到 lostpointercapture，不能误清刚排好的汇总。
+    if (e && e.pointerId !== activePointerId) return;
+    resetBurst();
+    aggregator?.cancel();
     resetActive();
+  }
+
+  function reset(): void {
+    cancel();
+    lastTapAt = -Infinity;
+    aggregator?.reset();
   }
 
   function dispose(): void {
@@ -315,7 +344,9 @@ export function createStageTapTouchController(
     onPointerDown,
     onPointerMove,
     onPointerUp,
+    triggerHit,
     cancel,
+    reset,
     dispose,
   };
 }

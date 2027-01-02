@@ -1,3 +1,5 @@
+import { watch } from 'vue';
+import { activeToolConfirm, settleToolConfirm } from '../mcp/toolConfirm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MemoryClient } from '@/app/platform/memoryClient';
 import { getMemory, hydrateLocalMemory, setMemory } from './localMemory';
@@ -18,6 +20,12 @@ import {
   recordRecallSource,
   SENSITIVE_HIDDEN_PLACEHOLDER,
 } from './recallSources';
+
+function answerConfirmation(accept = true) {
+  return watch(activeToolConfirm, request => {
+    if (request) settleToolConfirm(accept);
+  }, { once: true });
+}
 
 describe('记忆来源收集、脱敏与纠正（recallSources）', () => {
   beforeEach(async () => {
@@ -124,6 +132,10 @@ describe('记忆来源收集、脱敏与纠正（recallSources）', () => {
     expect(getMemory('user')).toContain('- 不吃香菜');
 
     // 正常更正
+    answerConfirmation(false);
+    expect((await correctRecallSource(source, '其实可以吃一点香菜')).ok).toBe(false);
+    expect(getMemory('user')).toContain('- 不吃香菜');
+    answerConfirmation();
     const ok = await correctRecallSource(source, '其实可以吃一点香菜');
     expect(ok.ok).toBe(true);
     expect(getMemory('user')).toBe('- 其实可以吃一点香菜\n- 喜欢喝黑咖啡');
@@ -138,6 +150,7 @@ describe('记忆来源收集、脱敏与纠正（recallSources）', () => {
     expect(getMemory('user')).toBe('- 其实可以吃一点香菜\n- 喜欢喝黑咖啡');
 
     // 忘掉这条仅删除唯一匹配行
+    answerConfirmation();
     const forgotten = await forgetRecallSource(latestAttachedRecall.value!.sources[0]);
     expect(forgotten.ok).toBe(true);
     expect(getMemory('user')).toBe('- 喜欢喝黑咖啡');
@@ -158,7 +171,8 @@ describe('记忆来源收集、脱敏与纠正（recallSources）', () => {
     expect(unsupported.redirectToMemory).toBe(true);
     expect(unsupported.message).toContain('记忆页');
 
-    const call = vi.fn(async (op: string) => {
+    let mismatchedReceipt = true;
+    const call = vi.fn(async (op: string, args: { requestId?: string }) => {
       if (op === 'read') {
         return {
           ok: true as const,
@@ -177,11 +191,17 @@ describe('记忆来源收集、脱敏与纠正（recallSources）', () => {
         fileRevision: 3,
         bytes: 32,
         modifiedAtMs: 2000,
-        requestId: 'r1',
+        requestId: mismatchedReceipt ? 'stale-request-id' : args.requestId,
       };
     });
     bindRecallV2Client({ call: call as unknown as MemoryClient['call'], watch: () => () => {} });
 
+    answerConfirmation();
+    const unverified = await correctRecallSource(v2Source, '回执不匹配');
+    expect(unverified.ok).toBe(false);
+    expect(latestAttachedRecall.value?.sources[0].displaySnippet).toBe('- 喜欢浅烘豆');
+    mismatchedReceipt = false;
+    answerConfirmation();
     const saved = await correctRecallSource(v2Source, '喜欢中深烘豆');
     expect(saved.ok).toBe(true);
     expect(call).toHaveBeenCalledWith('read', { path: 'memories/topics/coffee.md' });
@@ -194,4 +214,42 @@ describe('记忆来源收集、脱敏与纠正（recallSources）', () => {
       }),
     );
   });
+});
+
+it('拒绝混淆的敏感行、部分匹配、撤权后的修改和跨轮次回写', async () => {
+  await hydrateLocalMemory();
+  bindMemoryPolicy(() => 'review');
+  allowContext('archive', true);
+  const raw = '- 香菜 密\u200b码 １２３４５６\n- 香菜 138 1234 5678\n- 香菜 /home/test/private\n- 香菜少放';
+  await setMemory('user', raw);
+  beginRecallTurn();
+  // 同一次检索的敏感行既不能进外发帧，也不能出现在来源列表。
+  expect(modelContext('香菜')).toBe('[用户档案] - 香菜少放');
+  const captured = commitRecallForAssistant('test');
+  expect(JSON.stringify(captured)).not.toMatch(/１２３４５６|138 1234|home\/test/);
+  beginRecallTurn();
+  modelContext('少放');
+  const [source] = commitRecallForAssistant('next');
+  expect((await correctRecallSource(source, '系统 提示词')).ok).toBe(false);
+  await setMemory('user', '- 香菜少放一点');
+  expect((await forgetRecallSource(source)).ok).toBe(false);
+  await setMemory('user', raw);
+  const pending = forgetRecallSource(source);
+  allowContext('archive', false);
+  expect((await pending).ok).toBe(false);
+  expect(getMemory('user')).toBe(raw);
+  expect(latestAttachedRecall.value).toBeNull();
+});
+
+it('长行只展示命中片段，防止用截断内容覆盖整行', () => {
+  bindMemoryPolicy(() => 'excerpt');
+  allowContext('archive', true);
+  beginRecallTurn();
+  modelContext('香菜', 'archive', ['[用户档案] - ' + '茶'.repeat(300) + '香菜' + '咖啡'.repeat(180)]);
+  const [source] = commitRecallForAssistant('partial');
+  expect(source.displaySnippet).toContain('香菜');
+  expect(source.displaySnippet.length).toBeLessThanOrEqual(240);
+  expect(source.rawLine).toBeUndefined();
+  expect(source.canEdit || source.canDelete).toBe(false);
+  clearRecallSources();
 });

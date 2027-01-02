@@ -115,7 +115,13 @@ function edit(run: () => Promise<void>) {
 
 async function commit(target: MemoryTarget, next: string, confirm?: () => Promise<boolean>) {
   if (archiveState.value === 'primary' && port) await savePrimary(port, target, next, confirm);
-  else if (archiveState.value === 'legacy') await enqueuePersist(FILES[target], next, cache[target]);
+  else if (archiveState.value === 'legacy') {
+    const epoch = archiveOwner.value;
+    if (confirm && !await confirm()) throw Error('已取消');
+    if (epoch !== archiveOwner.value) throw Error('FORBIDDEN');
+    await enqueuePersist(FILES[target], next, cache[target]);
+    if (epoch !== archiveOwner.value) throw Error('FORBIDDEN');
+  }
   else throw Error('旧档案只读');
   cache[target] = next;
   emit();
@@ -184,11 +190,11 @@ export function setMemory(target: MemoryTarget, content: string) {
 
 // 卡片按行修改时，在原有串行队列内检查快照，避免覆盖先入队的编辑。
 export function setMemoryIfUnchanged(
-  target: MemoryTarget, content: string, expected?: string, confirm?: () => Promise<boolean>,
+  target: MemoryTarget, content: string, expected?: string, confirm?: () => Promise<boolean>, current?: () => boolean,
 ) {
   return edit(async () => {
     assertReady();
-    if (expected !== undefined && cache[target] !== expected) throw Error('档案已变更，请重新核对');
+    if ((current && !current()) || (expected !== undefined && cache[target] !== expected)) throw Error('档案已变更，请重新核对');
     const next = content.trim();
     if (next.length > MEMORY_LIMITS[target]) {
       throw new Error(`${TARGET_LABEL[target]}超出上限（${next.length}/${MEMORY_LIMITS[target]} 字）`);
@@ -382,7 +388,7 @@ async function savePrimary(client: ProfilePort, target: MemoryTarget, next: stri
   const previous = cache[target];
   const ifRevision = revisions[target];
   const input = { path: FILES[target], content: next, ifRevision, requestId: randomId() };
-  if (ifRevision || target === 'user') {
+  if (confirm || ifRevision || target === 'user') {
     const confirmed = confirm ? await confirm() : await new Promise<boolean>((resolve) => {
       archiveDiff.value = {
         title: TARGET_LABEL[target] + ' · 修订 ' + ifRevision,
@@ -399,6 +405,8 @@ async function savePrimary(client: ProfilePort, target: MemoryTarget, next: stri
     { tool: 'memory_write', input },
   );
   if (epoch !== archiveOwner.value) throw Error('FORBIDDEN');
+  if (confirm && (!Number.isSafeInteger(result?.fileRevision) || result.fileRevision <= ifRevision ||
+    !Number.isSafeInteger(result.revision) || result.revision <= revision)) throw Error('RESULT_UNKNOWN');
   revision = result.revision;
   revisions[target] = result.fileRevision;
   if (target === 'notes') notesModified.value = result.modifiedAtMs;

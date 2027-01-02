@@ -1851,6 +1851,13 @@ func TestMobileTapReactionRequiresMultiTapAndDragResets(t *testing.T) {
 		t.Fatalf("drag must reset tap burst, lastTapIdx=%d", ctrl.lastTapIdx)
 	}
 
+	// A clock adjustment cannot turn the previous tap into a double tap.
+	now = now.Add(-time.Hour)
+	doTap()
+	if ctrl.lastTapIdx != 1 || ctrl.tapBurstCount != 1 {
+		t.Fatalf("clock rollback must begin a fresh burst, lastTapIdx=%d count=%d", ctrl.lastTapIdx, ctrl.tapBurstCount)
+	}
+
 	// 6. Desktop keeps single-click reaction semantics.
 	now = now.Add(time.Second)
 	app.Post(func() {

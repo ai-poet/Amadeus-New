@@ -11,6 +11,7 @@ import { callSoundForSource } from '@/app/platform/fullScreenCall';
 import { playAlarmRingtone, playCallTone, stopSfx } from '@/app/services/audio/sfx';
 import {
   buildCallReasonCard,
+  normalizeCallSource,
   callAfterglow,
   QUICK_REJECT_REASONS,
   recordMissedCall,
@@ -43,26 +44,11 @@ function fromQuery(key: string): string {
 
 const generation = subjectGeneration.value;
 const ringingQuote = quote.value?.kind === 'call' ? quote.value : null;
-const message = computed(() => ringingQuote && quote.value === ringingQuote ? ringingQuote.text : '有一通来电');
-const source = computed(() => (props.source || fromQuery('source')) === 'alarm' ? 'alarm' : 'amadeus');
-
-const sourceMeta = computed(() => {
-  const raw = source.value.trim();
-  const lower = raw.toLowerCase();
-  if (!raw || lower === 'alarm' || raw === '闹钟') {
-    return { label: '定时闹钟', tag: 'ALARM' };
-  }
-  if (raw.includes('闹钟')) {
-    return { label: raw, tag: 'ALARM' };
-  }
-  if (lower === 'amadeus' || lower === 'proactive' || lower === 'llm') {
-    return { label: '主动来电', tag: 'AMADEUS' };
-  }
-  if (lower === 'reminder' || raw.includes('提醒')) {
-    return { label: lower === 'reminder' ? '日程提醒' : raw, tag: 'REMINDER' };
-  }
-  return { label: raw, tag: 'INCOMING' };
-});
+const message = computed(() => ringingQuote && quote.value === ringingQuote &&
+  quoteEnabled.value && !ringingQuote.redacted ? ringingQuote.text : '有一通来电');
+// 定时闹钟、日程提醒与主动来电只使用固定来源标签，路由参数不作为正文。
+const sourceMeta = computed(() => normalizeCallSource(props.source || fromQuery('source')));
+const source = computed(() => sourceMeta.value.source);
 
 /** 来电理由卡：D15 原话外显关闭或原文为通用兜底时绝不泄露脱敏正文 */
 const isRedactedCall = computed(() => !quoteEnabled.value || message.value === '有一通来电');
@@ -104,15 +90,15 @@ let countdownTimer: ReturnType<typeof setInterval> | null = null;
 let settleTimer: ReturnType<typeof setTimeout> | null = null;
 
 function clearTimers() {
-  if (autoDismissTimer) {
+  if (autoDismissTimer !== null) {
     clearTimeout(autoDismissTimer);
     autoDismissTimer = null;
   }
-  if (countdownTimer) {
+  if (countdownTimer !== null) {
     clearInterval(countdownTimer);
     countdownTimer = null;
   }
-  if (settleTimer) {
+  if (settleTimer !== null) {
     clearTimeout(settleTimer);
     settleTimer = null;
   }
@@ -120,9 +106,9 @@ function clearTimers() {
 
 function onKeydown(e: KeyboardEvent) {
   if (callPhase.value !== 'ringing') return;
-  if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+  if (e.repeat || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  const target = e.target as HTMLElement | null;
+  const target = e.target instanceof HTMLElement ? e.target : null;
   if (
     target &&
     (target.isContentEditable ||
@@ -146,10 +132,23 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 watch(quote, current => {
-  if (current !== ringingQuote && ringing.value) dismiss(true);
+  if (current === ringingQuote) return;
+  // 新来电由 AppShell 重建，旧页不能在延迟交接时覆盖新路由。
+  if (current?.kind === 'call' || (ringing.value && hasAnswer())) {
+    clearTimers();
+    callPhase.value = 'dismissed';
+    void stopRingFeedback();
+    stopSfx();
+    return;
+  }
+  if (!ringing.value) return;
+  if (!current && ringingQuote && generation === subjectGeneration.value && Date.now() >= ringingQuote.expiresAt) {
+    noteMissed();
+  }
+  dismiss(true);
 });
 onMounted(() => {
-  if (!ringingQuote || ringingQuote.expiresAt <= Date.now()) return dismiss(true);
+  if (chat.realtimeCall || chat.recording || chat.capturePending || !ringingQuote || ringingQuote.expiresAt <= Date.now()) return dismiss(true);
   void chat.interruptVoice();
   void startRingFeedback();
   // 声音是这一屏的另一半：闹钟来电放用户选定的 S;G 原声铃声，
@@ -164,14 +163,7 @@ onMounted(() => {
     remainingSeconds.value = Math.ceil(leftMs / 1000);
   }, 500);
   autoDismissTimer = setTimeout(() => {
-    if (ringingQuote && quote.value === ringingQuote) {
-      recordMissedCall({
-        occurrenceId: ringingQuote.occurrenceId,
-        source: source.value,
-        text: message.value,
-        redacted: isRedactedCall.value,
-      });
-    }
+    if (ringing.value && quote.value === ringingQuote) noteMissed();
     dismiss(true);
   }, deadline - Date.now());
 
@@ -192,6 +184,7 @@ onUnmounted(() => {
 
 function accept() {
   if (callPhase.value !== 'ringing') return;
+  if (ringingQuote && quote.value === ringingQuote && ringingQuote.expiresAt <= Date.now()) noteMissed();
   if (!answerQuote(ringingQuote)) { dismiss(true); return; }
   contactEvent('accepted', ringingQuote);
   if (ringingQuote) recordActivity('answered', 'call-' + ringingQuote.occurrenceId);
@@ -210,14 +203,21 @@ function accept() {
   }, 180);
 }
 
+function noteMissed() {
+  if (!ringingQuote || generation !== subjectGeneration.value) return;
+  recordMissedCall({ occurrenceId: ringingQuote.occurrenceId, source: source.value },
+    id => recordActivity('missed', 'call-' + id));
+}
+
 function dismiss(immediate = false, quickReason?: QuickRejectKey) {
   if (callPhase.value !== 'ringing') return;
   const activeQuote = ringingQuote && quote.value === ringingQuote ? ringingQuote : null;
-  if (activeQuote) {
+  if (activeQuote && !immediate && activeQuote.expiresAt <= Date.now()) noteMissed();
+  if (activeQuote && !immediate && activeQuote.expiresAt > Date.now()) {
     contactEvent('declined', activeQuote);
     recordActivity('missed', 'call-' + activeQuote.occurrenceId);
     if (quickReason) {
-      const rec = recordQuickReject(quickReason, { pauseCalls: true });
+      const rec = recordQuickReject(quickReason);
       rejectReply.value = rec.reply;
     }
     callAfterglow.start({
@@ -225,11 +225,11 @@ function dismiss(immediate = false, quickReason?: QuickRejectKey) {
       source: source.value,
       outcome: 'declined',
       occurrenceId: activeQuote.occurrenceId,
-      topicHint: quickReason ? `已回复「${QUICK_REJECT_REASONS.find((r) => r.key === quickReason)?.label ?? ''}」` : undefined,
-      isInActiveCall: () => chat.realtimeCall,
+      reply: rejectReply.value,
+      isInActiveCall: () => chat.realtimeCall || chat.recording,
     });
-    clearQuotes();
   }
+  if (activeQuote) clearQuotes();
   callPhase.value = 'dismissed';
   clearTimers();
   void stopRingFeedback();
@@ -298,13 +298,13 @@ function quickReject(reason: QuickRejectKey) {
           </p>
         </div>
 
-        <section class="call__card call__stage call__stage--3" aria-label="来电留言">
+        <section class="call__card call__stage call__stage--3" aria-label="来电信息">
           <div class="call__card-head">
             <span class="call__source">{{ sourceMeta.label }}</span>
             <span class="call__source-tag">{{ sourceMeta.tag }}</span>
           </div>
           <p class="call__reason" data-testid="call-reason-text">来电理由：{{ reasonCard.reason }}</p>
-          <p class="call__msg">「{{ message }}」</p>
+          <p v-if="message !== reasonCard.reason" class="call__msg">「{{ message }}」</p>
           <p v-if="rejectReply" class="call__reply" role="status" data-testid="call-reject-reply">
             {{ rejectReply }}
           </p>
@@ -431,6 +431,7 @@ function quickReject(reason: QuickRejectKey) {
   min-height: 0;
   width: 100%;
   max-width: 440px;
+  overflow-y: auto;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -439,8 +440,7 @@ function quickReject(reason: QuickRejectKey) {
 }
 
 .call__body {
-  flex: 1;
-  min-height: 0;
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -721,6 +721,8 @@ function quickReject(reason: QuickRejectKey) {
 }
 
 .call__quick-btn {
+  min-height: 44px;
+  min-width: 44px;
   padding: 4px 10px;
   border: 1px solid rgba(255, 215, 0, 0.28);
   border-radius: var(--r-pill);

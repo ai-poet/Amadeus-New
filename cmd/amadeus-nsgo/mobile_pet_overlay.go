@@ -1633,7 +1633,7 @@ func (c *mobilePetOverlayController) triggerStopProjectionOnEngine() {
 func (c *mobilePetOverlayController) triggerTapReactionOnEngine() {
 	if c.isAndroidOS {
 		now := c.nowFn()
-		if c.tapBurstCount == 0 || c.tapBurstAt.IsZero() || now.Sub(c.tapBurstAt) > mobileTapMultiClickWindow {
+		if c.tapBurstCount == 0 || now.Before(c.tapBurstAt) || now.Sub(c.tapBurstAt) > mobileTapMultiClickWindow {
 			c.tapBurstCount = 0
 			c.tapBurstAt = now
 		}

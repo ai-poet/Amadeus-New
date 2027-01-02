@@ -327,4 +327,26 @@ describe('E2 舞台摄像头摸立绘（StageView 集成与触发映射）', () 
     expect(settingsSfc).toContain('idleAmbient');
     expect(settingsSfc).not.toContain('enable-window-transitions');
   });
+
+  it('汇总接管首击字幕计时器，不叠加音效，最后恢复原表情', () => {
+    let emotion: Emotion = 'neutral';
+    const onSubtitle = vi.fn();
+    const playAudio = vi.fn();
+    const handler = createStageHandTouchHandler({
+      getEmotion: () => emotion, setEmotion: e => { emotion = e; },
+      isSpeaking: () => false, isRecording: () => false, onSubtitle, playAudio,
+    });
+    handler.trigger({ gesture: 'pet', x: 0.5, y: 0.2 });
+    vi.advanceTimersByTime(2000);
+    handler.summarize({ gesture: 'pet', zone: 'head', count: 3, startedAt: 0, endedAt: 2000,
+      emotion: 'embarrassed', motion: 'cheer', clip: 'shy_react', fallbackClips: [], text: '头发乱了啦' });
+    vi.advanceTimersByTime(2000);
+    expect(onSubtitle).toHaveBeenLastCalledWith('头发乱了啦', false);
+    expect(emotion).toBe('embarrassed');
+    expect(playAudio).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(2000);
+    expect(onSubtitle).toHaveBeenLastCalledWith('', false);
+    expect(emotion).toBe('neutral');
+    handler.dispose();
+  });
 });

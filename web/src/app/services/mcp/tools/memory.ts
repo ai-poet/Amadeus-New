@@ -7,6 +7,7 @@ import { searchSessions } from '@/app/services/memory/sessionLog';
 import { CONTEXT_LIMIT, mayShare, modelContext } from '@/app/services/memory/modelContext';
 import {
   bindRecallV2Client,
+  maskSensitive,
   recallTurn,
   recordRecallSource,
 } from '@/app/services/memory/recallSources';
@@ -62,12 +63,17 @@ export function createMemoryTools(client?: MemoryClient): ToolDefinition[] {
     }
     const turn = recallTurn();
     const result = await execute(op, args);
+    if ((op === 'read' || op === 'search') && turn !== recallTurn()) return reply(failure('FORBIDDEN'));
     if (result.ok && 'content' in result && result.content.length > CONTEXT_LIMIT) return reply(failure('TOO_LARGE'));
+    // 只过滤实际回传的正文。兼容编辑的内部读取仍能定位同一档案中的其他行。
+    if (result.ok && 'content' in result && maskSensitive(result.content).masked) return reply(failure('FORBIDDEN'));
     if (result.ok && 'items' in result && op === 'search') {
+      if (result.items.some(item => 'snippet' in item && maskSensitive(item.snippet).masked)) {
+        return reply(failure('FORBIDDEN'));
+      }
       if (result.items.reduce((n, item) => n + ('snippet' in item ? item.snippet.length : 0), 0) > CONTEXT_LIMIT) {
         return reply(failure('TOO_LARGE'));
       }
-      if (turn !== recallTurn() || !mayShare('archive')) return reply(result);
       for (const item of result.items) {
         if ('snippet' in item && item.snippet) {
           recordRecallSource({

@@ -1,5 +1,4 @@
 import { ref, type Ref } from 'vue';
-import { setPrefs } from '@/app/platform/prefs';
 import { contactProfile } from '@/app/platform/quoteProjection';
 import { getStorageJson, setStorageJson } from '@/app/platform/storage';
 import { isSensitiveMemoryText, maskSensitive } from '@/app/services/memory/recallSources';
@@ -41,18 +40,17 @@ export function normalizeCallSource(raw?: string | null): {
   label: string;
   tag: string;
 } {
-  const s = (raw ?? '').trim();
-  const lower = s.toLowerCase();
-  if (!s || lower === 'alarm' || s === '闹钟' || s.includes('闹钟')) {
-    return { source: 'alarm', label: s && s.includes('闹钟') ? s : '定时闹钟', tag: 'ALARM' };
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (['alarm', '闹钟', '定时闹钟'].includes(s)) {
+    return { source: 'alarm', label: '定时闹钟', tag: 'ALARM' };
   }
-  if (lower === 'reminder' || s.includes('提醒')) {
-    return { source: 'reminder', label: lower === 'reminder' ? '日程提醒' : s, tag: 'REMINDER' };
+  if (['reminder', '提醒', '日程提醒'].includes(s)) {
+    return { source: 'reminder', label: '日程提醒', tag: 'REMINDER' };
   }
-  if (lower === 'amadeus' || lower === 'proactive' || lower === 'llm') {
+  if (['amadeus', 'proactive', 'llm', '主动来电'].includes(s)) {
     return { source: 'amadeus', label: '主动来电', tag: 'AMADEUS' };
   }
-  return { source: 'incoming', label: s, tag: 'INCOMING' };
+  return { source: 'incoming', label: '实时通话', tag: 'INCOMING' };
 }
 
 function defaultReasonForSource(source: CallReasonSource): string {
@@ -62,18 +60,19 @@ function defaultReasonForSource(source: CallReasonSource): string {
     case 'reminder':
       return '你之前记好的日程提醒到点了。';
     case 'amadeus':
-      return '想听听你的声音，方便聊两句吗？';
+      return '主动通话邀请';
     default:
       return '有一通来自牧濑红莉栖的通话邀请。';
   }
 }
 
 function sanitizeShortReason(raw?: string | null, maxRunes = 44): string {
-  const trimmed = (raw ?? '').replace(/\s+/g, ' ').trim();
+  if (typeof raw !== 'string' || raw.length > 2048) return '';
+  const trimmed = raw.replace(/\s+/g, ' ').trim();
   if (!trimmed || GENERIC_CALL_FALLBACKS.has(trimmed)) return '';
   if (isSensitiveMemoryText(trimmed)) return '';
   const masked = maskSensitive(trimmed);
-  if (masked.sensitive || !masked.text) return '';
+  if (masked.sensitive || masked.masked || !masked.text) return '';
   const chars = [...masked.text];
   return chars.length > maxRunes ? `${chars.slice(0, maxRunes).join('')}…` : masked.text;
 }
@@ -124,12 +123,12 @@ export const QUICK_REJECT_REASONS: readonly QuickRejectOption[] = Object.freeze(
   }),
   Object.freeze({
     key: 'later',
-    label: '稍后再打',
+    label: '在外面',
     reply: '没关系，等你方便的时候再叫我就好。',
   }),
   Object.freeze({
     key: 'typing',
-    label: '想打字聊',
+    label: '晚点打字聊',
     reply: '明白，那我们在聊天框里打字说吧。',
   }),
   Object.freeze({
@@ -151,8 +150,8 @@ export interface QuickRejectRecord {
 }
 
 function resolveProfile(profile?: string): string {
-  const p = (profile ?? contactProfile() ?? '').trim();
-  return p || 'local';
+  const p = profile ?? contactProfile();
+  return typeof p === 'string' ? p.trim() : '';
 }
 
 function rejectCooldownStorageKey(profile?: string): string {
@@ -170,17 +169,14 @@ export function planQuickReject(key: QuickRejectKey, now = Date.now()): QuickRej
   };
 }
 
-/** 记录快捷拒接原因与 7 天不追冷却（按 profile 隔离），可选同步暂停来电偏好（与 pauseContacts('call') 同语义，不绕过免扰/安静档） */
+/** 记录快捷拒接原因与 7 天不追冷却（按 profile 隔离），实际期限由宿主 declined 账本执行 */
 export function recordQuickReject(
   key: QuickRejectKey,
-  opts: { now?: number; profile?: string; pauseCalls?: boolean } = {},
+  opts: { now?: number; profile?: string } = {},
 ): QuickRejectRecord {
   const now = opts.now ?? Date.now();
   const record = planQuickReject(key, now);
-  void setStorageJson(rejectCooldownStorageKey(opts.profile), record);
-  if (opts.pauseCalls) {
-    setPrefs({ pauseCalls: true });
-  }
+  if (resolveProfile(opts.profile)) void setStorageJson(rejectCooldownStorageKey(opts.profile), record);
   return record;
 }
 
@@ -221,14 +217,28 @@ function missedCallsStorageKey(profile?: string): string {
   return `call.missed.v1.${resolveProfile(profile)}`;
 }
 
+function validTime(at: number) {
+  return Number.isSafeInteger(at) && at >= 0 && at <= 8_640_000_000_000_000;
+}
+
+function validId(id: string) {
+  return typeof id === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(id);
+}
+
 export const missedCalls = ref<MissedCallRecord[]>([]);
 
 export function readMissedCalls(profile?: string): MissedCallRecord[] {
+  if (!resolveProfile(profile)) return [];
   const list = getStorageJson<MissedCallRecord[]>(missedCallsStorageKey(profile), []);
   if (!Array.isArray(list)) return [];
   return list
-    .filter((item) => item && typeof item.occurrenceId === 'string' && item.occurrenceId.trim() !== '')
-    .slice(0, MAX_MISSED_CALLS);
+    .filter((item) => item && validId(item.occurrenceId))
+    .filter(item => validTime(item.at))
+    .slice(0, MAX_MISSED_CALLS)
+    .map(({ occurrenceId, source, at }) => {
+      const { label, source: kind } = normalizeCallSource(source);
+      return { occurrenceId, at, source: kind, label, reason: '未接来电' };
+    });
 }
 
 export function syncMissedCalls(profile?: string): MissedCallRecord[] {
@@ -240,51 +250,58 @@ export function syncMissedCalls(profile?: string): MissedCallRecord[] {
 /**
  * 记录一次未接来电：
  * - 按 occurrenceId 严格去重，同一通来电绝不记两次；
- * - 不编造留言内容；理由经 buildCallReasonCard 安全脱敏/回落；
+ * - 只显示未接状态，绝不把来电理由当成留言；
  * - 按账号/角色 profile 隔离，最多保留 MAX_MISSED_CALLS 条。
  */
-export function recordMissedCall(input: RecordMissedCallInput): MissedCallRecord | null {
-  const occurrenceId = (input.occurrenceId ?? '').trim();
-  if (!occurrenceId) return null;
+export function recordMissedCall(input: RecordMissedCallInput, onFirst?: (id: string) => void): MissedCallRecord | null {
+  const at = input.at ?? Date.now();
+  if (!validId(input.occurrenceId) || !validTime(at) || !resolveProfile(input.profile)) return null;
+  const occurrenceId = input.occurrenceId.trim();
 
   const existing = readMissedCalls(input.profile);
   const dup = existing.find((item) => item.occurrenceId === occurrenceId);
   if (dup) {
-    missedCalls.value = existing;
+    if (resolveProfile(input.profile) === contactProfile()) missedCalls.value = existing;
     return dup;
   }
 
-  const card = buildCallReasonCard({
-    source: input.source,
-    text: input.text,
-    redacted: input.redacted,
-    explicitReason: input.explicitReason,
-  });
+  // 通知原话及显式理由只在来电当下展示；本机未接卡只存发生号、来源枚举与时间。
+  const key = missedCallsStorageKey(input.profile);
+  const seen = getStorageJson<string[]>(key + '.seen', []);
+  if (Array.isArray(seen) && seen.includes(occurrenceId)) return null;
+  const card = normalizeCallSource(input.source);
 
   const entry: MissedCallRecord = {
     occurrenceId,
     source: card.source,
     label: card.label,
-    reason: card.reason,
-    at: input.at ?? Date.now(),
+    reason: '未接来电',
+    at,
   };
   const next = [entry, ...existing].slice(0, MAX_MISSED_CALLS);
-  void setStorageJson(missedCallsStorageKey(input.profile), next);
-  missedCalls.value = next;
+  persistMissed(next, input.profile);
+  void setStorageJson(key + '.seen', [occurrenceId, ...(Array.isArray(seen) ? seen : [])].slice(0, 100));
+  onFirst?.(occurrenceId);
   return entry;
+}
+
+function persistMissed(next: MissedCallRecord[], profile?: string) {
+  if (!resolveProfile(profile)) return;
+  void setStorageJson(missedCallsStorageKey(profile), next.map(({ occurrenceId, source, at }) =>
+    ({ occurrenceId, source, at })));
+  if (resolveProfile(profile) === contactProfile()) missedCalls.value = next;
 }
 
 export function dismissMissedCall(occurrenceId: string, profile?: string): MissedCallRecord[] {
   const id = occurrenceId.trim();
   const next = readMissedCalls(profile).filter((item) => item.occurrenceId !== id);
-  void setStorageJson(missedCallsStorageKey(profile), next);
-  missedCalls.value = next;
+  persistMissed(next, profile);
   return next;
 }
 
 export function clearMissedCalls(profile?: string): void {
-  void setStorageJson(missedCallsStorageKey(profile), []);
-  missedCalls.value = [];
+  persistMissed([], profile);
+  if (resolveProfile(profile)) void setStorageJson(missedCallsStorageKey(profile) + '.seen', []);
 }
 
 // ---------------------------------------------------------------- 通话一行小结
@@ -323,7 +340,8 @@ function formatHHMM(ts: number): string {
 }
 
 function sanitizeSummaryTopic(raw?: string | null): string {
-  const trimmed = (raw ?? '').replace(/\s+/g, ' ').trim();
+  if (typeof raw !== 'string' || raw.length > 2048) return '';
+  const trimmed = raw.replace(/\s+/g, ' ').trim();
   if (!trimmed) return '';
   if (isSensitiveMemoryText(trimmed)) return '';
   const masked = maskSensitive(trimmed);
@@ -337,9 +355,9 @@ function sanitizeSummaryTopic(raw?: string | null): string {
  */
 export function buildCallSummaryLine(input: CallSummaryInput): CallSummaryLine {
   const meta = normalizeCallSource(input.source);
-  const endedAt = input.endedAt;
+  const endedAt = validTime(input.endedAt) ? input.endedAt : Date.now();
   const durationSec =
-    input.outcome === 'ended' && input.startedAt && endedAt > input.startedAt
+    input.outcome === 'ended' && input.startedAt !== undefined && validTime(input.startedAt) && validTime(input.endedAt) && endedAt > input.startedAt
       ? Math.max(1, Math.round((endedAt - input.startedAt) / 1000))
       : 0;
 
@@ -354,7 +372,7 @@ export function buildCallSummaryLine(input: CallSummaryInput): CallSummaryLine {
       statusPart = '刚结束通话';
     }
   } else if (input.outcome === 'declined') {
-    statusPart = '暂未接听';
+    statusPart = '已拒接';
   } else {
     statusPart = '未接来电';
   }
@@ -367,7 +385,7 @@ export function buildCallSummaryLine(input: CallSummaryInput): CallSummaryLine {
     input.outcome === 'ended' ? 'answered' : 'missed';
 
   return {
-    id: input.occurrenceId ? `call-summary-${input.occurrenceId}` : `call-summary-${endedAt}`,
+    id: input.occurrenceId && validId(input.occurrenceId) ? `call-summary-${input.occurrenceId}` : `call-summary-${endedAt}`,
     outcome: input.outcome,
     source: meta.source,
     label: meta.label,
@@ -393,8 +411,28 @@ function savedSummariesStorageKey(profile?: string): string {
 }
 
 export function readSavedCallSummaries(profile?: string): SavedCallSummary[] {
+  if (!resolveProfile(profile)) return [];
   const list = getStorageJson<SavedCallSummary[]>(savedSummariesStorageKey(profile), []);
-  return Array.isArray(list) ? list : [];
+  if (!Array.isArray(list)) return [];
+  return list.filter(item => item && typeof item.id === 'string' && item.id.startsWith('call-summary-') &&
+    Number.isFinite(item.endedAt) && ['answered', 'missed'].includes(item.kind) &&
+    typeof item.text === 'string' && item.text.startsWith('📞 ') && item.text.length <= 160 &&
+    !maskSensitive(item.text).masked).slice(0, MAX_SAVED_CALL_SUMMARIES);
+}
+
+// 存储层会先更新内存镜像。并发点击必须共享真实回执，不能把镜像当作写入成功。
+const pendingSaves = new Map<string, { id: string; result: Promise<boolean> }>();
+
+export async function deleteSavedCallSummary(id: string): Promise<boolean> {
+  const profile = resolveProfile();
+  if (!profile || pendingSaves.has(profile)) return false;
+  const next = readSavedCallSummaries(profile).filter(item => item.id !== id);
+  try {
+    await setStorageJson(savedSummariesStorageKey(profile), next, true);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -408,25 +446,40 @@ export function saveCallSummaryToMemories(
     recordActivity?: (kind: Kind, id?: string, result?: number, at?: number) => void;
     profile?: string;
   } = {},
-): { ok: boolean; message: string } {
+): { ok: boolean; message: string; persisted?: Promise<boolean> } {
+  const profile = resolveProfile(deps.profile);
+  if (!profile) return { ok: false, message: '无法确认当前账号，未保存小结' };
+  const pending = pendingSaves.get(profile);
+  if (pending) return pending.id === summary.id
+    ? { ok: true, message: '正在保存到本机', persisted: pending.result }
+    : { ok: false, message: '请等待上一个小结保存完成' };
   const safeCheck = maskSensitive(summary.text);
-  if (safeCheck.sensitive) {
+  if (safeCheck.sensitive || safeCheck.masked || !safeCheck.text.startsWith('📞 ') ||
+      safeCheck.text.length > 160 || !validTime(summary.endedAt) ||
+      typeof summary.id !== 'string' || !summary.id.startsWith('call-summary-') ||
+      !validId(summary.id.slice('call-summary-'.length)) ||
+      !['answered', 'missed'].includes(summary.companionKind)) {
     return { ok: false, message: '小结含敏感内容，已取消保存' };
   }
   const resultCount = Math.max(1, summary.outcome === 'ended' ? Math.max(1, Math.round(summary.durationSec / 60)) : 1);
-  if (deps.recordActivity) {
-    deps.recordActivity(summary.companionKind, summary.id, resultCount, summary.endedAt);
+  const existing = readSavedCallSummaries(profile);
+  if (existing.some(s => s.id === summary.id)) {
+    return { ok: true, message: '小结已在本机', persisted: Promise.resolve(true) };
   }
-  const existing = readSavedCallSummaries(deps.profile).filter((s) => s.id !== summary.id);
   const next: SavedCallSummary[] = [
     { id: summary.id, text: safeCheck.text, endedAt: summary.endedAt, kind: summary.companionKind },
     ...existing,
   ].slice(0, MAX_SAVED_CALL_SUMMARIES);
-  void setStorageJson(savedSummariesStorageKey(deps.profile), next);
-  return {
-    ok: true,
-    message: deps.recordActivity ? '已存到本机回忆册与陪伴档案' : '已存到本机通话小结',
-  };
+  const persisted = setStorageJson(savedSummariesStorageKey(profile), next, true)
+    .then(() => {
+      if (profile === resolveProfile(deps.profile)) {
+        deps.recordActivity?.(summary.companionKind, summary.id, resultCount, summary.endedAt);
+      }
+      return true;
+    }, () => false)
+    .finally(() => pendingSaves.delete(profile));
+  pendingSaves.set(profile, { id: summary.id, result: persisted });
+  return { ok: true, message: '正在保存到本机', persisted };
 }
 
 // ---------------------------------------------------------------- 挂断后余韵（默认 15s）
@@ -444,6 +497,7 @@ export interface CallAfterglowState {
 export interface StartAfterglowInput extends CallSummaryInput {
   /** 若当前仍在通话/录音中，严禁触发或打断 */
   isInActiveCall?: () => boolean;
+  reply?: string;
 }
 
 export interface CallAfterglowController {
@@ -476,7 +530,7 @@ export function createCallAfterglow(opts: {
   now?: () => number;
   onExpire?: () => void;
 } = {}): CallAfterglowController {
-  const durationMs = Math.max(1_000, opts.durationMs ?? CALL_AFTERGLOW_MS);
+  const durationMs = Number.isFinite(opts.durationMs) ? Math.max(1000, opts.durationMs!) : CALL_AFTERGLOW_MS;
   const nowFn = opts.now ?? (() => Date.now());
 
   const state = ref<CallAfterglowState>(emptyAfterglow());
@@ -494,21 +548,39 @@ export function createCallAfterglow(opts: {
     }
   }
 
+  function expire() {
+    clearTimers();
+    if (!state.value.active) return;
+    state.value = emptyAfterglow();
+    opts.onExpire?.();
+  }
+
+  let lastTick = 0;
+  function remainingMs() {
+    const now = nowFn();
+    if (!Number.isFinite(now) || now < lastTick) return 0;
+    lastTick = now;
+    return state.value.expiresAt - now;
+  }
+
   function start(input: StartAfterglowInput): boolean {
     // 绝不中断进行中的通话
     if (input.isInActiveCall?.()) return false;
-    clearTimers();
-
     const now = nowFn();
+    if (!Number.isFinite(now)) return false;
+    const previous = state.value.summary;
+    if (state.value.active && input.occurrenceId && previous?.id === 'call-summary-' + input.occurrenceId) return false;
+    clearTimers();
+    lastTick = now;
     const expiresAt = now + durationMs;
     const summary = buildCallSummaryLine({
       ...input,
-      endedAt: input.endedAt || now,
+      endedAt: Number.isFinite(input.endedAt) ? input.endedAt : now,
     });
 
     state.value = {
       active: true,
-      prompt: '还想说什么可以继续',
+      prompt: input.reply || '还想说什么可以继续',
       remainingSeconds: Math.ceil(durationMs / 1000),
       expiresAt,
       summary,
@@ -519,36 +591,26 @@ export function createCallAfterglow(opts: {
         clearTimers();
         return;
       }
-      const leftMs = Math.max(0, state.value.expiresAt - nowFn());
+      const leftMs = remainingMs();
+      if (leftMs <= 0) return expire();
       state.value = {
         ...state.value,
         remainingSeconds: Math.ceil(leftMs / 1000),
       };
     }, 500);
 
-    endTimer = setTimeout(() => {
-      clearTimers();
-      if (!state.value.active) return;
-      state.value = {
-        ...state.value,
-        active: false,
-        remainingSeconds: 0,
-      };
-      opts.onExpire?.();
-    }, durationMs);
+    endTimer = setTimeout(expire, durationMs);
 
     return true;
   }
 
   function resume() {
-    if (!state.value.active) return { resumed: false, summary: state.value.summary };
+    if (!state.value.active || remainingMs() <= 0) {
+      dismiss();
+      return { resumed: false, summary: null };
+    }
     const summary = state.value.summary;
-    clearTimers();
-    state.value = {
-      ...state.value,
-      active: false,
-      remainingSeconds: 0,
-    };
+    dismiss();
     return { resumed: true, summary };
   }
 

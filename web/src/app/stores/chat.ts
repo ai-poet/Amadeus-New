@@ -1,6 +1,6 @@
 import { endMusic, musicPlaying } from './companion';
 import { contactEnabled, requestGreeting } from '@/app/platform/contacts';
-import { clearQuotes, projectionSubject } from '@/app/platform/quoteProjection';
+import { clearQuotes, projectionSubject, quote } from '@/app/platform/quoteProjection';
 import { requestLocalConfirmation } from '@/app/services/mcp/toolConfirm';
 import {
   DEFAULT_AUDIO_PARAMS,
@@ -29,8 +29,10 @@ import {
 import { buildImagePayload } from '@/app/services/chat/imagePayload';
 import { appendHistory, buildHistoryContext, clearHistory, dropLastAssistant } from '@/app/services/chat/localHistory';
 import { planRegenerate } from '@/app/services/chat/regenerate';
+import { farewell, onFarewellSilence } from '@/app/services/call/farewell';
+import { innerOsBus } from '@/app/services/chat/innerOs';
 import { planRetone, type RetonePlan, type RetoneTone } from '@/app/services/chat/retone';
-import { beginRecallTurn, clearRecallSources, commitRecallForAssistant } from '@/app/services/memory/recallSources';
+import { beginRecallTurn, clearRecallSources, commitRecallForAssistant, maskSensitive } from '@/app/services/memory/recallSources';
 import { isNullpo, shouldPlayEasterEggAudio, triggerChatEasterEgg, triggerNullpo } from '@/app/services/easterEgg';
 import { toast } from '@/app/platform/feedback';
 import { getCachedClientLocation, requestClientLocation } from '@/app/services/geo';
@@ -247,6 +249,9 @@ let emotionBeforeThinking: Emotion | null = null;
 let lonerTimer: ReturnType<typeof setTimeout> | null = null;
 let lonerLines = 0;
 let lastGestureAt = 0;
+let replayMessageId = '';
+let replaying = false;
+let previousTone: { key: string; tone: RetoneTone } | null = null;
 let retoneClearTimer: ReturnType<typeof setTimeout> | null = null;
 const RETONE_DISPLAY_MS = 4_500;
 
@@ -257,6 +262,7 @@ export interface ActiveRetoneView {
   prefix: string;
   emotion: Emotion;
   fallbackVisual: boolean;
+  restoreEmotion: Emotion;
   at: number;
 }
 
@@ -353,6 +359,7 @@ export const useAmChatStore = defineStore('am-chat', {
       if (!id) return false;
       const switchingAgent = Boolean(this.agentId && this.agentId !== id);
       if (switchingAgent) {
+        this.clearLocalPresentation();
         cloudSyncSeq += 1;
         this.historySyncedAgentId = '';
         explicitEmptySessionId = '';
@@ -599,6 +606,7 @@ export const useAmChatStore = defineStore('am-chat', {
       cloudSyncSeq += 1;
       this.stopPlayback();
       wsManager.disconnect();
+      this.clearLocalPresentation();
       this.messages = messages;
       this.recoveredDraft = '';
       this.sessionId = sessionId;
@@ -702,6 +710,8 @@ export const useAmChatStore = defineStore('am-chat', {
           // 审查回复、打断后的残余、纯文字轮与额度提示的音频帧直接丢弃。
           // 必须挡住 —— 否则下面那句 speaking = true 会把状态一次次顶回去
           if (discardReplyAudio || this.reviewing || this.aborted || suppressAudioForTurn) return;
+          // 未携带 start 的新音频也优先于本机重播。
+          if (replaying) this.stopPlayback();
           if (activeEasterEggSfx) {
             activeEasterEggSfx = false;
             stopSfx('egg');
@@ -765,6 +775,13 @@ export const useAmChatStore = defineStore('am-chat', {
             if (this.speaking) this.level = v;
           },
           onPlaybackEnd: () => {
+            if (replaying) {
+              replaying = false;
+              clearPlaybackTimer();
+              this.speaking = false;
+              this.level = 0;
+              return;
+            }
             endMusic();
             const hadStoppedTts = stoppedTts !== null;
             // 句间短暂断流也可能排空播放器；等服务端确认结束再退唱歌态。
@@ -794,6 +811,7 @@ export const useAmChatStore = defineStore('am-chat', {
             if (!discardReplyAudio) this.interruptReply();
             return;
           }
+          if (farewell.ready.value && (tts.state === 'start' || tts.state === 'sentence_start')) farewell.cancel();
           if (tts.state === 'start') discardReplyAudio = false;
           if (discardReplyAudio && tts.state === 'sentence_start' && suppressAudioForTurn !== 'text-only') return;
           lastRealtimeActivityAt = Date.now();
@@ -830,9 +848,13 @@ export const useAmChatStore = defineStore('am-chat', {
             suppressAudioForTurn = false;
             resetTtsDedup();
             resetPlaybackFallback();
-            player?.beginReplayTurn?.();
+            if (replaying) this.stopPlayback();
             this.clearRetoneState();
             this.pushAssistant('', true);
+            const pending = this.messages.at(-1);
+            replayMessageId = !this.realtimeCall && !isSingingEmotion(this.emotion) && pending?.pending ? pending.id : '';
+            if (replayMessageId) player?.beginReplayTurn?.();
+            else player?.clearReplayCache?.();
           } else if (tts.state === 'sentence_start' && tts.text) {
             cancelScheduledReview();
             resetPlaybackFallback();
@@ -868,11 +890,17 @@ export const useAmChatStore = defineStore('am-chat', {
               }, TEXT_ONLY_IDLE_MS);
             }
           } else if (tts.state === 'stop') {
+            player?.finishReplayTurn?.();
             const wasAwaitingReply = this.awaitingReply;
             const stoppedEmotion = isSingingEmotion(this.emotion) ? this.emotion : null;
             resetTtsDedup();
             this.setAwaitingReply(false);
+            const ending = this.messages.at(-1);
+            const wasPending = ending?.role === 'assistant' && ending.pending;
             this.finishAssistant();
+            if (this.realtimeCall && this.recording && wasPending && !suppressAudioForTurn && !stoppedEmotion && !isQuotaExhaustedPrompt(tts.text)) {
+              farewell.finish(ending.text);
+            }
             if (suppressAudioForTurn || isQuotaExhaustedPrompt(tts.text)) {
               suppressAudioForTurn = 'discard';
               resetPlaybackFallback();
@@ -917,6 +945,10 @@ export const useAmChatStore = defineStore('am-chat', {
           // 文本轮次不回显 STT，但语音轮次（尤其 realtime 通话）服务端每轮都会下发 STT 转写
           cancelScheduledReview();
           const text = (m as { text?: string }).text;
+          if (this.realtimeCall && this.recording) {
+            if (this.messages.at(-1)?.pending || this.speaking) farewell.cancel();
+            else farewell.user(text ?? '');
+          }
           if (text) this.reconcileUserEcho(text);
           break;
         }
@@ -1014,6 +1046,8 @@ export const useAmChatStore = defineStore('am-chat', {
     },
 
     stopPlayback() {
+      farewell.cancel();
+      replaying = false;
       resetPlaybackFallback();
       player?.stop();
       this.speaking = false;
@@ -1023,6 +1057,8 @@ export const useAmChatStore = defineStore('am-chat', {
 
     /** 更新立绘情绪；同值 sing 重申时递增 emotionSeq，触发组件重新 apply；空闲时尝试播情绪过渡片段 */
     setEmotion(e: Emotion) {
+      if (this.activeRetone) this.clearRetoneState();
+      if (isSingingEmotion(e)) player?.clearReplayCache?.();
       if (isSingingEmotion(this.emotion)) endMusic();
       if (this.emotion === e && isSingingEmotion(e)) this.emotionSeq += 1;
       this.emotion = e;
@@ -1066,9 +1102,7 @@ export const useAmChatStore = defineStore('am-chat', {
      */
     clearMessages() {
       clearQuotes();
-      clearRecallSources();
-      this.clearRetoneState();
-      player?.clearReplayCache?.();
+      this.clearLocalPresentation();
       const id = this.resolveAgentId();
       const lastAt = this.messages.reduce((max, m) => Math.max(max, m.at || 0), 0);
       cloudSyncSeq += 1;
@@ -1092,6 +1126,7 @@ export const useAmChatStore = defineStore('am-chat', {
         at: this.nextTimestamp(),
         ...(this.sessionId ? { sessionId: this.sessionId } : {}),
         pending,
+        ...(pending && this.realtimeCall ? { callDraft: true } : {}),
       });
     },
 
@@ -1106,7 +1141,7 @@ export const useAmChatStore = defineStore('am-chat', {
           }
         }
         last.text += sentence;
-        if (last.text.trim()) this.persist();
+        if (!last.callDraft && last.text.trim()) this.persist();
       } else if (last?.role === 'assistant' && !last.pending && last.text === sentence) {
         return;
       } else {
@@ -1118,6 +1153,10 @@ export const useAmChatStore = defineStore('am-chat', {
       if (suppressAudioForTurn === 'text-only') clearPlaybackTimer();
       const last = this.messages[this.messages.length - 1];
       if (last?.role !== 'assistant' || !last.pending) return;
+      if (last.callDraft) {
+        last.text = maskSensitive(last.text).text;
+        delete last.callDraft;
+      }
       last.pending = false;
       // 她的完整回复进本地缓存与会话库（hermes 第二层），供冷启动恢复与 search_sessions 查原文
       if (last.text.trim()) {
@@ -1128,11 +1167,24 @@ export const useAmChatStore = defineStore('am-chat', {
       }
     },
 
+    clearLocalPresentation() {
+      innerOsBus.dismiss();
+      farewell.cancel();
+      clearRecallSources();
+      this.clearRetoneState();
+      if (replaying) this.stopPlayback();
+      replayMessageId = '';
+      previousTone = null;
+      player?.clearReplayCache?.();
+    },
+
     clearRetoneState() {
       if (retoneClearTimer !== null) {
         clearTimeout(retoneClearTimer);
         retoneClearTimer = null;
       }
+      const active = this.activeRetone;
+      if (active && this.emotion === active.emotion) this.emotion = active.restoreEmotion;
       this.activeRetone = null;
     },
 
@@ -1153,60 +1205,41 @@ export const useAmChatStore = defineStore('am-chat', {
       targetTone?: RetoneTone;
       isLatestAssistant?: boolean;
     }): RetonePlan {
-      const currentTone = this.activeRetone?.key === input.key ? this.activeRetone.tone : null;
+      const currentTone = previousTone?.key === input.key ? previousTone.tone : null;
+      const last = this.lastAssistant;
+      const sameReply = last && !last.pending && !last.hydrated && last.id === replayMessageId &&
+        input.key === String(last.at) + '|assistant' && input.text === last.text;
       const plan = planRetone({
         role: input.role,
         text: input.text,
         currentTone,
         targetTone: input.targetTone,
-        speaking: this.speaking || Boolean(player?.isPlaying),
-        recording: this.recording,
-        hasAudioCache: this.hasReplayAudio(),
+        speaking: this.speaking || this.awaitingReply || this.reviewing ||
+          isSingingEmotion(this.emotion) || Boolean(this.messages.at(-1)?.pending || last?.pending || player?.isPlaying),
+        recording: this.recording || this.capturePending || this.realtimeCall || quote.value?.kind === 'call',
+        hasAudioCache: Boolean(sameReply && this.hasReplayAudio()),
         muted: this.muted,
         isLatestAssistant: input.isLatestAssistant,
       });
       if (!plan.ok) return plan;
+      if (this.activeRetone && Date.now() >= this.activeRetone.at && Date.now() - this.activeRetone.at < 400) {
+        return { ok: false, reason: '请稍等一下再换语气', fallbackText: input.text };
+      }
+      previousTone = { key: input.key, tone: plan.tone };
 
       let fallbackVisual = plan.fallbackVisual;
       if (!fallbackVisual) {
-        this.unlockAudio();
+        if (activeEasterEggSfx) {
+          stopSfx('egg');
+          activeEasterEggSfx = false;
+        }
         const replayed = player?.replayLast?.(plan.playbackRate) ?? false;
         if (replayed) {
+          replaying = true;
           this.speaking = true;
+          this.armPlaybackFallback();
         } else {
           fallbackVisual = true;
-        }
-      }
-
-      // 切换立绘表情并尝试播放对应现有 clip（缺失则按 fallbackClips -> playMotion 回退）
-      this.setEmotion(plan.emotion);
-      const eng = stageBus.engine as
-        | {
-            playClip?: (id: string) => unknown;
-            hasClip?: (id: string) => boolean;
-            playMotion?: (action: string) => unknown;
-          }
-        | null;
-      if (eng) {
-        const candidates = [plan.clip, ...plan.fallbackClips].filter(
-          (id, idx, arr) => Boolean(id) && arr.indexOf(id) === idx,
-        );
-        const available =
-          typeof eng.hasClip === 'function' ? candidates.filter((id) => eng.hasClip!(id)) : candidates;
-        if (available.length && typeof eng.playClip === 'function') {
-          void Promise.resolve(eng.playClip(available[0]))
-            .then((played) => {
-              if (played === false && typeof eng.playMotion === 'function') {
-                void Promise.resolve(eng.playMotion(plan.motion)).catch(() => {});
-              }
-            })
-            .catch(() => {
-              if (typeof eng.playMotion === 'function') {
-                void Promise.resolve(eng.playMotion(plan.motion)).catch(() => {});
-              }
-            });
-        } else if (typeof eng.playMotion === 'function') {
-          void Promise.resolve(eng.playMotion(plan.motion)).catch(() => {});
         }
       }
 
@@ -1218,15 +1251,30 @@ export const useAmChatStore = defineStore('am-chat', {
         label: plan.label,
         prefix: plan.prefix,
         emotion: plan.emotion,
+        restoreEmotion: this.emotion,
         fallbackVisual,
         at: now,
       };
+      const active = this.activeRetone;
       retoneClearTimer = setTimeout(() => {
-        retoneClearTimer = null;
-        if (this.activeRetone?.at === now) {
-          this.activeRetone = null;
-        }
+        if (this.activeRetone === active) this.clearRetoneState();
       }, RETONE_DISPLAY_MS);
+
+      // 切换立绘表情并尝试播放对应现有 clip（缺失则按 fallbackClips -> playMotion 回退）
+      this.emotion = plan.emotion;
+      const eng = stageBus.engine;
+      if (eng && !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        const showTone = async () => {
+          for (const clip of new Set([plan.clip, ...plan.fallbackClips])) {
+            if (this.activeRetone !== active || stageBus.engine !== eng) return;
+            try {
+              if (eng.playClip && (!eng.hasClip || eng.hasClip(clip)) && await eng.playClip(clip) !== false) return;
+            } catch { /* 缺失的片段尝试下一项 */ }
+          }
+          if (stageBus.engine === eng && this.activeRetone === active) await eng.playMotion(plan.motion);
+        };
+        void showTone().catch(() => {});
+      }
 
       return { ...plan, fallbackVisual };
     },
@@ -1334,7 +1382,7 @@ export const useAmChatStore = defineStore('am-chat', {
      *    若 Omni 异步转写晚于本轮 tts:start 到达，插在 pending 助手气泡之前避免拆裂流式回复。
      */
     reconcileUserEcho(rawText: string) {
-      const text = rawText.trim();
+      const text = this.realtimeCall ? maskSensitive(rawText).text : rawText.trim();
       if (!text) return;
       lastRealtimeActivityAt = Date.now();
 
@@ -1373,6 +1421,7 @@ export const useAmChatStore = defineStore('am-chat', {
         at,
         ...(this.sessionId ? { sessionId: this.sessionId } : {}),
       };
+      if (!pendingAssistantTail) beginRecallTurn();
       if (pendingAssistantTail) {
         explicitEmptySessionId = '';
         if (this.sessionId && this.sessionId === this.clearedSessionId) {
@@ -1452,6 +1501,7 @@ export const useAmChatStore = defineStore('am-chat', {
       // nullpo 彩蛋：纯本地应答（不走 LLM、零费用、断网也能玩），
       // 所以放在连接检查之前；音频播放同样遵守静音/免打扰/prefs.easterEggAudio（C13）
       if (isNullpo(trimmed)) {
+        this.clearLocalPresentation();
         this.pushMessage({
           id: nextId('u'),
           role: 'user',
@@ -1587,9 +1637,7 @@ export const useAmChatStore = defineStore('am-chat', {
     clearLocalHistory() {
       cloudSyncSeq += 1;
       clearQuotes();
-      clearRecallSources();
-      this.clearRetoneState();
-      player?.clearReplayCache?.();
+      this.clearLocalPresentation();
       clearHistory(useAmAuthStore().userId, this.chatAgentId);
       pendingSessionContext = '';
       // 语音占位延迟落库，清空后不能再写回旧日志。
@@ -1765,6 +1813,11 @@ export const useAmChatStore = defineStore('am-chat', {
     },
 
     abort() {
+      // 停止本地回放不能给服务端发送 abort，也不能设置下一轮的静默窗。
+      if (replaying) {
+        this.stopPlayback();
+        return;
+      }
       // Interrupting a reply during realtime must not hang up the call.
       if (captureMode === 'manual') void this.cancelRecording(false);
       if (!this.isConnected) return;
@@ -1773,6 +1826,9 @@ export const useAmChatStore = defineStore('am-chat', {
     },
 
     interruptReply() {
+      farewell.cancel();
+      clearRecallSources();
+      player?.clearReplayCache?.();
       discardReplyAudio = true;
       this.stopPlayback();
       cancelScheduledReview();
@@ -1880,6 +1936,14 @@ export const useAmChatStore = defineStore('am-chat', {
           onLevel: (v: number) => {
             if (recorder !== instance) return;
             lastMicLevel = v;
+            if (this.realtimeCall && this.recording && farewell.sample(v)) {
+              // 等当前录音回调退出再释放采集器，重核会话和末帧，避免同步重入。
+              const end = onFarewellSilence.value;
+              queueMicrotask(() => {
+                if (recorder === instance && end && onFarewellSilence.value === end &&
+                    this.recording && this.realtimeCall && !player?.isPlaying && lastMicLevel < 0.03) end();
+              });
+            }
             // 她正在说话时由 AudioPlayer 的 TTS 包络驱动立绘口型与波形，避免被静默麦克风归零
             if (this.recording && !this.speaking) this.level = v;
           },
@@ -1957,6 +2021,7 @@ export const useAmChatStore = defineStore('am-chat', {
       this.error = '';
       if (!wasRealtime) this.muted = false;
       this.voiceInterrupted = false;
+      if (!wasRealtime) this.clearLocalPresentation();
       this.realtimeCall = true;
       if (!wasRealtime) this.cameraGreeted = false;
       wsManager.setListenMode('realtime');
@@ -2020,6 +2085,7 @@ export const useAmChatStore = defineStore('am-chat', {
       realtimeStarting = false;
       const wasRecording = this.recording;
       const wasRealtime = this.realtimeCall;
+      farewell.cancel();
       this.realtimeCall = false;
       this.voiceInterrupted = false;
       this.cameraGreeted = false;
@@ -2077,6 +2143,7 @@ export const useAmChatStore = defineStore('am-chat', {
     /** 通话静音：帧照送但内容是静音（recorder.setMuted），比停采集恢复快 */
     setMuted(m: boolean) {
       this.unlockAudio();
+      if (m && replaying) this.stopPlayback();
       this.muted = m;
       recorder?.setMuted(m);
       if (m && !this.speaking) this.level = 0;
@@ -2149,8 +2216,7 @@ export const useAmChatStore = defineStore('am-chat', {
       suppressAudioForTurn = false;
       resetTtsDedup();
       resetPlaybackFallback();
-      clearRecallSources();
-      this.clearRetoneState();
+      this.clearLocalPresentation();
       discardReplyAudio = false;
       disconnectVersion += 1;
       realtimeCallToken += 1;

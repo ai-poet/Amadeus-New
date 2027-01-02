@@ -16,6 +16,8 @@ import {
 } from '@/app/components/am';
 import { useAsyncResource } from '@/app/composables/useAsyncResource';
 import { toast } from '@/app/platform/feedback';
+import { subjectGeneration } from '@/app/platform/quoteProjection';
+import { deleteSavedCallSummary, readSavedCallSummaries } from '@/app/services/call/callExperience';
 import {
   getUserPersona,
   onUserPersonaChange,
@@ -51,6 +53,23 @@ const device = useAmDeviceStore();
 
 const tab = ref<'memory' | 'local' | 'persona'>('memory');
 const memoryLines = ref<string[]>([]);
+const savedCalls = ref(readSavedCallSummaries());
+const deletingCall = ref(false);
+watch([subjectGeneration, tab], () => { savedCalls.value = readSavedCallSummaries(); });
+
+async function removeSavedCall(id: string) {
+  if (deletingCall.value) return;
+  deletingCall.value = true;
+  const generation = subjectGeneration.value;
+  try {
+    const ok = await deleteSavedCallSummary(id);
+    if (generation !== subjectGeneration.value) return;
+    savedCalls.value = readSavedCallSummaries();
+    if (!ok) toast('本机小结删除失败，请重试', 'error');
+  } finally {
+    deletingCall.value = false;
+  }
+}
 
 /**
  * 覆盖设定（本机私有）。
@@ -382,6 +401,13 @@ watch(archiveOwner, () => {
         </AmCard>
         <p role="status" class="over__tip">{{ !memoryReady() ? storageMessage['read-error'] : storageMessage[state] }}</p>
 
+        <template v-if="savedCalls.length">
+          <AmSectionTitle>本机回忆册 · 通话小结</AmSectionTitle>
+          <div v-for="item in savedCalls" :key="item.id" class="head">
+            <span>{{ new Date(item.endedAt).toLocaleDateString() }} {{ item.text }}</span>
+            <AmButton :disabled="deletingCall" @click="removeSavedCall(item.id)">删除</AmButton>
+          </div>
+        </template>
         <template v-for="doc in LOCAL_DOCS" :key="doc.target">
           <div class="head">
             <AmSectionTitle>{{ doc.label }}</AmSectionTitle>

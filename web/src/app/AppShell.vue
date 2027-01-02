@@ -8,9 +8,12 @@ import { activeToolConfirm, settleToolConfirm } from '@/app/services/mcp/toolCon
 import { downloadAndInstall, onNativeUpdateStatus } from '@/app/platform/appUpdate';
 import sha256 from 'crypto-js/sha256';
 import { activityOwner, bindProfile, profilePort } from '@/app/platform/profile';
-import { connectArchive, refreshArchive } from '@/app/services/memory/localMemory';
+import { innerOsBus } from '@/app/services/chat/innerOs';
+import { clearRecallSources } from '@/app/services/memory/recallSources';
+import { archiveOwner, connectArchive, refreshArchive } from '@/app/services/memory/localMemory';
 import { resetMemoryPolicy } from '@/app/services/memory/modelContext';
-import { useCompanionStore } from '@/app/stores/companion';
+import { recordActivity, useCompanionStore } from '@/app/stores/companion';
+import { callAfterglow, normalizeCallSource, recordMissedCall, missedCalls } from '@/app/services/call/callExperience';
 import { requestOutgoingCall, cancelCallEntry, matchesCall, revokeProjection, acceptProjection, answerQuote, bindQuotes, clearQuotes, publishSubtitle, quote, subjectGeneration, type QuoteProjection } from '@/app/platform/quoteProjection';
 import { stopWebMedia } from '@/app/platform/mediaLease';
 import { syncStandbyService } from '@/app/platform/audioBackground';
@@ -244,8 +247,22 @@ watch(() => [chat.lastAssistant?.id, chat.lastAssistant?.text, chat.lastAssistan
   }
   if (!m.pending) publishSubtitle(m.id, m.text, m.at);
 });
-watch(quote, current => {
+// 仅新来电重建响铃页。接听或拒接清投影时，原页仍需完成自己的交接。
+const incomingViewKey = ref(0);
+watch(quote, (current, previous) => {
+  // 投影自带到期定时器，通常先于舞台倒计时清卡。只结算确实展示过且自然到期的来电。
+  if (!current && previous?.kind === 'call' && stageCallNotice.value && previous.expiresAt <= Date.now()) {
+    recordMissedCall({ occurrenceId: previous.occurrenceId, source: 'amadeus' },
+      id => recordActivity('missed', 'call-' + id));
+  }
   if (current?.kind === 'call') {
+    // 到达较晚的主动来电不能抢走已在进行中的通话或录音。
+    if (chat.realtimeCall || chat.recording || chat.capturePending || route.name === 'voice') {
+      clearQuotes();
+      return;
+    }
+    incomingViewKey.value++;
+    callAfterglow.dismiss();
     void chat.interruptVoice();
     stopWebMedia();
   }
@@ -253,7 +270,14 @@ watch(quote, current => {
   clearStageReminderNotice();
   // Only pet.callNotice opens the foreground card. A projected lock-screen call stays on its chosen surface.
 }, { flush: 'sync' });
-watch(subjectGeneration, () => { clearStageReminderNotice(); clearStageCallNotice(); }, { flush: 'sync' });
+watch(subjectGeneration, () => {
+  clearStageReminderNotice();
+  clearStageCallNotice();
+  innerOsBus.reset();
+  missedCalls.value = [];
+  callAfterglow.dismiss();
+}, { flush: 'sync' });
+watch(archiveOwner, clearRecallSources, { flush: 'sync' });
 let appointment: (Occurrence & { expiresAt: number }) | undefined;
 watch(subjectGeneration, () => { appointment = undefined; });
 watch(() => chat.realtimeCall && chat.recording && chat.isConnected, connected => {
@@ -272,6 +296,7 @@ watch(() => pendingCalls.value > 0 || !!stageCallNotice.value || chat.realtimeCa
 cleanups.push(() => setEasterEggCallActive(false));
 
 async function goToCall(call: IncomingCall) {
+  if (pendingCalls.value || chat.realtimeCall || chat.recording || chat.capturePending) return;
   pendingCalls.value++;
   try {
     if (call.appointment) {
@@ -292,7 +317,7 @@ async function goToCall(call: IncomingCall) {
     }
     await router.push({
       name: 'call',
-      query: { source: call.source === 'alarm' ? 'alarm' : 'amadeus' },
+      query: { source: normalizeCallSource(call.source).source },
     });
   } finally {
     pendingCalls.value--;
@@ -370,7 +395,7 @@ onMounted(() => {
       onNsgoEvent<QuoteProjection>('quote.revoked', revokeProjection),
       onNsgoEvent<QuoteProjection>('quote.answered', ev => {
         const q = quote.value;
-        if (matchesCall(ev, q) && answerQuote(q)) contactEvent('accepted', q);
+        if (!chat.realtimeCall && !chat.recording && matchesCall(ev, q) && answerQuote(q)) contactEvent('accepted', q);
       }),
       onNsgoEvent<{ projection?: QuoteProjection }>('reminder.stageNotice', (ev) => {
         if (!ev || typeof ev !== 'object') return;
@@ -388,8 +413,13 @@ onMounted(() => {
       onNsgoEvent<{ projection?: QuoteProjection }>('pet.callNotice', (ev) => {
         if (!ev || typeof ev !== 'object') return;
         if (!ev.projection || ev.projection.kind !== 'call' || ev.projection.occurrenceId !== quote.value?.occurrenceId || ev.projection.revision !== quote.value.revision || ev.projection.subject !== quote.value.subject) return;
-        if (!matchesCall(ev.projection, quote.value)) return;
-        setStageCallNotice({ text: quote.value.text });
+        if (chat.realtimeCall || chat.recording || chat.capturePending || !matchesCall(ev.projection, quote.value)) return;
+        const reason = 'reason' in ev && typeof ev.reason === 'string' ? ev.reason.trim() : '';
+        if (reason && !quote.value.redacted && !ev.projection.redacted && quote.value.text !== '有一通来电') {
+          setStageCallNotice({ text: quote.value.text, reason });
+        } else {
+          setStageCallNotice({ text: quote.value.text });
+        }
         if (route.name !== 'chat') {
           void router.push({ name: 'chat' });
         }
@@ -654,6 +684,8 @@ onMounted(() => {
   if (auth.isLoggedIn) void skin.load();
   let keepAlive = getPrefs().keepAlive;
   cleanups.push(onPrefsChange((prefs) => {
+    if (!prefs.memorySources) clearRecallSources();
+    if (!prefs.innerOs) innerOsBus.dismiss();
     if (prefs.keepAlive === keepAlive) return;
     keepAlive = prefs.keepAlive;
     void chat.onKeepAliveChanged();
@@ -744,7 +776,7 @@ onUnmounted(() => {
     <main id="am-main-content" class="am-shell__main" tabindex="-1">
       <RouterView v-slot="{ Component }">
         <Transition name="page" mode="out-in">
-          <component :is="Component" />
+          <component :is="Component" :key="route.name === 'call' ? incomingViewKey : undefined" />
         </Transition>
       </RouterView>
     </main>

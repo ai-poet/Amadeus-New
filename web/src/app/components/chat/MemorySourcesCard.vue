@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { toast } from '@/app/platform/feedback';
 import { setPrefs } from '@/app/platform/prefs';
 import {
   correctRecallSource,
   forgetRecallSource,
   formatRecallTime,
-  latestAttachedRecall,
   type RecallSource,
 } from '@/app/services/memory/recallSources';
 
@@ -33,7 +32,6 @@ const emit = defineEmits<{
 const expanded = ref(false);
 const editingId = ref<string | null>(null);
 const editDraft = ref('');
-const confirmingDeleteId = ref<string | null>(null);
 const busyId = ref<string | null>(null);
 const redirectSourceId = ref<string | null>(null);
 
@@ -45,16 +43,20 @@ const summaryMeta = computed(() => {
   return [labels.join(' / '), firstTime].filter(Boolean).join(' · ');
 });
 
+watch(() => props.sources[0]?.id, () => {
+  expanded.value = false;
+  cancelEdit();
+  redirectSourceId.value = null;
+});
+
 function toggleExpand() {
   expanded.value = !expanded.value;
   if (!expanded.value) {
-    editingId.value = null;
-    confirmingDeleteId.value = null;
+    cancelEdit();
   }
 }
 
 function startEdit(source: RecallSource) {
-  confirmingDeleteId.value = null;
   redirectSourceId.value = null;
   editingId.value = source.id;
   // 敏感行不把原始敏感文本预填回输入框，防止用户无意再保存或屏幕暴露
@@ -66,15 +68,11 @@ function cancelEdit() {
   editDraft.value = '';
 }
 
-function freshestSource(source: RecallSource): RecallSource {
-  return latestAttachedRecall.value?.sources.find((s) => s.id === source.id) ?? source;
-}
-
 async function submitEdit(source: RecallSource) {
   if (busyId.value) return;
   busyId.value = source.id;
   try {
-    const res = await correctRecallSource(freshestSource(source), editDraft.value);
+    const res = await correctRecallSource(source, editDraft.value);
     toast(res.message, res.ok ? 'success' : 'error');
     if (res.ok) {
       editingId.value = null;
@@ -89,20 +87,14 @@ async function submitEdit(source: RecallSource) {
   }
 }
 
-function askForget(source: RecallSource) {
-  editingId.value = null;
-  redirectSourceId.value = null;
-  confirmingDeleteId.value = source.id;
-}
-
 async function confirmForget(source: RecallSource) {
   if (busyId.value) return;
   busyId.value = source.id;
   try {
-    const res = await forgetRecallSource(freshestSource(source));
+    const res = await forgetRecallSource(source);
     toast(res.message, res.ok ? 'success' : 'error');
-    confirmingDeleteId.value = null;
     if (!res.ok && res.redirectToMemory) {
+      cancelEdit();
       redirectSourceId.value = source.id;
     }
   } finally {
@@ -161,6 +153,10 @@ function disableHints() {
         <div v-if="editingId === item.id" class="recall-card__edit">
           <input
             v-model="editDraft"
+            :disabled="!!busyId"
+            autocomplete="off"
+            maxlength="2000"
+            @keydown.esc.stop="cancelEdit"
             type="text"
             class="recall-card__input"
             aria-label="更正记忆内容"
@@ -185,27 +181,10 @@ function disableHints() {
           </div>
         </div>
 
-        <div v-else-if="confirmingDeleteId === item.id" class="recall-card__confirm">
-          <span class="recall-card__confirm-text">确认忘掉这条记忆？操作会修改本机档案。</span>
-          <div class="recall-card__acts">
-            <button
-              type="button"
-              class="recall-card__btn recall-card__btn--danger"
-              :disabled="busyId === item.id"
-              data-testid="memory-source-forget-confirm"
-              @click="confirmForget(item)"
-            >确认忘掉</button>
-            <button
-              type="button"
-              class="recall-card__btn"
-              :disabled="busyId === item.id"
-              @click="confirmingDeleteId = null"
-            >取消</button>
-          </div>
-        </div>
-
         <div v-else class="recall-card__acts">
           <button
+            v-if="item.canEdit"
+            :disabled="!!busyId"
             type="button"
             class="recall-card__btn"
             data-testid="memory-source-edit-btn"
@@ -214,11 +193,13 @@ function disableHints() {
           <button
             type="button"
             class="recall-card__btn recall-card__btn--danger"
+            v-if="item.canDelete"
+            :disabled="!!busyId"
             data-testid="memory-source-forget-btn"
-            @click="askForget(item)"
+            @click="confirmForget(item)"
           >忘掉这条</button>
           <button
-            v-if="redirectSourceId === item.id"
+            v-if="redirectSourceId === item.id || (!item.canEdit && item.scope === 'archive')"
             type="button"
             class="recall-card__btn recall-card__btn--primary"
             data-testid="memory-source-open-page"
@@ -339,7 +320,7 @@ function disableHints() {
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
-  height: 30px;
+  min-height: 44px;
   padding: 0 8px;
   border: 1px solid var(--line);
   border-radius: 4px;
@@ -348,18 +329,8 @@ function disableHints() {
   font-size: 12px;
 }
 .recall-card__input:focus {
-  outline: none;
-  border-color: var(--gold-dim);
-}
-
-.recall-card__confirm {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.recall-card__confirm-text {
-  font-size: 11px;
-  color: var(--crimson);
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
 }
 
 .recall-card__acts {
@@ -406,4 +377,5 @@ function disableHints() {
 .recall-card__close-pref:hover {
   color: var(--text-2);
 }
+.recall-card button { min-height: 44px; min-width: 44px; }
 </style>

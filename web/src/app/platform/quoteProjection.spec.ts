@@ -135,3 +135,18 @@ it('路由本身不能授权外呼，显式外呼只消费一次', () => {
   bindQuotes('bob', 0);
   expect(consumeOutgoingCall()).toBe(false);
 });
+
+it('旧外呼导航失败不撤销后来的外呼或来电接听，回拨时钟不能延长授权', () => {
+  const cancel = requestOutgoingCall();
+  requestOutgoingCall();
+  cancel();
+  expect(consumeOutgoingCall()).toBe(true);
+  const revoke = requestOutgoingCall();
+  acceptProjection({ ...line(1), kind: 'call', invitationId: 'invite', actionId: 'act' });
+  expect(answerQuote(quote.value)).toBe(true);
+  revoke();
+  expect(consumeAnswer()).toBe(true);
+  requestOutgoingCall();
+  vi.setSystemTime(Date.now() - 100);
+  expect(consumeOutgoingCall()).toBe(false);
+});

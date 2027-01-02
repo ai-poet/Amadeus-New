@@ -1,9 +1,9 @@
-import { ref } from 'vue';
-import { pathAllowed, type MemoryClient } from '@/app/platform/memoryClient';
+import { ref, toRaw } from 'vue';
+import { pathAllowed, validateInput, validResult, type MemoryClient } from '@/app/platform/memoryClient';
 import { randomId } from '@/app/platform/uuid';
 import { getPrefs } from '@/app/platform/prefs';
-import { requestLocalConfirmation } from '@/app/services/mcp/toolConfirm';
-import { getMemory, setMemoryIfUnchanged, type MemoryTarget } from './localMemory';
+import { activeToolConfirm, requestLocalConfirmation, settleToolConfirm, type ToolConfirmRequest } from '@/app/services/mcp/toolConfirm';
+import { archiveOwner, getMemory, setMemoryIfUnchanged, type MemoryTarget } from './localMemory';
 
 /**
  * 「她想起了…」记忆来源小卡与纠正（A4）。
@@ -81,30 +81,35 @@ export interface RecallActionResult {
 }
 
 const SENSITIVE_TOPIC_RE =
-  /密码|口令|密钥|秘钥|私钥|令牌|验证码|身份证|银行卡|信用卡|社保号|病历|诊断|住址|家庭地址|银行账号|系统提示[词語语]?|系统指令|(?:^|\s)(?:system|developer)\s*[:：]|<\|?(?:system|im_start)|system[\s_-]*prompt|(?:access|refresh|auth|id)[_ -]?token|(?:api|secret|private)[_ -]?key|password|passwd|\b(?:token|secret|authorization)\s*[:=：]|\bbearer\s+\S+/i;
+  /病史|性取向|抑郁症|护照|密码|口令|密钥|秘钥|私钥|令牌|验证码|身份证|银行卡|信用卡|社保号|病历|诊断|住址|家庭地址|银行账号|系统提示[词語语]?|系统指令|(?:^|\s)(?:system|developer)\s*[:：]|<\|?(?:system|im_start)|system[\s_-]*prompt|(?:access|refresh|auth|id)[_ -]?token|(?:api|secret|private)[_ -]?key|password|passwd|\b(?:token|secret|authorization)\s*[:=：]|\bbearer\s+\S+/i;
 const TOKEN_RE = /\b(?:(?:sk|pk|rk|glpat|xox[baprs])[-_]|gh[pousr]_|github_pat_|AIza)[\w-]{8,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+/i;
 const URL_RE = /(?:\b[a-z][\w+.-]{1,15}:\/\/|www\.)[^\s<>'"）)】]+/gi;
 const EMAIL_RE = /[^\s@，。；、<>]{1,128}@[^\s@，。；、<>]{1,255}\.[^\s@，。；、<>]+/gu;
-const LONG_DIGITS_RE = /\+?\d(?:[ ().\-\u00a0]{0,3}\d){7,}[\dXx]?/g;
-const INTERNAL_PATH_RE = /(?:memories[\\/][^\s]*|\.(?:db|sqlite3?|md)(?![a-z0-9]))/i;
-const MASK_PLACEHOLDER_RE = /含敏感内容，已隐藏正文|\[(?:手机号|邮箱|证件号|数字|链接|密钥|内部路径)已隐藏\]/;
+const LONG_DIGITS_RE = /\+?\d(?:[\s().-]*\d){6,}[\dXx]?/g;
+const INTERNAL_PATH_RE = /(?:(?:\b[a-z]:[\\/]|\/(?:users|data|home|root|storage|tmp|etc|var)\/)|memories[\\/][^\s]*|\.(?:db|sqlite3?|md)(?![a-z0-9]))/i;
+const PRIVATE_LOCATION_RE = /(?:^|[\s(（"'：:=])(?:~?[\\/]|\.{1,2}[\\/])[^\s]+|[\w.-]{1,128}[\\/][\w.-]+[\\/]|[\\/][\w.-]+[\\/][\w.-]+|(?:^|[^\w])(?:developer|system)\s*(?:message|instruction|[：:])|<\/?(?:think|prompt|developer|system)\b|(?:内部|开发者)提示词/i;
+const MASK_PLACEHOLDER_RE = /含敏感内容[，,]已隐藏正文|\[(?:手机号|邮箱|证件号|数字|链接|密钥|内部路径)已隐藏\]/;
 
 function normalized(text: string) {
-  return text.normalize('NFKC').replace(/[\p{Cf}\u200b]/gu, '');
+  return text.normalize('NFKC').replace(/[\p{Cf}\p{Cc}]/gu, '');
 }
 
 export function isSensitiveMemoryText(text: string): boolean {
+  if (typeof text !== 'string' || text.length > 65_536) return true;
   const s = normalized(text);
-  return SENSITIVE_TOPIC_RE.test(s) || TOKEN_RE.test(s) ||
-    /(?:^|\D)\d{17}[\dXx](?!\d)/.test(s) || INTERNAL_PATH_RE.test(s);
+  return SENSITIVE_TOPIC_RE.test(s) || SENSITIVE_TOPIC_RE.test(s.replace(/\s/g, '')) || TOKEN_RE.test(s) ||
+    /(?:^|\D)\d{17}[\dXx](?!\d)/.test(s) || INTERNAL_PATH_RE.test(s) || PRIVATE_LOCATION_RE.test(s.replace(URL_RE, ' '));
 }
 
 export function maskSensitive(text: string): MaskSensitiveResult {
+  if (typeof text !== 'string' || text.length > 65_536) {
+    return { text: SENSITIVE_HIDDEN_PLACEHOLDER, masked: true, sensitive: true };
+  }
   const raw = text.trim();
   if (isSensitiveMemoryText(raw)) {
     return { text: SENSITIVE_HIDDEN_PLACEHOLDER, masked: true, sensitive: true };
   }
-  const canonical = normalized(raw);
+  const canonical = normalized(raw).replace(/\s+/g, ' ').replace(/ ?@ ?/g, '@');
   const out = canonical.replace(URL_RE, '[链接已隐藏]')
     .replace(EMAIL_RE, '[邮箱已隐藏]').replace(LONG_DIGITS_RE, '[数字已隐藏]');
   return { text: out === canonical ? raw : out, masked: out !== canonical, sensitive: false };
@@ -131,7 +136,7 @@ export function parseLegacyMemoryLine(line: string): { target?: MemoryTarget; la
 
 /** 格式化来源时间；无真实时间戳时返回空串，绝不编造时间 */
 export function formatRecallTime(recordedAt?: number, now = Date.now()): string {
-  if (!recordedAt || !Number.isFinite(recordedAt) || recordedAt <= 0) return '';
+  if (!Number.isFinite(now) || !recordedAt || !Number.isFinite(recordedAt) || recordedAt <= 0) return '';
   if (recordedAt > now + 60_000) return '';
   const diff = Math.max(0, now - recordedAt);
   if (diff < 60_000) return '刚刚';
@@ -148,6 +153,10 @@ export function formatRecallTime(recordedAt?: number, now = Date.now()): string 
 let pendingSources: RecallSource[] = [];
 let recallSeq = 0;
 let turn = 0;
+let owner = 0;
+let permitted: (scope: RecallSource['scope']) => boolean = () => false;
+let confirmation: ToolConfirmRequest | undefined;
+export function bindRecallPolicy(check: typeof permitted) { permitted = check; }
 export function recallTurn() { return turn; }
 let activeV2Client: MemoryClient | undefined;
 
@@ -166,16 +175,24 @@ export function beginRecallTurn(): void {
 
 /** 记录一条本轮召回来源（自动去重、脱敏、上限 3 条） */
 export function recordRecallSource(input: RecallSourceInput): RecallSource | null {
-  if (getPrefs().memorySources === false) return null;
+  if (!permitted(input.scope) || getPrefs().memorySources === false) return null;
+  if (typeof input.snippet !== 'string' || (input.rawLine != null && typeof input.rawLine !== 'string')) return null;
   const snippet = input.snippet.trim();
   if (!snippet) return null;
 
   const label = humanLabelForMemoryPath(input.internalRef, input.target, input.scope);
   const rawLine = (input.rawLine ?? snippet).trim();
-  const dedupeKey = `${input.kind}|${label}|${rawLine}`;
-  const existing = pendingSources.find(
-    (s) => `${s.kind}|${s.label}|${s.rawLine ?? s.snippet}` === dedupeKey,
-  );
+  // 整行先判断敏感信息，避免截断后暴露凭据尾部。部分命中只读，不能把片段当整行覆盖。
+  const original = maskSensitive(rawLine);
+  const partial = snippet !== rawLine || snippet.length > 240;
+  const excerpt = snippet.slice(0, 240).replace(/[\uD800-\uDBFF]$/, '');
+  const masked = (partial || input.scope === 'history') && original.masked
+    ? { sensitive: true, masked: true, text: SENSITIVE_HIDDEN_PLACEHOLDER }
+    : partial ? maskSensitive(excerpt) : original;
+  const hidden = partial || masked.masked || MASK_PLACEHOLDER_RE.test(rawLine);
+  const existing = pendingSources.find(s => s.kind === input.kind && s.target === input.target &&
+    s.internalRef === input.internalRef && s.lineNumber === input.lineNumber &&
+    (hidden || input.scope === 'history' ? s.displaySnippet === masked.text : s.rawLine === rawLine));
   if (existing) {
     // 若后到记录补全了真实时间戳则更新，不新增重复条
     if (!existing.recordedAt && input.recordedAt && input.recordedAt > 0) {
@@ -185,7 +202,6 @@ export function recordRecallSource(input: RecallSourceInput): RecallSource | nul
   }
   if (pendingSources.length >= MAX_RECALL_SOURCES) return null;
 
-  const masked = maskSensitive(snippet);
   const canMutateLegacy = input.kind === 'legacy' && (input.target === 'user' || input.target === 'notes');
   const canMutateV2 = input.kind === 'v2' && Boolean(input.internalRef);
 
@@ -198,13 +214,13 @@ export function recordRecallSource(input: RecallSourceInput): RecallSource | nul
     ...(input.lineNumber !== undefined ? { lineNumber: input.lineNumber } : {}),
     fileRevision: input.fileRevision,
     label,
-    snippet,
-    rawLine,
+    snippet: masked.text,
+    rawLine: hidden || input.scope === 'history' ? undefined : rawLine,
     displaySnippet: masked.text,
     sensitive: masked.sensitive,
     ...(input.recordedAt && input.recordedAt > 0 ? { recordedAt: input.recordedAt } : {}),
-    canEdit: canMutateLegacy || canMutateV2,
-    canDelete: canMutateLegacy || canMutateV2,
+    canEdit: !hidden && (canMutateLegacy || canMutateV2),
+    canDelete: !hidden && (canMutateLegacy || canMutateV2),
   };
   pendingSources.push(source);
   return source;
@@ -221,22 +237,25 @@ export function getPendingRecallSources(): RecallSource[] {
 export function commitRecallForAssistant(messageKey: string): RecallSource[] {
   turn++;
   const key = messageKey.trim();
-  const captured = pendingSources.slice(0, MAX_RECALL_SOURCES);
+  const captured = pendingSources.filter(s => permitted(s.scope)).slice(0, MAX_RECALL_SOURCES);
   pendingSources = [];
   if (!key || !captured.length) {
     latestAttachedRecall.value = null;
     return [];
   }
+  owner = archiveOwner.value;
   latestAttachedRecall.value = { messageKey: key, sources: captured };
   return captured;
 }
 
 /** 清空全部内存态召回来源（切会话、清空记录、登出时调用） */
 export function clearRecallSources(): void {
+  if (confirmation && toRaw(activeToolConfirm.value) === confirmation) settleToolConfirm(false);
   turn++;
   pendingSources = [];
   latestAttachedRecall.value = null;
 }
+
 
 // ---------------------------------------------------------------- 纠正与忘掉
 
@@ -250,11 +269,14 @@ function normalizeReplacementLine(originalLine: string, nextText: string): strin
 }
 
 function rejectSensitiveWriteBack(nextText: string): RecallActionResult | null {
+  if (typeof nextText !== 'string' || nextText.length > 2000) {
+    return { ok: false, message: '请输入不超过 2000 字的更正内容' };
+  }
   const cleaned = nextText.trim();
   if (!cleaned) {
     return { ok: false, message: '更正后的记忆内容不能为空' };
   }
-  if (MASK_PLACEHOLDER_RE.test(cleaned)) {
+  if (MASK_PLACEHOLDER_RE.test(normalized(cleaned).replace(/\s/gu, '')) || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(cleaned)) {
     return { ok: false, message: '不能把脱敏占位文本写回长期记忆，请输入明确的非敏感内容' };
   }
   const check = maskSensitive(cleaned);
@@ -298,14 +320,21 @@ export async function forgetRecallSource(source: RecallSource): Promise<RecallAc
   return changeSource(source);
 }
 
+let changing = false;
 async function changeSource(source: RecallSource, text?: string): Promise<RecallActionResult> {
+  if (changing) return { ok: false, message: '请等待上一次操作完成' };
+  changing = true;
+  try { return await applyChange(source, text); }
+  finally { changing = false; }
+}
+
+async function applyChange(source: RecallSource, text?: string): Promise<RecallActionResult> {
   const stale = { ok: false, message: '原记录已变化或无法唯一定位，请重新核对' };
   const unsupported = { ok: false, unsupported: true, redirectToMemory: true,
     message: '当前版本暂不支持在此改正，请到记忆页维护' };
-  const current = () => latestAttachedRecall.value?.sources.some(item =>
-    item.id === source.id && item.rawLine === source.rawLine && item.target === source.target &&
-    item.internalRef === source.internalRef && item.kind === source.kind);
-  if (!current()) return stale;
+  const current = () => owner === archiveOwner.value && permitted(source.scope) &&
+    getPrefs().memorySources !== false && latestAttachedRecall.value?.sources.some(s => toRaw(s) === toRaw(source));
+  if (!current() || !source.rawLine || source.sensitive) return stale;
   if (source.kind === 'history') {
     return { ok: false, unsupported: true, message: '请在聊天记录中管理会话原文' };
   }
@@ -321,7 +350,7 @@ async function changeSource(source: RecallSource, text?: string): Promise<Recall
     } else {
       if (!client || !path || !pathAllowed(path)) return unsupported;
       const doc = await client.call('read', { path });
-      if (!doc.ok || doc.path !== path || activeV2Client !== client || !current() ||
+      if (!validResult('read', doc) || !doc.ok || doc.fileRevision < 1 || doc.path !== path || activeV2Client !== client || !current() ||
           (source.fileRevision !== undefined && source.fileRevision !== doc.fileRevision)) return stale;
       content = doc.content;
       revision = doc.fileRevision;
@@ -331,30 +360,42 @@ async function changeSource(source: RecallSource, text?: string): Promise<Recall
     const index = findUniqueLineIndex(lines, source);
     if (index < 0) return stale;
     const replacement = text === undefined ? '' : normalizeReplacementLine(lines[index], text);
+    if (replacement && (rejectSensitiveWriteBack(replacement) || lines.some(l => l.trim() === replacement))) {
+      return { ok: false, message: '内容重复或没有变化，未保存' };
+    }
     if (replacement) lines[index] = replacement;
     else lines.splice(index, 1);
     const next = lines.join('\n');
     if (content === next) return { ok: false, message: '内容没有变化' };
+    // 仅展示被修改的这一行。确认后再次核对主体、授权、原文和会话。
+    const confirm = async () => {
+      if (!current()) return false;
+      const request = {
+        title: '核对记忆修改',
+        message: source.label + '\n原文：' + source.displaySnippet + '\n修改后：' + (replacement || '删除这条记忆'),
+      };
+      confirmation = request;
+      try {
+        return await requestLocalConfirmation(request) && !!current();
+      } finally {
+        confirmation = undefined;
+      }
+    };
     if (source.kind === 'legacy' && target) {
-      await setMemoryIfUnchanged(target, next, content, async () => {
-        if (!current()) return false;
-        // 主档案确认只展示本次改动，不把整份档案带进聊天页。
-        const approved = await requestLocalConfirmation({
-          title: '核对记忆修改',
-          message: source.label + '\n原文：' + source.displaySnippet + '\n修改后：' + (replacement || '删除这条记忆'),
-        });
-        return approved && !!current();
-      });
+      await setMemoryIfUnchanged(target, next, content, confirm, () => !!current());
+      if (!current() || getMemory(target) !== next.trim()) return stale;
     } else {
       if (!client || !path || !next.trim()) return unsupported;
-      const result = await client.call('write', {
-        path, ifRevision: revision, requestId: randomId(), content: next,
-      });
-      if (!result.ok || result.path !== path || result.fileRevision <= revision ||
+      const args = { path, ifRevision: revision, requestId: randomId(), content: next };
+      if (validateInput('write', args)) return unsupported;
+      if (!await confirm() || !current() || client !== activeV2Client) return { ok: false, message: '已取消修改' };
+      const result = await client.call('write', args);
+      if (!validResult('write', result) || !result.ok || result.requestId !== args.requestId || result.path !== path || result.fileRevision <= revision ||
           client !== activeV2Client || !current()) return unsupported;
       revision = result.fileRevision;
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.message === '已取消') return { ok: false, message: '已取消修改' };
     return { ok: false, redirectToMemory: true, message: '未确认保存，请到记忆页检查容量、权限和原记录' };
   }
   updateAttachedSource(source.id, prev => {

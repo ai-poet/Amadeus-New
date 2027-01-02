@@ -201,5 +201,8 @@ func (c *mobilePetOverlayController) dockPhone(right bool) {
 		f.X = far
 	}
 	c.recordPositionOnEngine(float32(f.X), float32(f.Y))
+	dock := edgeDockState(f.X, f.Width, area.left, area.width, mobileOverlayEdgeMargin, true)
+	c.dockSideSig.Set(dock.Side)
+	c.dockPeekSig.Set(dock.Peeking)
 	c.toggleMenuOnEngine()
 }

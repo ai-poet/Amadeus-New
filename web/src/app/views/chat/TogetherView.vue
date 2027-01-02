@@ -24,6 +24,7 @@ import { useTypewriter } from '@/app/composables/useTypewriter';
 import { onBackButton } from '@/app/platform/navigation';
 import { backOrChat } from '@/app/router/backButton';
 import { VideoCall } from '@/app/services/media/videoCall';
+import { farewell, onFarewellSilence } from '@/app/services/call/farewell';
 import { callAfterglow } from '@/app/services/call/callExperience';
 import { wsManager } from '@/app/services/websocket';
 import { isSingingEmotion, prefersReducedMotion, type StageEngine } from '@/app/stage';
@@ -45,8 +46,9 @@ const route = useRoute();
 const generation = accountGeneration.value;
 const chat = useAmChatStore();
 const device = useAmDeviceStore();
-const callStartedAt = ref(0);
-const callSource = computed(() => (route.query.from === 'call' ? 'amadeus' : 'incoming'));
+const callStartedAt = ref<number | null>(null);
+let leaving = false;
+const answeredCall = ref(false);
 const singing = computed(() => isSingingEmotion(chat.emotion));
 const reducedMotion = prefersReducedMotion();
 
@@ -293,6 +295,7 @@ function enterCallPip() {
 }
 
 onMounted(() => {
+  onFarewellSilence.value = endQuietCall;
   setCallKeepAwake(true);
   if (caps.value.mobilePip) {
     void getPipStatus()
@@ -323,6 +326,7 @@ function enterAnsweredCall() {
   if (route.name !== 'voice' || route.query.from !== 'call' || generation !== accountGeneration.value) return false;
   const current = takeAnswer();
   if (!current) return false;
+  answeredCall.value = true;
   void chat.startRealtimeCall(current);
   return true;
 }
@@ -338,6 +342,9 @@ const offBack = onBackButton(() => {
 });
 
 onBeforeUnmount(() => {
+  leaving = true;
+  if (onFarewellSilence.value === endQuietCall) onFarewellSilence.value = null;
+  farewell.cancel();
   if (generation === accountGeneration.value && quote.value?.kind === 'subtitle') clearQuotes();
   setCallKeepAwake(false);
   offBack();
@@ -353,6 +360,7 @@ onBeforeUnmount(() => {
   // 离屏统一收麦（含仍在握手/授权途中的开麦请求），别把「在听」带回舞台屏
   if (chat.realtimeCall || chat.recording) {
     void chat.stopRealtimeCall({ abort: true });
+    showCallSummary();
   }
 });
 
@@ -378,6 +386,7 @@ const statusText = computed(() => {
   if (chat.awaitingReply) return '她在想怎么回你';
   if (chat.voiceInterrupted && !chat.recording) return '点按恢复语音';
   if (chat.muted) return '已静音';
+  if (farewell.seconds.value) return `还想聊就说话，静默 ${farewell.seconds.value} 秒后挂断`;
   if (chat.recording) return '正在听你说';
   return chat.realtimeCall ? '点按恢复语音' : '点「开麦」开始说话';
 });
@@ -417,28 +426,49 @@ async function onMicButton() {
 }
 
 watch(
-  () => chat.realtimeCall || chat.recording,
-  (active) => {
-    if (active && !callStartedAt.value) {
-      callStartedAt.value = Date.now();
-    }
+  () => chat.realtimeCall && chat.recording,
+  recording => {
+    if (!recording) return;
+    callAfterglow.dismiss();
+    if (callStartedAt.value === null) callStartedAt.value = Date.now();
   },
-  { immediate: true },
+  { immediate: true, flush: 'sync' },
 );
 
+function showCallSummary() {
+  if (generation !== accountGeneration.value || callStartedAt.value === null || quote.value?.kind === 'call') return;
+  callAfterglow.start({
+    startedAt: callStartedAt.value,
+    endedAt: Date.now(),
+    source: answeredCall.value ? 'amadeus' : 'incoming',
+    outcome: 'ended',
+    isInActiveCall: () => chat.recording || chat.realtimeCall,
+  });
+  callStartedAt.value = null;
+}
+
+const liveCall = computed(() => generation === accountGeneration.value && chat.realtimeCall &&
+  chat.recording && chat.isConnected && !chat.voiceInterrupted && !chat.muted && !singing.value &&
+  quote.value?.kind !== 'call' && !chat.error);
+const quiet = computed(() => liveCall.value && !chat.speaking && !chat.awaitingReply &&
+  !chat.capturePending && !chat.messages.at(-1)?.pending);
+
+watch([liveCall, quiet, farewell.ready], ([live, idle, ready]) => {
+  if (!live || (!idle && farewell.seconds.value)) farewell.cancel();
+  else if (ready && idle) farewell.listen();
+}, { flush: 'sync' });
+
+function endQuietCall() {
+  if (!leaving && quiet.value && route.name === 'voice' && !document.hidden) hangup();
+}
+
 function hangup() {
-  const startedAt = callStartedAt.value;
-  const hadCall = Boolean(startedAt || chat.realtimeCall || chat.recording);
+  if (leaving) return;
+  leaving = true;
+  farewell.cancel();
   stopCamera();
   void chat.stopRealtimeCall({ abort: true });
-  if (hadCall) {
-    callAfterglow.start({
-      startedAt: startedAt || undefined,
-      endedAt: Date.now(),
-      source: callSource.value,
-      outcome: 'ended',
-    });
-  }
+  showCallSummary();
   backOrChat(router);
 }
 </script>
@@ -550,7 +580,10 @@ function hangup() {
     <div class="tg__wave" aria-hidden="true">
       <i v-for="(b, i) in bars" :key="i" :style="{ height: `${Math.max(8, b * 100)}%` }" />
     </div>
-    <p class="tg__status">{{ statusText }}</p>
+    <p class="tg__status">
+      {{ statusText }}
+      <button v-if="farewell.seconds.value" type="button" class="tg__keep" @click="farewell.cancel">继续通话</button>
+    </p>
     <p v-if="videoError" class="tg__video-error" role="alert">{{ videoError }}</p>
 
     <div ref="actionsEl" class="tg__actions">
@@ -725,6 +758,8 @@ function hangup() {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85), 0 0 6px rgba(0, 0, 0, 0.6);
 }
 
+.tg__keep { min-height: 44px; margin-left: 8px; color: var(--gold-hi); background: #181818; padding: 0 10px; border-radius: 8px; }
+
 .tg__video-error {
   position: relative; margin: 10px 18px 0; padding: 6px 10px; border-radius: var(--r-card);
   background: rgba(0, 0, 0, .8); color: var(--gold-hi); font-size: 12px; line-height: 1.6; text-align: center;
@@ -765,6 +800,7 @@ function hangup() {
 .tg--pip .tg__actions,
 .tg--pip .tg__wave,
 .tg--pip .tg__error,
+.tg--pip .tg__keep,
 .tg--pip .tg__video-error {
   display: none;
 }

@@ -19,6 +19,8 @@ export interface ChatMessage {
   image?: string;
   /** 流式拼接中 */
   pending?: boolean;
+  /** 通话分句可能把敏感内容切开，只在完整回复检查后才允许进入历史。 */
+  callDraft?: boolean;
   /** 来自本地缓存或历史恢复（非当前实时流式输出） */
   hydrated?: boolean;
 }
@@ -138,7 +140,7 @@ export function persistChatMessages(
   messages: ChatMessage[],
 ): void {
   const snapshot = messages
-    .filter((m) => Boolean(m.text.trim()))
+    .filter((m) => !m.callDraft && Boolean(m.text.trim()))
     .slice(-MAX_PERSISTED_MESSAGES)
     .map((m) => ({
       id: m.id,

@@ -121,7 +121,7 @@ export function shouldShowInnerOs(
   const windowMs = Math.max(1, config.windowMs ?? INNER_OS_DEFAULT_CONFIG.windowMs);
   const maxPerWindow = Math.max(1, config.maxPerWindow ?? INNER_OS_DEFAULT_CONFIG.maxPerWindow);
 
-  if (now - state.lastShownAt < minIntervalMs) {
+  if (!Number.isFinite(now) || (now >= state.lastShownAt && now - state.lastShownAt < minIntervalMs)) {
     return { ok: false, reason: 'cooldown' };
   }
 
@@ -188,7 +188,10 @@ export function createInnerOsController(opts: {
 
   function trigger(scene: InnerOsScene, ctx: InnerOsContext, now = nowFn()): InnerOsBubblePayload | null {
     const decision = shouldShowInnerOs(ctx, state, now, cfg);
-    if (!decision.ok) return null;
+    if (!decision.ok) {
+      if (decision.reason !== 'cooldown' && decision.reason !== 'rate_limited') dismiss();
+      return null;
+    }
 
     const text = pickInnerOs(scene, state.lastText, randomFn);
     if (!text) return null;

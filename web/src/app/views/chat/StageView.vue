@@ -37,6 +37,8 @@ import {
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { AmBackdrop, AmDialog, AmNavDrawer, AmStatusBar, AmStatusDot } from '@/app/components/am';
+import MemorySourcesCard from '@/app/components/chat/MemorySourcesCard.vue';
+import { latestAttachedRecall } from '@/app/services/memory/recallSources';
 import ChatMarkdown from '@/app/components/chat/ChatMarkdown.vue';
 import ImageLightbox from '@/app/components/chat/ImageLightbox.vue';
 import InnerOsBubble from '@/app/components/stage/InnerOsBubble.vue';
@@ -392,20 +394,17 @@ watch(
       callHideTimer = null;
     }
     if (notice) {
-      contactEvent('shown', quote.value);
+      const current = quote.value;
+      if (current?.kind !== 'call') return;
+      contactEvent('shown', current);
       callHideTimer = setTimeout(() => {
         callHideTimer = null;
-        if (quote.value?.kind === 'call') {
-          recordMissedCall({
-            occurrenceId: quote.value.occurrenceId,
-            source: 'amadeus',
-            text: notice.text,
-            explicitReason: notice.reason,
-            redacted: !quoteEnabled.value || notice.text === '有一通来电',
-          });
-        }
+        if (stageCallNotice.value !== notice || quote.value !== current) return;
+        recordMissedCall({ occurrenceId: current.occurrenceId, source: 'amadeus' },
+          id => recordActivity('missed', 'call-' + id));
         clearStageCallNotice();
-      }, 60_000);
+        clearQuotes();
+      }, Math.max(0, notice.at + 60_000 - Date.now()));
     }
   },
   { immediate: true },
@@ -425,69 +424,86 @@ const stageCallReason = computed(() => {
     source: 'amadeus',
     text: notice.text,
     explicitReason: notice.reason,
-    redacted: !quoteEnabled.value || notice.text === '有一通来电',
+    redacted: !quoteEnabled.value || quote.value?.kind !== 'call' || quote.value.redacted || notice.text === '有一通来电',
   });
 });
 
-function quickRejectStageCall(key: QuickRejectKey) {
+function quickRejectStageCall(key?: QuickRejectKey) {
   const current = quote.value;
-  const occId = current?.kind === 'call' ? current.occurrenceId : `stage-call-${Date.now()}`;
-  const rec = recordQuickReject(key);
-  if (current?.kind === 'call') {
-    recordActivity('missed', 'call-' + current.occurrenceId);
-    contactEvent('declined', current);
-  }
-  pauseContacts('call');
+  if (!stageCallNotice.value || current?.kind !== 'call' || current.expiresAt <= Date.now()) return;
+  const rec = key ? recordQuickReject(key) : undefined;
+  recordActivity('missed', 'call-' + current.occurrenceId);
+  // 宿主对 declined 已有七天冷却，暂停此类是独立的长期偏好。
+  contactEvent('declined', current);
   clearQuotes();
   clearStageCallNotice();
   callAfterglow.start({
     endedAt: Date.now(),
     source: 'amadeus',
     outcome: 'declined',
-    occurrenceId: occId,
-    topicHint: `已回复「${rec.label}」`,
-    isInActiveCall: () => chat.realtimeCall,
+    occurrenceId: current.occurrenceId,
+    reply: rec?.reply,
+    isInActiveCall: () => chat.realtimeCall || chat.recording,
   });
-  toast(rec.reply);
-  if (key === 'typing') {
-    void focusStageInput();
-  }
+  if (key === 'typing') void focusStageInput();
 }
 
-const latestMissedCall = computed(() =>
-  !isGuest.value && !stageCallNotice.value && !chat.realtimeCall ? (missedCalls.value[0] ?? null) : null,
-);
-
 const afterglow = callAfterglow.state;
+const canShowCallCard = computed(() => !isGuest.value && !stageCallNotice.value &&
+  !stageReminderNotice.value && !chat.realtimeCall && !chat.recording && !chat.voiceInterrupted);
+const latestMissedCall = computed(() =>
+  canShowCallCard.value && !afterglow.value.active ? missedCalls.value[0] ?? null : null,
+);
+watch(() => chat.recording || chat.realtimeCall || chat.voiceInterrupted || Boolean(stageCallNotice.value),
+  active => { if (active) callAfterglow.dismiss(); }, { immediate: true });
 
-function callbackFromCard(missedOccurrenceId?: string) {
-  if (isGuest.value) {
-    promptLogin();
-    return;
-  }
+let callbackPending = false;
+async function callbackFromCard(missedOccurrenceId?: string) {
+  if (callbackPending || !canShowCallCard.value || chat.capturePending || chat.speaking || chat.awaitingReply) return;
+  if (missedOccurrenceId && latestMissedCall.value?.occurrenceId !== missedOccurrenceId) return;
   if (mediaDisabled.value) {
     toast('当前无法发起实时通话，请在聊天框打字或检查麦克风与实时语音模型');
     return;
   }
-  if (missedOccurrenceId) dismissMissedCall(missedOccurrenceId);
-  callAfterglow.resume();
-  requestOutgoingCall();
-  void router.push({ name: 'voice' });
+  if (!missedOccurrenceId && !callAfterglow.resume().resumed) return;
+  callbackPending = true;
+  const owner = subjectGeneration.value;
+  const cancelOutgoing = requestOutgoingCall();
+  try {
+    const failure = await router.push({ name: 'voice' });
+    if (owner !== subjectGeneration.value) return;
+    if (failure || router.currentRoute.value.name !== 'voice') throw Error();
+    if (missedOccurrenceId) dismissMissedCall(missedOccurrenceId);
+  } catch {
+    if (owner !== subjectGeneration.value) return;
+    cancelOutgoing();
+    toast('未能进入通话页，请稍后重试', 'error');
+  } finally {
+    callbackPending = false;
+  }
 }
 
 function resumeAfterglowChat() {
-  callAfterglow.resume();
-  void focusStageInput();
+  if (callAfterglow.resume().resumed) void focusStageInput();
 }
 
-function saveAfterglowSummary() {
+const savingSummary = ref(false);
+async function saveAfterglowSummary() {
   const summary = afterglow.value.summary;
-  if (!summary || summary.saved) return;
-  const res = saveCallSummaryToMemories(summary, {
-    recordActivity: isGuest.value ? undefined : recordActivity,
-  });
-  if (res.ok) callAfterglow.markSummarySaved();
-  toast(res.message, res.ok ? 'success' : 'error');
+  if (!summary || summary.saved || savingSummary.value || !canShowCallCard.value) return;
+  savingSummary.value = true;
+  try {
+    // 来电接听与拒接时已结算过活动。保存小结不再重复计数。
+    const res = saveCallSummaryToMemories(summary, {
+      recordActivity: summary.outcome === 'ended' && summary.source === 'incoming' ? recordActivity : undefined,
+    });
+    const saved = res.ok && await res.persisted;
+    if (afterglow.value.summary !== summary) return;
+    if (saved) callAfterglow.markSummarySaved();
+    toast(saved ? '小结已保存到本机' : '本机小结未保存，请重试', saved ? 'success' : 'error');
+  } finally {
+    savingSummary.value = false;
+  }
 }
 
 /** 接听她的来电：收起卡片并进通话屏（与来电屏「接通」同一落点）。 */
@@ -651,6 +667,7 @@ const deviceLabel = computed(() => {
 /** 字幕条显示她最近一句话；设置页可整体关掉（老版的 show_subtitles 开关） */
 const showSubtitles = ref(getPrefs().showSubtitles);
 const innerOsEnabled = ref(getPrefs().innerOs);
+const memorySourcesEnabled = ref(getPrefs().memorySources);
 const innerOsText = computed(() =>
   innerOsEnabled.value && !chat.realtimeCall && !focus.isFocusing && !chat.recording &&
     !chat.muted && !chat.speaking && !stageCallNotice.value
@@ -750,11 +767,21 @@ const canStageRetone = computed(
   () =>
     !isGuest.value &&
     !busy.value &&
+    !chat.capturePending && !chat.recording && !chat.realtimeCall && !chat.lastAssistant?.pending &&
+    quote.value?.kind !== 'call' &&
     !petTouchSubtitle.value &&
     !screenPlaySubtitle.value &&
     !focusSubtitle.value &&
     Boolean(chat.lastAssistant?.text?.trim()),
 );
+const stageRecall = computed(() => {
+  const last = chat.lastAssistant;
+  const recall = latestAttachedRecall.value;
+  if (!memorySourcesEnabled.value || !canStageRetone.value || !last || last.hydrated ||
+      (last.sessionId && last.sessionId !== chat.sessionId) ||
+      recall?.messageKey !== `${last.at}|assistant`) return null;
+  return recall;
+});
 const stageRetoneTag = computed(() => {
   const active = chat.activeRetone;
   const last = chat.lastAssistant;
@@ -1008,9 +1035,9 @@ function triggerStageMenuGesture(gesture: 'pet' | 'poke') {
     pos && rect && rect.height > 0
       ? Math.max(0.2, Math.min(0.8, (pos.y - rect.top) / rect.height))
       : (gesture === 'pet' ? 0.36 : 0.5);
-  idleAmbient.recordInteraction({ interrupt: true });
-  clipTriggers.recordActivity();
-  handTouchHandler.trigger({ gesture, x: normX, y: normY });
+  stageTapTouch.triggerHit({
+    gesture, zone: gesture === 'pet' ? 'head' : 'cheek', x: normX, y: normY, pointerType: 'menu',
+  });
 }
 
 // P1 试点：页面隐藏/主窗最小化 ≥5 分钟后恢复可见时播一次「她醒来」片段（wake_up）；
@@ -1599,11 +1626,20 @@ onMounted(async () => {
   offPrefs = onPrefsChange((p) => {
     showSubtitles.value = p.showSubtitles;
     innerOsEnabled.value = p.innerOs;
+    memorySourcesEnabled.value = p.memorySources;
     if (!p.innerOs) innerOsBus.dismiss();
   });
 
   handTracking.setStageBbox(STAGE_SPRITE_BBOX);
   offHandGesture = handTracking.onStageGesture((sample) => {
+    if (sample.gesture === 'pet' || sample.gesture === 'poke') {
+      stageTapTouch.triggerHit({
+        gesture: sample.gesture, zone: sample.gesture === 'pet' ? 'head' : 'cheek',
+        x: sample.x, y: sample.y, pointerType: 'hand',
+      });
+      return;
+    }
+    if (busy.value || chat.realtimeCall || chat.recording || stageCallNotice.value || focus.isFocusing) return;
     idleAmbient.recordInteraction({ interrupt: true });
     clipTriggers.recordActivity();
     handTouchHandler.trigger(sample);
@@ -1882,67 +1918,15 @@ const listenAriaLabel = computed(() => {
   return mediaTitle('点我开始聆听');
 });
 
-let aggregateFadeTimer: ReturnType<typeof setTimeout> | null = null;
-let aggregateClearTimer: ReturnType<typeof setTimeout> | null = null;
-
-function clearAggregateTimers() {
-  if (aggregateFadeTimer !== null) {
-    clearTimeout(aggregateFadeTimer);
-    aggregateFadeTimer = null;
-  }
-  if (aggregateClearTimer !== null) {
-    clearTimeout(aggregateClearTimer);
-    aggregateClearTimer = null;
-  }
-}
-
 function handleTapAggregate(summary: TouchAggregationSummary) {
+  if (document.hidden || busy.value || chat.recording || chat.realtimeCall ||
+      stageCallNotice.value || focus.isFocusing || singing.value) return;
   idleAmbient.recordInteraction({ interrupt: true });
   clipTriggers.recordActivity();
-  const eng = stageBus.engine ?? stageEngine;
-  if (eng && !chat.speaking && !isSingingEmotion(chat.emotion)) {
-    const clips = [summary.clip, ...summary.fallbackClips].filter(
-      (id, idx, arr) => Boolean(id) && arr.indexOf(id) === idx,
-    );
-    const available = typeof eng.hasClip === 'function' ? clips.filter((id) => eng.hasClip!(id)) : clips;
-    if (!reducedMotion && available.length && typeof eng.playClip === 'function') {
-      void Promise.resolve(eng.playClip(available[0]))
-        .then((played) => {
-          if (played === false) {
-            void Promise.resolve(eng.playMotion(summary.motion)).catch(() => {});
-            chat.setEmotion(summary.emotion);
-          }
-        })
-        .catch(() => {
-          void Promise.resolve(eng.playMotion(summary.motion)).catch(() => {});
-          chat.setEmotion(summary.emotion);
-        });
-    } else {
-      void Promise.resolve(eng.playMotion(summary.motion)).catch(() => {});
-      chat.setEmotion(summary.emotion);
-    }
-  }
-  clearAggregateTimers();
-  petTouchSubtitle.value = summary.text;
-  petTouchFading.value = false;
-  aggregateFadeTimer = setTimeout(() => {
-    aggregateFadeTimer = null;
-    petTouchFading.value = true;
-  }, 3_550);
-  aggregateClearTimer = setTimeout(() => {
-    aggregateClearTimer = null;
-    if (petTouchSubtitle.value === summary.text) {
-      petTouchSubtitle.value = '';
-      petTouchFading.value = false;
-    }
-  }, 4_000);
+  handTouchHandler.summarize(summary);
   void confirmFeedback();
   tryTriggerInnerOs(summary.gesture);
 }
-
-onBeforeUnmount(() => {
-  clearAggregateTimers();
-});
 
 // 全端立绘轻点热区（<250ms、位移 <10px：头部摸摸头 / 脸颊肩部戳一下）与 600ms 长按独处互斥，
 // 并接入 1.5s 静默汇总 + 20s 分区冷却防止连点刷屏。
@@ -1953,16 +1937,18 @@ const stageTapTouch = createStageTapTouchController({
   requireMultiTap: () => caps.value.isMobile,
   enableTouchAggregation: true,
   onHotzoneAggregate: handleTapAggregate,
+  onSuppressedPoke: () => handTouchHandler.countPoke(),
   isBlocked: () =>
     Boolean(
       stageContextMenu.value ||
+      Boolean(stageCallNotice.value) || chat.recording || chat.capturePending || chat.realtimeCall ||
+      busy.value || singing.value || focus.isFocusing ||
       skinPickerOpen.value ||
       eggGallery.open.value ||
       guestLoginOpen.value ||
       focusPanelOpen.value,
     ),
   onHotzoneHit: (hit) => {
-    clearAggregateTimers();
     idleAmbient.recordInteraction({ interrupt: true });
     clipTriggers.recordActivity();
     const res = handTouchHandler.trigger({ gesture: hit.gesture, x: hit.x, y: hit.y });
@@ -1979,6 +1965,14 @@ const stageTapTouch = createStageTapTouchController({
     if (isGuest.value) promptLogin();
     else chat.toggleLoner();
   },
+});
+
+watch(subjectGeneration, () => {
+  stageTapTouch.reset();
+  handTouchHandler.dispose();
+});
+watch(() => display.value.tapTouch, enabled => {
+  if (!enabled) stageTapTouch.reset();
 });
 
 function startLonerPress(e: PointerEvent) {
@@ -2689,7 +2683,7 @@ function cancelLonerPress(e?: PointerEvent) {
       <InnerOsBubble :text="innerOsText" />
     </div>
 
-    <div v-if="contactStatus.unread && !stageCallNotice && greetingText()" class="stage__reminder" role="status">
+    <div v-if="contactStatus.unread && canShowCallCard && !afterglow.active && !latestMissedCall && greetingText()" class="stage__reminder" role="status">
       <p class="stage__reminder-text">{{ greetingText() }}</p>
       <div class="stage__reminder-acts">
         <button class="stage__reminder-link" @click="contactEvent('accepted', contactStatus.unread); focusStageInput()">聊两句</button>
@@ -2714,7 +2708,7 @@ function cancelLonerPress(e?: PointerEvent) {
             type="button"
             class="stage__reminder-close"
             aria-label="拒接并暂停七天"
-            @click="quote?.kind === 'call' && recordActivity('missed', 'call-' + quote.occurrenceId); contactEvent('declined', quote); clearQuotes(); clearStageCallNotice()"
+            @click="quickRejectStageCall()"
           >
             <X :size="13" aria-hidden="true" />
           </button>
@@ -2723,7 +2717,7 @@ function cancelLonerPress(e?: PointerEvent) {
       <p v-if="stageCallReason" class="stage__call-reason" data-testid="stage-call-reason">
         来电理由：{{ stageCallReason.reason }}
       </p>
-      <p class="stage__reminder-text">{{ stageCallNotice.text }}</p>
+      <p v-if="stageCallNotice.text !== stageCallReason?.reason" class="stage__reminder-text">{{ stageCallNotice.text }}</p>
       <div class="stage__reminder-acts stage__call-quick-reject">
         <button
           v-for="item in QUICK_REJECT_REASONS"
@@ -2766,12 +2760,11 @@ function cancelLonerPress(e?: PointerEvent) {
           </button>
         </div>
       </div>
-      <p class="stage__reminder-text">{{ latestMissedCall.reason }}</p>
     </div>
 
     <!-- 挂断后 15s 余韵与通话一行小结条（绝不中断进行中通话，可续聊/回拨/存回忆册） -->
     <div
-      v-if="afterglow.active && !stageCallNotice && !chat.realtimeCall"
+      v-if="afterglow.active && canShowCallCard"
       class="stage__reminder stage__afterglow"
       role="status"
       aria-live="polite"
@@ -2800,11 +2793,11 @@ function cancelLonerPress(e?: PointerEvent) {
             v-if="afterglow.summary"
             type="button"
             class="stage__reminder-link"
-            :disabled="afterglow.summary.saved"
+            :disabled="afterglow.summary.saved || savingSummary"
             data-testid="stage-afterglow-save"
             @click="saveAfterglowSummary()"
           >
-            {{ afterglow.summary.saved ? '已存回忆册' : '存到回忆册' }}
+            {{ afterglow.summary.saved ? '已存本机' : '存到本机回忆册' }}
           </button>
           <button
             type="button"
@@ -2822,7 +2815,7 @@ function cancelLonerPress(e?: PointerEvent) {
     </div>
 
     <!-- 点提醒通知唤起后的舞台提醒气泡（双栏/单栏均可见，保留 /reminders 兜底入口） -->
-    <div v-if="stageReminderNotice" class="stage__reminder" role="status" aria-live="polite">
+    <div v-if="stageReminderNotice && !stageCallNotice" class="stage__reminder" role="status" aria-live="polite">
       <div class="stage__reminder-head">
         <span class="stage__who">{{ stageReminderNotice.title || device.agentName || '牧濑红莉栖' }} · 提醒</span>
         <div class="stage__reminder-acts">
@@ -2876,6 +2869,13 @@ function cancelLonerPress(e?: PointerEvent) {
       <!-- 等回复时只闪光标，不留上一轮的旧答案在屏上 -->
       <p v-if="waitingCaret" class="stage__say"><i class="stage__caret" aria-hidden="true" /></p>
       <ChatMarkdown v-else class="stage__say" :text="subtitle" @preview="previewSrc = $event" />
+      <MemorySourcesCard
+        v-if="stageRecall"
+        :key="stageRecall.messageKey"
+        class="stage__recall"
+        :sources="stageRecall.sources"
+        @open-memory="router.push({ name: 'memory' })"
+      />
     </div>
 
     <!-- 输入区：舞台单屏常显。整条（含输入框边框/圆角）按下都聚焦输入框：
@@ -4253,8 +4253,12 @@ function cancelLonerPress(e?: PointerEvent) {
   box-shadow: var(--glow-card);
 }
 /* F3 call_ring：纯 CSS 400ms 暖金描边扫光 + 弹性入场，不遮挡接听按钮 */
+.stage__call, .stage__missed-call, .stage__afterglow {
+  max-height: 48dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .stage__call {
-  overflow: hidden;
   border-color: var(--gold);
   box-shadow: 0 0 20px rgba(255, 200, 60, 0.28), var(--glow-card);
   animation: stage-call-ring-enter 400ms cubic-bezier(0.22, 1, 0.36, 1) both;
@@ -4333,6 +4337,7 @@ function cancelLonerPress(e?: PointerEvent) {
 }
 .stage__reminder-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -4343,8 +4348,13 @@ function cancelLonerPress(e?: PointerEvent) {
 }
 .stage__reminder-acts {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+.stage__reminder-link, .stage__reminder-close {
+  min-height: 44px;
+  min-width: 44px;
 }
 .stage__reminder-link {
   padding: 2px 7px;
@@ -4401,6 +4411,12 @@ function cancelLonerPress(e?: PointerEvent) {
   text-transform: uppercase;
   color: var(--gold);
 }
+.stage__recall {
+  margin: 6px 0 0;
+  max-height: 28vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .stage__retone-tag {
   padding: 1px 6px;
   border: 1px solid rgba(255, 215, 0, 0.35);
@@ -4412,6 +4428,7 @@ function cancelLonerPress(e?: PointerEvent) {
 }
 .stage__retone-btn {
   margin-left: auto;
+  min-height: 44px;
   padding: 1px 7px;
   border: 1px solid rgba(255, 215, 0, 0.3);
   border-radius: 999px;

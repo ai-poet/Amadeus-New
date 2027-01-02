@@ -94,6 +94,8 @@ describe('来电体验增强纯逻辑（callExperience）', () => {
     });
     expect(first?.occurrenceId).toBe('occ-1');
     expect(dup?.reason).toBe(first?.reason);
+    expect(dup?.reason).toBe('未接来电');
+    expect(recordMissedCall({ profile: 'alice', occurrenceId: '密码 123456' })).toBeNull();
     expect(readMissedCalls('alice')).toHaveLength(1);
     expect(readMissedCalls('bob')).toHaveLength(0);
 
@@ -108,6 +110,8 @@ describe('来电体验增强纯逻辑（callExperience）', () => {
 
     dismissMissedCall('occ-1', 'alice');
     expect(readMissedCalls('alice').map((m) => m.occurrenceId)).toEqual(['occ-2']);
+    expect(recordMissedCall({ profile: 'alice', occurrenceId: 'occ-1' })).toBeNull();
+    expect(readMissedCalls('alice')).toHaveLength(1);
   });
 
   it('挂断后余韵：进行中通话不触发，15s 内可续聊，超时自动安静收起', () => {
@@ -160,7 +164,7 @@ describe('来电体验增强纯逻辑（callExperience）', () => {
     glow.dispose();
   });
 
-  it('通话一行小结脱敏且不含敏感原文，存回忆册仅使用陪伴档案白名单 kind', () => {
+  it('通话一行小结脱敏且不含敏感原文，存回忆册仅使用陪伴档案白名单 kind', async () => {
     const clean = buildCallSummaryLine({
       startedAt: Date.now() - 180_000,
       endedAt: Date.now(),
@@ -186,7 +190,48 @@ describe('来电体验增强纯逻辑（callExperience）', () => {
     const recordActivity = vi.fn();
     const res = saveCallSummaryToMemories(clean, { recordActivity, profile: 'alice' });
     expect(res.ok).toBe(true);
+    expect(await res.persisted).toBe(true);
     expect(recordActivity).toHaveBeenCalledWith('answered', clean.id, 3, clean.endedAt);
     expect(readSavedCallSummaries('alice')[0]?.text).toBe(clean.text);
+    await saveCallSummaryToMemories(clean, { recordActivity, profile: 'alice' }).persisted;
+    expect(recordActivity).toHaveBeenCalledOnce();
+    expect(readSavedCallSummaries('alice')).toHaveLength(1);
   });
+
+  it('存储失败回滚小结，未实际保存时不重复计入陪伴活动', async () => {
+    const { kvStore } = await import('@/app/platform/kv');
+    vi.spyOn(kvStore, 'set').mockRejectedValueOnce(new Error('quota'));
+    const recordActivity = vi.fn();
+    const summary = buildCallSummaryLine({ endedAt: 0, outcome: 'ended' });
+    try {
+      const res = saveCallSummaryToMemories(summary, { recordActivity, profile: 'bob' });
+      const duplicate = saveCallSummaryToMemories(summary, { recordActivity, profile: 'bob' });
+      expect(duplicate.persisted).toBe(res.persisted);
+      expect(await res.persisted).toBe(false);
+      expect(readSavedCallSummaries('bob')).toEqual([]);
+      expect(recordActivity).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+});
+
+it('忽略的发生号不复活，异常时间不落卡，回拨不延长余韵', () => {
+  const first = vi.fn();
+  const input = { profile: 'ignore', occurrenceId: 'id', text: '不保存的原话' };
+  clearMissedCalls(input.profile);
+  expect(recordMissedCall({ ...input, at: NaN }, first)).toBeNull();
+  recordMissedCall(input, first);
+  dismissMissedCall(input.occurrenceId, input.profile);
+  expect(recordMissedCall(input, first)).toBeNull();
+  expect(first).toHaveBeenCalledOnce();
+  let now = 0;
+  const glow = createCallAfterglow({ now: () => now });
+  const ended = { endedAt: 0, outcome: 'ended' as const, occurrenceId: 'same' };
+  expect(glow.start(ended)).toBe(true);
+  expect(glow.start(ended)).toBe(false);
+  now = -1;
+  expect(glow.resume().resumed).toBe(false);
+  expect(glow.state.value.active).toBe(false);
+  expect(buildCallSummaryLine({ outcome: 'ended', startedAt: NaN, endedAt: Infinity }).text).not.toContain('NaN');
 });

@@ -75,7 +75,7 @@ func (a *petGestureAggregator) Record(gesture string, now time.Time) (immediate 
 		b = &petGestureBucket{}
 		a.buckets[gesture] = b
 	}
-	if b.cooldownUntil.IsZero() || !now.Before(b.cooldownUntil) {
+	if now.Before(b.lastAt) || b.cooldownUntil.IsZero() || !now.Before(b.cooldownUntil) {
 		b.cooldownUntil = now.Add(petGestureAggregateCooldown)
 		b.summaryFired = false
 		b.count = 1
@@ -94,7 +94,7 @@ func (a *petGestureAggregator) FlushDue(now time.Time) (petGestureSummary, bool)
 	}
 	for _, g := range []string{petGesturePet, petGesturePoke} {
 		b := a.buckets[g]
-		if b == nil || b.summaryFired || b.count < 2 || b.lastAt.IsZero() {
+		if b == nil || b.summaryFired || b.count < 2 || !now.Before(b.cooldownUntil) || now.Before(b.lastAt) {
 			continue
 		}
 		if now.Sub(b.lastAt) >= petGestureAggregateSilence {

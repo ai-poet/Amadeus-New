@@ -52,20 +52,28 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 	// 吸附阻尼与多屏任务栏避让仍需真机核对）。
 	var movingUntil time.Time
 	var saveStop func() bool
-	var hasPrevFrame bool
-	var prevFrameX, prevFrameY core.Points
+	var hasPrevFrame, dragged bool
+	var prevFrameX, prevFrameY, anchorX, anchorY core.Points
 	petScope.Effect(func() {
 		f := desktop.Frame(petScope)
 		if f.Width < 120 || f.Height < 120 || !f.Move {
 			return
 		}
-		moved := hasPrevFrame && (math.Abs(float64(f.X-prevFrameX)) >= 4 || math.Abs(float64(f.Y-prevFrameY)) >= 4)
+		// 小步慢拖按累计距离判定，窗口初始定位和尺寸变化不触发拎起。
+		if !hasPrevFrame || saveStop == nil {
+			anchorX, anchorY = prevFrameX, prevFrameY
+		}
+		if !hasPrevFrame {
+			anchorX, anchorY = f.X, f.Y
+		}
+		moved := hasPrevFrame && math.Hypot(float64(f.X-anchorX), float64(f.Y-anchorY)) >= 4
 		dx := f.X - prevFrameX
 		prevFrameX, prevFrameY = f.X, f.Y
 		hasPrevFrame = true
-		if saveStop != nil || moved {
+		if dragged || moved {
 			movingUntil = time.Now().Add(180 * time.Millisecond)
-			if moved && !c.chatExpanded() {
+			if !c.chatExpanded() {
+				dragged = true
 				wasLifted := c.liftedSig != nil && c.liftedSig.GetUntracked()
 				c.undockPeekOnEngine()
 				if c.liftedSig != nil {
@@ -78,11 +86,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 					line := pickPetLiftQuote(c.lastLiftQuote, nil)
 					c.lastLiftQuote = line
 					if line != "" {
-						now := time.Now()
-						c.localBubbleSig.Set(line)
-						c.localEmotionSig.Set("surprised")
-						c.localBubbleAt.Set(now)
-						c.bubbleExpireSig.Set(now.Add(2500 * time.Millisecond))
+						c.showLocalBubbleWithEmotionOnEngine(line, "surprised", 2500*time.Millisecond)
 					}
 				}
 			}
@@ -98,7 +102,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 			if c.dragDeltaXSig != nil {
 				c.dragDeltaXSig.Set(0)
 			}
-			if !c.chatExpanded() {
+			if dragged && !c.chatExpanded() {
 				d := petScope.Env().Display()
 				scrLeft := d.VisibleFrame.Origin.X
 				scrW := d.VisibleFrame.Size.Width
@@ -116,6 +120,8 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 					}
 				}
 			}
+			dragged = false
+			saveStop = nil
 			c.recordFramePosition(x, y)
 		})
 	})
@@ -164,7 +170,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 				}
 				if !anim.hidden {
 					now := anim.step()
-					c.flushGestureAggregationOnEngine(now)
+					c.flushGestureAggregationOnEngine(c.gestureTimeNow())
 
 					// Expire transient local bubble text and emotion after duration.
 					if until := c.bubbleExpireSig.GetUntracked(); !until.IsZero() && now.After(until) {
@@ -192,6 +198,10 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 		if saveStop != nil {
 			saveStop()
 		}
+		c.gestureAgg.Reset()
+		c.undockPeekOnEngine()
+		c.liftedSig.Set(false)
+		c.dragDeltaXSig.Set(0)
 		c.sprites.ClearClipCache()
 	})
 
@@ -330,11 +340,11 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 			items = append(items,
 				desktop.MenuItem{
 					Label:    petGestureMenuLabelPet,
-					OnSelect: func() { c.triggerGestureOnEngine(petGesturePet) },
+					OnSelect: func() { c.triggerAggregatedGestureOnEngine(petGesturePet) },
 				},
 				desktop.MenuItem{
 					Label:    petGestureMenuLabelPoke,
-					OnSelect: func() { c.triggerGestureOnEngine(petGesturePoke) },
+					OnSelect: func() { c.triggerAggregatedGestureOnEngine(petGesturePoke) },
 				},
 			)
 		}
@@ -602,7 +612,13 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 										OnMouseLeave:  func(core.MouseEvent) { hovered.Set(false) },
 										OnContextMenu: openContextMenu,
 										OnPress: func(ev core.PressEvent) {
-											c.undockPeekOnEngine()
+											if dragged || time.Now().Before(movingUntil) {
+												return
+											}
+											if c.dockPeekSig.GetUntracked() {
+												c.undockPeekOnEngine()
+												return
+											}
 											if ev.Clicks >= 2 {
 												if c.showMain != nil {
 													c.showMain()
@@ -622,7 +638,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 												TranslateY: anim.breathY.Get(),
 											}
 											var opacity core.Opacity
-											if c.liftedSig != nil && c.liftedSig.Get() {
+											if c.liftedSig != nil && c.liftedSig.Get() && !petScope.Env().ReduceMotion() && !anim.reduced {
 												dx := core.Points(0)
 												if c.dragDeltaXSig != nil {
 													dx = c.dragDeltaXSig.Get()
@@ -630,7 +646,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 												tilt := dragTilt(dragTiltState{
 													Dragging: true,
 													DeltaX:   dx,
-													Phase:    anim.phase,
+													Phase:    anim.dragPhase.Get(),
 												})
 												tf.Rotate = tilt.RotateDeg
 												tf.TranslateY += tilt.OffsetY

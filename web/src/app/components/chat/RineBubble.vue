@@ -149,7 +149,8 @@ const emit = defineEmits<{ preview: [src: string]; regenerate: []; retone: [] }>
 }
 .rb__retone,
 .rb__regenerate {
-  min-height: 28px;
+  min-width: 44px;
+  min-height: 44px;
   color: var(--gold-dim);
   font: 10px var(--font-mono);
   cursor: pointer;

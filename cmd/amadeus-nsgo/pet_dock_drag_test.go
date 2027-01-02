@@ -3,6 +3,7 @@ package main
 import (
 	"math"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -31,6 +32,34 @@ func TestEdgeDockStateLeftRightAndFree(t *testing.T) {
 	if restored.Side != edgeDockLeft || restored.Peeking || restored.PeekOffsetX != 0 || restored.Opacity != 1 {
 		t.Fatalf("restored dock unexpected: %+v", restored)
 	}
+}
+
+func TestDragSwayStopsAndResets(t *testing.T) {
+	if dock := edgeDockState(-500, 112, 0, 390, 8, true); dock.Peeking {
+		t.Fatal("window on another display should not peek")
+	}
+	now := time.Unix(0, 0)
+	busy := true
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		anim := newPetAnimState(cx, petAnimConfig{nowFn: func() time.Time { return now }, dragging: func() bool { return busy }})
+		anim.step()
+		now = now.Add(125 * time.Millisecond)
+		anim.step()
+		if math.Abs(anim.dragPhase.GetUntracked()-math.Pi/2) > 0.001 {
+			t.Error("sway did not advance during drag")
+		}
+		now = now.Add(2 * time.Second)
+		anim.step()
+		if anim.dragPhase.GetUntracked() != 4*math.Pi {
+			t.Error("sway not bounded")
+		}
+		busy = false
+		anim.step()
+		if anim.dragPhase.GetUntracked() != 0 {
+			t.Error("sway not reset")
+		}
+		return core.View{}
+	})
 }
 
 func TestDragTiltClampedAndIdleZero(t *testing.T) {
@@ -101,4 +130,3 @@ func TestMobileOverlayDragEdgeDockPeekAndRestore(t *testing.T) {
 		t.Fatal("tapping phone must still open chat panel")
 	}
 }
-

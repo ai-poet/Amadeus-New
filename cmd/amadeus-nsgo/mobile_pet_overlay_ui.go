@@ -415,7 +415,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 
 	avatarTapAllowed := func() bool {
 		now := c.nowFn()
-		if !lastAvatarTapAt.IsZero() && now.Sub(lastAvatarTapAt) < mobileOverlayTapCooldown {
+		if !lastAvatarTapAt.IsZero() && !now.Before(lastAvatarTapAt) && now.Sub(lastAvatarTapAt) < mobileOverlayTapCooldown {
 			return false
 		}
 		lastAvatarTapAt = now
@@ -538,7 +538,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 					TranslateY: anim.breathY.Get(),
 				}
 				var opacity core.Opacity
-				if c.liftedSig != nil && c.liftedSig.Get() {
+				if c.liftedSig != nil && c.liftedSig.Get() && !overlayScope.Env().ReduceMotion() && !anim.reduced {
 					dx := core.Points(0)
 					if c.dragDeltaXSig != nil {
 						dx = c.dragDeltaXSig.Get()
@@ -546,7 +546,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 					tilt := dragTilt(dragTiltState{
 						Dragging: true,
 						DeltaX:   dx,
-						Phase:    anim.phase,
+						Phase:    anim.dragPhase.Get(),
 					})
 					tf.Rotate = tilt.RotateDeg
 					tf.TranslateY += tilt.OffsetY

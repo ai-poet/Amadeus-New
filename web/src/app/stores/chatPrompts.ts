@@ -3,7 +3,6 @@ import type { MotionAction } from '@/app/stage';
 import { getPrefs } from '@/app/platform/prefs';
 import { buildHistoryContext, loadHistory } from '@/app/services/chat/localHistory';
 import { modelContext } from '@/app/services/memory/modelContext';
-import { beginRecallTurn } from '@/app/services/memory/recallSources';
 import { getUserPersona, renderUserPersona } from '@/app/services/userPersona';
 import { useAmAuthStore } from '@/app/stores/auth';
 
@@ -149,7 +148,6 @@ export function buildTextTurn(
   if (currentUser) {
     context.push({ id: 'current-user', title: '当前用户名', content: currentUser, createdAt: now });
   }
-  beginRecallTurn();
   const memory = modelContext(text);
   if (memory) {
     context.push({ id: 'local-memory', title: '本地记忆', content: memory, createdAt: now });

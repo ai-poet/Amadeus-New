@@ -57,6 +57,9 @@ const (
 	petCallMaxDeferDays = 60
 )
 
+// Keep the reason independent of user data and generated call text.
+const petCallReason = "想听听你的声音"
+
 // petCallNotice is the call copy: title = her name, body = her voice.
 // Reason is an optional human-readable call reason forwarded only when D15
 // projection is not redacted (empty preserves existing payload unchanged).
@@ -539,8 +542,9 @@ func (s *petCallScheduler) armAtLocked(now, target time.Time) petCallScheduleUpd
 			send:   true,
 			nextAt: target,
 			notice: petCallNotice{
-				Title: s.resolvedTitleLocked(),
-				Body:  s.state.PendingText,
+				Title:  s.resolvedTitleLocked(),
+				Body:   s.state.PendingText,
+				Reason: petCallReason,
 			},
 		}
 	}
@@ -1110,7 +1114,7 @@ func (s *petCallScheduler) onTimer(gen uint64) {
 				schedUpd = s.armAtLocked(now, s.computeNextWakeLocked(nextBubbleDayStart(now), cfg))
 				break
 			}
-			n := petCallNotice{Title: title, Body: body, ledger: s.ledger, ticket: ticket}
+			n := petCallNotice{Title: title, Body: body, Reason: petCallReason, ledger: s.ledger, ticket: ticket}
 			fire = &n
 			s.state.LastText = body
 			s.state.DayCount++

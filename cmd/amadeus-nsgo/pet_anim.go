@@ -60,6 +60,8 @@ type petAnimState struct {
 	petBusy            bool
 	clipEffectInited   bool
 
+	dragStarted time.Time
+	dragPhase   *core.Signal[float64]
 	phase       float64
 	nextBlinkAt time.Time
 	blinkEndAt  time.Time
@@ -84,6 +86,7 @@ func newPetAnimState(scope *core.Scope, cfg petAnimConfig) *petAnimState {
 		cfg:              cfg,
 		staticRev:        core.NewSignal(scope, uint64(0)),
 		breathY:          core.NewSignal[core.Points](scope, 0),
+		dragPhase:        core.NewSignal(scope, 0.0),
 		blinking:         core.NewSignal(scope, false),
 		clipActiveSig:    core.NewSignal(scope, false),
 		clipRevSig:       core.NewSignal(scope, uint64(0)),
@@ -262,6 +265,8 @@ func (a *petAnimState) step() time.Time {
 	busy := a.cfg.dragging != nil && a.cfg.dragging()
 	if a.petBusy != busy {
 		a.petBusy = busy
+		a.dragStarted = now
+		a.dragPhase.Set(0)
 		a.cfg.hub.presence(nil, nil, &busy, nil)
 	}
 	if a.cfg.hub != nil && lib != nil && !now.Before(a.nextIdlePoll) {
@@ -275,6 +280,12 @@ func (a *petAnimState) step() time.Time {
 		a.cfg.hub.petIdle(lib, skin, a.reduced || busy)
 	}
 	if busy {
+		// Breathing and clips pause during drag. Use the existing tick for
+		// two small swings, then hold steady without extra invalidations.
+		if !a.reduced {
+			elapsed := min(1.0, max(0.0, now.Sub(a.dragStarted).Seconds()))
+			a.dragPhase.Set(elapsed * 4 * math.Pi)
+		}
 		if a.clipPlaying {
 			a.releaseNativeCue()
 		}

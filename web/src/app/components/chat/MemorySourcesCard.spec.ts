@@ -10,6 +10,8 @@ import {
   recordRecallSource,
   SENSITIVE_HIDDEN_PLACEHOLDER,
 } from '@/app/services/memory/recallSources';
+import { activeToolConfirm, settleToolConfirm } from '@/app/services/mcp/toolConfirm';
+import { latestAttachedRecall } from '@/app/services/memory/recallSources';
 import { getPrefs, setPrefs } from '@/app/platform/prefs';
 import MemorySourcesCard from './MemorySourcesCard.vue';
 
@@ -59,13 +61,21 @@ describe('MemorySourcesCard 组件交互', () => {
     await wrapper.get('[data-testid="memory-source-edit-input"]').setValue('只吃一点香菜');
     await wrapper.get('[data-testid="memory-source-edit-save"]').trigger('click');
     await flushPromises();
+    expect(getMemory('user')).toContain('- 不吃香菜');
+    expect(activeToolConfirm.value?.message).not.toContain('123456');
+    expect(activeToolConfirm.value?.message).toContain('只吃一点香菜');
+    settleToolConfirm(true);
+    await flushPromises();
+    await wrapper.setProps({ sources: latestAttachedRecall.value!.sources });
     expect(getMemory('user')).toContain('- 只吃一点香菜');
     expect(toastMock).toHaveBeenCalledWith('已更正这条记忆', 'success');
 
     // 点击「忘掉这条」必须先出现二次确认，点确认后才真正删除
     await wrapper.findAll('[data-testid="memory-source-forget-btn"]')[0].trigger('click');
-    expect(wrapper.find('[data-testid="memory-source-forget-confirm"]').exists()).toBe(true);
-    await wrapper.get('[data-testid="memory-source-forget-confirm"]').trigger('click');
+    await flushPromises();
+    expect(activeToolConfirm.value?.message).toContain('删除这条记忆');
+    expect(getMemory('user')).toContain('只吃一点香菜');
+    settleToolConfirm(true);
     await flushPromises();
     expect(getMemory('user')).not.toContain('只吃一点香菜');
     expect(toastMock).toHaveBeenCalledWith('已忘掉这条记忆', 'success');

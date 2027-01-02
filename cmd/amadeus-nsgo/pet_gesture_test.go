@@ -189,6 +189,14 @@ func TestPetGestureContextMenuItemsAndSwitch(t *testing.T) {
 	}
 	app.Find("id:pet-bubble")
 
+	first := ctrl.localBubbleSig.GetUntracked()
+	app.RightClick("id:pet-sprite-stage")
+	app.ChoosePopup("摸摸她")
+	app.Advance(50 * time.Millisecond)
+	if got := ctrl.localBubbleSig.GetUntracked(); got != first {
+		t.Fatalf("second menu gesture bypassed cooldown: %q -> %q", first, got)
+	}
+
 	// Choosing 「戳一下」 uses the poke expression.
 	app.RightClick("id:pet-sprite-stage")
 	app.ChoosePopup("戳一下")
@@ -282,5 +290,18 @@ func TestPetGestureAggregatorCooldownAndSummary(t *testing.T) {
 	immAfter, cntAfter := agg.Record(petGesturePet, base.Add(petGestureAggregateCooldown+time.Second))
 	if !immAfter || cntAfter != 1 {
 		t.Fatalf("after 20s cooldown = (%v, %d), want (true, 1)", immAfter, cntAfter)
+	}
+}
+
+func TestPetGestureExpiredOrRewound(t *testing.T) {
+	agg := newPetGestureAggregator()
+	base := time.Unix(0, 0)
+	agg.Record(petGesturePoke, base)
+	agg.Record(petGesturePoke, base.Add(time.Second))
+	if _, ok := agg.FlushDue(base.Add(time.Minute)); ok {
+		t.Fatal("late animation tick replayed a stale reaction")
+	}
+	if immediate, n := agg.Record(petGesturePoke, base.Add(-time.Hour)); !immediate || n != 1 {
+		t.Fatal("rewound clock left poke cooling down")
 	}
 }

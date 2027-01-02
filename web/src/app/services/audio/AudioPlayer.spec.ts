@@ -234,6 +234,7 @@ it('末轮内存缓存支持微调语速重播、播音中拒绝抢话、挂起�
   expect(player.hasReplayCache).toBe(true);
   expect(player.replayLast(1.05)).toBe(false);
 
+  player.finishReplayTurn();
   // 结束当前播音后，允许按指定语速重播
   sources[0].onended?.();
   vi.advanceTimersByTime(200);
@@ -258,5 +259,36 @@ it('末轮内存缓存支持微调语速重播、播音中拒绝抢话、挂起�
   expect(player.hasReplayCache).toBe(false);
   expect(player.replayLast(1.0)).toBe(false);
 
+  await player.destroy();
+});
+
+it('清空或换轮使排队帧失效，超长一轮整段丢弃，不能只回放前半句', async () => {
+  vi.useFakeTimers();
+  const { source } = mockAudio('running');
+  const player = new AudioPlayer();
+  player.beginReplayTurn();
+  const pending = player.push(new Uint8Array(4));
+  player.clearReplayCache();
+  await pending;
+  expect(player.hasReplayCache).toBe(false);
+  player.beginReplayTurn();
+  for (let i = 0; i < 1502; i++) await player.push(new Uint8Array(4));
+  player.finishReplayTurn();
+  source.onended?.();
+  vi.advanceTimersByTime(250);
+  expect(player.hasReplayCache).toBe(false);
+  expect(player.replayLast()).toBe(false);
+  await player.destroy();
+});
+
+it('16 kHz 下按实际 25 秒限制重播缓存，超限后整轮失效', async () => {
+  mockAudio('running');
+  const player = new AudioPlayer();
+  await player.configure(16000);
+  player.beginReplayTurn();
+  for (let i = 0; i < 1250; i++) await player.push(new Uint8Array(4));
+  expect(player.hasReplayCache).toBe(true);
+  await player.push(new Uint8Array(4));
+  expect(player.hasReplayCache).toBe(false);
   await player.destroy();
 });

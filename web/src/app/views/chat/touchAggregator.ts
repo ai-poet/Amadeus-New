@@ -144,7 +144,7 @@ export function createTouchAggregator(opts: TouchAggregatorOptions = {}): TouchA
       endedAt: b.lastAt,
       text: pickSummaryLine(zone, b.count, randomFn),
       emotion: isHead ? 'embarrassed' : 'angry',
-      clip: isHead ? 'shy_react' : b.count >= 4 ? 'angry_react' : 'arms_crossed',
+      clip: isHead ? 'shy_react' : b.count >= 3 ? 'angry_react' : 'arms_crossed',
       fallbackClips: isHead
         ? ['shy_react', 'pet_react']
         : ['angry_react', 'arms_crossed', 'poke_react'],
@@ -159,6 +159,8 @@ export function createTouchAggregator(opts: TouchAggregatorOptions = {}): TouchA
     b.timer = setTimeout(() => {
       b.timer = null;
       if (b.summaryFired || b.count < 2) return;
+      const now = nowFn();
+      if (now < b.lastAt || now >= b.cooldownUntil) return;
       b.summaryFired = true;
       opts.onSummary?.(buildSummary(zone, b));
     }, silenceMs);
@@ -167,7 +169,7 @@ export function createTouchAggregator(opts: TouchAggregatorOptions = {}): TouchA
   function record(zone: TouchZone, gesture: TouchGesture = gestureForTouchZone(zone)): TouchRecordResult {
     const now = nowFn();
     const b = buckets[zone];
-    const inCooldown = cooldownMs > 0 && now < b.cooldownUntil;
+    const inCooldown = cooldownMs > 0 && now >= b.lastAt && now < b.cooldownUntil;
 
     if (!inCooldown) {
       clearZoneTimer(zone);
@@ -226,7 +228,7 @@ export function createTouchAggregator(opts: TouchAggregatorOptions = {}): TouchA
     const now = nowFn();
     return {
       count: b.count,
-      coolingDown: cooldownMs > 0 && now < b.cooldownUntil,
+      coolingDown: cooldownMs > 0 && now >= b.lastAt && now < b.cooldownUntil,
       summaryFired: b.summaryFired,
       startedAt: b.startedAt,
     };

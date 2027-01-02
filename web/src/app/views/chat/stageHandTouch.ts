@@ -1,3 +1,4 @@
+import type { TouchAggregationSummary } from './touchAggregator';
 import { playSfx } from '@/app/services/audio/sfx';
 import { shouldPlayEasterEggAudio, unlockTriplePokeEasterEgg } from '@/app/services/easterEgg';
 import type { Emotion } from '@/app/services/websocket/types';
@@ -37,7 +38,7 @@ export interface StageHandTouchEngine {
 export interface StageHandTouchResult {
   gesture: HandGesture;
   motion: 'cheer' | 'surprise';
-  emotion: 'happy' | 'angry';
+  emotion: Emotion;
   text: string;
   sfx: string;
   /** 本次尝试播放的 AI 预制片段 ID（冷却/受限时为 null） */
@@ -67,6 +68,8 @@ export interface StageHandTouchOptions {
 }
 
 export interface StageHandTouchHandler {
+  countPoke(): void;
+  summarize(summary: TouchAggregationSummary): void;
   trigger(sample: Pick<HandTrackingSample, 'gesture' | 'x' | 'y'>): StageHandTouchResult | null;
   dispose(): void;
 }
@@ -95,6 +98,7 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
   let clearTimer: ReturnType<typeof setTimeout> | null = null;
   let restoreEmotion: Emotion | null = null;
   let appliedEmotion: Emotion | null = null;
+  let sequence = 0;
   let lastPokeAt = -Infinity;
   let recentPokes: number[] = [];
   let pokeStreak = 0;
@@ -128,7 +132,7 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
     ts: number,
   ): { clipIds: string[]; isShy: boolean } {
     if (gesture === 'poke') {
-      if (pokeRepeatWindowMs > 0 && ts - lastPokeAt < pokeRepeatWindowMs) {
+      if (pokeRepeatWindowMs > 0 && ts >= lastPokeAt && ts - lastPokeAt < pokeRepeatWindowMs) {
         pokeStreak += 1;
       } else {
         pokeStreak = 1;
@@ -158,36 +162,41 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
     return { clipIds: primary ? [primary] : [], isShy: false };
   }
 
+  // 被聚合的戳击仍参与三连戳解锁，不重复播放音效或台词。
+  function countPoke(ts = nowFn()) {
+    recentPokes = recentPokes.filter(at => ts >= at && ts - at < pokeRepeatWindowMs);
+    recentPokes.push(ts);
+    if (recentPokes.length < 3) return;
+    recentPokes = [];
+    const triple = unlockTriplePokeEasterEgg(lastTriplePokeFile, opts.random, ts);
+    lastTriplePokeFile = triple.line.file;
+    if (triple.newlyUnlocked) opts.onTriplePokeUnlock?.('三连戳警戒线');
+    return triple.line.file;
+  }
+
+  function summarize(summary: TouchAggregationSummary) {
+    trigger({ gesture: summary.gesture, x: 0, y: 0 }, summary);
+  }
+
   function trigger(
     sample: Pick<HandTrackingSample, 'gesture' | 'x' | 'y'>,
+    summary?: TouchAggregationSummary,
   ): StageHandTouchResult | null {
     const gesture = sample.gesture;
     if (!gesture) return null;
-
-    const text = pickPetTouchQuote(gesture, lastQuote[gesture] ?? '', opts.random);
+    const text = summary?.text ?? pickPetTouchQuote(gesture, lastQuote[gesture] ?? '', opts.random);
     if (!text) return null;
-    lastQuote[gesture] = text;
-
+    if (!summary) lastQuote[gesture] = text;
+    const run = summary ? ++sequence : sequence;
     const ts = nowFn();
-    const motion = STAGE_PET_TOUCH_MOTION[gesture];
-    const emotion = STAGE_PET_TOUCH_EMOTION[gesture];
-    let sfx = STAGE_PET_TOUCH_SFX[gesture];
-    const { clipIds, isShy } = resolveClipsForGesture(gesture, ts);
-    // 动作保持连续升级，奖励只消费同一窗口内互不重叠的三次戳。
-    if (gesture === 'poke') {
-      recentPokes = recentPokes.filter(at => ts >= at && ts - at < pokeRepeatWindowMs);
-      recentPokes.push(ts);
-    }
-    const isTriplePoke = recentPokes.length === 3;
-    if (isTriplePoke) {
-      recentPokes = [];
-      const triple = unlockTriplePokeEasterEgg(lastTriplePokeFile, opts.random, ts);
-      lastTriplePokeFile = triple.line.file;
-      sfx = triple.line.file;
-      if (triple.newlyUnlocked) {
-        opts.onTriplePokeUnlock?.('三连戳警戒线');
-      }
-    }
+    const motion = summary?.motion ?? STAGE_PET_TOUCH_MOTION[gesture];
+    const emotion = summary?.emotion ?? STAGE_PET_TOUCH_EMOTION[gesture];
+    const tripleSound = !summary && gesture === 'poke' ? countPoke(ts) : undefined;
+    const isTriplePoke = !!tripleSound;
+    const sfx = summary ? '' : tripleSound ?? STAGE_PET_TOUCH_SFX[gesture];
+    const { clipIds, isShy } = summary
+      ? { clipIds: [...new Set([summary.clip, ...summary.fallbackClips])], isShy: false }
+      : resolveClipsForGesture(gesture, ts);
 
     const curEmotion = opts.getEmotion();
     const canPlayClip =
@@ -217,6 +226,7 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
             if (isShy) lastShyAt = ts;
 
             const tryNext = (idx: number): void => {
+              if (run !== sequence || getEngine() !== engine || opts.isSpeaking() || opts.isRecording()) return;
               if (idx >= availableClips.length) {
                 if (isShy && lastShyAt === ts) lastShyAt = prevShyAt;
                 if (!engine.isPlayingClip?.()) {
@@ -251,7 +261,7 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
           deferEmotionToFallback = false;
         }
       }
-      if (!clipAttempted && !engine.isPlayingClip?.() && typeof engine.playMotion === 'function') {
+      if (!clipAttempted && (!summary || !prefersReducedMotion()) && !engine.isPlayingClip?.() && typeof engine.playMotion === 'function') {
         try {
           void Promise.resolve(engine.playMotion(motion)).catch(() => {});
         } catch {
@@ -269,7 +279,7 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
       applyFallbackEmotion(emotion);
     }
 
-    opts.onRipple?.({ x: sample.x, y: sample.y, gesture });
+    if (!summary) opts.onRipple?.({ x: sample.x, y: sample.y, gesture });
 
     clearTimers();
     opts.onSubtitle(text, false);
@@ -282,6 +292,7 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
 
     clearTimer = setTimeout(() => {
       clearTimer = null;
+      sequence++;
       opts.onSubtitle('', false);
       if (
         restoreEmotion !== null &&
@@ -319,6 +330,7 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
   }
 
   function dispose() {
+    sequence++;
     clearTimers();
     restoreEmotion = null;
     appliedEmotion = null;
@@ -330,5 +342,5 @@ export function createStageHandTouchHandler(opts: StageHandTouchOptions): StageH
     opts.onSubtitle('', false);
   }
 
-  return { trigger, dispose };
+  return { trigger, countPoke, summarize, dispose };
 }

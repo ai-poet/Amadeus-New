@@ -221,6 +221,36 @@ describe('全端立绘轻点热区与场景快切（stageTapTouch）', () => {
     desktop.dispose();
   });
 
+  it('快速连点全部参与聚合，切换主体重置冷却，移动端跨区轻点不能凑成双击', () => {
+    const onHotzoneHit = vi.fn();
+    const onHotzoneAggregate = vi.fn();
+    let mobile = false;
+    const ctrl = createStageTapTouchController({
+      getRect: () => MOBILE_RECT, isTapEnabled: () => true, enableTouchAggregation: true,
+      requireMultiTap: () => mobile, onHotzoneHit, onHotzoneAggregate, onLongPress: vi.fn(),
+    });
+    function tap(y: number) {
+      const pointer = { pointerId: 1, clientX: 195, clientY: y };
+      ctrl.onPointerDown(pointer);
+      vi.advanceTimersByTime(50);
+      ctrl.onPointerUp(pointer);
+    }
+    for (let i = 0; i < 5; i++) tap(160);
+    vi.advanceTimersByTime(1500);
+    expect(onHotzoneHit).toHaveBeenCalledOnce();
+    expect(onHotzoneAggregate).toHaveBeenCalledWith(expect.objectContaining({ count: 5 }));
+    ctrl.reset();
+    tap(160);
+    expect(onHotzoneHit).toHaveBeenCalledTimes(2);
+    mobile = true;
+    tap(160);
+    tap(420);
+    expect(onHotzoneHit).toHaveBeenCalledTimes(2);
+    tap(420);
+    expect(onHotzoneHit).toHaveBeenCalledTimes(3);
+    ctrl.dispose();
+  });
+
   it('场景快切逻辑：书桌 ↔ 休息角互切，且 StageView 与 StageSettingsView 正确接线', () => {
     expect(getNextScenePlace('desk')).toBe('lounge');
     expect(getNextScenePlace('lounge')).toBe('desk');
@@ -280,6 +310,40 @@ describe('全端立绘轻点热区与场景快切（stageTapTouch）', () => {
     ctrl.onPointerUp({ pointerId: 9, clientX: 640, clientY: 155, pointerType: 'mouse' });
     expect(hits).toHaveLength(1);
 
+    ctrl.dispose();
+  });
+
+  it('三连戳计数不丢，正常释放捕获保留汇总，取消、松手拖动和关闭均丢弃汇总', () => {
+    const hit = vi.fn(), summary = vi.fn(), count = vi.fn();
+    let enabled = true;
+    const ctrl = createStageTapTouchController({
+      getRect: () => DESKTOP_RECT, isTapEnabled: () => enabled, enableTouchAggregation: true,
+      onHotzoneHit: hit, onHotzoneAggregate: summary, onSuppressedPoke: count, onLongPress: vi.fn(),
+    });
+    const e = { pointerId: 1, clientX: 640, clientY: 350 };
+    function tap() {
+      ctrl.onPointerDown(e);
+      ctrl.onPointerUp(e);
+      ctrl.cancel(e);
+      vi.advanceTimersByTime(300);
+    }
+    tap(); tap(); tap();
+    vi.advanceTimersByTime(1500);
+    expect(hit).toHaveBeenCalledOnce();
+    expect(count).toHaveBeenCalledTimes(2);
+    expect(summary).toHaveBeenCalledWith(expect.objectContaining({ count: 3, emotion: 'angry' }));
+    for (const mode of ['cancel', 'drag', 'off']) {
+      ctrl.reset();
+      tap(); tap();
+      if (mode === 'off') enabled = false;
+      else {
+        ctrl.onPointerDown(e);
+        if (mode === 'cancel') ctrl.cancel(e);
+        else ctrl.onPointerUp({ ...e, clientX: e.clientX + 50 });
+      }
+      vi.advanceTimersByTime(1500);
+    }
+    expect(summary).toHaveBeenCalledOnce();
     ctrl.dispose();
   });
 });

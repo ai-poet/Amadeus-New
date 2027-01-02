@@ -96,6 +96,9 @@ export class AudioPlayer {
   /** 最近一轮解码后的有界 PCM 内存缓存（绝不落盘） */
   private replayChunks: ReplayChunk[] = [];
   private replaySamples = 0;
+  private replayVersion = 0;
+  private capturingReplay = false;
+  private pendingFrames = 0;
   private replaySampleRate = 16000;
   private replayChannels = 1;
 
@@ -109,7 +112,7 @@ export class AudioPlayer {
   }
 
   get isPlaying(): boolean {
-    return this.sources.size > 0;
+    return this.sources.size > 0 || this.pendingFrames > 0;
   }
 
   get hasReplayCache(): boolean {
@@ -119,10 +122,17 @@ export class AudioPlayer {
   /** 开启新一轮 TTS 缓存：清空上一轮的解码样本，防止跨轮拼接 */
   beginReplayTurn(): void {
     this.clearReplayCache();
+    this.capturingReplay = true;
+  }
+
+  finishReplayTurn(): void {
+    this.capturingReplay = false;
   }
 
   /** 主动清空本机内存音频缓存（登出、切会话、清空记录、销毁时调用） */
   clearReplayCache(): void {
+    this.replayVersion++;
+    this.capturingReplay = false;
     this.replayChunks = [];
     this.replaySamples = 0;
   }
@@ -210,13 +220,18 @@ export class AudioPlayer {
   /** 喂一帧裸 Opus */
   push(frame: ArrayBuffer | Uint8Array): Promise<void> {
     const version = this.playbackVersion;
+    const replay = this.capturingReplay ? this.replayVersion : -1;
+    this.pendingFrames++;
     return this.enqueue(async () => {
       if (!this.ready) await this.initInner();
-      if (version === this.playbackVersion) this.pushInner(frame);
-    });
+      if (version === this.playbackVersion) this.pushInner(frame, replay === this.replayVersion);
+    }).catch(error => {
+      if (replay === this.replayVersion) this.clearReplayCache();
+      throw error;
+    }).finally(() => { this.pendingFrames--; });
   }
 
-  private pushInner(frame: ArrayBuffer | Uint8Array): void {
+  private pushInner(frame: ArrayBuffer | Uint8Array, cache: boolean): void {
     const ctx = this.ctx && this.ctx.state !== 'closed' ? this.ctx : this.ensureAudioContext();
     const decoder = this.decoder;
     if (!ctx || !decoder || !this.gain) return;
@@ -228,33 +243,37 @@ export class AudioPlayer {
     try {
       decoded = decoder.decodeFrame(bytes);
     } catch {
-      // 单帧损坏不该中断整段播放
+      // 单帧损坏不该中断整段播放，重播则只接受完整的一轮。
+      if (cache) this.clearReplayCache();
       return;
     }
-    if (!decoded.samplesDecoded) return;
+    if (!decoded.samplesDecoded || !decoded.channelData[0] || decoded.channelData.some(c => c.length < decoded.samplesDecoded)) {
+      if (cache) this.clearReplayCache();
+      return;
+    }
 
     const buffer = ctx.createBuffer(this.channels, decoded.samplesDecoded, this.sampleRate);
     const cachedChannels: Float32Array[] = [];
     for (let ch = 0; ch < this.channels; ch++) {
       const src = decoded.channelData[ch] ?? decoded.channelData[0];
       // 解码器返回的可能挂在 SharedArrayBuffer 上，拷成独立 ArrayBuffer 再写
-      const copy = new Float32Array(src);
+      const copy = new Float32Array(src.subarray(0, decoded.samplesDecoded));
       buffer.copyToChannel(copy, ch);
       cachedChannels.push(copy);
     }
 
-    if (
-      this.replayChunks.length === 0 ||
-      (this.replaySampleRate === this.sampleRate && this.replayChannels === this.channels)
-    ) {
-      if (this.replayChunks.length === 0) {
+    if (cache) {
+      if (!this.replayChunks.length) {
         this.replaySampleRate = this.sampleRate;
         this.replayChannels = this.channels;
       }
-      if (
-        this.replayChunks.length < MAX_REPLAY_CHUNKS &&
-        this.replaySamples + decoded.samplesDecoded <= MAX_REPLAY_SAMPLES
-      ) {
+      // 按所有声道计算总量。超限或格式改变后整轮回退，避免重说半句话。
+      if (this.replayChunks.length >= MAX_REPLAY_CHUNKS ||
+          this.replaySamples + decoded.samplesDecoded > this.sampleRate * 25 ||
+          (this.replaySamples + decoded.samplesDecoded) * this.channels > MAX_REPLAY_SAMPLES ||
+          this.replaySampleRate !== this.sampleRate || this.replayChannels !== this.channels) {
+        this.clearReplayCache();
+      } else {
         this.replayChunks.push({ channels: cachedChannels, samples: decoded.samplesDecoded });
         this.replaySamples += decoded.samplesDecoded;
       }
@@ -295,22 +314,17 @@ export class AudioPlayer {
    * - 无缓存或 AudioContext 不可用/受限时安全回退 false，由上层走纯视觉重演。
    */
   replayLast(rate = 1): boolean {
-    if (this.sources.size > 0) return false;
+    if (this.sources.size > 0 || this.pendingFrames || this.endTimer !== null || this.capturingReplay) return false;
     if (!this.hasReplayCache) return false;
 
-    const ctx = this.ctx && this.ctx.state !== 'closed' ? this.ctx : this.ensureAudioContext();
-    if (!ctx || !this.gain || ctx.state === 'closed') return false;
-    if (ctx.state === 'suspended') {
-      void ctx.resume().catch(() => {});
-      // 仍处于挂起态（例如脱离用户手势触发自动播放拦截）时不假报成功，回退纯视觉
-      if (ctx.state === 'suspended') return false;
-    }
-
-    const safeRate = Number.isFinite(rate)
-      ? Math.min(MAX_REPLAY_RATE, Math.max(MIN_REPLAY_RATE, rate))
-      : 1;
-
     try {
+      const ctx = this.ctx;
+      if (!ctx || !this.gain) return false;
+      if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+      if (ctx.state !== 'running') return false;
+      const safeRate = Number.isFinite(rate)
+        ? Math.min(MAX_REPLAY_RATE, Math.max(MIN_REPLAY_RATE, rate))
+        : 1;
       const chCount = Math.max(1, this.replayChannels);
       const total = this.replaySamples;
       const buffer = ctx.createBuffer(chCount, total, this.replaySampleRate);
@@ -360,6 +374,7 @@ export class AudioPlayer {
 
   /** 打断播放（用户点了 abort，或她被打断） */
   stop(): void {
+    if (this.capturingReplay || this.pendingFrames) this.clearReplayCache();
     this.playbackVersion++;
     this.stopSources();
     // reset 内部先 free 再异步重建，不能与下一帧解码或 destroy 交错。
