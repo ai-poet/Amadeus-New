@@ -10,9 +10,9 @@ Generated AAR and libnsgo.so hashes are required at release.
 
 ## Amadeus.aar 2.0.0-alpha-6
 
-Apache-2.0 · <https://github.com/ai-poet/nsgo/tree/v0.7.0-amadeus.2/internal/platform/android>
+Apache-2.0 · <https://github.com/ai-poet/nsgo/tree/v0.7.0-enhanced.2/internal/platform/android>
 
-NSGo runtime portion from github.com/ai-poet/nsgo v0.7.0-amadeus.2.
+NSGo runtime portion from github.com/ai-poet/nsgo v0.7.0-enhanced.2.
 
 ## Go runtime go1.27.5
 
@@ -28,9 +28,9 @@ MIT · <https://pkg.go.dev/github.com/6tail/lunar-go@v1.4.6>
 Copyright (c) 2020 6tail
 `LICENSE` SHA-256 `a9d04f47f0615c0ce48bdbe2ff58d5c174279d9f20f044ef29249632302a4ab3`
 
-## github.com/ai-poet/nsgo v0.7.0-amadeus.2
+## github.com/ai-poet/nsgo v0.7.0-enhanced.2
 
-Apache-2.0 · <https://pkg.go.dev/github.com/ai-poet/nsgo@v0.7.0-amadeus.2>
+Apache-2.0 · <https://pkg.go.dev/github.com/ai-poet/nsgo@v0.7.0-enhanced.2>
 
 Copyright 2026 ONEO <https://oneo.me>
 `LICENSE` SHA-256 `b0efc5aa7d69ef00eef511fa9efd20f6b13e027861952d8462a52fd272cf65ec`
@@ -341,11 +341,11 @@ Gradle metadata only.
 
 Apache-2.0 · <https://repo.maven.apache.org/maven2/org/jetbrains/annotations/13.0/annotations-13.0.pom>
 
-## libnsgo.so v0.7.0-amadeus.2
+## libnsgo.so v0.7.0-enhanced.2
 
-Apache-2.0 · <https://github.com/ai-poet/nsgo/tree/v0.7.0-amadeus.2/internal/platform/android>
+Apache-2.0 · <https://github.com/ai-poet/nsgo/tree/v0.7.0-enhanced.2/internal/platform/android>
 
-NSGo runtime portion from github.com/ai-poet/nsgo v0.7.0-amadeus.2.
+NSGo runtime portion from github.com/ai-poet/nsgo v0.7.0-enhanced.2.
 
 ## @babel/helper-string-parser 7.29.20
 

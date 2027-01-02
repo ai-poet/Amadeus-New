@@ -9,9 +9,9 @@ import sys
 from zipfile import ZipFile
 
 FORK = "github.com/ai-poet/nsgo"
-VERSION = "v0.7.0-amadeus.2"
+VERSION = "v0.7.0-enhanced.2"
 SUMS = {
-    "": "h1:6ztF87VICpEEid0K50gr8Zub+3MyffFw1BgeMPNOM3g=",
+    "": "h1:zePf47ckxL0UP0RCc1Ug2Nr8S/t6cIg1JM/isFeioLA=",
     "/go.mod": "h1:GQeiXjTPsaFQgaF7vIx87dJ0ZiMo9BqyQzcTAcYko0A=",
 }
 

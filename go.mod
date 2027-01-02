@@ -47,4 +47,4 @@ require (
 
 tool github.com/nsgo-dev/nsgo/cmd/nsgo
 
-replace github.com/nsgo-dev/nsgo => github.com/ai-poet/nsgo v0.7.0-amadeus.2
+replace github.com/nsgo-dev/nsgo => github.com/ai-poet/nsgo v0.7.0-enhanced.2

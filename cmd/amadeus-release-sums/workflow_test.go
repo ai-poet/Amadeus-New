@@ -140,7 +140,7 @@ func TestCIYAML(t *testing.T) {
 			contains(t, g.Steps[g.index(t, "Verify desktop and mobile Go embed selections")].Run, "build_inputs.py embed")
 		}
 	}
-	contains(t, read(t, "scripts/build_inputs.py"), "go.sum", "github.com/ai-poet/nsgo", "v0.7.0-amadeus.2", "classes.jar", "classes.dex", "source.sha256")
+	contains(t, read(t, "scripts/build_inputs.py"), "go.sum", "github.com/ai-poet/nsgo", "v0.7.0-enhanced.2", "classes.jar", "classes.dex", "source.sha256")
 	contains(t, read(t, "scripts/build-android-embed.sh"), "-embed -target android_arm64", "android-host/app/libs/Amadeus.aar", "build_inputs.py aar")
 	contains(t, read(t, "android-host/app/build.gradle.kts"), `implementation(files("libs/Amadeus.aar"))`)
 }

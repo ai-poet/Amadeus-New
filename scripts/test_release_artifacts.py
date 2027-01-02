@@ -378,7 +378,7 @@ class ReleaseGate(unittest.TestCase):
         expected = subprocess.check_output(command, cwd=self.work, text=True).strip().removeprefix("digest=")
         (dist / "index.html").write_text("changed")
         self.assertNotEqual(subprocess.run(command + [expected], cwd=self.work, capture_output=True).returncode, 0)
-        (self.work / "go.sum").write_text("github.com/ai-poet/nsgo v0.7.0-amadeus.2 h1:wrong")
+        (self.work / "go.sum").write_text("github.com/ai-poet/nsgo v0.7.0-enhanced.2 h1:wrong")
         result = subprocess.run([sys.executable, "-B", inputs, "fork"], cwd=self.work, text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("go.sum must pin", result.stderr)

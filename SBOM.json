@@ -6,7 +6,7 @@
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://github.com/ai-poet/nsgo/tree/v0.7.0-amadeus.2/internal/platform/android"
+          "url": "https://github.com/ai-poet/nsgo/tree/v0.7.0-enhanced.2/internal/platform/android"
         }
       ],
       "licenses": [
@@ -79,11 +79,11 @@
       "version": "v1.4.6"
     },
     {
-      "bom-ref": "go:github.com/ai-poet/nsgo@v0.7.0-amadeus.2",
+      "bom-ref": "go:github.com/ai-poet/nsgo@v0.7.0-enhanced.2",
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://pkg.go.dev/github.com/ai-poet/nsgo@v0.7.0-amadeus.2"
+          "url": "https://pkg.go.dev/github.com/ai-poet/nsgo@v0.7.0-enhanced.2"
         }
       ],
       "licenses": [
@@ -126,7 +126,7 @@
       ],
       "scope": "required",
       "type": "library",
-      "version": "v0.7.0-amadeus.2"
+      "version": "v0.7.0-enhanced.2"
     },
     {
       "bom-ref": "go:github.com/clipperhouse/uax29/v2@v2.7.0",
@@ -2070,11 +2070,11 @@
       "version": "13.0"
     },
     {
-      "bom-ref": "native:libnsgo.so@v0.7.0-amadeus.2",
+      "bom-ref": "native:libnsgo.so@v0.7.0-enhanced.2",
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://github.com/ai-poet/nsgo/tree/v0.7.0-amadeus.2/internal/platform/android"
+          "url": "https://github.com/ai-poet/nsgo/tree/v0.7.0-enhanced.2/internal/platform/android"
         }
       ],
       "licenses": [
@@ -2105,7 +2105,7 @@
       ],
       "scope": "required",
       "type": "library",
-      "version": "v0.7.0-amadeus.2"
+      "version": "v0.7.0-enhanced.2"
     },
     {
       "bom-ref": "npm:@babel/helper-string-parser@7.29.20",
@@ -3692,7 +3692,7 @@
   "dependencies": [
     {
       "dependsOn": [
-        "native:libnsgo.so@v0.7.0-amadeus.2"
+        "native:libnsgo.so@v0.7.0-enhanced.2"
       ],
       "ref": "aar:Amadeus.aar@2.0.0-alpha-6"
     },
@@ -3701,7 +3701,7 @@
         "aar:Amadeus.aar@2.0.0-alpha-6",
         "go:Go runtime@go1.27.5",
         "go:github.com/6tail/lunar-go@v1.4.6",
-        "go:github.com/ai-poet/nsgo@v0.7.0-amadeus.2",
+        "go:github.com/ai-poet/nsgo@v0.7.0-enhanced.2",
         "go:github.com/google/jsonschema-go@v0.4.3",
         "go:github.com/google/uuid@v1.6.0",
         "go:github.com/gorilla/websocket@v1.5.3",
@@ -3747,7 +3747,7 @@
         "go:golang.org/x/net@v0.64.0",
         "go:golang.org/x/sys@v0.51.0"
       ],
-      "ref": "go:github.com/ai-poet/nsgo@v0.7.0-amadeus.2"
+      "ref": "go:github.com/ai-poet/nsgo@v0.7.0-enhanced.2"
     },
     {
       "dependsOn": [],
@@ -4195,9 +4195,9 @@
     },
     {
       "dependsOn": [
-        "go:github.com/ai-poet/nsgo@v0.7.0-amadeus.2"
+        "go:github.com/ai-poet/nsgo@v0.7.0-enhanced.2"
       ],
-      "ref": "native:libnsgo.so@v0.7.0-amadeus.2"
+      "ref": "native:libnsgo.so@v0.7.0-enhanced.2"
     },
     {
       "dependsOn": [],
