@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getSmallThingsBundle } from '@/app/services/companion/smallThings';
 import { setPrefs } from '@/app/platform/prefs';
+import { getRelationshipSummary } from '@/app/services/relationship/relationship';
 import type { PromiseItem } from '@/app/services/notebook/promiseBook';
 import type { Activity } from '@/app/stores/companion';
 import {
@@ -25,6 +26,18 @@ const deletedKey = 'amadeus.diary.deleted.v1.' + profile;
 describe('日记、回忆册与回扣共享真实来源与移除状态', () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => setPrefs({ diary: true, memoryCallback: true }));
+
+  it('回拨后补写的日期在 400 天保留范围外，不应报告已保存、消耗生成机会或加分', () => {
+    const newer = Array.from({ length: 400 }, (_, i) => {
+      const day = new Date(Date.UTC(2027, 0, 2 + i)).toISOString().slice(0, 10);
+      return { day, lines: ['我记下了这一天。'], mood: 'calm', generatedAt: +new Date(day + 'T20:00:00') };
+    });
+    localStorage.setItem(entriesKey, JSON.stringify(newer));
+    expect(ensureRecentDiary(input)).toBeNull();
+    expect(getRelationshipSummary({ profile }).totalEvents).toBe(0);
+    expect(localStorage.getItem('amadeus.diary.checked.v1.' + profile)).toBeNull();
+    expect(listDiaries({ profile }).map(d => d.day)).toEqual(newer.map(d => d.day).reverse());
+  });
 
   it('来源超过 64 条不截断，混合活动仍保留概念，未来、重复和无效记录不计入', () => {
     const activities = Array.from({ length: 72 }, (_, i): Activity => ({

@@ -741,7 +741,7 @@ export function toggleDone(id: string, opts?: PromiseStorageOptions): PromiseIte
   const next = list.slice();
   next[idx] = updated;
   if (!savePromises(next, opts)) return null;
-  if (done && current.confirmation === 'confirmed') {
+  if (done && current.confirmation === 'confirmed' && current.doneAt == null && validTime(now) && now >= current.createdAt) {
     void awardRelationshipEvent({
       type: 'promise-done', sourceId: `promise-done:${current.id}`, at: now, profile: opts?.profile,
     });

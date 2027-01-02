@@ -542,6 +542,14 @@ function normalizeSourceActivityIds(raw: unknown): string[] {
   return out;
 }
 
+/** 只有原始 v1 和由它补出的空字段可以免于关联校验。 */
+export function isLegacyDiary(entry: Partial<DailyDiaryEntry>): boolean {
+  const fields = [entry.innerThoughts, entry.tags, entry.sourceActivityIds];
+  if (entry.version === undefined || entry.version === 1) return fields.every(field => field === undefined);
+  return entry.version === 2 && entry.migratedFromV1 === true &&
+    fields.every(field => Array.isArray(field) && field.length === 0);
+}
+
 /** 兼容 v1 与 v2 旧/新条目，读取 v1 时平滑补全 v2 字段，不丢历史数据 */
 function normalizeEntry(raw: unknown): DailyDiaryEntry | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -563,7 +571,7 @@ function normalizeEntry(raw: unknown): DailyDiaryEntry | null {
 
   return {
     version: DIARY_SCHEMA_VERSION,
-    ...(o.version == null || o.version === 1 || o.migratedFromV1 === true ? { migratedFromV1: true as const } : {}),
+    ...(isLegacyDiary(o) ? { migratedFromV1: true as const } : {}),
     day,
     lines: lines.slice(0, 4),
     innerThoughts,
@@ -576,7 +584,7 @@ function normalizeEntry(raw: unknown): DailyDiaryEntry | null {
   };
 }
 
-function persistEntries(list: DailyDiaryEntry[], opts?: DiaryStorageOptions): boolean {
+function persistEntries(list: DailyDiaryEntry[], opts?: DiaryStorageOptions, requiredDay?: string): boolean {
   const key = entriesKey(opts?.profile);
   const maxDays = opts?.maxDays && Number.isSafeInteger(opts.maxDays) && opts.maxDays > 0
     ? Math.min(MAX_DIARY_DAYS, opts.maxDays) : MAX_DIARY_DAYS;
@@ -585,6 +593,8 @@ function persistEntries(list: DailyDiaryEntry[], opts?: DiaryStorageOptions): bo
     if (!resolveProfile(opts?.profile)) return false;
     const current = readDiaryStorage(opts);
     if (!current) return false;
+    // 超过保留范围的补写不能视为保存成功，否则会消耗当天机会并错误计分。
+    if (requiredDay && (current.deleted.has(requiredDay) || !sorted.some(d => d.day === requiredDay))) return false;
     // 在改写条目数组前，将旧 excluded 标记转存进既有删除集合。
     if (current.hasInlineExclusions && !saveDeletedDiaryDays(current.deleted, opts)) return false;
     localStorage.setItem(key, JSON.stringify(sorted.filter(entry => !current.deleted.has(entry.day))));
@@ -702,7 +712,7 @@ export function saveDiary(entry: DailyDiaryEntry, opts?: DiaryStorageOptions): D
     if (signature !== composedSources.get(entry) && (!original || signature !== sourceSignature(original))) return null;
   }
   const list = stored.filter((d) => d.day !== next.day);
-  return persistEntries([next, ...list], opts) ? next : null;
+  return persistEntries([next, ...list], opts, next.day) ? next : null;
 }
 
 export function editDiary(
@@ -727,6 +737,7 @@ export function editDiary(
     !persistEntries(
       list.map((d) => (d.day === day ? updated : d)),
       opts,
+      day,
     )
   ) {
     return null;

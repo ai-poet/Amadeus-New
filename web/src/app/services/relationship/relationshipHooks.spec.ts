@@ -128,6 +128,12 @@ describe('关系计分在真实行为完成后结算', () => {
     expect(JSON.stringify(loadRelationshipState())).not.toContain(input.text);
   });
 
+  it('本机时钟回拨到承诺创建之前时，不能给时间矛盾的完成记录加分', () => {
+    const item = addPromise({ kind: 'userPromise', text: '整理笔记' }, { now: () => at });
+    toggleDone(item.id, { now: () => at - 1 });
+    expect(getRelationshipSummary().totalEvents).toBe(0);
+  });
+
   it('留言必须真正保存后才计分，关系只记来源 ID', async () => {
     setPrefs({ letters: true });
     const wrapper = mount(LetterBox);

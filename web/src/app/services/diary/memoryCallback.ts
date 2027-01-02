@@ -5,7 +5,7 @@ import { validActivities, validDay } from '@/app/services/diary/activities';
 import { loadHiddenTimelineIds } from './timelineVisibility';
 import { getPrefs } from '@/app/platform/prefs';
 import { maskSensitive } from '@/app/services/memory/recallSources';
-import { describeDiarySourceActivity, loadDeletedDiaryDays, type DailyDiaryEntry } from '@/app/services/diary/dailyDiary';
+import { describeDiarySourceActivity, isLegacyDiary, loadDeletedDiaryDays, type DailyDiaryEntry } from '@/app/services/diary/dailyDiary';
 import type { PromiseItem } from '@/app/services/notebook/promiseBook';
 import { localDay, type Activity } from '@/app/stores/companion';
 import { isSensitiveClipboardText } from '@/app/views/chat/stageClipboardDrop';
@@ -197,7 +197,7 @@ export function sanitizeSummary(raw: unknown, ids: readonly string[] = []): stri
   if (typeof raw !== 'string' || isSensitiveClipboardText(raw) || maskSensitive(raw).masked) return '';
   const text = raw.normalize('NFKC').replace(/[\p{Cf}\p{Cc}]/gu, '');
   if (/amadeus\.[\w.-]+\.v\d|(?:activity|promise|diary):[\w-]+|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}|[\\/]/i.test(text) ||
-      ids.some(id => text.trim() === id || (id.length >= 4 && text.includes(id)))) return '';
+      ids.some(id => id.length >= 4 ? text.includes(id) : text.match(/[\w-]+/g)?.includes(id))) return '';
   return raw.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 48);
 }
 
@@ -275,7 +275,7 @@ export function selectMemoryCallback(input: SelectMemoryCallbackInput): MemoryCa
   for (const p of input.promises ?? []) {
     if (!p || typeof p.id !== 'string' || !p.id.trim() || p.id !== p.id.trim() || p.id.length > 128 ||
         (p.source !== 'manual' && p.source !== 'chat') || (p.kind !== 'herTask' && p.kind !== 'userPromise') ||
-        p.confirmation !== 'confirmed' || typeof p.done !== 'boolean' ||
+        p.confirmation !== 'confirmed' || typeof p.done !== 'boolean' || (!p.done && p.doneAt != null) ||
         !Number.isSafeInteger(p.createdAt) || p.createdAt <= 0 || p.createdAt > nowMs) continue;
     const refTs = p.done ? p.doneAt : p.createdAt;
     if (refTs == null || !Number.isSafeInteger(refTs) || refTs < p.createdAt || refTs > nowMs) continue;
@@ -320,8 +320,10 @@ export function selectMemoryCallback(input: SelectMemoryCallbackInput): MemoryCa
     if (hidden?.has(sourceId) || isSourceCooling(sourceId)) continue;
     // 有关联活动时核对同日来源，隐藏、撤销或跨日的记录不能借日记再次出现。
     const linked = d.sourceActivityIds ?? [];
-    if (d.version === 2 && !d.migratedFromV1 && !linked.length) continue;
+    if (d.version !== undefined && d.version !== 1 && d.version !== 2) continue;
+    if (!linked.length && !isLegacyDiary(d)) continue;
     if (!Array.isArray(linked) || linked.some(id => {
+      if (typeof id !== 'string') return true;
       const a = activityById.get(id);
       return hidden?.has('activity:' + id) || isSourceCooling('activity:' + id) ||
         (!a || a.day !== d.day || a.at > d.generatedAt);

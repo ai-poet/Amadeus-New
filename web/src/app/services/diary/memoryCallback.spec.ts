@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { bindQuotes, contactProfile } from '@/app/platform/quoteProjection';
 import { setPrefs } from '@/app/platform/prefs';
-import { excludeDiaryDay } from './dailyDiary';
+import { excludeDiaryDay, loadDiaries } from './dailyDiary';
 import { hideTimelineItem } from './timelineVisibility';
 import type { DailyDiaryEntry } from './dailyDiary';
 import { loadPromises, type PromiseItem } from '@/app/services/notebook/promiseBook';
@@ -224,6 +224,27 @@ describe('记忆回扣 memoryCallback', () => {
       const promises = loadPromises({ profile: opts.profile });
       expect(selectMemoryCallback({ ...opts, promises })).toBeNull();
     }
+  });
+
+  it('新版日记丢失版本或迁移标志异常时不能冒充无来源的旧日记', () => {
+    const opts = { profile: 'broken-version', now: new Date(2027, 0, 10) };
+    const key = 'amadeus.diary.entries.v1.' + opts.profile;
+    const diary = { ...makeDiary('2027-01-09'), innerThoughts: ['我很开心。'], sourceActivityIds: [] };
+    for (const patch of [{ version: undefined }, { version: 1 }, { migratedFromV1: true }]) {
+      localStorage.setItem(key, JSON.stringify([{ ...diary, ...patch }]));
+      const diaries = loadDiaries(opts);
+      expect(diaries[0].lines).toEqual(diary.lines);
+      expect(selectMemoryCallback({ ...opts, diaries })).toBeNull();
+    }
+  });
+
+  it('状态自相矛盾的承诺和包含短来源 ID 的正文都不展示', () => {
+    const opts = { profile: 'invalid-promise', now: new Date(2027, 0, 10) };
+    const item = makePromise('p1', '整理笔记', +new Date(2027, 0, 9, 14));
+    const pick = (patch: Partial<PromiseItem>) => selectMemoryCallback({ ...opts, promises: [{ ...item, ...patch }] });
+    expect(pick({ text: '整理 p10' })?.sourceType).toBe('promise');
+    expect(pick({ text: '查看 p1。' })).toBeNull();
+    expect(pick({ doneAt: item.createdAt })).toBeNull();
   });
 
   it('回扣不展示相对路径、内部标识或编辑时写入的活动原始 ID', () => {
