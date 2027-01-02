@@ -48,21 +48,74 @@ type petBackgroundKey struct {
 
 func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node {
 	// Persist dragged window position automatically whenever desktop.Frame changes.
+	// 同步识别「拎起拖动」倾斜晃动与「贴边停靠探头」视觉态（各平台桌面 WM 的实际边缘
+	// 吸附阻尼与多屏任务栏避让仍需真机核对）。
 	var movingUntil time.Time
 	var saveStop func() bool
+	var hasPrevFrame bool
+	var prevFrameX, prevFrameY core.Points
 	petScope.Effect(func() {
 		f := desktop.Frame(petScope)
 		if f.Width < 120 || f.Height < 120 || !f.Move {
 			return
 		}
-		if saveStop != nil {
-			movingUntil = time.Now().Add(100 * time.Millisecond)
+		moved := hasPrevFrame && (math.Abs(float64(f.X-prevFrameX)) >= 4 || math.Abs(float64(f.Y-prevFrameY)) >= 4)
+		dx := f.X - prevFrameX
+		prevFrameX, prevFrameY = f.X, f.Y
+		hasPrevFrame = true
+		if saveStop != nil || moved {
+			movingUntil = time.Now().Add(180 * time.Millisecond)
+			if moved && !c.chatExpanded() {
+				wasLifted := c.liftedSig != nil && c.liftedSig.GetUntracked()
+				c.undockPeekOnEngine()
+				if c.liftedSig != nil {
+					c.liftedSig.Set(true)
+				}
+				if c.dragDeltaXSig != nil {
+					c.dragDeltaXSig.Set(dx)
+				}
+				if !wasLifted && (c.hub == nil || !c.hub.Snapshot().IsBusyForProactive()) {
+					line := pickPetLiftQuote(c.lastLiftQuote, nil)
+					c.lastLiftQuote = line
+					if line != "" {
+						now := time.Now()
+						c.localBubbleSig.Set(line)
+						c.localEmotionSig.Set("surprised")
+						c.localBubbleAt.Set(now)
+						c.bubbleExpireSig.Set(now.Add(2500 * time.Millisecond))
+					}
+				}
+			}
 		}
-		x, y := float32(f.X), float32(f.Y)
+		x, y, w := float32(f.X), float32(f.Y), f.Width
 		if saveStop != nil {
 			saveStop()
 		}
 		saveStop = petScope.AfterFunc(250*time.Millisecond, func() {
+			if c.liftedSig != nil {
+				c.liftedSig.Set(false)
+			}
+			if c.dragDeltaXSig != nil {
+				c.dragDeltaXSig.Set(0)
+			}
+			if !c.chatExpanded() {
+				d := petScope.Env().Display()
+				scrLeft := d.VisibleFrame.Origin.X
+				scrW := d.VisibleFrame.Size.Width
+				if scrW <= 0 {
+					scrLeft = d.Frame.Origin.X
+					scrW = d.Frame.Size.Width
+				}
+				if scrW > 0 {
+					dock := edgeDockState(core.Points(x), w, scrLeft, scrW, 8, true)
+					if c.dockSideSig != nil {
+						c.dockSideSig.Set(dock.Side)
+					}
+					if c.dockPeekSig != nil {
+						c.dockPeekSig.Set(dock.Peeking)
+					}
+				}
+			}
 			c.recordFramePosition(x, y)
 		})
 	})
@@ -111,6 +164,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 				}
 				if !anim.hidden {
 					now := anim.step()
+					c.flushGestureAggregationOnEngine(now)
 
 					// Expire transient local bubble text and emotion after duration.
 					if until := c.bubbleExpireSig.GetUntracked(); !until.IsZero() && now.After(until) {
@@ -548,6 +602,7 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 										OnMouseLeave:  func(core.MouseEvent) { hovered.Set(false) },
 										OnContextMenu: openContextMenu,
 										OnPress: func(ev core.PressEvent) {
+											c.undockPeekOnEngine()
 											if ev.Clicks >= 2 {
 												if c.showMain != nil {
 													c.showMain()
@@ -563,13 +618,41 @@ func (c *desktopPetController) renderPetContent(petScope *core.Scope) core.Node 
 										},
 										StyleFunc: func() core.Style {
 											side := petSpriteRenderSize(c.petScreenScale())
+											tf := core.Transform{
+												TranslateY: anim.breathY.Get(),
+											}
+											var opacity core.Opacity
+											if c.liftedSig != nil && c.liftedSig.Get() {
+												dx := core.Points(0)
+												if c.dragDeltaXSig != nil {
+													dx = c.dragDeltaXSig.Get()
+												}
+												tilt := dragTilt(dragTiltState{
+													Dragging: true,
+													DeltaX:   dx,
+													Phase:    anim.phase,
+												})
+												tf.Rotate = tilt.RotateDeg
+												tf.TranslateY += tilt.OffsetY
+											} else if c.dockPeekSig != nil && c.dockPeekSig.Get() && !c.chatExpanded() {
+												ds := edgeDockNone
+												if c.dockSideSig != nil {
+													ds = c.dockSideSig.Get()
+												}
+												if ds == edgeDockLeft {
+													tf.TranslateX = -core.Points(float32(side) * edgeDockPeekRatio)
+													opacity = core.Alpha(edgeDockPeekOpacity)
+												} else if ds == edgeDockRight {
+													tf.TranslateX = core.Points(float32(side) * edgeDockPeekRatio)
+													opacity = core.Alpha(edgeDockPeekOpacity)
+												}
+											}
 											return core.Style{
-												Position: core.Relative,
-												Width:    core.Pt(side),
-												Height:   core.Pt(side),
-												Transform: core.Transform{
-													TranslateY: anim.breathY.Get(),
-												},
+												Position:  core.Relative,
+												Width:     core.Pt(side),
+												Height:    core.Pt(side),
+												Opacity:   opacity,
+												Transform: tf,
 											}
 										},
 										Children: []core.Node{

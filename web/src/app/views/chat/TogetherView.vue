@@ -24,6 +24,7 @@ import { useTypewriter } from '@/app/composables/useTypewriter';
 import { onBackButton } from '@/app/platform/navigation';
 import { backOrChat } from '@/app/router/backButton';
 import { VideoCall } from '@/app/services/media/videoCall';
+import { callAfterglow } from '@/app/services/call/callExperience';
 import { wsManager } from '@/app/services/websocket';
 import { isSingingEmotion, prefersReducedMotion, type StageEngine } from '@/app/stage';
 import { stageBus } from '@/app/stage/bus';
@@ -44,6 +45,8 @@ const route = useRoute();
 const generation = accountGeneration.value;
 const chat = useAmChatStore();
 const device = useAmDeviceStore();
+const callStartedAt = ref(0);
+const callSource = computed(() => (route.query.from === 'call' ? 'amadeus' : 'incoming'));
 const singing = computed(() => isSingingEmotion(chat.emotion));
 const reducedMotion = prefersReducedMotion();
 
@@ -413,9 +416,29 @@ async function onMicButton() {
   chat.setMuted(!chat.muted);
 }
 
+watch(
+  () => chat.realtimeCall || chat.recording,
+  (active) => {
+    if (active && !callStartedAt.value) {
+      callStartedAt.value = Date.now();
+    }
+  },
+  { immediate: true },
+);
+
 function hangup() {
+  const startedAt = callStartedAt.value;
+  const hadCall = Boolean(startedAt || chat.realtimeCall || chat.recording);
   stopCamera();
   void chat.stopRealtimeCall({ abort: true });
+  if (hadCall) {
+    callAfterglow.start({
+      startedAt: startedAt || undefined,
+      endedAt: Date.now(),
+      source: callSource.value,
+      outcome: 'ended',
+    });
+  }
   backOrChat(router);
 }
 </script>

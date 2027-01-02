@@ -238,4 +238,48 @@ describe('全端立绘轻点热区与场景快切（stageTapTouch）', () => {
     expect(settingsSfc).toContain('轻点立绘互动');
     expect(settingsSfc).toContain('tapTouch');
   });
+
+  it('开启触摸聚合后：第一下即时响应，连点不刷屏并在静默 1.5s 后补一次汇总，拖拽不计入', () => {
+    const hits: StageTapEvent[] = [];
+    const summaries: Array<{ zone: string; count: number }> = [];
+    const ctrl = createStageTapTouchController({
+      getRect: () => DESKTOP_RECT,
+      isTapEnabled: () => true,
+      enableTouchAggregation: true,
+      onHotzoneHit: (hit) => hits.push(hit),
+      onHotzoneAggregate: (summary) => summaries.push({ zone: summary.zone, count: summary.count }),
+      onLongPress: () => {},
+      now: () => Date.now(),
+    });
+
+    const tapHead = (id: number) => {
+      ctrl.onPointerDown({ pointerId: id, button: 0, clientX: 640, clientY: 140, pointerType: 'mouse' });
+      vi.advanceTimersByTime(50);
+      return ctrl.onPointerUp({ pointerId: id, clientX: 640, clientY: 140, pointerType: 'mouse' });
+    };
+
+    // 第 1 下即时响应
+    expect(tapHead(1)?.gesture).toBe('pet');
+    expect(hits).toHaveLength(1);
+
+    // 越过 260ms 单击冷却再连点 2 下：聚合抑制刷屏
+    vi.advanceTimersByTime(STAGE_TAP_COOLDOWN_MS + 40);
+    expect(tapHead(2)).toBeNull();
+    vi.advanceTimersByTime(STAGE_TAP_COOLDOWN_MS + 40);
+    expect(tapHead(3)).toBeNull();
+    expect(hits).toHaveLength(1);
+
+    // 静默 1.5s 后只触发一次汇总（count=3）
+    vi.advanceTimersByTime(1_600);
+    expect(summaries).toEqual([{ zone: 'head', count: 3 }]);
+
+    // 拖拽位移 >= 10px 绝不计入聚合
+    vi.advanceTimersByTime(20_500);
+    ctrl.onPointerDown({ pointerId: 9, button: 0, clientX: 640, clientY: 140, pointerType: 'mouse' });
+    ctrl.onPointerMove({ pointerId: 9, clientX: 640, clientY: 140 + STAGE_TAP_MAX_DISTANCE_PX + 5 });
+    ctrl.onPointerUp({ pointerId: 9, clientX: 640, clientY: 155, pointerType: 'mouse' });
+    expect(hits).toHaveLength(1);
+
+    ctrl.dispose();
+  });
 });

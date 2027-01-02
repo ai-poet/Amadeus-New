@@ -86,4 +86,14 @@ describe('IncomingCallView 视觉、动画、状态与交互体验', () => {
     expect(script).toContain("if (e.key === 'Enter')");
     expect(script).toContain("target?.closest('button, a, [role=\"button\"]')");
   });
+
+  it('接入来电理由卡、4 项快捷拒接理由、未接记录与挂断余韵，同时遵守 D15 脱敏与不叠字约束', () => {
+    expect(script).toContain('buildCallReasonCard');
+    expect(script).toContain('QUICK_REJECT_REASONS');
+    expect(script).toContain('recordQuickReject');
+    expect(script).toContain('recordMissedCall');
+    expect(script).toContain('callAfterglow');
+    expect(template).toContain('data-testid="call-reason-text"');
+    expect(template).toContain('data-testid="call-quick-reject"');
+  });
 });

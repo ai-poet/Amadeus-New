@@ -6,8 +6,10 @@ import faceImg from '@/app/assets/ui/avatar-kurisu.webp';
 import ringImg from '@/app/assets/ui/avatar-ring.webp';
 import { AmDialog, AmNavDrawer, AmStatusDot } from '@/app/components/am';
 import ImageLightbox from '@/app/components/chat/ImageLightbox.vue';
+import MemorySourcesCard from '@/app/components/chat/MemorySourcesCard.vue';
 import RineBubble from '@/app/components/chat/RineBubble.vue';
 import SessionSheet from '@/app/components/chat/SessionSheet.vue';
+import InnerOsBubble from '@/app/components/stage/InnerOsBubble.vue';
 import { useRineChat } from '@/app/composables/useRineChat';
 import { clockOf, dayOf } from '@/app/platform/format';
 import { attachFieldFocusRepair, shouldRepairFieldFocus, focusTextField } from '@/app/platform/inputFocus';
@@ -63,6 +65,11 @@ const {
   newDay,
   send,
   onRegenerate,
+  onRetone,
+  retoneTagFor,
+  recallSourcesFor,
+  memorySourcesEnabled,
+  innerOsText,
   confirmClear,
   clearing,
   clearAll,
@@ -142,7 +149,10 @@ watch(dialogFocusSeq, (seq) => {
           :text="e.text"
           :markdown="e.role === 'assistant' && !isLegacySession(e.sessionId)"
           :regenerable="e.role === 'assistant' && i === entries.length - 1 && !typing && !busy"
+          :retonable="e.role === 'assistant' && Boolean(e.text.trim()) && !typing"
+          :retone-tag="retoneTagFor(e)"
           @regenerate="onRegenerate"
+          @retone="onRetone(e, i === entries.length - 1)"
           :image="e.image"
           @preview="previewSrc = $event"
           :time="clockOf(e.at)"
@@ -152,6 +162,12 @@ watch(dialogFocusSeq, (seq) => {
           :agent-avatar="faceImg"
           :agent-name="device.agentName"
           class="rine__msg"
+        />
+        <MemorySourcesCard
+          v-if="!typing && !busy && recallSourcesFor(e, i === entries.length - 1).length"
+          :sources="recallSourcesFor(e, i === entries.length - 1)"
+          :enabled="memorySourcesEnabled"
+          @open-memory="router.push({ name: 'memory' })"
         />
       </template>
 
@@ -175,6 +191,10 @@ watch(dialogFocusSeq, (seq) => {
         :agent-name="device.agentName"
         class="rine__msg"
       />
+    </div>
+
+    <div v-if="innerOsText" class="rine__inner-os">
+      <InnerOsBubble :text="innerOsText" compact />
     </div>
 
     <div v-if="pendingImage" class="rine__pending">
@@ -516,6 +536,12 @@ watch(dialogFocusSeq, (seq) => {
 }
 @keyframes rine-in {
   from { opacity: 0; transform: translateY(3px); }
+}
+
+.rine__inner-os {
+  flex: none;
+  padding: 2px 12px 6px;
+  pointer-events: none;
 }
 
 .rine__pending {

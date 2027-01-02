@@ -78,6 +78,13 @@ type desktopPetController struct {
 	pokeStreak int
 	lastPokeAt time.Time
 	gestureNow func() time.Time
+	gestureAgg *petGestureAggregator
+	// A5-4b 桌面桌宠拎起晃动与贴边探头视觉态（真机/各桌面 WM 窗口吸附边界需实机核对）
+	liftedSig     *core.Signal[bool]
+	dragDeltaXSig *core.Signal[core.Points]
+	dockSideSig   *core.Signal[edgeDockSide]
+	dockPeekSig   *core.Signal[bool]
+	lastLiftQuote string
 	// handCooldown / handNow / lastHandAt gate E2 camera hand-to-pet gestures
 	// on the engine goroutine so rapid bridge events cannot bypass cooldown.
 	handCooldown     time.Duration
@@ -150,6 +157,11 @@ func newDesktopPetController(
 		localBubbleAt:    core.NewSignal(cx, time.Time{}),
 		bubbleExpireSig:  core.NewSignal(cx, time.Time{}),
 		gestureLastText:  make(map[string]string),
+		gestureAgg:       newPetGestureAggregator(),
+		liftedSig:        core.NewSignal(cx, false),
+		dragDeltaXSig:    core.NewSignal(cx, core.Points(0)),
+		dockSideSig:      core.NewSignal(cx, edgeDockNone),
+		dockPeekSig:      core.NewSignal(cx, false),
 		handCooldown:     petHandCooldown,
 		handDotSig:       core.NewSignal(cx, petHandDot{}),
 		handDotExpireSig: core.NewSignal(cx, time.Time{}),
@@ -901,6 +913,53 @@ func (c *desktopPetController) triggerGestureOnEngine(gesture string) string {
 		})
 	}
 	return text
+}
+
+// triggerAggregatedGestureOnEngine 在 20s 分区冷却内聚合连点，首下立刻响应，
+// 连续触发由动画循环定期调用 flushGestureAggregationOnEngine 补发唯一一次汇总。
+func (c *desktopPetController) triggerAggregatedGestureOnEngine(gesture string) string {
+	if c == nil {
+		return ""
+	}
+	if c.gestureAgg == nil {
+		c.gestureAgg = newPetGestureAggregator()
+	}
+	now := c.gestureTimeNow()
+	immediate, _ := c.gestureAgg.Record(gesture, now)
+	if !immediate {
+		return ""
+	}
+	return c.triggerGestureOnEngine(gesture)
+}
+
+func (c *desktopPetController) flushGestureAggregationOnEngine(now time.Time) bool {
+	if c == nil || c.gestureAgg == nil {
+		return false
+	}
+	summary, ok := c.gestureAgg.FlushDue(now)
+	if !ok {
+		return false
+	}
+	c.localBubbleSig.Set(summary.Text)
+	c.localEmotionSig.Set(summary.Expression)
+	c.localBubbleAt.Set(now)
+	c.bubbleExpireSig.Set(now.Add(petGestureBubbleDuration))
+	if c.hub != nil {
+		skin := c.activeSkinOnEngine()
+		for _, clipID := range summary.ClipIDs {
+			if c.sprites != nil && !c.sprites.ClipFrame(skin, clipID, 0).Done {
+				c.hub.ApplyPatch(host.StageStatePayload{Clip: clipID})
+				break
+			}
+		}
+	}
+	return true
+}
+
+func (c *desktopPetController) undockPeekOnEngine() {
+	if c != nil && c.dockPeekSig != nil && c.dockPeekSig.GetUntracked() {
+		c.dockPeekSig.Set(false)
+	}
 }
 
 func mapHandGesture(gesture string) string {

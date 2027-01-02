@@ -58,11 +58,14 @@ const (
 )
 
 // petCallNotice is the call copy: title = her name, body = her voice.
+// Reason is an optional human-readable call reason forwarded only when D15
+// projection is not redacted (empty preserves existing payload unchanged).
 type petCallNotice struct {
 	ledger *contactLedger
 	ticket contactRecord
 	Title  string `json:"title"`
 	Body   string `json:"body"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // Built-in Kurisu-voiced call lines (each <= 40 runes, not user-editable).

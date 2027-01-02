@@ -232,12 +232,19 @@ func deliverPetCallWithHostAndFront(
 		petCallDeliverMu.Unlock()
 		text := body
 		if emitEvent != nil {
-			emitEvent(petCallEvent, map[string]any{
+			payload := map[string]any{
 				"projection": projection,
 				"title":      title,
 				"body":       body,
 				"text":       text,
-			})
+			}
+			// 仅在未脱敏时附带可选来电理由，严格遵守 D15 原话外显权限。
+			if !projection.Redacted {
+				if reason := strings.TrimSpace(n.Reason); reason != "" {
+					payload["reason"] = reason
+				}
+			}
+			emitEvent(petCallEvent, payload)
 		}
 		return nil
 	}

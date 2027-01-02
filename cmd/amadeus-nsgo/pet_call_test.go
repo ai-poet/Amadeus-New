@@ -782,3 +782,65 @@ func TestDeliverPetCallNotificationAndPressOpensStage(t *testing.T) {
 		t.Fatalf("expected %s event, got %+v", petCallEvent, emitted)
 	}
 }
+
+func TestDeliverPetCallReasonRespectsRedaction(t *testing.T) {
+	var emitted []map[string]any
+	var hub *StageStateHub
+	var rootCx *core.Scope
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		rootCx = cx
+		hub = newStageStateHub(cx)
+		return core.View{}
+	})
+	emit := func(ev string, data any) {
+		if m, ok := data.(map[string]any); ok {
+			cp := map[string]any{"event": ev}
+			for k, v := range m {
+				cp[k] = v
+			}
+			emitted = append(emitted, cp)
+		}
+	}
+	// 1. 未脱敏：可选 Reason 随 pet.callNotice 透传。
+	petCallDeliverMu.Lock()
+	petCallLastDeliver = time.Time{}
+	petCallDeliverMu.Unlock()
+	app.Post(func() {
+		hub.syncQuote(QuoteProjection{Subject: "sub-1", Redacted: false, Kind: "bind", Revision: 1, ExpiresAt: time.Now().Add(time.Hour).UnixMilli()})
+		_ = deliverPetCallWithHostAndFront(rootCx, hub, nil, emit, petCallNotice{
+			Title:  "牧濑红莉栖",
+			Body:   "方便聊两句吗？",
+			Reason: "想听听你的声音",
+		}, func() bool { return true })
+	})
+	app.Advance(20 * time.Millisecond)
+	if len(emitted) == 0 || emitted[len(emitted)-1]["reason"] != "想听听你的声音" {
+		t.Fatalf("unredacted callNotice missing reason: %+v", emitted)
+	}
+
+	// 2. D15 脱敏开启（Redacted=true）：严禁在事件里附带 Reason。
+	petCallDeliverMu.Lock()
+	petCallLastDeliver = time.Time{}
+	petCallDeliverMu.Unlock()
+	emitted = nil
+	app.Post(func() {
+		redactedHub := newStageStateHub(rootCx)
+		redactedHub.syncQuote(QuoteProjection{Subject: "sub-2", Redacted: true, Kind: "bind", Revision: 1, ExpiresAt: time.Now().Add(time.Hour).UnixMilli()})
+		_ = deliverPetCallWithHostAndFront(rootCx, redactedHub, nil, emit, petCallNotice{
+			Title:  "牧濑红莉栖",
+			Body:   "私密原话",
+			Reason: "绝不能泄露的理由",
+		}, func() bool { return true })
+	})
+	app.Advance(20 * time.Millisecond)
+	if len(emitted) == 0 {
+		t.Fatal("expected redacted callNotice event to be emitted")
+	}
+	last := emitted[len(emitted)-1]
+	if _, hasReason := last["reason"]; hasReason {
+		t.Fatalf("redacted callNotice must not leak reason: %+v", last)
+	}
+	if last["body"] != "有一通来电" {
+		t.Fatalf("redacted callNotice body = %v, want 有一通来电", last["body"])
+	}
+}

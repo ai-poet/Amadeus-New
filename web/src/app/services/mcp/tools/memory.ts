@@ -5,6 +5,11 @@ import {
 } from '@/app/platform/memoryClient';
 import { searchSessions } from '@/app/services/memory/sessionLog';
 import { CONTEXT_LIMIT, mayShare, modelContext } from '@/app/services/memory/modelContext';
+import {
+  bindRecallV2Client,
+  recallTurn,
+  recordRecallSource,
+} from '@/app/services/memory/recallSources';
 
 export const PERMISSION = { memory: 'memory' } as const;
 const target = {
@@ -31,6 +36,7 @@ function reply(result: Result) {
 
 // 兼容调用只在宿主已挂载、验证过的 v2 库执行，禁止旁路回写旧库。
 export function createMemoryTools(client?: MemoryClient): ToolDefinition[] {
+  bindRecallV2Client(client);
   async function execute<T extends Op>(op: T, args: Args): Promise<Result<T>> {
     const invalid = validateInput(op, args);
     if (invalid) return invalid;
@@ -54,11 +60,27 @@ export function createMemoryTools(client?: MemoryClient): ToolDefinition[] {
       if (!mayShare('archive')) return reply(failure('FORBIDDEN'));
       return modelContext(query, 'archive', undefined, top_k, true) || '未找到相关长期记忆';
     }
+    const turn = recallTurn();
     const result = await execute(op, args);
     if (result.ok && 'content' in result && result.content.length > CONTEXT_LIMIT) return reply(failure('TOO_LARGE'));
-    if (result.ok && 'items' in result && op === 'search' &&
-        result.items.reduce((n, item) => n + ('snippet' in item ? item.snippet.length : 0), 0) > CONTEXT_LIMIT) {
-      return reply(failure('TOO_LARGE'));
+    if (result.ok && 'items' in result && op === 'search') {
+      if (result.items.reduce((n, item) => n + ('snippet' in item ? item.snippet.length : 0), 0) > CONTEXT_LIMIT) {
+        return reply(failure('TOO_LARGE'));
+      }
+      if (turn !== recallTurn() || !mayShare('archive')) return reply(result);
+      for (const item of result.items) {
+        if ('snippet' in item && item.snippet) {
+          recordRecallSource({
+            kind: 'v2',
+            scope: 'archive',
+            internalRef: item.path,
+            lineNumber: item.line,
+            fileRevision: item.fileRevision,
+            snippet: item.snippet,
+            rawLine: item.snippet,
+          });
+        }
+      }
     }
     return reply(result);
   }
@@ -116,8 +138,10 @@ export function createMemoryTools(client?: MemoryClient): ToolDefinition[] {
         return reply(failure('INVALID_ARGUMENT'));
       }
       if (!mayShare('history')) return reply(failure('FORBIDDEN'));
+      const turn = recallTurn();
       const hits = await searchSessions(query, limit);
-      return modelContext(query, 'history', hits.map(h => h.text), limit, true) || '未找到相关对话';
+      if (turn !== recallTurn() || !mayShare('history')) return reply(failure('FORBIDDEN'));
+      return modelContext(query, 'history', hits.map(h => h.text), limit, true, hits.map(h => h.at)) || '未找到相关对话';
     }),
   ];
 }

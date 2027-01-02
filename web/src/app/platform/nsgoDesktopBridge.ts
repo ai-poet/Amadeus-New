@@ -303,18 +303,21 @@ export interface StageCallNotice {
   body: string;
   /** 这句就是她打来电话时说的话（通知正文）。 */
   text: string;
+  /** 可选结构化来电理由（仅在未脱敏时传递） */
+  reason?: string;
   at: number;
 }
 
 export const stageCallNotice = ref<StageCallNotice | null>(null);
 
-export function setStageCallNotice(payload: { title?: string; body?: string; text?: string }): void {
+export function setStageCallNotice(payload: { title?: string; body?: string; text?: string; reason?: string }): void {
   const text = (payload.text || payload.body || '').trim();
   if (!text) return;
   stageCallNotice.value = {
     title: payload.title?.trim() || undefined,
     body: payload.body?.trim() || text,
     text,
+    ...(payload.reason?.trim() ? { reason: payload.reason.trim() } : {}),
     at: Date.now(),
   };
 }

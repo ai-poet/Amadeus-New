@@ -1,4 +1,9 @@
 import type { ScenePlace } from '@/app/stage';
+import {
+  createTouchAggregator,
+  type TouchAggregationSummary,
+  type TouchAggregator,
+} from './touchAggregator';
 
 /**
  * 全端立绘轻点热区与「轻点 vs 600ms 长按独处」手势协调器。
@@ -140,6 +145,11 @@ export interface StageTapTouchOptions {
   requireMultiTap?: () => boolean;
   multiTapCount?: number;
   multiTapWindowMs?: number;
+  /** 可选启用 1.5s 静默汇总 + 20s 分区冷却（默认 false 保持向后兼容） */
+  enableTouchAggregation?: boolean;
+  onHotzoneAggregate?: (summary: TouchAggregationSummary) => void;
+  aggregateSilenceMs?: number;
+  aggregateCooldownMs?: number;
 }
 
 export interface StageTapTouchController {
@@ -171,6 +181,14 @@ export function createStageTapTouchController(
   let burstCount = 0;
   let burstStartedAt = -Infinity;
   let lonerTimer: ReturnType<typeof setTimeout> | null = null;
+  const aggregator: TouchAggregator | null = opts.enableTouchAggregation
+    ? createTouchAggregator({
+        now: nowFn,
+        silenceMs: opts.aggregateSilenceMs,
+        cooldownMs: opts.aggregateCooldownMs,
+        onSummary: opts.onHotzoneAggregate,
+      })
+    : null;
 
   function resetBurst(): void {
     burstCount = 0;
@@ -213,6 +231,7 @@ export function createStageTapTouchController(
       if (activePointerId === null || moved) return;
       longPressFired = true;
       resetBurst();
+      aggregator?.cancel();
       opts.onLongPress();
     }, longPressMs);
 
@@ -226,8 +245,9 @@ export function createStageTapTouchController(
     if (dist >= maxDistancePx) {
       moved = true;
       clearLonerTimer();
-      // 拖动/滑动不累计点击数
+      // 拖动/滑动不累计点击数，也不触发未结算的触摸汇总
       resetBurst();
+      aggregator?.cancel();
     }
   }
 
@@ -271,6 +291,12 @@ export function createStageTapTouchController(
       ...hit,
       pointerType: e.pointerType || 'mouse',
     };
+    if (aggregator) {
+      const aggRes = aggregator.record(hit.zone, hit.gesture);
+      if (!aggRes.immediate) {
+        return null;
+      }
+    }
     opts.onHotzoneHit(ev);
     return ev;
   }
@@ -282,6 +308,7 @@ export function createStageTapTouchController(
 
   function dispose(): void {
     resetActive();
+    aggregator?.dispose();
   }
 
   return {

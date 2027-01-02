@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { AmCard, AmListRow, AmNavDrawer, AmPageHeader, AmStatusBar, AmSwitch } from '@/app/components/am';
 import StageCanvas from '@/app/components/stage/StageCanvas.vue';
 import { SCENE_PLACES, SCENE_TIMES, toggleAutoTime, useStageScene } from '@/app/composables/useStageScene';
+import { getPrefs, onPrefsChange, setPrefs } from '@/app/platform/prefs';
 import {
   closedEyesEnabled,
   effectiveSupportsBlink,
@@ -49,7 +50,14 @@ const breathing = ref(stageBus.display.breathing);
 const lipSync = ref(stageBus.display.lipSync);
 const idleAmbient = ref(stageBus.display.idleAmbient);
 const tapTouch = ref(stageBus.display.tapTouch);
+const innerOs = ref(getPrefs().innerOs);
 const error = ref('');
+let offPrefs: (() => void) | null = null;
+
+function onInnerOsChange(v: boolean) {
+  innerOs.value = v;
+  setPrefs({ innerOs: v });
+}
 
 function saveDisplay() {
   stageBus.setDisplay({
@@ -77,8 +85,16 @@ async function refreshManifest() {
 }
 
 onMounted(async () => {
+  offPrefs = onPrefsChange((p) => {
+    innerOs.value = p.innerOs;
+  });
   await skin.waitInFlight();
   await refreshManifest();
+});
+
+onBeforeUnmount(() => {
+  offPrefs?.();
+  offPrefs = null;
 });
 
 watch([() => skin.effectiveSkin, () => skin.skinVersion], () => {
@@ -181,6 +197,9 @@ function pick(name: string) {
         </AmListRow>
         <AmListRow title="轻点立绘互动" desc="点头部摸摸头，点脸颊或肩部戳一下；长按 0.6 秒仍可进入独处">
           <AmSwitch v-model="tapTouch" label="轻点立绘互动" @update:model-value="saveDisplay" />
+        </AmListRow>
+        <AmListRow title="内心 OS 小气泡" desc="互动或闲置时偶尔在角落浮现一句她的心里话（不朗读、不进记录）">
+          <AmSwitch :model-value="innerOs" label="内心 OS 小气泡" @update:model-value="onInnerOsChange" />
         </AmListRow>
       </AmCard>
     </div>

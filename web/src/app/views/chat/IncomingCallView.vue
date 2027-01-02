@@ -3,12 +3,20 @@ import { contactEvent } from '@/app/platform/contacts';
 import { useAmChatStore } from '@/app/stores/chat';
 import { computed, watch, onMounted, onUnmounted, ref } from 'vue';
 import { recordActivity } from '@/app/stores/companion';
-import { answerQuote, hasAnswer, quote, clearQuotes, subjectGeneration } from '@/app/platform/quoteProjection';
+import { answerQuote, hasAnswer, quote, quoteEnabled, clearQuotes, subjectGeneration } from '@/app/platform/quoteProjection';
 import { useRoute, useRouter } from 'vue-router';
 import { AmLogo, AmStatusBar } from '@/app/components/am';
 import { confirmFeedback, startRingFeedback, stopRingFeedback } from '@/app/platform/feedback';
 import { callSoundForSource } from '@/app/platform/fullScreenCall';
 import { playAlarmRingtone, playCallTone, stopSfx } from '@/app/services/audio/sfx';
+import {
+  buildCallReasonCard,
+  callAfterglow,
+  QUICK_REJECT_REASONS,
+  recordMissedCall,
+  recordQuickReject,
+  type QuickRejectKey,
+} from '@/app/services/call/callExperience';
 
 /**
  * 全屏来电。老版 Amadeus 的灵魂，但触发者从定时器换成了 LLM。
@@ -55,6 +63,17 @@ const sourceMeta = computed(() => {
   }
   return { label: raw, tag: 'INCOMING' };
 });
+
+/** 来电理由卡：D15 原话外显关闭或原文为通用兜底时绝不泄露脱敏正文 */
+const isRedactedCall = computed(() => !quoteEnabled.value || message.value === '有一通来电');
+const reasonCard = computed(() =>
+  buildCallReasonCard({
+    source: source.value,
+    text: message.value,
+    redacted: isRedactedCall.value,
+  }),
+);
+const rejectReply = ref('');
 
 const callPhase = ref<CallPhase>('ringing');
 const ringing = computed(() => callPhase.value === 'ringing');
@@ -144,7 +163,17 @@ onMounted(() => {
     const leftMs = Math.max(0, deadline - Date.now());
     remainingSeconds.value = Math.ceil(leftMs / 1000);
   }, 500);
-  autoDismissTimer = setTimeout(() => dismiss(true), deadline - Date.now());
+  autoDismissTimer = setTimeout(() => {
+    if (ringingQuote && quote.value === ringingQuote) {
+      recordMissedCall({
+        occurrenceId: ringingQuote.occurrenceId,
+        source: source.value,
+        text: message.value,
+        redacted: isRedactedCall.value,
+      });
+    }
+    dismiss(true);
+  }, deadline - Date.now());
 
   if (typeof window !== 'undefined') {
     window.addEventListener('keydown', onKeydown);
@@ -181,11 +210,24 @@ function accept() {
   }, 180);
 }
 
-function dismiss(immediate = false) {
+function dismiss(immediate = false, quickReason?: QuickRejectKey) {
   if (callPhase.value !== 'ringing') return;
-  if (ringingQuote && quote.value === ringingQuote) {
-    contactEvent('declined', ringingQuote);
-    recordActivity('missed', 'call-' + ringingQuote.occurrenceId);
+  const activeQuote = ringingQuote && quote.value === ringingQuote ? ringingQuote : null;
+  if (activeQuote) {
+    contactEvent('declined', activeQuote);
+    recordActivity('missed', 'call-' + activeQuote.occurrenceId);
+    if (quickReason) {
+      const rec = recordQuickReject(quickReason, { pauseCalls: true });
+      rejectReply.value = rec.reply;
+    }
+    callAfterglow.start({
+      endedAt: Date.now(),
+      source: source.value,
+      outcome: 'declined',
+      occurrenceId: activeQuote.occurrenceId,
+      topicHint: quickReason ? `已回复「${QUICK_REJECT_REASONS.find((r) => r.key === quickReason)?.label ?? ''}」` : undefined,
+      isInActiveCall: () => chat.realtimeCall,
+    });
     clearQuotes();
   }
   callPhase.value = 'dismissed';
@@ -200,6 +242,10 @@ function dismiss(immediate = false) {
   settleTimer = setTimeout(() => {
     void router.replace({ name: 'chat' });
   }, 140);
+}
+
+function quickReject(reason: QuickRejectKey) {
+  dismiss(false, reason);
 }
 </script>
 
@@ -257,7 +303,11 @@ function dismiss(immediate = false) {
             <span class="call__source">{{ sourceMeta.label }}</span>
             <span class="call__source-tag">{{ sourceMeta.tag }}</span>
           </div>
+          <p class="call__reason" data-testid="call-reason-text">来电理由：{{ reasonCard.reason }}</p>
           <p class="call__msg">「{{ message }}」</p>
+          <p v-if="rejectReply" class="call__reply" role="status" data-testid="call-reject-reply">
+            {{ rejectReply }}
+          </p>
         </section>
       </div>
 
@@ -293,6 +343,20 @@ function dismiss(immediate = false) {
             @click="dismiss()"
           >
             <span class="sr-only">稍后</span>
+          </button>
+        </div>
+
+        <div v-if="ringing" class="call__quick-reject" role="group" aria-label="快捷拒接理由" data-testid="call-quick-reject">
+          <button
+            v-for="item in QUICK_REJECT_REASONS"
+            :key="item.key"
+            type="button"
+            class="call__quick-btn"
+            :disabled="isSettling"
+            :data-testid="`call-reject-${item.key}`"
+            @click="quickReject(item.key)"
+          >
+            {{ item.label }}
           </button>
         </div>
 
@@ -630,6 +694,48 @@ function dismiss(immediate = false) {
   line-height: 1.72;
   color: var(--text);
   text-wrap: pretty;
+}
+
+.call__reason {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--gold-dim);
+}
+
+.call__reply {
+  margin: 6px 0 0;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(255, 215, 0, 0.2);
+  font-size: 12px;
+  color: var(--gold-hi);
+}
+
+.call__quick-reject {
+  margin: 10px auto 0;
+  max-width: 420px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.call__quick-btn {
+  padding: 4px 10px;
+  border: 1px solid rgba(255, 215, 0, 0.28);
+  border-radius: var(--r-pill);
+  background: rgba(20, 18, 26, 0.72);
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+.call__quick-btn:hover {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+.call__quick-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .call__footer {

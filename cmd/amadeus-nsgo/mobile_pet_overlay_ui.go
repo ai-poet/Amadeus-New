@@ -233,6 +233,12 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		}
 		pending, dragging, consumed, cancelled = false, false, true, true
 		c.draggingOnEngine = false
+		if c.liftedSig != nil {
+			c.liftedSig.Set(false)
+		}
+		if c.dragDeltaXSig != nil {
+			c.dragDeltaXSig.Set(0)
+		}
 		c.resetTapBurstOnEngine()
 	}
 	c.cancelGesture = cancel
@@ -347,8 +353,28 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 			}
 			return
 		}
+		wasDragging := dragging
 		dragging, consumed, c.draggingOnEngine = true, true, true
 		c.resetTapBurstOnEngine()
+		// A5-4b 拖动红手机时进入「拎起」视觉态，并退出贴边探头。
+		if target == "phone" {
+			if !wasDragging {
+				c.undockPeekOnEngine()
+				if c.liftedSig != nil {
+					c.liftedSig.Set(true)
+				}
+				if !c.mutedSig.GetUntracked() && (c.hub == nil || !c.hub.Snapshot().IsBusyForProactive()) {
+					line := pickPetLiftQuote(c.lastLiftQuote, nil)
+					c.lastLiftQuote = line
+					if line != "" {
+						c.showLocalBubbleOnEngine(line, "surprised", 2500*time.Millisecond, false)
+					}
+				}
+			}
+			if c.dragDeltaXSig != nil {
+				c.dragDeltaXSig.Set(ev.Translation.X)
+			}
+		}
 		f := origin
 		f.X += ev.Translation.X
 		f.Y += ev.Translation.Y
@@ -363,11 +389,26 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 			return
 		}
 		pending, dragging, c.draggingOnEngine = false, false, false
+		if c.liftedSig != nil {
+			c.liftedSig.Set(false)
+		}
+		if c.dragDeltaXSig != nil {
+			c.dragDeltaXSig.Set(0)
+		}
 		if c.panelOpenSig.GetUntracked() {
 			if ime > 0 {
 				return
 			}
 			c.updatePanelAnchorOnEngine(f.X, f.Y, f.Width)
+		} else {
+			// 松手贴靠左/右安全边缘时进入半身探头视觉态；拖离边缘则自动恢复。
+			dock := edgeDockState(f.X, f.Width, a.left, a.width, mobileOverlayEdgeMargin, true)
+			if c.dockSideSig != nil {
+				c.dockSideSig.Set(dock.Side)
+			}
+			if c.dockPeekSig != nil {
+				c.dockPeekSig.Set(dock.Peeking)
+			}
 		}
 		c.recordPositionOnEngine(float32(f.X), float32(f.Y))
 	}
@@ -493,14 +534,42 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 		return core.View{
 			TestID: "mobile-pet-sprite",
 			StyleFunc: func() core.Style {
+				tf := core.Transform{
+					TranslateY: anim.breathY.Get(),
+				}
+				var opacity core.Opacity
+				if c.liftedSig != nil && c.liftedSig.Get() {
+					dx := core.Points(0)
+					if c.dragDeltaXSig != nil {
+						dx = c.dragDeltaXSig.Get()
+					}
+					tilt := dragTilt(dragTiltState{
+						Dragging: true,
+						DeltaX:   dx,
+						Phase:    anim.phase,
+					})
+					tf.Rotate = tilt.RotateDeg
+					tf.TranslateY += tilt.OffsetY
+				} else if c.dockPeekSig != nil && c.dockPeekSig.Get() && !c.panelOpenSig.Get() {
+					side := edgeDockNone
+					if c.dockSideSig != nil {
+						side = c.dockSideSig.Get()
+					}
+					if side == edgeDockLeft {
+						tf.TranslateX = -core.Points(float32(boxW) * edgeDockPeekRatio)
+						opacity = core.Alpha(edgeDockPeekOpacity)
+					} else if side == edgeDockRight {
+						tf.TranslateX = core.Points(float32(boxW) * edgeDockPeekRatio)
+						opacity = core.Alpha(edgeDockPeekOpacity)
+					}
+				}
 				return core.Style{
-					Position: core.Relative,
-					Width:    core.Pt(boxW),
-					Height:   core.Pt(boxH),
-					Overflow: core.Hidden,
-					Transform: core.Transform{
-						TranslateY: anim.breathY.Get(),
-					},
+					Position:  core.Relative,
+					Width:     core.Pt(boxW),
+					Height:    core.Pt(boxH),
+					Overflow:  core.Hidden,
+					Opacity:   opacity,
+					Transform: tf,
 				}
 			},
 			Children: []core.Node{
@@ -738,6 +807,7 @@ func (c *mobilePetOverlayController) renderOverlayContent(overlayScope *core.Sco
 				if suppressed(ev, "phone") {
 					return
 				}
+				c.undockPeekOnEngine()
 				if c.panelOpenSig.GetUntracked() {
 					return
 				}

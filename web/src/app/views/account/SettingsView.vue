@@ -616,6 +616,12 @@ function logout() {
               <AmListRow title="舞台字幕" desc="显示她说的话">
                 <AmSwitch :model-value="prefs.showSubtitles" label="舞台字幕" @update:model-value="(v) => save({ showSubtitles: v })" />
               </AmListRow>
+              <AmListRow title="内心 OS 小气泡" desc="互动或闲置时偶尔浮现一句她的心里话（不朗读、不进记录）">
+                <AmSwitch :model-value="prefs.innerOs" label="内心 OS 小气泡" @update:model-value="(v) => save({ innerOs: v })" />
+              </AmListRow>
+              <AmListRow title="显示记忆来源提示" desc="在她的回复下方展示「她想起了…」记忆来源与纠错入口">
+                <AmSwitch :model-value="prefs.memorySources" label="显示记忆来源提示" @update:model-value="(v) => save({ memorySources: v })" />
+              </AmListRow>
               <AmListRow title="12 小时制" desc="闹钟时间以上午/下午显示" @click="updateHour12()">
                 <AmSwitch :model-value="prefs.hour12" label="12 小时制" @click.stop @update:model-value="updateHour12" />
               </AmListRow>

@@ -36,8 +36,7 @@ const PLAYBACK_END_DEBOUNCE_MS = 150;
 /** 电平采样周期。要跟得上音节包络，所以采得密，平滑与节流在后面做 */
 const LEVEL_POLL_MS = 50;
 
-/**
- * 电平的指数平滑系数（对齐老版 webview 的 0.3 量级）。
+/** 电平的指数平滑系数（对齐老版 webview 的 0.3 量级）。
  *
  * 逐帧 RMS 的毛刺非常多 —— 同一个音节内部就能从 0.5 掉到 0.1 再弹回来。
  * 未平滑的值直接喂给三档口型，嘴会在 small/open 之间每 50ms 抖一次，
@@ -45,6 +44,21 @@ const LEVEL_POLL_MS = 50;
  * 帮不上忙：它只作用于频域数据，getByteTimeDomainData 拿到的是原始波形。
  */
 const LEVEL_SMOOTHING = 0.4;
+
+/**
+ * 本机末轮音频内存缓存上限（绝不落盘、可随时清空）：
+ * 仅用于「同一句换语气重说」本地微调 playbackRate 重播，避免重新走模型/TTS。
+ * 按 24kHz 单声道 25 秒 ≈ 2.4 MiB 封顶，超限即停止追加，防止长播报撑爆内存。
+ */
+const MAX_REPLAY_SAMPLES = 24_000 * 25;
+const MAX_REPLAY_CHUNKS = 1500;
+const MIN_REPLAY_RATE = 0.85;
+const MAX_REPLAY_RATE = 1.25;
+
+interface ReplayChunk {
+  channels: Float32Array[];
+  samples: number;
+}
 
 export class AudioPlayer {
   private ctx: AudioContext | null = null;
@@ -79,6 +93,11 @@ export class AudioPlayer {
   private configured = false;
   private volume = 1;
   private ready = false;
+  /** 最近一轮解码后的有界 PCM 内存缓存（绝不落盘） */
+  private replayChunks: ReplayChunk[] = [];
+  private replaySamples = 0;
+  private replaySampleRate = 16000;
+  private replayChannels = 1;
 
   constructor(private readonly opts: PlayerOptions = {}) {
     this.sampleRate = opts.sampleRate ?? 16000;
@@ -87,6 +106,25 @@ export class AudioPlayer {
 
   get isReady(): boolean {
     return this.ready;
+  }
+
+  get isPlaying(): boolean {
+    return this.sources.size > 0;
+  }
+
+  get hasReplayCache(): boolean {
+    return this.replayChunks.length > 0 && this.replaySamples > 0;
+  }
+
+  /** 开启新一轮 TTS 缓存：清空上一轮的解码样本，防止跨轮拼接 */
+  beginReplayTurn(): void {
+    this.clearReplayCache();
+  }
+
+  /** 主动清空本机内存音频缓存（登出、切会话、清空记录、销毁时调用） */
+  clearReplayCache(): void {
+    this.replayChunks = [];
+    this.replaySamples = 0;
   }
 
   /** 只计真正能播放的队列。挂起时音频时钟不走，排了帧也等不到 ended。 */
@@ -196,10 +234,30 @@ export class AudioPlayer {
     if (!decoded.samplesDecoded) return;
 
     const buffer = ctx.createBuffer(this.channels, decoded.samplesDecoded, this.sampleRate);
+    const cachedChannels: Float32Array[] = [];
     for (let ch = 0; ch < this.channels; ch++) {
       const src = decoded.channelData[ch] ?? decoded.channelData[0];
       // 解码器返回的可能挂在 SharedArrayBuffer 上，拷成独立 ArrayBuffer 再写
-      buffer.copyToChannel(new Float32Array(src), ch);
+      const copy = new Float32Array(src);
+      buffer.copyToChannel(copy, ch);
+      cachedChannels.push(copy);
+    }
+
+    if (
+      this.replayChunks.length === 0 ||
+      (this.replaySampleRate === this.sampleRate && this.replayChannels === this.channels)
+    ) {
+      if (this.replayChunks.length === 0) {
+        this.replaySampleRate = this.sampleRate;
+        this.replayChannels = this.channels;
+      }
+      if (
+        this.replayChunks.length < MAX_REPLAY_CHUNKS &&
+        this.replaySamples + decoded.samplesDecoded <= MAX_REPLAY_SAMPLES
+      ) {
+        this.replayChunks.push({ channels: cachedChannels, samples: decoded.samplesDecoded });
+        this.replaySamples += decoded.samplesDecoded;
+      }
     }
 
     const src = ctx.createBufferSource();
@@ -229,6 +287,75 @@ export class AudioPlayer {
         this.opts.onPlaybackEnd?.();
       }, PLAYBACK_END_DEBOUNCE_MS);
     };
+  }
+
+  /**
+   * 仅用本机内存缓存以微调语速重播最近一轮音频（不请求网络/TTS）。
+   * - 正在播放中直接拒绝（返回 false），绝不抢话打断；
+   * - 无缓存或 AudioContext 不可用/受限时安全回退 false，由上层走纯视觉重演。
+   */
+  replayLast(rate = 1): boolean {
+    if (this.sources.size > 0) return false;
+    if (!this.hasReplayCache) return false;
+
+    const ctx = this.ctx && this.ctx.state !== 'closed' ? this.ctx : this.ensureAudioContext();
+    if (!ctx || !this.gain || ctx.state === 'closed') return false;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+      // 仍处于挂起态（例如脱离用户手势触发自动播放拦截）时不假报成功，回退纯视觉
+      if (ctx.state === 'suspended') return false;
+    }
+
+    const safeRate = Number.isFinite(rate)
+      ? Math.min(MAX_REPLAY_RATE, Math.max(MIN_REPLAY_RATE, rate))
+      : 1;
+
+    try {
+      const chCount = Math.max(1, this.replayChannels);
+      const total = this.replaySamples;
+      const buffer = ctx.createBuffer(chCount, total, this.replaySampleRate);
+      for (let ch = 0; ch < chCount; ch++) {
+        const merged = new Float32Array(total);
+        let offset = 0;
+        for (const chunk of this.replayChunks) {
+          const src = chunk.channels[ch] ?? chunk.channels[0];
+          merged.set(src.subarray(0, chunk.samples), offset);
+          offset += chunk.samples;
+        }
+        buffer.copyToChannel(merged, ch);
+      }
+
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      if (src.playbackRate) {
+        src.playbackRate.value = safeRate;
+      }
+      src.connect(this.gain);
+
+      const startAt = Math.max(this.playbackClock, ctx.currentTime + SCHEDULE_AHEAD_S);
+      src.start(startAt);
+      this.playbackClock = startAt + buffer.duration / safeRate;
+
+      this.sources.add(src);
+      if (this.endTimer) clearTimeout(this.endTimer);
+      this.endTimer = null;
+      this.startLevelPolling();
+
+      src.onended = () => {
+        if (!this.sources.delete(src) || this.sources.size !== 0) return;
+        if (this.endTimer) clearTimeout(this.endTimer);
+        this.endTimer = setTimeout(() => {
+          this.endTimer = null;
+          if (this.sources.size !== 0) return;
+          this.stopLevelPolling();
+          this.opts.onLevel?.(0);
+          this.opts.onPlaybackEnd?.();
+        }, PLAYBACK_END_DEBOUNCE_MS);
+      };
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** 打断播放（用户点了 abort，或她被打断） */
@@ -300,6 +427,7 @@ export class AudioPlayer {
 
   private async destroyAllInner(): Promise<void> {
     this.freeDecoderInner();
+    this.clearReplayCache();
     await this.ctx?.close().catch(() => {});
     this.ctx = null;
     this.gain = null;

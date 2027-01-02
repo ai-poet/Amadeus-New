@@ -29,4 +29,18 @@ describe('旧版舞台偏好兼容', () => {
     expect(getPrefs().showSubtitles).toBe(true);
     expect(getPrefs().listenHintSeen).toBe(true);
   });
+
+  it('内心 OS 与记忆来源提示开关默认开启并可持久化切换', () => {
+    expect(getPrefs().innerOs).toBe(true);
+    expect(getPrefs().memorySources).toBe(true);
+
+    setPrefs({ innerOs: false, memorySources: false });
+    expect(getPrefs().innerOs).toBe(false);
+    expect(getPrefs().memorySources).toBe(false);
+    expect(getPrefs().showSubtitles).toBe(true);
+
+    setPrefs({ innerOs: true, memorySources: true });
+    expect(getPrefs().innerOs).toBe(true);
+    expect(getPrefs().memorySources).toBe(true);
+  });
 });

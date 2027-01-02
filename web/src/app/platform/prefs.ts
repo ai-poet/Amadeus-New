@@ -36,6 +36,10 @@ export interface AppPrefs {
   vibration: boolean;
   /** 舞台字幕条显隐（StageView 消费） */
   showSubtitles: boolean;
+  /** 内心 OS 小气泡开关（纯本地、不朗读、不进历史；默认开） */
+  innerOs: boolean;
+  /** 聊天回复下方「她想起了…」记忆来源提示开关（默认开） */
+  memorySources: boolean;
   /** 12 小时制显示（闹钟列表/编辑消费；默认 24 小时制） */
   hour12: boolean;
   /** 闹钟铃声 id（sfx.ts 的 RINGTONES；来电屏 source=alarm 时播放） */
@@ -77,6 +81,8 @@ const DEFAULTS: AppPrefs = {
   dndEnd: '08:00',
   vibration: true,
   showSubtitles: true,
+  innerOs: true,
+  memorySources: true,
   hour12: false,
   alarmRingtone: 'gate-of-steiner',
   selfReview: true,

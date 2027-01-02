@@ -113,8 +113,8 @@ function edit(run: () => Promise<void>) {
   });
 }
 
-async function commit(target: MemoryTarget, next: string) {
-  if (archiveState.value === 'primary' && port) await savePrimary(port, target, next);
+async function commit(target: MemoryTarget, next: string, confirm?: () => Promise<boolean>) {
+  if (archiveState.value === 'primary' && port) await savePrimary(port, target, next, confirm);
   else if (archiveState.value === 'legacy') await enqueuePersist(FILES[target], next, cache[target]);
   else throw Error('旧档案只读');
   cache[target] = next;
@@ -179,13 +179,21 @@ export function memoryUsage(target: MemoryTarget) {
 
 /** UI 直接整篇编辑时用。超限抛错，与 addEntry 同一条纪律 */
 export function setMemory(target: MemoryTarget, content: string) {
+  return setMemoryIfUnchanged(target, content);
+}
+
+// 卡片按行修改时，在原有串行队列内检查快照，避免覆盖先入队的编辑。
+export function setMemoryIfUnchanged(
+  target: MemoryTarget, content: string, expected?: string, confirm?: () => Promise<boolean>,
+) {
   return edit(async () => {
     assertReady();
+    if (expected !== undefined && cache[target] !== expected) throw Error('档案已变更，请重新核对');
     const next = content.trim();
     if (next.length > MEMORY_LIMITS[target]) {
       throw new Error(`${TARGET_LABEL[target]}超出上限（${next.length}/${MEMORY_LIMITS[target]} 字）`);
     }
-    await commit(target, next);
+    await commit(target, next, confirm);
   });
 }
 
@@ -369,13 +377,13 @@ export async function claimArchive() {
   }
 }
 
-async function savePrimary(client: ProfilePort, target: MemoryTarget, next: string) {
+async function savePrimary(client: ProfilePort, target: MemoryTarget, next: string, confirm?: () => Promise<boolean>) {
   const epoch = archiveOwner.value;
   const previous = cache[target];
   const ifRevision = revisions[target];
   const input = { path: FILES[target], content: next, ifRevision, requestId: randomId() };
   if (ifRevision || target === 'user') {
-    const confirmed = await new Promise<boolean>((resolve) => {
+    const confirmed = confirm ? await confirm() : await new Promise<boolean>((resolve) => {
       archiveDiff.value = {
         title: TARGET_LABEL[target] + ' · 修订 ' + ifRevision,
         before: previous,

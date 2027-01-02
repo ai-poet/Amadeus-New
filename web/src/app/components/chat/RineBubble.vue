@@ -15,6 +15,10 @@ defineProps<{
   markdown?: boolean;
   image?: string | null;
   regenerable?: boolean;
+  /** 允许对这条她的回复本地换语气重说（不请求模型、不修改正文） */
+  retonable?: boolean;
+  /** 本地短暂展示的语气标记（如「（小声）· 温柔」），绝不改写 text */
+  retoneTag?: string;
   /** HH:mm；不传则不渲染时间 */
   time?: string;
   /** 她正在输入（流式中）：尾部光标闪烁 */
@@ -28,7 +32,7 @@ defineProps<{
   agentName?: string;
 }>();
 
-const emit = defineEmits<{ preview: [src: string]; regenerate: [] }>();
+const emit = defineEmits<{ preview: [src: string]; regenerate: []; retone: [] }>();
 </script>
 
 <template>
@@ -45,7 +49,8 @@ const emit = defineEmits<{ preview: [src: string]; regenerate: [] }>();
         <span class="rb__from">{{ role === 'user' ? 'RINE &gt; YOU' : 'RINE &gt; KURISU' }}</span>
         <span v-if="time" class="rb__time num">{{ time }}</span>
       </div>
-      <div class="rb__bubble">
+      <div class="rb__bubble" :class="{ 'rb__bubble--retoned': Boolean(retoneTag) }">
+        <span v-if="retoneTag" class="rb__retone-tag" data-testid="retone-tag">{{ retoneTag }}</span>
         <button
           v-if="image"
           type="button"
@@ -65,13 +70,23 @@ const emit = defineEmits<{ preview: [src: string]; regenerate: [] }>();
         <span v-if="typing" class="rb__cursor" aria-hidden="true">▌</span>
         <i class="rb__tail" aria-hidden="true" />
       </div>
-      <button
-        v-if="regenerable"
-        type="button"
-        class="rb__regenerate"
-        aria-label="重新生成"
-        @click="emit('regenerate')"
-      >重新生成</button>
+      <div v-if="regenerable || (retonable && role === 'assistant')" class="rb__acts">
+        <button
+          v-if="retonable && role === 'assistant'"
+          type="button"
+          class="rb__retone"
+          aria-label="换个语气"
+          data-testid="bubble-retone-btn"
+          @click="emit('retone')"
+        >换个语气</button>
+        <button
+          v-if="regenerable"
+          type="button"
+          class="rb__regenerate"
+          aria-label="重新生成"
+          @click="emit('regenerate')"
+        >重新生成</button>
+      </div>
     </div>
   </div>
 </template>
@@ -127,11 +142,36 @@ const emit = defineEmits<{ preview: [src: string]; regenerate: [] }>();
 }
 .rb__img img { display: block; width: 180px; max-width: 100%; height: 180px; object-fit: cover; }
 .rb__img + .rb__text { display: block; margin-top: 6px; }
+.rb__acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.rb__retone,
 .rb__regenerate {
   min-height: 28px;
   color: var(--gold-dim);
   font: 10px var(--font-mono);
   cursor: pointer;
+}
+.rb__retone:hover,
+.rb__regenerate:hover {
+  color: var(--gold);
+}
+.rb__retone-tag {
+  display: inline-block;
+  margin-bottom: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 215, 0, 0.35);
+  background: rgba(255, 215, 0, 0.08);
+  color: var(--gold);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+.rb__bubble--retoned {
+  box-shadow: 0 0 0 1px rgba(255, 215, 0, 0.38);
 }
 
 /* 她：深色底 + 金描边金字 */

@@ -237,6 +237,12 @@ type mobilePetOverlayController struct {
 	localEmotionSig      *core.Signal[string]
 	localBubbleAt        *core.Signal[time.Time]
 	bubbleExpireSig      *core.Signal[time.Time]
+	// A5-4b 拎起晃动与贴边探头视觉态（仅驱动立绘容器 transform，不改安全区或命中区）
+	liftedSig     *core.Signal[bool]
+	dragDeltaXSig *core.Signal[core.Points]
+	dockSideSig   *core.Signal[edgeDockSide]
+	dockPeekSig   *core.Signal[bool]
+	lastLiftQuote string
 
 	// Engine-goroutine-only state for panel placement, active drag, and send-wait tracking.
 	hasPanelAnchor             bool
@@ -350,6 +356,10 @@ func newMobilePetOverlayController(opts mobileOverlayControllerOptions) *mobileP
 		localEmotionSig:      core.NewSignal(cx, ""),
 		localBubbleAt:        core.NewSignal(cx, time.Time{}),
 		bubbleExpireSig:      core.NewSignal(cx, time.Time{}),
+		liftedSig:            core.NewSignal(cx, false),
+		dragDeltaXSig:        core.NewSignal(cx, core.Points(0)),
+		dockSideSig:          core.NewSignal(cx, edgeDockNone),
+		dockPeekSig:          core.NewSignal(cx, false),
 	}
 
 	if opts.Hub != nil && opts.Hub.Signal() != nil {
@@ -1635,6 +1645,16 @@ func (c *mobilePetOverlayController) triggerTapReactionOnEngine() {
 		c.tapBurstAt = time.Time{}
 	}
 	c.fireTapReactionOnEngine()
+}
+
+// undockPeekOnEngine exits the edge-docked peek visual state cleanly.
+func (c *mobilePetOverlayController) undockPeekOnEngine() {
+	if c == nil {
+		return
+	}
+	if c.dockPeekSig != nil && c.dockPeekSig.GetUntracked() {
+		c.dockPeekSig.Set(false)
+	}
 }
 
 // resetTapBurstOnEngine clears an in-progress multi-tap burst, e.g. after a

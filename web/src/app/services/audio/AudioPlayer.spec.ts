@@ -191,3 +191,72 @@ it('ctx 创建前调用 setVolume，创建 AudioContext 后音量自动生效', 
   expect(gainNode.gain.value).toBe(0.42);
   await player.destroy();
 });
+
+it('末轮内存缓存支持微调语速重播、播音中拒绝抢话、挂起回退并可随时清空', async () => {
+  vi.useFakeTimers();
+  const sources: Array<{
+    playbackRate: { value: number };
+    connect: ReturnType<typeof vi.fn>;
+    start: ReturnType<typeof vi.fn>;
+    stop: ReturnType<typeof vi.fn>;
+    onended: (() => void) | null;
+  }> = [];
+  let ctxState: AudioContextState = 'running';
+  vi.stubGlobal('AudioContext', vi.fn(() => ({
+    get state() { return ctxState; },
+    currentTime: 0,
+    resume: vi.fn(() => Promise.resolve()),
+    close: vi.fn(async () => { ctxState = 'closed'; }),
+    createGain: () => ({ gain: { value: 1 }, connect: vi.fn() }),
+    createAnalyser: () => ({ connect: vi.fn(), fftSize: 256, frequencyBinCount: 128, getByteTimeDomainData: vi.fn() }),
+    createBuffer: () => ({ copyToChannel: vi.fn(), duration: 0.06 }),
+    createBufferSource: () => {
+      const s = {
+        playbackRate: { value: 1 },
+        connect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        onended: null as (() => void) | null,
+      };
+      sources.push(s);
+      return s;
+    },
+  })));
+
+  const onPlaybackEnd = vi.fn();
+  const player = new AudioPlayer({ onPlaybackEnd });
+  expect(player.hasReplayCache).toBe(false);
+  expect(player.replayLast(1.05)).toBe(false);
+
+  // 推送一轮帧：播音期间拒绝重播，避免抢话
+  player.beginReplayTurn();
+  await player.push(new Uint8Array(4));
+  expect(player.hasReplayCache).toBe(true);
+  expect(player.replayLast(1.05)).toBe(false);
+
+  // 结束当前播音后，允许按指定语速重播
+  sources[0].onended?.();
+  vi.advanceTimersByTime(200);
+  expect(onPlaybackEnd).toHaveBeenCalledTimes(1);
+
+  expect(player.replayLast(1.05)).toBe(true);
+  expect(sources).toHaveLength(2);
+  expect(sources[1].playbackRate.value).toBe(1.05);
+  expect(sources[1].start).toHaveBeenCalledOnce();
+
+  sources[1].onended?.();
+  vi.advanceTimersByTime(200);
+  expect(onPlaybackEnd).toHaveBeenCalledTimes(2);
+
+  // AudioContext 挂起时安全返回 false（由上层回退纯视觉）
+  ctxState = 'suspended';
+  expect(player.replayLast(0.95)).toBe(false);
+  ctxState = 'running';
+
+  // 清空后不再可重播
+  player.clearReplayCache();
+  expect(player.hasReplayCache).toBe(false);
+  expect(player.replayLast(1.0)).toBe(false);
+
+  await player.destroy();
+});

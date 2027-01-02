@@ -29,6 +29,8 @@ import {
 import { buildImagePayload } from '@/app/services/chat/imagePayload';
 import { appendHistory, buildHistoryContext, clearHistory, dropLastAssistant } from '@/app/services/chat/localHistory';
 import { planRegenerate } from '@/app/services/chat/regenerate';
+import { planRetone, type RetonePlan, type RetoneTone } from '@/app/services/chat/retone';
+import { beginRecallTurn, clearRecallSources, commitRecallForAssistant } from '@/app/services/memory/recallSources';
 import { isNullpo, shouldPlayEasterEggAudio, triggerChatEasterEgg, triggerNullpo } from '@/app/services/easterEgg';
 import { toast } from '@/app/platform/feedback';
 import { getCachedClientLocation, requestClientLocation } from '@/app/services/geo';
@@ -245,6 +247,18 @@ let emotionBeforeThinking: Emotion | null = null;
 let lonerTimer: ReturnType<typeof setTimeout> | null = null;
 let lonerLines = 0;
 let lastGestureAt = 0;
+let retoneClearTimer: ReturnType<typeof setTimeout> | null = null;
+const RETONE_DISPLAY_MS = 4_500;
+
+export interface ActiveRetoneView {
+  key: string;
+  tone: RetoneTone;
+  label: string;
+  prefix: string;
+  emotion: Emotion;
+  fallbackVisual: boolean;
+  at: number;
+}
 
 /** 取走切换交接：只给切换后的第一轮，读过即清 */
 function takeSessionContext(): string {
@@ -295,6 +309,8 @@ export const useAmChatStore = defineStore('am-chat', {
     recoveredDraft: '',
     /** 当前实时通话是否已因打开摄像头触发过主动打招呼 */
     cameraGreeted: false,
+    /** 本地换语气重说的瞬时演出态（纯内存、不落盘、绝不修改 messages） */
+    activeRetone: null as ActiveRetoneView | null,
   }),
 
   getters: {
@@ -814,6 +830,8 @@ export const useAmChatStore = defineStore('am-chat', {
             suppressAudioForTurn = false;
             resetTtsDedup();
             resetPlaybackFallback();
+            player?.beginReplayTurn?.();
+            this.clearRetoneState();
             this.pushAssistant('', true);
           } else if (tts.state === 'sentence_start' && tts.text) {
             cancelScheduledReview();
@@ -1048,6 +1066,9 @@ export const useAmChatStore = defineStore('am-chat', {
      */
     clearMessages() {
       clearQuotes();
+      clearRecallSources();
+      this.clearRetoneState();
+      player?.clearReplayCache?.();
       const id = this.resolveAgentId();
       const lastAt = this.messages.reduce((max, m) => Math.max(max, m.at || 0), 0);
       cloudSyncSeq += 1;
@@ -1103,7 +1124,111 @@ export const useAmChatStore = defineStore('am-chat', {
         this.persist();
         logSessionMessage({ at: last.at, role: 'assistant', text: last.text, sessionId: this.sessionId });
         this.rememberTurn('assistant', last.text, last.at);
+        commitRecallForAssistant(`${last.at}|assistant`);
       }
+    },
+
+    clearRetoneState() {
+      if (retoneClearTimer !== null) {
+        clearTimeout(retoneClearTimer);
+        retoneClearTimer = null;
+      }
+      this.activeRetone = null;
+    },
+
+    hasReplayAudio(): boolean {
+      return Boolean(player?.hasReplayCache);
+    },
+
+    /**
+     * 同一句换语气重说（A7-part1，纯本地、不请求模型、不修改聊天记录）。
+     * - 正在说话或录音时直接拒绝，绝不抢话；
+     * - 优先复用本机末轮音频内存缓存并微调语速重播，不可用时自动 fallbackVisual=true；
+     * - 仅切换立绘表情/动作并更新瞬时 activeRetone 视图态，绝不改写 messages 或写盘。
+     */
+    retoneMessage(input: {
+      key: string;
+      role: string;
+      text: string;
+      targetTone?: RetoneTone;
+      isLatestAssistant?: boolean;
+    }): RetonePlan {
+      const currentTone = this.activeRetone?.key === input.key ? this.activeRetone.tone : null;
+      const plan = planRetone({
+        role: input.role,
+        text: input.text,
+        currentTone,
+        targetTone: input.targetTone,
+        speaking: this.speaking || Boolean(player?.isPlaying),
+        recording: this.recording,
+        hasAudioCache: this.hasReplayAudio(),
+        muted: this.muted,
+        isLatestAssistant: input.isLatestAssistant,
+      });
+      if (!plan.ok) return plan;
+
+      let fallbackVisual = plan.fallbackVisual;
+      if (!fallbackVisual) {
+        this.unlockAudio();
+        const replayed = player?.replayLast?.(plan.playbackRate) ?? false;
+        if (replayed) {
+          this.speaking = true;
+        } else {
+          fallbackVisual = true;
+        }
+      }
+
+      // 切换立绘表情并尝试播放对应现有 clip（缺失则按 fallbackClips -> playMotion 回退）
+      this.setEmotion(plan.emotion);
+      const eng = stageBus.engine as
+        | {
+            playClip?: (id: string) => unknown;
+            hasClip?: (id: string) => boolean;
+            playMotion?: (action: string) => unknown;
+          }
+        | null;
+      if (eng) {
+        const candidates = [plan.clip, ...plan.fallbackClips].filter(
+          (id, idx, arr) => Boolean(id) && arr.indexOf(id) === idx,
+        );
+        const available =
+          typeof eng.hasClip === 'function' ? candidates.filter((id) => eng.hasClip!(id)) : candidates;
+        if (available.length && typeof eng.playClip === 'function') {
+          void Promise.resolve(eng.playClip(available[0]))
+            .then((played) => {
+              if (played === false && typeof eng.playMotion === 'function') {
+                void Promise.resolve(eng.playMotion(plan.motion)).catch(() => {});
+              }
+            })
+            .catch(() => {
+              if (typeof eng.playMotion === 'function') {
+                void Promise.resolve(eng.playMotion(plan.motion)).catch(() => {});
+              }
+            });
+        } else if (typeof eng.playMotion === 'function') {
+          void Promise.resolve(eng.playMotion(plan.motion)).catch(() => {});
+        }
+      }
+
+      this.clearRetoneState();
+      const now = Date.now();
+      this.activeRetone = {
+        key: input.key,
+        tone: plan.tone,
+        label: plan.label,
+        prefix: plan.prefix,
+        emotion: plan.emotion,
+        fallbackVisual,
+        at: now,
+      };
+      retoneClearTimer = setTimeout(() => {
+        retoneClearTimer = null;
+        if (this.activeRetone?.at === now) {
+          this.activeRetone = null;
+        }
+      }, RETONE_DISPLAY_MS);
+
+      return { ...plan, fallbackVisual };
     },
 
     // ---------------------------------------------------------------- 自我审查
@@ -1306,6 +1431,7 @@ export const useAmChatStore = defineStore('am-chat', {
       this.setReviewing(false);
       this.setAborted(false);
       this.stopLoner();
+      beginRecallTurn();
       this.userTurnsSinceReview += 1;
       logSessionMessage({ at, role: 'user', text: text || '[图片]', sessionId: this.sessionId });
       this.pushMessage({
@@ -1399,6 +1525,7 @@ export const useAmChatStore = defineStore('am-chat', {
       this.setAborted(false);
       // 用户开口也意味着独处结束了——她不该在你说话时还自顾自嘟囔
       this.stopLoner();
+      beginRecallTurn();
       this.userTurnsSinceReview += 1;
       // 同一时间戳复用给会话库、本地历史与 store，避免跨毫秒导致 RINE 去重失败
       const at = this.nextTimestamp();
@@ -1437,6 +1564,7 @@ export const useAmChatStore = defineStore('am-chat', {
       this.setReviewing(false);
       this.setAborted(false);
       this.stopLoner();
+      beginRecallTurn();
       this.userTurnsSinceReview += 1;
       this.sendUserTurn(buildTextTurn(plan.userText, this.chatAgentId, this.sessionId), options);
       this.error = '';
@@ -1459,6 +1587,9 @@ export const useAmChatStore = defineStore('am-chat', {
     clearLocalHistory() {
       cloudSyncSeq += 1;
       clearQuotes();
+      clearRecallSources();
+      this.clearRetoneState();
+      player?.clearReplayCache?.();
       clearHistory(useAmAuthStore().userId, this.chatAgentId);
       pendingSessionContext = '';
       // 语音占位延迟落库，清空后不能再写回旧日志。
@@ -1924,6 +2055,7 @@ export const useAmChatStore = defineStore('am-chat', {
       // 打断后立刻开麦：静默窗撑到她的新回复就适得其反了
       this.setAborted(false);
       this.stopLoner();
+      beginRecallTurn();
       this.userTurnsSinceReview += 1;
 
       const started = await this.openRecorderCapture();
@@ -2017,6 +2149,8 @@ export const useAmChatStore = defineStore('am-chat', {
       suppressAudioForTurn = false;
       resetTtsDedup();
       resetPlaybackFallback();
+      clearRecallSources();
+      this.clearRetoneState();
       discardReplyAudio = false;
       disconnectVersion += 1;
       realtimeCallToken += 1;

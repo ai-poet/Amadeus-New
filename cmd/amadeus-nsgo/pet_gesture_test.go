@@ -230,3 +230,57 @@ func TestPetGestureContextMenuItemsAndSwitch(t *testing.T) {
 		t.Fatal("gesture bubble must not be a reminder")
 	}
 }
+
+func TestPetGestureAggregatorCooldownAndSummary(t *testing.T) {
+	agg := newPetGestureAggregator()
+	base := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+
+	// 第 1 下立刻触发，静默 1.5s 不补发额外汇总
+	imm, cnt := agg.Record(petGesturePet, base)
+	if !imm || cnt != 1 {
+		t.Fatalf("first pet = (%v, %d), want (true, 1)", imm, cnt)
+	}
+	if _, ok := agg.FlushDue(base.Add(2 * time.Second)); ok {
+		t.Fatal("single tap must not emit summary")
+	}
+
+	// 20s 冷却内连摸 3 下：不立即刷屏
+	for i := 1; i <= 3; i++ {
+		imm, cnt = agg.Record(petGesturePet, base.Add(time.Duration(i)*300*time.Millisecond))
+		if imm {
+			t.Fatalf("tap %d within cooldown must not fire immediately", i+1)
+		}
+	}
+	if cnt != 4 {
+		t.Fatalf("accumulated count = %d, want 4", cnt)
+	}
+	// 未满 1.5s 静默不触发汇总
+	if _, ok := agg.FlushDue(base.Add(2 * time.Second)); ok {
+		t.Fatal("summary fired before 1.5s silence")
+	}
+	// 满 1.5s 静默补发唯一一次汇总
+	summary, ok := agg.FlushDue(base.Add(900*time.Millisecond + petGestureAggregateSilence))
+	if !ok || summary.Gesture != petGesturePet || summary.Count != 4 || summary.Text == "" {
+		t.Fatalf("unexpected summary: ok=%v summary=%+v", ok, summary)
+	}
+	// 同一个 20s 冷却内继续摸只累计不重复触发汇总
+	imm, cnt = agg.Record(petGesturePet, base.Add(5*time.Second))
+	if imm || cnt != 5 {
+		t.Fatalf("post-summary tap within cooldown = (%v, %d), want (false, 5)", imm, cnt)
+	}
+	if _, ok := agg.FlushDue(base.Add(8 * time.Second)); ok {
+		t.Fatal("must not emit second summary within same 20s cooldown")
+	}
+
+	// 另一手势（poke）冷却独立
+	immPoke, _ := agg.Record(petGesturePoke, base.Add(6*time.Second))
+	if !immPoke {
+		t.Fatal("poke cooldown must be independent of pet")
+	}
+
+	// 越过 20s 冷却后恢复立即响应
+	immAfter, cntAfter := agg.Record(petGesturePet, base.Add(petGestureAggregateCooldown+time.Second))
+	if !immAfter || cntAfter != 1 {
+		t.Fatalf("after 20s cooldown = (%v, %d), want (true, 1)", immAfter, cntAfter)
+	}
+}

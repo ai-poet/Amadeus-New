@@ -22,7 +22,12 @@ import {
 } from '@/app/services/chat/historyMapping';
 import { isLegacySession, migrateLegacyChat } from '@/app/services/chat/legacyChatMigration';
 import { loadHistory as loadLocalHistory } from '@/app/services/chat/localHistory';
+import { innerOsBus } from '@/app/services/chat/innerOs';
 import { mergeSessionRows, type SessionRow } from '@/app/services/chat/sessionList';
+import { getPrefs, onPrefsChange } from '@/app/platform/prefs';
+import { quote } from '@/app/platform/quoteProjection';
+import { clearRecallSources, latestAttachedRecall } from '@/app/services/memory/recallSources';
+import { useAmFocusStore } from '@/app/stores/focus';
 import {
   listLocalSessions,
   markAssistantReplaced,
@@ -65,6 +70,68 @@ export function useRineChat(options: UseRineChatOptions = {}) {
   const auth = useAmAuthStore();
   const chat = useAmChatStore();
   const device = useAmDeviceStore();
+  const focus = useAmFocusStore();
+
+  const innerOsEnabled = ref(getPrefs().innerOs);
+  const memorySourcesEnabled = ref(getPrefs().memorySources);
+  const offPrefs = onPrefsChange((p) => {
+    innerOsEnabled.value = p.innerOs;
+    memorySourcesEnabled.value = p.memorySources;
+    if (!p.memorySources) clearRecallSources();
+    if (!p.innerOs) innerOsBus.dismiss();
+  });
+
+  const allowThought = computed(() => innerOsEnabled.value && !chat.muted && !chat.speaking &&
+    !chat.recording && !chat.realtimeCall && !focus.isFocusing && quote.value?.kind !== 'call');
+  watch(allowThought, allowed => { if (!allowed) innerOsBus.dismiss(); });
+  const innerOsText = computed(() => allowThought.value ? innerOsBus.current.value?.text ?? '' : '');
+
+  function retoneKeyOf(entry: Pick<SessionLogEntry, 'at' | 'role'>): string {
+    return `${entry.at}|${entry.role}`;
+  }
+
+  function retoneTagFor(entry: Pick<SessionLogEntry, 'at' | 'role'>): string {
+    const active = chat.activeRetone;
+    if (!active || active.key !== retoneKeyOf(entry)) return '';
+    return `${active.prefix} · ${active.label}`;
+  }
+
+  function recallSourcesFor(entry: SessionLogEntry, isLastEntry: boolean) {
+    if (!memorySourcesEnabled.value || !isLastEntry || entry.role !== 'assistant') return [];
+    const attached = latestAttachedRecall.value;
+    if (!attached || !attached.sources.length) return [];
+    const key = `${entry.at}|assistant`;
+    const last = chat.lastAssistant;
+    return attached.messageKey === key && last?.at === entry.at && last.text === entry.text &&
+      !last.hydrated && (!entry.sessionId || entry.sessionId === (last.sessionId || chat.sessionId))
+      ? attached.sources : [];
+  }
+
+  function onRetone(entry: SessionLogEntry, isLatestAssistant: boolean) {
+    const res = chat.retoneMessage({
+      key: retoneKeyOf(entry),
+      role: entry.role,
+      text: entry.text,
+      isLatestAssistant,
+    });
+    if (!res.ok) {
+      toast(res.reason || '当前无法换语气重说');
+      return;
+    }
+    toast(
+      res.fallbackVisual
+        ? `已换「${res.label}」语气重演（本地，不耗模型）`
+        : `已换「${res.label}」语气重说（本地，不耗模型）`,
+    );
+    innerOsBus.trigger('retone', {
+      enabled: allowThought.value,
+      muted: chat.muted,
+      speaking: chat.speaking,
+      recording: chat.recording,
+      inCall: chat.realtimeCall,
+      focusing: focus.isFocusing,
+    });
+  }
 
   const previewSrc = ref('');
   const draft = ref('');
@@ -554,6 +621,7 @@ export function useRineChat(options: UseRineChatOptions = {}) {
     unmounted = true;
     scrollSeq += 1;
     cancelScheduledScroll();
+    offPrefs();
     offDrop?.();
     offCrossWindow?.();
     offCrossWindow = null;
@@ -592,6 +660,11 @@ export function useRineChat(options: UseRineChatOptions = {}) {
     newDay,
     send,
     onRegenerate,
+    onRetone,
+    retoneTagFor,
+    recallSourcesFor,
+    memorySourcesEnabled,
+    innerOsText,
     confirmClear,
     clearing,
     clearAll,

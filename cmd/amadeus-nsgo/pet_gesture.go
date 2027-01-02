@@ -30,7 +30,110 @@ const (
 
 	// petPokeStreakWindow matches the main stage's 20s consecutive poke window.
 	petPokeStreakWindow = 20 * time.Second
+
+	// petGestureAggregateSilence 与 petGestureAggregateCooldown 对齐舞台触摸聚合规则：
+	// 连续摸/戳在 20s 冷却内只累计不刷屏，静默 1.5s 后补发一次汇总反应。
+	petGestureAggregateSilence  = 1500 * time.Millisecond
+	petGestureAggregateCooldown = 20 * time.Second
 )
+
+type petGestureSummary struct {
+	Gesture    string
+	Count      int
+	StartedAt  time.Time
+	Text       string
+	Expression string
+	ClipIDs    []string
+}
+
+type petGestureBucket struct {
+	cooldownUntil time.Time
+	summaryFired  bool
+	count         int
+	startedAt     time.Time
+	lastAt        time.Time
+}
+
+// petGestureAggregator 为桌面桌宠提供分区 20s 冷却 + 1.5s 静默汇总，防止连点刷屏。
+type petGestureAggregator struct {
+	buckets map[string]*petGestureBucket
+}
+
+func newPetGestureAggregator() *petGestureAggregator {
+	return &petGestureAggregator{buckets: map[string]*petGestureBucket{}}
+}
+
+func (a *petGestureAggregator) Record(gesture string, now time.Time) (immediate bool, count int) {
+	if a == nil || petGestureExpression(gesture) == "" {
+		return false, 0
+	}
+	if a.buckets == nil {
+		a.buckets = map[string]*petGestureBucket{}
+	}
+	b := a.buckets[gesture]
+	if b == nil {
+		b = &petGestureBucket{}
+		a.buckets[gesture] = b
+	}
+	if b.cooldownUntil.IsZero() || !now.Before(b.cooldownUntil) {
+		b.cooldownUntil = now.Add(petGestureAggregateCooldown)
+		b.summaryFired = false
+		b.count = 1
+		b.startedAt = now
+		b.lastAt = now
+		return true, 1
+	}
+	b.count++
+	b.lastAt = now
+	return false, b.count
+}
+
+func (a *petGestureAggregator) FlushDue(now time.Time) (petGestureSummary, bool) {
+	if a == nil || len(a.buckets) == 0 {
+		return petGestureSummary{}, false
+	}
+	for _, g := range []string{petGesturePet, petGesturePoke} {
+		b := a.buckets[g]
+		if b == nil || b.summaryFired || b.count < 2 || b.lastAt.IsZero() {
+			continue
+		}
+		if now.Sub(b.lastAt) >= petGestureAggregateSilence {
+			b.summaryFired = true
+			return petGestureSummary{
+				Gesture:    g,
+				Count:      b.count,
+				StartedAt:  b.startedAt,
+				Text:       petGestureSummaryQuote(g, b.count),
+				Expression: petGestureExpression(g),
+				ClipIDs:    petGestureClipCandidates(g, b.count),
+			}, true
+		}
+	}
+	return petGestureSummary{}, false
+}
+
+func (a *petGestureAggregator) Reset() {
+	if a != nil {
+		a.buckets = map[string]*petGestureBucket{}
+	}
+}
+
+func petGestureSummaryQuote(gesture string, count int) string {
+	switch gesture {
+	case petGesturePet:
+		if count >= 4 {
+			return "连着摸了这么多次…头发真的要乱掉了啦。"
+		}
+		return "喂喂，摸够了没有？下不为例哦。"
+	case petGesturePoke:
+		if count >= 4 {
+			return "连着戳这么多下，再戳我可真要不理你了！"
+		}
+		return "好啦好啦我知道你在，别一直戳啦。"
+	default:
+		return ""
+	}
+}
 
 // Built-in Kurisu-voiced gesture lines (3-5 per gesture, not user-editable).
 var builtinPetGestureQuotes = map[string][]string{
